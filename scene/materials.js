@@ -32,44 +32,105 @@ const directionalVisibility = `
         #endif
         return vec2(0.);
       }
-      float filteredVisibility(vec2 depthSlope, bool contactShadow) {
+      #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+        float shadowGap(ivec2 tap, ivec2 edge, vec2 pixel, vec2 depthPerTexel, float depth) {
+          ivec2 texel = clamp(tap, ivec2(0), edge);
+          float blocker = unpackRGBAToDepth(texelFetch(directionalShadowMap[0], texel, 0));
+          return (depth + dot(vec2(texel) - pixel, depthPerTexel) - blocker) * shadowDepthRange;
+        }
+      #endif
+      float contactVisibility(vec2 depthSlope) {
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
           if (!receiveShadow) return 1.;
           vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
           if (any(lessThan(coord, vec3(0.))) || any(greaterThan(coord, vec3(1.)))) return 1.;
-          #ifdef CHARACTER_FACE
-            const int radius = 3;
-          #else
-            const int radius = 2;
-          #endif
-          const float tentWidth = float(radius);
-          const float weightSum = tentWidth * tentWidth * tentWidth * tentWidth;
           vec2 size = directionalLightShadows[0].shadowMapSize;
           vec2 pixel = coord.xy * size - 0.5;
-          ivec2 first = ivec2(floor(pixel)) - (radius - 1);
+          ivec2 first = ivec2(floor(pixel)) - 1;
           ivec2 edge = ivec2(size) - 1;
           vec2 depthPerTexel = depthSlope / size;
           float depth = coord.z + directionalLightShadows[0].shadowBias;
           float occlusion = 0.;
           // The tent weights vary continuously as the receiver moves between texels.
-          for (int y = 0; y < 2 * radius; ++y) {
-            for (int x = 0; x < 2 * radius; ++x) {
+          for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
               ivec2 tap = first + ivec2(x, y);
-              ivec2 texel = clamp(tap, ivec2(0), edge);
-              vec2 offset = vec2(texel) - pixel;
-              float blocker = unpackRGBAToDepth(texelFetch(directionalShadowMap[0], texel, 0));
-              float gap = (depth + dot(offset, depthPerTexel) - blocker) * shadowDepthRange;
-              float coverage = smoothstep(0., 0.002, gap);
-              if (contactShadow) coverage *= mix(0.64, 0.19, smoothstep(0.035, 0.29, gap));
-              vec2 weight = tentWidth - abs(vec2(tap) - pixel);
+              float gap = shadowGap(tap, edge, pixel, depthPerTexel, depth);
+              float coverage = smoothstep(0., 0.002, gap) * mix(0.64, 0.19, smoothstep(0.035, 0.29, gap));
+              vec2 weight = 2. - abs(vec2(tap) - pixel);
               occlusion += weight.x * weight.y * coverage;
             }
           }
-          return 1. - occlusion / weightSum;
+          return 1. - occlusion / 16.;
         #else
           return 1.;
         #endif
       }
+`;
+
+const softShadow = `
+  #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+    vec4 fourShadowGaps(vec2 point, ivec2 edge, vec2 pixel, vec2 depthPerTexel, float depth) {
+      ivec2 base = ivec2(floor(point));
+      return vec4(
+        shadowGap(base, edge, pixel, depthPerTexel, depth),
+        shadowGap(base + ivec2(1, 0), edge, pixel, depthPerTexel, depth),
+        shadowGap(base + ivec2(0, 1), edge, pixel, depthPerTexel, depth),
+        shadowGap(base + ivec2(1, 1), edge, pixel, depthPerTexel, depth)
+      );
+    }
+    vec4 bilinearWeights(vec2 point) {
+      vec2 f = fract(point);
+      return vec4((1. - f.x) * (1. - f.y), f.x * (1. - f.y), (1. - f.x) * f.y, f.x * f.y);
+    }
+  #endif
+
+  float softShadowVisibility(vec2 depthSlope) {
+    #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+      if (!receiveShadow) return 1.;
+      vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
+      if (any(lessThan(coord, vec3(0.))) || any(greaterThan(coord, vec3(1.)))) return 1.;
+      vec2 size = directionalLightShadows[0].shadowMapSize;
+      vec2 pixel = coord.xy * size - 0.5;
+      ivec2 edge = ivec2(size) - 1;
+      vec2 depthPerTexel = depthSlope / size;
+      float depth = coord.z + directionalLightShadows[0].shadowBias;
+
+      // Estimate blocker separation around the receiving point. Farther blockers,
+      // such as the head casting onto the shirt, need a wider penumbra than contacts.
+      const vec2 probes[5] = vec2[5](vec2(0.), vec2(-4., -4.), vec2(4., -4.), vec2(-4., 4.), vec2(4., 4.));
+      float blockers = 0.;
+      float totalGap = 0.;
+      for (int i = 0; i < 5; ++i) {
+        vec2 point = pixel + probes[i];
+        vec4 gaps = fourShadowGaps(point, edge, pixel, depthPerTexel, depth);
+        vec4 weights = bilinearWeights(point) * smoothstep(vec4(0.002), vec4(0.005), gaps);
+        blockers += dot(weights, vec4(1.));
+        totalGap += dot(weights, clamp(gaps, 0., 0.15));
+      }
+      float separation = totalGap / max(blockers, 0.5);
+      float radius = mix(2.75, 5.5, smoothstep(0.008, 0.11, separation));
+      int reach = int(ceil(radius));
+      ivec2 origin = ivec2(floor(pixel));
+      vec2 fraction = fract(pixel);
+      float occlusion = 0.;
+      float totalWeight = 0.;
+      // Evaluate each texel within the tent so wider penumbras stay continuous.
+      for (int y = 1 - reach; y <= reach; ++y) {
+        for (int x = 1 - reach; x <= reach; ++x) {
+          ivec2 offset = ivec2(x, y);
+          vec2 weight = max(vec2(0.), radius - abs(vec2(offset) - fraction));
+          float tapWeight = weight.x * weight.y;
+          float gap = shadowGap(origin + offset, edge, pixel, depthPerTexel, depth);
+          occlusion += tapWeight * smoothstep(0., 0.002, gap);
+          totalWeight += tapWeight;
+        }
+      }
+      return 1. - occlusion / totalWeight;
+    #else
+      return 1.;
+    #endif
+  }
 `;
 
 // Surface light is baked in object space. Shadow lookup uses the deformed
@@ -112,7 +173,7 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
           vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * worldPosition;
         #endif`),
-    fragmentShader:shadowHeader + directionalVisibility + `
+    fragmentShader:shadowHeader + directionalVisibility + (chairMap ? softShadow : '') + `
       uniform sampler2D base;
       varying vec2 surfaceUv;
       #ifdef BOARD_LIGHT
@@ -142,15 +203,15 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
           lit = max(vec3(0.), lit + boardPower * delta * abs(delta));
         #endif
         #ifdef CHAIR_SHADOW
-           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, filteredVisibility(depthSlope, false));
+           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope));
         #else
-           vec3 shaded = lit * filteredVisibility(depthSlope, true);
+           vec3 shaded = lit * contactVisibility(depthSlope);
         #endif
         gl_FragColor = vec4(shaded, alpha);` + colorOutput,
   });
 }
 
-const characterFragment = shadowHeader + directionalVisibility + `
+const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   varying vec2 authorUv;
   varying vec3 worldN;
   varying vec3 worldP;
@@ -165,24 +226,26 @@ const characterFragment = shadowHeader + directionalVisibility + `
   void main() {
     vec2 depthSlope = shadowDepthSlope();
     vec4 base = texture2D(baseMap, authorUv);
-    if (base.a * alpha < 0.045) discard;
-    vec3 n = normalize(worldN);
-    if (!gl_FrontFacing) n = -n;
-    vec3 vNormal = mat3(viewMatrix) * n;
-    vec3 sphere = texture2D(sphereMap, vec2(vNormal.x, -vNormal.y) * 0.5 + 0.5).rgb;
+    vec3 n = normalize(worldN) * (gl_FrontFacing ? 1. : -1.);
     float bias = (texture2D(biasMap, authorUv).r * 2. - 1.) * hasShade;
     float facingKey = dot(n, keyDirection);
     float light = facingKey + 0.48 * bias;
+    // Preserve the authored ramp, but integrate its sharp step over the screen pixel.
+    float lightFootprint = max(0.022, fwidth(light) * 1.5);
+    if (base.a * alpha < 0.045) discard;
+    vec3 vNormal = mat3(viewMatrix) * n;
+    vec3 sphere = texture2D(sphereMap, vec2(vNormal.x, -vNormal.y) * 0.5 + 0.5).rgb;
     vec3 lit = base.rgb;
     vec3 shade = mix(base.rgb * texture2D(toonMap, vec2(0.5, 0.97)).rgb, texture2D(shadeMap, authorUv).rgb, hasShade);
     if (sphereMode > 0.5 && sphereMode < 1.5) {
       lit *= sphere; shade *= sphere;
     }
-    float band = texture2D(ramp, vec2(clamp(light, 0., 1.), 0.5)).r;
+    float rampLod = log2(lightFootprint * float(textureSize(ramp, 0).x));
+    float band = textureLod(ramp, vec2(clamp(light, 0., 1.), 0.5), rampLod).r;
     #ifdef PMX_HAIR
       band = mix(band, smoothstep(-0.16, 0.59, light), 0.42);
     #endif
-    float visibility = filteredVisibility(depthSlope, false);
+    float visibility = softShadowVisibility(depthSlope);
     #ifdef CHARACTER_FACE
       // Keep the eyes and expression readable under moving bangs.
       visibility = mix(visibility, 1., 0.25);
@@ -191,7 +254,7 @@ const characterFragment = shadowHeader + directionalVisibility + `
         smoothstep(.052,.073,faceBind.z);
       visibility = mix(visibility,1.,mouthAndNose*faceShadowFade);
     #endif
-    band *= smoothstep(0.08, 0.92, visibility);
+    band *= visibility;
     vec3 fill = vec3(0.);
     for (int i=0; i<5; ++i) {
       vec3 delta = lampPositions[i] - worldP;
