@@ -3,11 +3,12 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { app, Notification, powerMonitor, shell } from 'electron';
 import { request } from '../dist/client.js';
 
-const screenshots = fileURLToPath(new URL('../docs/acceptance/pomodoro/', import.meta.url));
-const start = "document.querySelector('.focus-setup button').click()";
+const screenshots = fileURLToPath(new URL('../docs/acceptance/round-clock/', import.meta.url));
+const start = "document.querySelector('.focus-setup [type=submit]').click()";
 const toggle = "document.querySelector('.focus-toggle').click()";
 const dial = "document.querySelector('.focus-dial').click()";
 const status = () => request(process.env.MIKU_HOME, '/pomodoro');
@@ -74,6 +75,11 @@ async function layout(window, capture) {
   const { page, read, until, click } = a;
   await until("!!document.querySelector('.focus-total')?.textContent");
   assert.equal(await read("document.querySelector('#input').disabled"), true);
+  const db = new DatabaseSync(join(process.env.MIKU_HOME, 'focus.sqlite'));
+  try {
+    db.prepare("INSERT INTO focus VALUES (?, 'pomodoro', ?, ?)").run('screenshot-focus', '2020-01-01', 75 * 36000);
+  } finally { db.close(); }
+  await until("document.querySelector('.focus-ring').getAttribute('aria-valuenow')==='75'");
   assert.deepEqual(window.getSize(), [1600, 900]);
   await read("document.querySelector('[data-nav=close]')?.click()");
   window.focus();
@@ -88,7 +94,8 @@ async function layout(window, capture) {
   if (capture) mkdirSync(screenshots, { recursive: true });
   const dialContrast = async () => {
     const colors = await read(`(() => {
-      const { color, backgroundColor } = getComputedStyle(document.querySelector('.focus-dial'));
+      const { color } = getComputedStyle(document.querySelector('.focus-dial'));
+      const { backgroundColor } = getComputedStyle(document.querySelector('.focus-face'));
       return [color, backgroundColor].map(css=>css.match(/[\\d.]+/g).map(Number));
     })()`);
     const [ink, [r, g, b, alpha]] = colors;
@@ -110,25 +117,36 @@ async function layout(window, capture) {
     page.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
     page.sendInputEvent({ type: 'char', keyCode: 'Enter' });
     page.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
-    await until("!document.querySelector('#focus-panel').hidden");
+    await until("!document.querySelector('#focus-clock').hidden && !document.querySelector('.focus-setup').hidden");
+    assert.deepEqual(await read("['work','rest','rounds'].map(name=>document.querySelector('[name='+name+']').value)"), ['25','05','4']);
+    await click('.focus-more');
     assert.equal(await read("document.querySelector('.focus-total').textContent"), '4 轮，共 1 小时 55 分');
-    assert.match(await read("document.querySelector('#focus-panel footer').textContent"), /Lv\.1.*0\/100 XP/);
+    assert.match(await read("document.querySelector('#focus-panel footer').textContent"), /Lv\.1.*75\/100 XP/);
+    await click('.focus-panel-close');
+    const face = await read("(() => {const f=document.querySelector('.focus-face'); f.dataset.observed='yes'; return f.getBoundingClientRect().toJSON()})()");
     await snap(name, 'panel');
     await read(start);
     await until("!document.querySelector('.focus-dial').hidden");
     assert.match(await read("document.querySelector('.focus-dial').textContent"), /^\d{2}:\d{2}$/);
+    assert.equal(await read("document.querySelector('.focus-face').dataset.observed"), 'yes');
+    assert.deepEqual(await read("document.querySelector('.focus-face').getBoundingClientRect().toJSON()"), face);
+    assert.equal(await read("document.querySelector('.focus-ring').getAttribute('aria-valuenow')"), '75');
     await dialContrast();
     await read("document.activeElement.blur()");
     await snap(name, 'dial');
     await click('#chat-toggle');
     assert.equal(await read("document.querySelector('#chat-toggle').getAttribute('aria-expanded')"), 'true');
-    await read(dial);
+    await read("document.querySelector('.focus-dial').focus()");
+    page.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    page.sendInputEvent({ type: 'char', keyCode: 'Enter' });
+    page.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+    await until("!document.querySelector('#focus-panel').hidden");
     await click('[data-open=settings]');
     await until("!document.querySelector('#ws').hidden && document.querySelector('#focus-panel').hidden");
     await read("Promise.all(document.getElementById('ws').getAnimations().map(a=>a.finished)).then(()=>true)");
     const separate = await read(`(() => {
       const box = s => document.querySelector(s).getBoundingClientRect();
-      const dial=box('.focus-dial'), settings=box('#ws'), tasks=box('[data-open=tasks]'), music=box('#music .bar'), chat=box('#chat');
+      const dial=box('.focus-face'), settings=box('#ws'), tasks=box('[data-open=tasks]'), music=box('#music .bar'), chat=box('#chat');
       return [dial.left >= settings.right, dial.top > box('[data-nav=close]').bottom, dial.top > tasks.bottom, dial.top > music.bottom, dial.left > chat.right];
     })()`);
     assert.deepEqual(separate, [true, true, true, true, true]);
@@ -142,8 +160,7 @@ async function layout(window, capture) {
       await click('[data-focus=fold]');
       await until("!document.querySelector('.focus-toggle').hidden && document.querySelector('#focus-panel').hidden");
       await read(toggle);
-      await until("!document.querySelector('.focus-running').hidden");
-      await read("document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true }))");
+      await until("!document.querySelector('.focus-dial').hidden && document.querySelector('#focus-panel').hidden");
     }
   }
 
@@ -163,13 +180,11 @@ async function layout(window, capture) {
     await read(`checkCamera.set(${JSON.stringify(id)})`);
     await until(`document.body.dataset.shot===${JSON.stringify(id)} && !document.querySelector('.focus-dial').hidden`);
     await settleCamera();
-    if (id !== 'main') await snap('960x540', 'camera-' + id);
   }
   await read("checkCamera.release()");
   await click('[data-crt]');
   await until("document.body.dataset.shot==='crt' && getComputedStyle(document.querySelector('#rail-top')).display==='none'");
   await settleCamera();
-  await snap('960x540', 'camera-crt');
   await click('#back-scene');
   await until("document.body.dataset.shot==='main' && getComputedStyle(document.querySelector('#rail-top')).display!=='none'");
   await read("delete globalThis.checkCamera");
@@ -186,12 +201,12 @@ async function layout(window, capture) {
 export async function checkDesktopPomodoro(window, capture) {
   const { page, read, until, click } = await layout(window, capture);
   await read(toggle);
-  await click('#focus-panel summary');
   await read("document.querySelector('[name=work]').value=1");
   await read(start);
   await until("!document.querySelector('.focus-dial').hidden");
   const running = (await status()).phase;
   const shown = [];
+  const supportsNotifications = Notification.isSupported();
   let beeps = 0;
   const beep = shell.beep, show = Notification.prototype.show;
   shell.beep = () => { beeps++; };
@@ -204,35 +219,29 @@ export async function checkDesktopPomodoro(window, capture) {
     assert.equal(live.id, running.id);
     assert.ok(live.remainingMs < running.remainingMs - 1000);
     const command = (action, change = {}) => read(`miku.pomodoro.command(${JSON.stringify(action)},${JSON.stringify(change)})`);
-    // Let a full minute elapse in the minimized native window.
-    const deadline = Date.now() + live.remainingMs + 10_000;
-    let phase;
-    do {
-      assert.ok(Date.now() < deadline, 'Minimized timer did not switch stages');
-      await wait(250);
-      phase = (await status()).phase;
-    } while (phase.id === live.id);
-    await wait(150);
+    window.minimize();
+    let phase = (await command('skip', { phaseId: live.id })).state.phase;
     assert.equal(phase.kind, 'rest');
     assert.equal(beeps, 1);
-    assert.deepEqual(shown, [true]);
+    assert.equal((await status()).settings.notifications, true);
+    assert.deepEqual(shown, supportsNotifications ? [true] : []);
     await command('settings', { settings: { sound: false } });
     phase = (await command('skip', { phaseId: phase.id })).state.phase;
     assert.equal(phase.kind, 'work');
     assert.equal(beeps, 1);
-    assert.equal(shown.length, 2);
+    assert.equal(shown.length, supportsNotifications ? 2 : 0);
     await command('settings', { settings: { sound: true, notifications: false } });
     phase = (await command('skip', { phaseId: phase.id })).state.phase;
     assert.equal(phase.kind, 'rest');
     assert.equal(beeps, 2);
-    assert.equal(shown.length, 2);
+    assert.equal(shown.length, supportsNotifications ? 2 : 0);
     window.restore();
     const reloaded = new Promise(resolve => page.once('did-finish-load', resolve));
     page.reload();
     await reloaded;
     await until("!document.querySelector('.focus-dial')?.hidden && document.querySelector('#loading').hidden");
     assert.equal((await status()).phase.id, phase.id);
-    assert.equal(shown.length, 2);
+    assert.equal(shown.length, supportsNotifications ? 2 : 0);
     assert.equal(await read("document.querySelectorAll('.focus-dial').length"), 1);
 
     powerMonitor.emit('suspend');

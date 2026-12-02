@@ -24,7 +24,7 @@ export function settingsPanel({ api, desktop, music, picker }) {
         async model(signal) {
           const mount = document.createElement('div');
           pg.replaceChildren(mount);
-          await connectionForm(mount, { api, picker, edit: params.edit, signal });
+          await connectionForm(mount, { api, desktop, picker, edit: params.edit, signal });
           params.edit = undefined;
         },
         async ext() {

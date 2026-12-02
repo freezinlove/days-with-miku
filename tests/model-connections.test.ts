@@ -12,6 +12,64 @@ import { answer } from './model-fixture.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
 import { relayIds, seedPiCatalog } from './relay-catalog-fixture.mjs';
 import type { DesktopModels } from '../src/protocol.js';
+import { modelLimit } from '../src/model-limits.js';
+
+test('context and output limits parse one decimal K/M representation', () => {
+  for (const [input, value] of [[' 128K ', 128000], ['1.5m', 1500000], ['0.001K', 1], ['0012', 12], ['', undefined]] as const) {
+    assert.equal(modelLimit(input), value);
+  }
+  for (const input of ['1.2345K', '0', '-1', '1.2', '1Gi', '1e3', '9007199254740992']) assert.throws(() => modelLimit(input));
+});
+
+test('draft discovery writes nothing and enabled choices survive refresh, restart and provider removal', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  seedPiCatalog(config.dataDir);
+  let fail = false;
+  const relay = createServer((req, res) => {
+    const secondPage = req.url?.includes('after=');
+    const ids = req.headers.authorization === 'Bearer other-account' ? ['other-only']
+      : secondPage ? relayIds.slice(5) : relayIds.slice(0, 5);
+    res.writeHead(fail ? 503 : 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: ids.map(id => ({ id, context_window: 100000, max_output_tokens: 50000 })),
+      has_more: !secondPage && ids.length === 5, last_id: ids.at(-1) }));
+  });
+  await new Promise<void>(resolve => relay.listen(0, '127.0.0.1', resolve));
+  const addr = relay.address(); assert.ok(addr && typeof addr !== 'string');
+  let app = await startServer(config);
+  const post = <T = unknown>(path: string, input: object) => request<T>(config.dataDir, path, input);
+  const draft = { name: 'Draft', api: 'openai-responses', baseUrl: 'http://127.0.0.1:' + addr.port + '/v1', apiKey: 'first-account' };
+  const chosen = ['fixture-auto', 'fixture-alias'];
+  try {
+    const report = await post<{ ids: string[]; metadata: Record<string, unknown> }>('/connections/discover', draft);
+    assert.deepEqual(report.ids, relayIds);
+    assert.deepEqual(readBook(config).connections, []);
+    assert.deepEqual((await post<{ ids: string[] }>('/connections/discover', { ...draft, apiKey: 'other-account' })).ids, ['other-only']);
+    const result = await post<{ id: string }>('/connections', { ...draft, enabled: chosen, discovered: report.ids, metadata: report.metadata,
+      models: [{ id: 'fixture-alias', base: { provider: 'desk-base-a', id: 'fixture-auto' }, contextWindow: '1.5M', maxTokens: '128k' }] });
+    const group = async () => (await request<DesktopModels>(config.dataDir, '/desktop-models')).groups.find(g => g.provider === result.id);
+    assert.deepEqual((await group())?.models.map(m => m.id), chosen);
+    await assert.rejects(post('/connections', { id: result.id, enabled: chosen, models: [{ id: chosen[0], maxTokens: '1M' }] }), /最大输出不能超过/);
+    await assert.rejects(post('/desktop-model', { provider: result.id, id: 'fixture-agree' }), /是否启用/);
+    await post('/desktop-model', { provider: result.id, id: 'fixture-alias' });
+    fail = true;
+    await assert.rejects(post('/connections/discover', { id: result.id }), /503/);
+    assert.deepEqual((await group())?.models.map(m => m.id), chosen);
+    await app.close();
+    app = await startServer(config);
+    assert.deepEqual((await group())?.models.map(m => m.id), chosen);
+    const saved = readBook(config).connections[0]!;
+    assert.equal(saved.manual[0]?.contextWindow, 1500000);
+    assert.equal(saved.manual[0]?.maxTokens, 128000);
+    await post('/connections/delete', { provider: result.id });
+    assert.equal(await group(), undefined);
+    assert.equal(readBook(config).connections[0]?.deleted, true);
+    const native = { provider: 'desk-base-a', enabled: ['fixture-auto'], models: [{ id: 'fixture-auto', contextWindow: '192K' }] };
+    await post('/connections/preset', native);
+    const presets = (await request<DesktopModels>(config.dataDir, '/desktop-models')).groups.find(g => g.provider === native.provider);
+    assert.deepEqual(presets?.models.map(m => m.id), native.enabled);
+    assert.equal(readBook(config).presets?.[native.provider]?.manual[0]?.contextWindow, 192000);
+  } finally { await app.close(); relay.closeAllConnections(); await new Promise<void>(resolve => relay.close(() => resolve())); tmp.cleanup(); }
+});
 
 test('desktop Responses catalog retains all ten IDs and resolves capabilities within the protocol', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state'));
@@ -169,7 +227,7 @@ test('existing relay settings retain their configured credential reference', asy
     await saveConnection(config, { id: original.id, name: 'Renamed' });
     const reloaded = readBook(loadConfig(dir));
     assert.equal(reloaded.connections[0]?.name, 'Renamed'); assert.equal(reloaded.credentials.original?.apiKeyFile, 'model-key');
-    await assert.rejects(saveConnection(config, { id: original.id, baseUrl: 'https://other.invalid' }), /新建连接/);
+    await assert.rejects(saveConnection(config, { id: original.id, baseUrl: 'https://other.invalid' }), /目标地址的 API Key/);
   } finally { tmp.cleanup(); }
 });
 

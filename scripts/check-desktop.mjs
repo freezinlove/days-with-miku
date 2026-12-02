@@ -9,6 +9,7 @@ import { app } from 'electron';
 import { request } from '../dist/client.js';
 import { seedConversation, checkDesktopControls } from './check-desktop-controls.mjs';
 import { checkDesktopPomodoro } from './check-desktop-pomodoro.mjs';
+import { checkDesktopWrite } from './check-desktop-write.mjs';
 
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
 app.setPath('userData', profile);
@@ -17,7 +18,7 @@ process.env.MIKU_HOME = join(profile, 'state');
 seedConversation(process.env.MIKU_HOME);
 
 const deadline = Date.now() + 90000;
-const timeout = setTimeout(() => { console.error('Desktop check timed out'); app.exit(1); }, 140000);
+const timeout = setTimeout(() => { console.error('Desktop check timed out'); app.exit(1); }, 170000);
 app.once('browser-window-created', async (_event, window) => {
   let code = 1;
   try {
@@ -41,6 +42,8 @@ app.once('browser-window-created', async (_event, window) => {
     page = active.webContents;
     await page.executeJavaScript("document.querySelector('[data-open=tasks]').click()");
     assert.match(await page.executeJavaScript("document.querySelector('#ws').textContent"), /还没有交给她的事/);
+    await page.executeJavaScript("document.querySelector('[data-nav=close]').click()");
+    await checkDesktopWrite(active, profile);
     console.log('Desktop ready: room, preload, bundled music, local backend and empty task list');
     code = 0;
   } catch (error) { console.error(error); }

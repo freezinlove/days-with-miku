@@ -71,7 +71,7 @@ function serve() {
     const url = new URL(requestInfo.url);
     if (url.hostname !== 'app') return servePreview(url);
     const [mount, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-    const dir = url.pathname === '/dist/preview.js' ? join(root, 'dist') :
+    const dir = ['/dist/preview.js', '/dist/model-limits.js'].includes(url.pathname) ? join(root, 'dist') :
       mount === 'music' ? musicFolder() : Object.hasOwn(base, mount) && base[mount];
     if (!dir) return new Response('not found', { status: 404 });
     const file = resolve(dir, rest.join('/') || 'index.html');

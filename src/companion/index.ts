@@ -7,8 +7,9 @@ export { PersonalNotes, reflectionPrompt, handoffPrompt, handoffInput, ownTimePr
 export interface MessageContext { taskId: string; step?: number; notes?: string[]; }
 
 // The companion receives the task reference and the user's original words together and forwards them.
-export function contextMessage(task: { id: string; title: string }, context: MessageContext, text: string, step?: { tool: string; detail: string }): string {
-  const lines = [`（用户在看后台任务「${task.title}」，任务 ID：${task.id}。）`];
+export function contextMessage(task: { id: string; title: string; sessionId?: string }, context: MessageContext, text: string, step?: { tool: string; detail: string }): string {
+  const worker = task.sessionId ? `，原 worker 的 sessionId：${task.sessionId}` : '';
+  const lines = [`（用户在看后台任务「${task.title}」，任务 ID：${task.id}${worker}。）`];
   if (context.step !== undefined && step) lines.push(`引用第 ${context.step + 1} 步：${step.tool} ${step.detail}`.trimEnd());
   if (context.notes?.length) lines.push('成果上的批注：', ...context.notes.map((note, i) => `${i + 1}. ${note || '（没写说明，见截图）'}`));
   lines.push(text.trim() ? `用户原话：${text}` : '用户没有另外说话。');

@@ -36,10 +36,9 @@ async function start() {
     onSent: () => { userSendAt = Date.now(); },
     onLink: href => desktop.shell.open(href).catch(error => chat.system(error.message)),
   });
-  const picker = modelPicker({ store, api, onSelected: () => chat.setEnabled(true),
+  const picker = modelPicker({ store, api, onAvailability: ready => chat.setEnabled(ready, '请在设置里选择已启用的模型'),
     onEdit: edit => nav.open('settings', { page: 'model', edit }, { replace: true }) });
   chat.setEnabled(false, '正在读取模型设置…');
-  desktop.onEvent(event => { if (event.type === 'model-config') chat.setEnabled(true); });
   const music = createMusic({ desktop, onChange: state => crt?.update(state), onOpenCrt: () => openCrt() });
   const annotate = createAnnotator({ chat, desktop });
   const nav = createPanel({

@@ -16,11 +16,40 @@ const agrees = (candidates: PiModel[], includeThinking = true) => {
 function describe(config: ModelConfig, existing: PiModel | undefined, source: PiModel | undefined) {
   const input = config.input ?? source?.input, reasoning = config.reasoning ?? source?.reasoning;
   const contextWindow = config.contextWindow ?? source?.contextWindow, maxTokens = config.maxTokens ?? source?.maxTokens;
-  if (!input || reasoning === undefined || !contextWindow || !maxTokens) return;
+  if (!input || reasoning === undefined || !contextWindow || !maxTokens || maxTokens > contextWindow) return;
   const api = config.api ?? existing?.api ?? 'openai-completions';
   return { ...existing, id: config.model, name: existing?.name ?? config.model, api, baseUrl: config.baseUrl!,
     input, reasoning, contextWindow, maxTokens, thinkingLevelMap: source?.api === api ? source.thinkingLevelMap : undefined,
     cost: existing?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+}
+
+function findRelayModel(runtime: ModelRuntime, byId: Map<string, PiModel[]>, relays: Set<string>, api: string, m: RelayModel, existing?: PiModel) {
+  const base = m.base && !relays.has(m.base.provider) ? runtime.getModel(m.base.provider, m.base.id) : undefined;
+  const candidates = (byId.get(m.id) ?? []).filter(model => model.api === api);
+  const automatic = m.base ? undefined : agrees(candidates);
+  const source = base ?? existing ?? automatic;
+  const match: RelayModelMatch['match'] = base ? 'mapped' : m.input && m.reasoning !== undefined && m.contextWindow && m.maxTokens ? 'explicit'
+    : m.base ? 'unmatched' : existing ? 'configured' : automatic ? 'automatic' : candidates.length > 1 ? 'conflict' : 'unmatched';
+  const limits = source && { contextWindow: source.contextWindow, maxTokens: source.maxTokens };
+  return { source, match, limits, candidates: match === 'conflict' ? candidates.map(model => ({ provider: model.provider, id: model.id })) : undefined };
+}
+
+function indexModels(runtime: ModelRuntime, relays: Set<string>) {
+  const byId = new Map<string, PiModel[]>();
+  for (const model of runtime.getModels()) {
+    if (relays.has(model.provider)) continue;
+    const group = byId.get(model.id);
+    if (group) group.push(model); else byId.set(model.id, [model]);
+  }
+  return byId;
+}
+
+export function draftMatches(runtime: ModelRuntime, config: AppConfig, { api, ids }: { api: string; ids: string[] }): RelayModelMatch[] {
+  const relays = new Set(readBook(config).connections.map(c => c.id)), byId = indexModels(runtime, relays);
+  return ids.map(id => {
+    const { match, limits, candidates } = findRelayModel(runtime, byId, relays, api, { id });
+    return { provider: '', id, match, limits, candidates };
+  });
 }
 
 export function configureModel(runtime: ModelRuntime, config: ModelConfig, allowIncomplete = false): void {
@@ -46,30 +75,41 @@ export async function registerConnections(runtime: ModelRuntime, config: AppConf
     const key = connectionKey(config, book, id);
     if (key) await runtime.setRuntimeApiKey(id, key);
   }
-  const byId = new Map<string, PiModel[]>();
-  for (const model of runtime.getModels()) {
-    if (relays.has(model.provider)) continue;
-    const group = byId.get(model.id);
-    if (group) group.push(model); else byId.set(model.id, [model]);
+  for (const [provider, settings] of Object.entries(book.presets ?? {})) {
+    if (!runtime.getProvider(provider) || !settings.manual.length) continue;
+    const overrides = new Map(settings.manual.map(model => [model.id, model]));
+    const models = runtime.getAllModels(provider).map(model => {
+      const override = overrides.get(model.id);
+      if (!override || !('reasoning' in model)) return model;
+      const contextWindow = override.contextWindow ?? model.contextWindow, maxTokens = override.maxTokens ?? model.maxTokens;
+      return maxTokens <= contextWindow ? { ...model, contextWindow, maxTokens, input: override.input ?? model.input,
+        reasoning: override.reasoning ?? model.reasoning } : model;
+    });
+    runtime.registerProvider(provider, { models });
   }
+  const byId = indexModels(runtime, relays);
   for (const c of book.connections) {
     const key = connectionKey(config, book, c.id);
     const manual = new Map(c.manual.map(m => [m.id, m]));
+    const enabled = c.enabled && new Set(c.enabled);
+    const retired = new Set(c.retired);
     const configured = runtime.getModels(c.id);
     const models = new Map(configured.map(m => [m.id, m]));
     for (const id of new Set([...c.discovered, ...manual.keys(), ...models.keys(), ...(c.retired ?? [])])) {
       const m: RelayModel = manual.get(id) ?? { id };
-      const base = m.base && !relays.has(m.base.provider) ? runtime.getModel(m.base.provider, m.base.id) : undefined;
       const existing = models.get(id);
-      const candidates = (byId.get(id) ?? []).filter(model => model.api === c.api);
-      const explicit = !!m.input && m.reasoning !== undefined && !!m.contextWindow && !!m.maxTokens;
-      const automatic = m.base ? undefined : agrees(candidates);
-      const match = base ? 'mapped' : explicit ? 'explicit' : m.base ? 'unmatched' : existing ? 'configured'
-        : automatic ? 'automatic' : candidates.length > 1 ? 'conflict' : 'unmatched';
-      if (!c.retired?.includes(id) || manual.has(id)) matches.push({ provider: c.id, id, match,
-        candidates: match === 'conflict' ? candidates.map(model => ({ provider: model.provider, id: model.id })) : undefined });
+      const remote = Object.hasOwn(c.metadata ?? {}, id) ? c.metadata?.[id] : undefined;
+      const info = findRelayModel(runtime, byId, relays, c.api, m, existing);
+      const { source, limits, candidates } = info;
+      const override = { ...m, contextWindow: m.contextWindow ?? (source ? undefined : remote?.contextWindow),
+        maxTokens: m.maxTokens ?? (source ? undefined : remote?.maxTokens) };
+      const match = !source && !!m.input && m.reasoning !== undefined && !!override.contextWindow && !!override.maxTokens
+        ? 'explicit' : info.match;
+      if (enabled ? c.discovered.includes(id) || enabled.has(id) || manual.has(id) : !retired.has(id) || manual.has(id)) matches.push({ provider: c.id, id, match,
+        limits, candidates });
+      if (enabled && !enabled.has(id) && !retired.has(id) && !existing) continue;
       const model = match === 'unmatched' || match === 'conflict' ? undefined
-        : describe({ ...m, provider: c.id, model: id, baseUrl: c.baseUrl, api: c.api }, existing, base ?? existing ?? automatic);
+        : describe({ ...override, provider: c.id, model: id, baseUrl: c.baseUrl, api: c.api }, existing, source);
       if (model) models.set(id, { ...model, provider: c.id });
     }
     if (!saved || !key || !models.size) continue;

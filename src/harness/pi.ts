@@ -10,10 +10,10 @@ import {
 import type { TSchema } from 'typebox';
 import type { AppConfig } from '../config.js';
 import { readApiKey, redactError } from '../config.js';
-import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, EvidenceRange, RelayModelMatch } from './index.js';
+import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, EvidenceRange, RelayModelMatch, ModelPreset } from './index.js';
 import { piNative } from './native.js';
 import { configurePiDirectory } from './resources.js';
-import { configureModel, registerConnections } from './models.js';
+import { configureModel, draftMatches, registerConnections } from './models.js';
 import { bookPath, readBook } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
@@ -58,6 +58,7 @@ export function digestReviewInput(input: string) {
 export class PiSessionFactory implements ExecutionFactory {
   private runtime?: Promise<ModelRuntime>;
   private readonly relayMatches = new WeakMap<ModelRuntime, RelayModelMatch[]>();
+  private readonly presets = new WeakMap<ModelRuntime, ModelPreset[]>();
   private modelsConfig?: string;
   private interactions = new Map<string, (value: InteractionAnswer) => void>();
   private readonly sessions = new Map<string, {
@@ -96,6 +97,12 @@ export class PiSessionFactory implements ExecutionFactory {
     if (key && (!config.model.baseUrl || runtime.getModel(config.model.provider, config.model.model))) {
       await runtime.setRuntimeApiKey(config.model.provider, key);
     }
+    const relays = new Set(readBook(config).connections.map(c => c.id));
+    this.presets.set(runtime, runtime.getProviders().filter(provider => !relays.has(provider.id))
+      .map(provider => ({ id: provider.id, name: provider.name,
+        methods: [...(provider.auth.oauth ? ['oauth' as const] : []), ...(provider.auth.apiKey ? ['api_key' as const] : [])],
+        models: runtime.getModels(provider.id).map(({ id, name, contextWindow, maxTokens }) => ({ id, name, contextWindow, maxTokens })),
+      })).filter(provider => provider.models.length));
     this.relayMatches.set(runtime, await registerConnections(runtime, config));
     return runtime;
   }
@@ -110,8 +117,15 @@ export class PiSessionFactory implements ExecutionFactory {
 
   async getModels(currentThinking?: string): Promise<ModelCatalog> {
     const runtime = await this.getRuntime();
-    const retired = new Map(readBook(this.config).connections.map(c => [c.id, new Set((c.retired ?? []).filter(id => !c.manual.some(m => m.id === id)))]));
-    const models = (await runtime.getAvailable()).filter(m => !retired.get(m.provider)?.has(m.id));
+    const book = readBook(this.config), connections = new Map(book.connections.map(c => [c.id, c]));
+    const models = (await runtime.getAvailable()).filter(m => {
+      const c = connections.get(m.provider);
+      if (c?.deleted) return false;
+      if (c?.enabled) return c.enabled.includes(m.id);
+      if (c?.retired?.includes(m.id) && !c.manual.some(model => model.id === m.id)) return false;
+      const enabled = Object.hasOwn(book.presets ?? {}, m.provider) ? book.presets?.[m.provider]?.enabled : undefined;
+      return !enabled || enabled.includes(m.id);
+    });
     // Only presentation data crosses the execution boundary, never SDK objects or credentials.
     const settings = SettingsManager.create(resolve(this.config.dataDir, 'companion-workspace'), resolve(this.config.dataDir, 'pi'), { projectTrusted: false });
     const fallback = settings.getDefaultThinkingLevel() ?? (currentThinking as ModelThinkingLevel | undefined) ?? 'medium';
@@ -124,7 +138,10 @@ export class PiSessionFactory implements ExecutionFactory {
     };
   }
 
-  async getRelayModelMatches() { return this.relayMatches.get(await this.getRuntime()) ?? []; }
+  async getRelayModelMatches(draft?: { api: string; ids: string[] }) {
+    const runtime = await this.getRuntime();
+    return draft ? draftMatches(runtime, this.config, draft) : this.relayMatches.get(runtime) ?? [];
+  }
 
   async testModel(selection: ModelSelection) {
     const runtime = await this.getRuntime();
@@ -137,11 +154,8 @@ export class PiSessionFactory implements ExecutionFactory {
 
   /** Pi's own providers and their known models, for choosing a preset connection. */
   async getModelPresets() {
-    const runtime = await this.getRuntime();
-    return runtime.getProviders().filter(provider => !this.config.model.baseUrl || provider.id !== this.config.model.provider)
-      .map(provider => ({ id: provider.id, name: provider.name,
-        models: runtime.getAllModels(provider.id).map(model => ({ id: model.id, name: model.name })) }))
-      .filter(provider => provider.models.length);
+    const runtime = await this.getRuntime(), authenticated = new Set(runtime.getAvailableSnapshot().map(m => m.provider));
+    return (this.presets.get(runtime) ?? []).map(p => ({ ...p, authenticated: authenticated.has(p.id) }));
   }
 
   /** Validate a connection without contacting it: URL, known provider and model capabilities. */

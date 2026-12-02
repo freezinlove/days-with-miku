@@ -1,5 +1,5 @@
 // Both surfaces use the same catalog, query and selection.
-export function modelPicker({ store, api, onSelected, onEdit }) {
+export function modelPicker({ store, api, onAvailability, onEdit }) {
   const $ = id => document.getElementById(id);
   const dock = $('model-dock'), pop = $('model-pop'), trigger = $('model-trigger');
   const control = $('thinking-control'), slider = control.querySelector('input'), output = control.querySelector('output');
@@ -12,7 +12,7 @@ export function modelPicker({ store, api, onSelected, onEdit }) {
 
   function render() {
     const active = chosen();
-    trigger.textContent = selected?.id ?? '选择模型';
+    trigger.textContent = active?.id ?? '选择模型';
     const levels = active?.levels ?? [];
     control.hidden = levels.length < 2;
     const level = levels.includes(thinking) ? thinking : active?.defaultThinking;
@@ -20,7 +20,8 @@ export function modelPicker({ store, api, onSelected, onEdit }) {
     slider.value = Math.max(0, levels.indexOf(level)); slider.disabled = busy;
     output.value = labels[level] ?? level ?? '';
     const needle = query.trim().toLowerCase();
-    for (const { search, list, note, edit } of views) {
+    for (const { search, list, note, edit, onRender } of views) {
+      onRender?.(active);
       if (search.value !== query) search.value = query;
       list.inert = busy;
       note.textContent = message;
@@ -66,11 +67,12 @@ export function modelPicker({ store, api, onSelected, onEdit }) {
         selected = catalog.selected;
         thinking = store.state.sessions.get(store.state.companionId)?.thinking ?? thinking;
         render();
+        onAvailability(Boolean(chosen()?.available));
       }
     } catch (error) {
       if (token === version) { message = error.message; render(); }
     }
-    return catalog.groups.some(group => group.available > 0);
+    return Boolean(chosen()?.available);
   }
 
   async function choose(model, level) {
@@ -82,7 +84,7 @@ export function modelPicker({ store, api, onSelected, onEdit }) {
       selected = saved.model; thinking = saved.thinking;
       pendingRun = saved.pending ? store.companionRun()?.id : undefined;
       message = saved.pending ? '下一轮使用' : '已选择';
-      onSelected();
+      onAvailability(true);
       return saved;
     } catch (error) {
       message = error.message;
@@ -91,8 +93,8 @@ export function modelPicker({ store, api, onSelected, onEdit }) {
   }
 
   const selectFromList = (model, level) => choose(model, level).catch(() => {});
-  function mount(search, list, note, edit = onEdit) {
-    const view = { search, list, note, edit };
+  function mount(search, list, note, edit = onEdit, onRender) {
+    const view = { search, list, note, edit, onRender };
     views.add(view);
     search.oninput = () => { query = search.value; render(); };
     render();
