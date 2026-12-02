@@ -10,7 +10,7 @@ import {
 import type { TSchema } from 'typebox';
 import type { AppConfig } from '../config.js';
 import { readApiKey, redactError } from '../config.js';
-import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, EvidenceRange } from './index.js';
+import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, EvidenceRange, RelayModelMatch } from './index.js';
 import { piNative } from './native.js';
 import { configurePiDirectory } from './resources.js';
 import { configureModel, registerConnections } from './models.js';
@@ -57,6 +57,7 @@ export function digestReviewInput(input: string) {
 
 export class PiSessionFactory implements ExecutionFactory {
   private runtime?: Promise<ModelRuntime>;
+  private readonly relayMatches = new WeakMap<ModelRuntime, RelayModelMatch[]>();
   private modelsConfig?: string;
   private interactions = new Map<string, (value: InteractionAnswer) => void>();
   private readonly sessions = new Map<string, {
@@ -95,7 +96,7 @@ export class PiSessionFactory implements ExecutionFactory {
     if (key && (!config.model.baseUrl || runtime.getModel(config.model.provider, config.model.model))) {
       await runtime.setRuntimeApiKey(config.model.provider, key);
     }
-    await registerConnections(runtime, config);
+    this.relayMatches.set(runtime, await registerConnections(runtime, config));
     return runtime;
   }
 
@@ -122,6 +123,8 @@ export class PiSessionFactory implements ExecutionFactory {
       defaultModel: this.defaultModel(),
     };
   }
+
+  async getRelayModelMatches() { return this.relayMatches.get(await this.getRuntime()) ?? []; }
 
   async testModel(selection: ModelSelection) {
     const runtime = await this.getRuntime();

@@ -9,7 +9,8 @@ import { companionTools, contextMessage, loadCompanionPrompt, type MessageContex
 import { PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
 import { WorkService } from './work/index.js';
 import { saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
-import type { ConnectionInfo } from './protocol.js';
+import { Pomodoro } from './pomodoro.js';
+import type { ConnectionInfo, DesktopModel, DesktopModels } from './protocol.js';
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -58,6 +59,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   const connectionPath = resolve(config.dataDir, 'server.json');
   acquireLock(lockPath);
   let work: WorkService;
+  let pomodoro: Pomodoro;
   try {
     work = new WorkService({
       dataDir: config.dataDir,
@@ -68,6 +70,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       formatError,
     });
     work.setCompanionTools(companionTools(work));
+    pomodoro = new Pomodoro(config.dataDir);
   } catch (error) { unlinkSync(lockPath); throw error; }
   const token = randomBytes(32).toString('hex');
   const resources = new PiResources(config);
@@ -92,6 +95,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/skills') return json(response, 200, { candidates: work.skills.list(), reviews: work.skills.status() });
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId });
+      if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
       if (url.pathname === '/resources') return json(response, 200, resources.list());
       if (url.pathname === '/schedules') return json(response, 200, work.listSchedules());
@@ -108,6 +112,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/persona') return json(response, 200, persona());
       if (url.pathname === '/model-config') return json(response, 200, await modelSettings());
       if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
+      if (url.pathname === '/desktop-models') return json(response, 200, await desktopModels());
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'history') {
         const offset = Number(url.searchParams.get('offset') ?? 0);
         const limit = Number(url.searchParams.get('limit') ?? 16000);
@@ -136,6 +141,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     }
     if (request.method === 'POST') {
       const input = await body(request);
+      if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
       if (url.pathname === '/connections') {
         const save = modelSave.then(() => saveConnection(config, input));
         modelSave = save.then(() => {}, () => {});
@@ -284,6 +290,37 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     return { pending: work.modelChangePending, current: { ...describeModel(saved), hasKey: key }, running: describeModel(config.model), presets: await factory.getModelPresets?.() ?? [] };
   }
 
+  async function desktopModels(): Promise<DesktopModels> {
+    await modelSave;
+    const [catalog, matches, presets] = await Promise.all([
+      factory.getModels && work.models(work.companionId), factory.getRelayModelMatches?.(), factory.getModelPresets?.(),
+    ]);
+    const groups: DesktopModels['groups'] = [];
+    const connections = visibleConnections(config);
+    const remaining = new Map<string, Map<string, DesktopModel>>();
+    for (const model of catalog?.models ?? []) {
+      if (!remaining.has(model.provider)) remaining.set(model.provider, new Map());
+      remaining.get(model.provider)!.set(model.id, { ...model, match: 'configured', available: true });
+    }
+    const addGroup = (provider: string, name: string, models: DesktopModel[]) => {
+      groups.push({ provider, name, total: models.length, available: models.filter(m => m.available).length, models });
+    };
+    for (const connection of connections) {
+      const provider = connection.id, available = remaining.get(provider);
+      const metadata = new Map(matches?.filter(m => m.provider === provider).map(m => [m.id, m]));
+      const ids = new Set([...connection.discovered, ...connection.manual.map(m => m.id), ...metadata.keys(), ...available?.keys() ?? []]);
+      const models = [...ids].map(id => {
+        const model = available?.get(id), match = metadata.get(id);
+        return { provider, id, name: id, available: false, match: 'unmatched' as const, ...model, ...match };
+      });
+      addGroup(provider, connection.name, models);
+      remaining.delete(provider);
+    }
+    for (const [provider, models] of remaining) addGroup(provider, presets?.find(p => p.id === provider)?.name ?? provider, [...models.values()]);
+    const selected = catalog?.selected ?? groups.flatMap(g => g.models).find(m => m.available);
+    return { selected: selected && { provider: selected.provider, id: selected.id }, groups };
+  }
+
   // The running companion keeps the persona it started with; an edit applies from the next backend start.
   function persona() {
     const custom = resolve(config.dataDir, 'persona.md');
@@ -316,6 +353,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     await accounts.close();
     await work.close();
     await stopped;
+    pomodoro.close();
     if (existsSync(connectionPath)) unlinkSync(connectionPath);
     if (existsSync(lockPath)) unlinkSync(lockPath);
   }
@@ -328,7 +366,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     writeFileSync(connectionPath, JSON.stringify(connection), { mode: 0o600 });
     work.startBackground();
     return { connection, work, close };
-  } catch (error) { await work.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
+  } catch (error) { pomodoro.close(); await work.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

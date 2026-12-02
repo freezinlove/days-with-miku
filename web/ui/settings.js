@@ -5,23 +5,27 @@ import { connectionForm } from './connections.js';
 
 const pages = [['model', '模型'], ['ext', '扩展'], ['persona', '人格'], ['sound', '声音'], ['data', '数据'], ['about', '关于']];
 
-export function settingsPanel({ api, desktop, music, onModelReady }) {
+export function settingsPanel({ api, desktop, music, picker }) {
   return {
     render(el, params) {
       let page = params.page || 'model';
       el.innerHTML = header({ title: '设置' }) + `<div class="set"><nav>${pages.map(([k, n]) => `<button data-page="${k}">${n}</button>`).join('')}</nav><div class="pg"></div></div>`;
       const pg = el.querySelector('.pg');
+      let view;
       const show = async next => {
+        view?.abort(); view = new AbortController();
+        const { signal } = view;
         page = next;
         el.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.page === page));
         pg.innerHTML = '<p class="from">正在读取…</p>';
-        try { await views[page](); } catch (error) { pg.innerHTML = `<p class="bad">${esc(error.message)}</p>`; }
+        try { await views[page](signal); } catch (error) { if (!signal.aborted) pg.innerHTML = `<p class="bad">${esc(error.message)}</p>`; }
       };
       const views = {
-        async model() {
+        async model(signal) {
           const mount = document.createElement('div');
           pg.replaceChildren(mount);
-          await connectionForm(mount, { api, onModelReady });
+          await connectionForm(mount, { api, picker, edit: params.edit, signal });
+          params.edit = undefined;
         },
         async ext() {
           const resources = await api('/resources');
@@ -80,7 +84,7 @@ export function settingsPanel({ api, desktop, music, onModelReady }) {
       };
 
       void show(page);
-      return () => { el.onclick = el.oninput = null; };
+      return () => { view?.abort(); el.onclick = el.oninput = null; };
     },
   };
 }

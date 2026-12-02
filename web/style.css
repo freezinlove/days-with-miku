@@ -57,6 +57,8 @@ body.ui-hidden #ui>*{pointer-events:none}
 .rb .dot{position:absolute;top:.1rem;right:.1rem;width:.75rem;height:.75rem;border-radius:50%;background:var(--amber)}
 .rb .tip{position:absolute;right:4.2rem;top:50%;transform:translateY(-50%);white-space:nowrap;font-size:.92rem;color:var(--ink);background:rgba(14,18,32,.88);padding:.2rem .7rem;border-radius:.4rem;opacity:0;pointer-events:none;transition:opacity .15s}
 .rb:hover .tip{opacity:1}
+#rail-actions{display:contents}
+.rb:focus-visible .tip{opacity:1}
 
 /* ---------- chat ---------- */
 .chat{position:absolute;left:2.2rem;bottom:2.2rem;top:5rem;width:34rem;display:flex;flex-direction:column;gap:1rem;transition:width .35s ease}
@@ -124,7 +126,8 @@ body.panel-open .chat{width:28rem}
 .ctx .x:hover{color:var(--ink)}
 .ctx svg.i{width:1.15rem;height:1.15rem}
 .row1{display:flex;align-items:flex-end;gap:.9rem;min-height:3.6rem;padding:.65rem .65rem .65rem 1.4rem}
-.row1 textarea{flex:1;resize:none;border:0;outline:0;background:none;color:var(--ink);font:inherit;line-height:1.5;max-height:9rem;padding:.25rem 0;min-width:0}
+.row1 textarea{flex:1;resize:none;border:0;outline:0;background:none;color:var(--ink);font:inherit;line-height:1.5;max-height:9rem;padding:.25rem 0;min-width:0;overflow-y:auto;scrollbar-width:none}
+.row1 textarea::-webkit-scrollbar{display:none}
 .row1 textarea::placeholder{color:var(--faint)}
 .ib0{display:flex;color:var(--faint);padding-bottom:.45rem}
 .ib0:hover{color:var(--ink)}
@@ -381,3 +384,65 @@ body.offline #comp{opacity:.6}
 .connection-form .fld input,.connection-form .fld select{margin-top:.3rem}
 .connection-form details{margin:.7rem 0}
 .connection-actions{display:flex;gap:.6rem;flex-wrap:wrap;margin:.6rem 0}
+.settings-model-list{min-height:2.4rem;max-height:min(15rem,30vh);overflow:auto;margin:.35rem 0;border-block:1px solid var(--paper-line)}
+.settings-model-list small,#model-list small{position:sticky;top:0;z-index:1}
+.settings-model-list small{display:block;padding:.35rem .45rem;background:var(--paper);color:var(--paper-mid)}
+#model-list small{background:#20232c;color:#c3c3c5;opacity:1}
+.settings-model-list button,#model-list button{display:flex;gap:.5rem;align-items:baseline;justify-content:space-between;width:100%;text-align:left;overflow-wrap:anywhere}
+.settings-model-list button{padding:.32rem .45rem}
+.settings-model-list button:is(:hover,:focus-visible,[aria-pressed=true]){background:#3a7c7021}
+.model-match{flex:none;font-size:.75em;opacity:.78}
+
+/* Pomodoro */
+#pomodoro{position:relative}
+#rail-top:has(.focus-dial:not([hidden])){z-index:1}
+.focus-panel,.focus-dial{animation:focus-in .18s ease-out}
+@keyframes focus-in{from{opacity:0;transform:translateX(.5rem)}}
+.focus-dial{
+  --ring:#8bbfb2;--size:max(76px,6.8rem);
+  position:relative;display:grid;place-items:center;width:var(--size);height:var(--size);border-radius:50%;
+  color:#fff4df;background:rgba(14,23,40,.94);border:1px solid #f2e8d549;
+  box-shadow:0 .35rem 1rem #0006;font:500 max(16px,1.35rem)/1 var(--f-mono);font-variant-numeric:tabular-nums
+}
+.focus-dial:not([data-kind=work]){--ring:#d9b47c}
+.focus-dial::before,.focus-dial::after{
+  content:"";position:absolute;border-radius:50%;pointer-events:none;mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 1.5px))
+}
+.focus-dial::before{inset:9%;background:conic-gradient(var(--ring) var(--remaining,100%),#fff2 0)}
+.focus-dial::after{inset:15%;background:repeating-conic-gradient(#fff6 0 1deg,transparent 1deg 30deg)}
+.focus-dial:focus-visible,.focus-toggle:focus-visible{outline:2px solid #fff4df;outline-offset:3px}
+body:has(#ws:not([hidden])) .focus-dial{--size:4.7rem;font-size:max(12px,1.02rem)}
+.focus-panel{
+  position:absolute;top:0;right:calc(100% + .85rem);width:min(31rem,calc(100vw - 8rem));
+  max-height:calc(100dvh - 16.5rem);overflow:auto;color-scheme:light;
+  padding:1rem 1.15rem;background:var(--paper);color:var(--paper-ink);border:1px solid var(--paper-line-2);
+  border-radius:.75rem;box-shadow:0 .9rem 2rem #0005;font-size:max(12px,.94rem)
+}
+.focus-panel header{display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem}
+.focus-panel h2{font-size:max(15px,1.1rem);font-weight:500;margin:0}
+.focus-panel button:focus-visible,.focus-panel summary:focus-visible{outline:2px solid var(--teal-ink);outline-offset:2px}
+.focus-fold{display:grid;place-items:center;width:1.8rem;height:1.8rem;color:var(--paper-mid)}
+.focus-fold:hover{color:var(--paper-ink);background:var(--paper-line);border-radius:.25rem}
+.focus-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}
+.focus-fields label,.focus-fields label span{display:flex;align-items:center;gap:.3rem}
+.focus-fields label{align-items:flex-start;flex-direction:column}
+.focus-fields input{width:min(5rem,100%);min-width:3.7em;padding:.34rem .36rem;color:inherit;background:var(--paper-2);border:1px solid var(--paper-line-2);border-radius:.28rem;font:inherit}
+.focus-total,.focus-stage,.focus-time{margin:.65rem 0;color:var(--paper-mid)}
+.focus-primary,.focus-secondary{padding:.33rem .8rem;border-radius:.3rem;border:1px solid var(--paper-line-2)}
+.focus-primary{background:#2f7065;color:#fff8e8}
+.focus-primary:hover{background:#285f56}
+.focus-secondary:hover{background:var(--paper-line)}
+.focus-actions{display:flex;gap:.4rem;flex-wrap:wrap}
+.focus-stage{margin-bottom:0}
+.focus-time{margin-top:.05rem;font:500 2.1rem/1.25 var(--f-mono);color:var(--paper-ink)}
+.focus-panel details{margin-top:.8rem;color:var(--paper-mid)}
+.focus-panel summary{width:max-content;cursor:pointer}
+.focus-options{margin:.5rem 0}
+.focus-options input[type=checkbox]{margin:0 .35em 0 0;accent-color:var(--teal-ink)}
+.long-fields{grid-template-columns:repeat(2,minmax(0,1fr));margin:.5rem 0}
+.focus-reminders{display:flex;flex-wrap:wrap;gap:.3rem 1rem;margin-top:.35rem}
+.focus-panel footer{margin-top:.85rem;padding-top:.65rem;border-top:1px solid var(--paper-line-2);display:flex;gap:.4rem .7rem;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:max(11px,.82rem);color:var(--paper-mid)}
+.focus-panel footer label{display:flex;align-items:center;gap:.4rem}
+.focus-panel progress{width:3rem;height:.35rem;accent-color:var(--teal-ink)}
+.focus-error{margin-top:.6rem;color:var(--rose);overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){.focus-panel,.focus-dial{animation:none}.focus-toggle,.focus-toggle .tip{transition:none}}

@@ -8,6 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { app } from 'electron';
 import { request } from '../dist/client.js';
 import { seedConversation, checkDesktopControls } from './check-desktop-controls.mjs';
+import { checkDesktopPomodoro } from './check-desktop-pomodoro.mjs';
 
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
 app.setPath('userData', profile);
@@ -16,12 +17,12 @@ process.env.MIKU_HOME = join(profile, 'state');
 seedConversation(process.env.MIKU_HOME);
 
 const deadline = Date.now() + 90000;
-const timeout = setTimeout(() => { console.error('Desktop startup timed out'); app.exit(1); }, 100000);
+const timeout = setTimeout(() => { console.error('Desktop check timed out'); app.exit(1); }, 140000);
 app.once('browser-window-created', async (_event, window) => {
   let code = 1;
   try {
     await new Promise(resolve => window.webContents.once('did-finish-load', resolve));
-    const page = window.webContents;
+    let page = window.webContents;
     while (!await page.executeJavaScript("document.querySelector('#loading').hidden && !!document.querySelector('[data-open=tasks]')")) {
       if (Date.now() > deadline) throw Error('Room or task controls did not load');
       await wait(200);
@@ -35,7 +36,9 @@ app.once('browser-window-created', async (_event, window) => {
     assert.deepEqual(music.files.slice(0, playlist.length), playlist);
     const trackUrl = '/music/' + encodeURIComponent(music.files[0]);
     assert.equal(await page.executeJavaScript(`fetch(${JSON.stringify(trackUrl)}).then(r => r.ok)`), true);
-    await checkDesktopControls(window);
+    const active = await checkDesktopPomodoro(window, process.argv.includes('--screenshots'));
+    await checkDesktopControls(active);
+    page = active.webContents;
     await page.executeJavaScript("document.querySelector('[data-open=tasks]').click()");
     assert.match(await page.executeJavaScript("document.querySelector('#ws').textContent"), /还没有交给她的事/);
     console.log('Desktop ready: room, preload, bundled music, local backend and empty task list');

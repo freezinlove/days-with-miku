@@ -10,6 +10,7 @@ import { skillsPanel, skillPanel } from '../ui/skills.js';
 import { settingsPanel } from '../ui/settings.js';
 import { createAnnotator } from '../ui/annotate.js';
 import { createMusic } from '../ui/music.js';
+import { createPomodoro } from '../ui/pomodoro.js';
 
 const desktop = window.miku;
 const api = (path, body) => desktop.request(path, body);
@@ -35,7 +36,8 @@ async function start() {
     onSent: () => { userSendAt = Date.now(); },
     onLink: href => desktop.shell.open(href).catch(error => chat.system(error.message)),
   });
-  const picker = modelPicker({ store, api, onSelected: () => chat.setEnabled(true) });
+  const picker = modelPicker({ store, api, onSelected: () => chat.setEnabled(true),
+    onEdit: edit => nav.open('settings', { page: 'model', edit }, { replace: true }) });
   chat.setEnabled(false, '正在读取模型设置…');
   desktop.onEvent(event => { if (event.type === 'model-config') chat.setEnabled(true); });
   const music = createMusic({ desktop, onChange: state => crt?.update(state), onOpenCrt: () => openCrt() });
@@ -44,15 +46,16 @@ async function start() {
     panels: {
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate }),
       skills: skillsPanel({ api, onChanged: refreshSkills }), skill: skillPanel({ api, onChanged: refreshSkills }),
-      settings: settingsPanel({ api, desktop, music, onModelReady: () => { chat.setEnabled(true); void picker.refresh(); } }),
+      settings: settingsPanel({ api, desktop, music, picker }),
     },
-    onChange: () => { if (nav.current()) choosingMusic = false; renderRail(); stage?.setMaxFps(nav.current() ? 30 : 60); },
+    onChange: top => { if (top) { choosingMusic = false; pomodoro.collapse(); } renderRail(); stage?.setMaxFps(top ? 30 : 60); },
   });
+  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, closePanels: () => nav.close() });
 
   // ---- right rail ----
   function renderRail() {
     const kind = nav.current()?.kind;
-    $('rail-top').innerHTML = `
+    $('rail-actions').innerHTML = `
       <button class="rb ${kind === 'tasks' || kind === 'task' ? 'on' : ''}" data-open="tasks">${icon('list')}<span class="tip">任务</span></button>
       <button class="rb ${kind === 'skills' || kind === 'skill' ? 'on' : ''}" data-open="skills">${icon('book')}${pendingSkills ? '<span class="dot"></span>' : ''}<span class="tip">做法</span></button>`;
     $('rail-low').innerHTML = `
@@ -106,7 +109,7 @@ async function start() {
   canvas.addEventListener('wheel', event => { if (shot === 'crt') crt.scroll(Math.sign(event.deltaY)); });
 
   // ---- hide interface ----
-  function hideUi(on) { document.body.classList.toggle('ui-hidden', on); hint.hidden = true; }
+  function hideUi(on) { document.body.classList.toggle('ui-hidden', on); $('ui').inert = on; hint.hidden = true; }
   document.addEventListener('pointerdown', event => {
     if (document.body.classList.contains('ui-hidden')) { event.preventDefault(); hideUi(false); }
   }, true);
@@ -116,6 +119,7 @@ async function start() {
     if (document.querySelector('.cm.open')) return;
     if (nav.current()) return nav.current().kind === 'task' || nav.current().kind === 'skill' ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
+    pomodoro.collapse(true);
   });
 
   // ---- director: product facts → performer and camera ----
@@ -166,8 +170,7 @@ async function start() {
   retry.onclick = loadRoom;
   void loadRoom();
   await music.reload();
-  const catalog = await api(`/sessions/${encodeURIComponent(store.state.companionId)}/models`).catch(() => ({ models: [] }));
-  if (catalog.models.length) chat.setEnabled(true);
+  if (await picker.refresh()) chat.setEnabled(true);
   else {
     chat.setEnabled(false, '先在设置里接上模型');
     nav.open('settings', { page: 'model' });

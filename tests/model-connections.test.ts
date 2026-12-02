@@ -10,6 +10,56 @@ import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
 import { answer } from './model-fixture.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
+import { relayIds, seedPiCatalog } from './relay-catalog-fixture.mjs';
+import type { DesktopModels } from '../src/protocol.js';
+
+test('desktop Responses catalog retains all ten IDs and resolves capabilities within the protocol', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  seedPiCatalog(config.dataDir);
+  let rejected = false;
+  const relay = createServer((req, res) => {
+    const url = new URL(req.url!, 'http://127.0.0.1');
+    const alternate = req.headers.authorization === 'Bearer other-fixture-key';
+    const more = !url.searchParams.has('after') && !alternate;
+    const ids = alternate ? ['other-key-only'] : more ? relayIds.slice(0, 5) : relayIds.slice(5);
+    res.writeHead(rejected ? 503 : 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: ids.map(id => ({ id })), has_more: more, last_id: ids.at(-1) }));
+  });
+  await new Promise<void>(resolve => relay.listen(0, '127.0.0.1', resolve));
+  const addr = relay.address(); assert.ok(addr && typeof addr !== 'string');
+  const app = await startServer(config);
+  const read = () => request<DesktopModels>(config.dataDir, '/desktop-models');
+  const write = (input: object) => request<{ id: string; warning?: string }>(config.dataDir, '/connections', input);
+  try {
+    const base = { baseUrl: 'http://127.0.0.1:' + addr.port + '/v1', api: 'openai-responses' };
+    const first = await write({ ...base, name: 'Ten models', apiKey: 'ten-fixture-key' });
+    const second = await write({ ...base, name: 'Other key', apiKey: 'other-fixture-key' });
+    const group = (catalog: DesktopModels) => catalog.groups.find(g => g.provider === first.id)!;
+    const catalog = await read(), { models, total, available } = group(catalog);
+    assert.deepEqual(models.map(m => m.id), relayIds);
+    assert.deepEqual([total, available], [10, 2]);
+    assert.deepEqual(models.slice(0, 6).map(m => m.match), ['unmatched', 'automatic', 'automatic', 'conflict', 'unmatched', 'unmatched']);
+    assert.deepEqual(models[3]?.candidates?.map(m => m.provider).sort(), ['desk-base-a', 'desk-base-b']);
+    assert.deepEqual(catalog.groups.find(g => g.provider === second.id)?.models.map(m => m.id), ['other-key-only']);
+    assert.ok(catalog.groups.find(g => g.provider === 'desk-base-a')?.models.some(m => m.id === 'fixture-auto'));
+    await assert.rejects(request(config.dataDir, '/desktop-model', { provider: first.id, id: 'fixture-conflict' }), /不可用/);
+    await write({ id: first.id, manual: { id: 'fixture-conflict', base: { provider: 'desk-base-b', id: 'fixture-conflict' } } });
+    const mapped = group(await read()).models[3];
+    assert.equal(mapped?.match, 'mapped');
+    assert.equal(mapped?.available, true);
+    assert.deepEqual(mapped?.levels, ['off']);
+    await write({ id: first.id, manual: { id: 'codex-auto-review', input: ['text'], reasoning: false, contextWindow: 65_536, maxTokens: 2048 } });
+    const selected = { provider: first.id, id: 'codex-auto-review' };
+    await request(config.dataDir, '/desktop-model', selected);
+    assert.deepEqual((await read()).selected, selected);
+    assert.equal(group(await read()).models[0]?.match, 'explicit');
+    rejected = true;
+    assert.match((await write({ id: first.id, refresh: true })).warning!, /503/);
+    assert.deepEqual(group(await read()).models.map(m => m.id), relayIds);
+  } finally {
+    await app.close(); relay.closeAllConnections(); await new Promise<void>(resolve => relay.close(() => resolve())); tmp.cleanup();
+  }
+});
 
 test('named relay accounts discover every page, preserve manual aliases and use the correct Pi transport and credential', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state'));
