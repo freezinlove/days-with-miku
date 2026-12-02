@@ -3,12 +3,12 @@ import * as T from 'three';
 // Reuse Three's skinning, morph and shadow chunks for the PMX material pass.
 const vertex = T.ShaderLib.shadow.vertexShader
   .replace('void main()', `varying vec2 authorUv; varying vec3 worldN; varying vec3 worldP;
-    #ifdef GREETING_FACE
+    #ifdef CHARACTER_FACE
       varying vec3 faceBind;
     #endif
     void main()`)
   .replace('#include <project_vertex>', `authorUv = uv;
-    #ifdef GREETING_FACE
+    #ifdef CHARACTER_FACE
       faceBind = position;
     #endif
     worldP = (modelMatrix * vec4(transformed, 1.)).xyz;
@@ -17,34 +17,55 @@ const vertex = T.ShaderLib.shadow.vertexShader
 const shadowHeader = T.ShaderLib.shadow.fragmentShader.split('void main()')[0];
 const colorOutput = '\n#include <colorspace_fragment>\n}';
 
-const receiverVisibility = `
+const directionalVisibility = `
       uniform float shadowDepthRange;
-      // Filter coverage at the shadow edge. The material supplies the shadow color.
-      #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
-      float contactOcclusion(ivec2 texel, float depth) {
-        ivec2 edge = ivec2(directionalLightShadows[0].shadowMapSize) - 1;
-        float blocker = unpackRGBAToDepth(texelFetch(directionalShadowMap[0], clamp(texel, ivec2(0), edge), 0));
-        float gap = (depth - blocker) * shadowDepthRange;
-        #ifdef CHAIR_SHADOW
-        return smoothstep(0., 0.002, gap);
-        #else
-        return smoothstep(0., 0.002, gap) * mix(0.64, 0.19, smoothstep(0.035, 0.29, gap));
+      vec2 shadowDepthSlope() {
+        #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+          vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
+          // Compare each tap at the depth of the receiving surface there. A flat
+          // comparison across the whole kernel makes slanted faces shadow themselves.
+          vec3 dx = dFdx(coord), dy = dFdy(coord);
+          float det = dx.x * dy.y - dx.y * dy.x;
+          if (abs(det) > 1e-10) {
+            return clamp(vec2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / det, -2., 2.);
+          }
         #endif
+        return vec2(0.);
       }
-      #endif
-      float roomVisibility() {
+      float filteredVisibility(vec2 depthSlope, bool contactShadow) {
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
           if (!receiveShadow) return 1.;
           vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
           if (any(lessThan(coord, vec3(0.))) || any(greaterThan(coord, vec3(1.)))) return 1.;
+          #ifdef CHARACTER_FACE
+            const int radius = 3;
+          #else
+            const int radius = 2;
+          #endif
+          const float tentWidth = float(radius);
+          const float weightSum = tentWidth * tentWidth * tentWidth * tentWidth;
           vec2 size = directionalLightShadows[0].shadowMapSize;
           vec2 pixel = coord.xy * size - 0.5;
-          vec2 t = fract(pixel);
-          ivec2 p = ivec2(floor(pixel));
-          float z = coord.z + directionalLightShadows[0].shadowBias;
-          float bottom = mix(contactOcclusion(p, z), contactOcclusion(p + ivec2(1,0), z), t.x);
-          float top = mix(contactOcclusion(p + ivec2(0,1), z), contactOcclusion(p + ivec2(1,1), z), t.x);
-          return 1. - mix(bottom, top, t.y);
+          ivec2 first = ivec2(floor(pixel)) - (radius - 1);
+          ivec2 edge = ivec2(size) - 1;
+          vec2 depthPerTexel = depthSlope / size;
+          float depth = coord.z + directionalLightShadows[0].shadowBias;
+          float occlusion = 0.;
+          // The tent weights vary continuously as the receiver moves between texels.
+          for (int y = 0; y < 2 * radius; ++y) {
+            for (int x = 0; x < 2 * radius; ++x) {
+              ivec2 tap = first + ivec2(x, y);
+              ivec2 texel = clamp(tap, ivec2(0), edge);
+              vec2 offset = vec2(texel) - pixel;
+              float blocker = unpackRGBAToDepth(texelFetch(directionalShadowMap[0], texel, 0));
+              float gap = (depth + dot(offset, depthPerTexel) - blocker) * shadowDepthRange;
+              float coverage = smoothstep(0., 0.002, gap);
+              if (contactShadow) coverage *= mix(0.64, 0.19, smoothstep(0.035, 0.29, gap));
+              vec2 weight = tentWidth - abs(vec2(tap) - pixel);
+              occlusion += weight.x * weight.y * coverage;
+            }
+          }
+          return 1. - occlusion / weightSum;
         #else
           return 1.;
         #endif
@@ -91,7 +112,7 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
           vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * worldPosition;
         #endif`),
-    fragmentShader:shadowHeader + receiverVisibility + `
+    fragmentShader:shadowHeader + directionalVisibility + `
       uniform sampler2D base;
       varying vec2 surfaceUv;
       #ifdef BOARD_LIGHT
@@ -107,6 +128,7 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
         uniform vec3 inkColor;
       #endif
       void main() {
+         vec2 depthSlope = shadowDepthSlope();
         #ifdef KEY_INK
           float alpha = texture2D(printMask, surfaceUv).a;
           if (alpha < 0.003) discard;
@@ -119,17 +141,16 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
           vec3 delta = (texture2D(boardDelta,surfaceUv).rgb * 255. - 128.) / 127.;
           lit = max(vec3(0.), lit + boardPower * delta * abs(delta));
         #endif
-        float visibility = roomVisibility();
         #ifdef CHAIR_SHADOW
-          vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, visibility);
+           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, filteredVisibility(depthSlope, false));
         #else
-          vec3 shaded = lit * visibility;
+           vec3 shaded = lit * filteredVisibility(depthSlope, true);
         #endif
         gl_FragColor = vec4(shaded, alpha);` + colorOutput,
   });
 }
 
-const characterFragment = shadowHeader + `
+const characterFragment = shadowHeader + directionalVisibility + `
   varying vec2 authorUv;
   varying vec3 worldN;
   varying vec3 worldP;
@@ -137,11 +158,12 @@ const characterFragment = shadowHeader + `
   uniform vec3 keyDirection, keyColor, bouncePos, bounceColor, lampPositions[5], lampColors[5], lampAxes[5];
   uniform vec3 windowPos, windowColor;
   uniform float sphereMode, hasShade, alpha;
-  #ifdef GREETING_FACE
+  #ifdef CHARACTER_FACE
     varying vec3 faceBind;
     uniform float faceShadowFade;
   #endif
   void main() {
+    vec2 depthSlope = shadowDepthSlope();
     vec4 base = texture2D(baseMap, authorUv);
     if (base.a * alpha < 0.045) discard;
     vec3 n = normalize(worldN);
@@ -160,14 +182,16 @@ const characterFragment = shadowHeader + `
     #ifdef PMX_HAIR
       band = mix(band, smoothstep(-0.16, 0.59, light), 0.42);
     #endif
-    float visibility = getShadowMask();
-    #ifdef GREETING_FACE
+    float visibility = filteredVisibility(depthSlope, false);
+    #ifdef CHARACTER_FACE
+      // Keep the eyes and expression readable under moving bangs.
+      visibility = mix(visibility, 1., 0.25);
       float mouthAndNose = (1. - smoothstep(.045,.065,abs(faceBind.x))) *
         smoothstep(1.347,1.365,faceBind.y) * (1. - smoothstep(1.409,1.419,faceBind.y)) *
         smoothstep(.052,.073,faceBind.z);
       visibility = mix(visibility,1.,mouthAndNose*faceShadowFade);
     #endif
-    band *= smoothstep(0.15, 0.85, visibility);
+    band *= smoothstep(0.08, 0.92, visibility);
     vec3 fill = vec3(0.);
     for (int i=0; i<5; ++i) {
       vec3 delta = lampPositions[i] - worldP;
@@ -213,7 +237,7 @@ const nightMaterialDefines = {
 
 export function characterMaterial(spec, maps, lighting, faceShadowFade) {
   const material = new T.ShaderMaterial({
-    defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {GREETING_FACE:1})},
+    defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1})},
     lights:true, side:spec.double ? T.DoubleSide : T.FrontSide,
     transparent:spec.alpha < 0.98, depthWrite:spec.alpha >= 0.98,
     uniforms:{

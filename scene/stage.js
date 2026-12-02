@@ -94,10 +94,10 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
   const {center:[kx,ky],surfaceHeight} = room.meta.keyboard;
   key.position.copy(center).addScaledVector(keyDirectionAt(center.clone().lerp(new T.Vector3(kx,surfaceHeight,-ky),.55)),3);
   key.castShadow = true;
-  key.shadow.mapSize.set(1024,1024);
+  key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera, {left:-0.9,right:0.9,top:0.9,bottom:-0.9,near:shadowNear,far:shadowFar});
   key.shadow.camera.updateProjectionMatrix();
-  key.shadow.bias = -0.0003;
+  key.shadow.bias = -0.00024;
   key.shadow.normalBias = 0.0008;
   scene.add(key, key.target);
 
@@ -122,6 +122,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
   const bouncePos = vec(deskLamp.pos);
   bouncePos.addScaledVector(deskAxis, (0.74 - bouncePos.y) / deskAxis.y);
   const lighting = {
+    shadowDepthRange:{value:shadowFar-shadowNear},
     keyDirection:{value:keyDirection}, keyColor:{value:keyColor}, bouncePos:{value:bouncePos},
     bounceColor:{value:color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
     windowPos:{value:vec(windowLight.pos)}, windowColor:{value:color(windowLight.color)},
