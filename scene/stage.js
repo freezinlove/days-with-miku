@@ -142,7 +142,10 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     }
     if (!spec.alpha) {mesh.visible=false; continue;}
     const isFace = ['face','face_z','face_z2','face_z2b'].some(name=>specs[name]===spec);
-    const {material, depth} = characterMaterial(spec, maps, lighting, isFace ? room.faceShadowFade : null);
+    const {material, depth} = characterMaterial(spec, maps, lighting, {
+      faceShadowFade: isFace ? room.faceShadowFade : null,
+      softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
+    });
     const hasCloth = mesh.geometry.attributes._greeting?.array.some(v=>v>0);
     if (hasCloth) { bindGreetingCloth(material,room.cloth); bindGreetingCloth(depth,room.cloth); }
     mesh.material = material; mesh.customDepthMaterial = depth;

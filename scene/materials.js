@@ -3,13 +3,13 @@ import * as T from 'three';
 // Reuse Three's skinning, morph and shadow chunks for the PMX material pass.
 const vertex = T.ShaderLib.shadow.vertexShader
   .replace('void main()', `varying vec2 authorUv; varying vec3 worldN; varying vec3 worldP;
-    #ifdef CHARACTER_FACE
-      varying vec3 faceBind;
+    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT)
+      varying vec3 bindPosition;
     #endif
     void main()`)
   .replace('#include <project_vertex>', `authorUv = uv;
-    #ifdef CHARACTER_FACE
-      faceBind = position;
+    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT)
+      bindPosition = position;
     #endif
     worldP = (modelMatrix * vec4(transformed, 1.)).xyz;
     worldN = inverseTransformDirection(normalize(transformedNormal), viewMatrix);
@@ -85,7 +85,7 @@ const softShadow = `
     }
   #endif
 
-  float softShadowVisibility(vec2 depthSlope) {
+  float softShadowVisibility(vec2 depthSlope, float tieContact) {
     #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
       if (!receiveShadow) return 1.;
       vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
@@ -110,6 +110,7 @@ const softShadow = `
       }
       float separation = totalGap / max(blockers, 0.5);
       float radius = mix(2.75, 5.5, smoothstep(0.008, 0.11, separation));
+      radius += 3.75 * tieContact * (1. - smoothstep(0.035, 0.075, separation));
       int reach = int(ceil(radius));
       ivec2 origin = ivec2(floor(pixel));
       vec2 fraction = fract(pixel);
@@ -203,7 +204,7 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
           lit = max(vec3(0.), lit + boardPower * delta * abs(delta));
         #endif
         #ifdef CHAIR_SHADOW
-           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope));
+           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope, 0.));
         #else
            vec3 shaded = lit * contactVisibility(depthSlope);
         #endif
@@ -219,8 +220,10 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   uniform vec3 keyDirection, keyColor, bouncePos, bounceColor, lampPositions[5], lampColors[5], lampAxes[5];
   uniform vec3 windowPos, windowColor;
   uniform float sphereMode, hasShade, alpha;
+  #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT)
+    varying vec3 bindPosition;
+  #endif
   #ifdef CHARACTER_FACE
-    varying vec3 faceBind;
     uniform float faceShadowFade;
   #endif
   void main() {
@@ -245,13 +248,22 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     #ifdef PMX_HAIR
       band = mix(band, smoothstep(-0.16, 0.59, light), 0.42);
     #endif
-    float visibility = softShadowVisibility(depthSlope);
+    float tieContact = 0.;
+    #ifdef SHIRT_FRONT
+      // The tie moves with the shirt. Use its bind-space chest area to keep
+      // the extra filtering on the receiving cloth as the performer moves.
+      tieContact = (1. - smoothstep(0.075, 0.135, abs(bindPosition.x))) *
+        smoothstep(0.014, 0.067, bindPosition.z) *
+        smoothstep(0.96, 1.015, bindPosition.y) *
+        (1. - smoothstep(1.275, 1.328, bindPosition.y));
+    #endif
+    float visibility = softShadowVisibility(depthSlope, tieContact);
     #ifdef CHARACTER_FACE
       // Keep the eyes and expression readable under moving bangs.
       visibility = mix(visibility, 1., 0.25);
-      float mouthAndNose = (1. - smoothstep(.045,.065,abs(faceBind.x))) *
-        smoothstep(1.347,1.365,faceBind.y) * (1. - smoothstep(1.409,1.419,faceBind.y)) *
-        smoothstep(.052,.073,faceBind.z);
+      float mouthAndNose = (1. - smoothstep(.045,.065,abs(bindPosition.x))) *
+        smoothstep(1.347,1.365,bindPosition.y) * (1. - smoothstep(1.409,1.419,bindPosition.y)) *
+        smoothstep(.052,.073,bindPosition.z);
       visibility = mix(visibility,1.,mouthAndNose*faceShadowFade);
     #endif
     band *= visibility;
@@ -298,9 +310,10 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, faceShadowFade) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, softenShirtShadow}) {
   const material = new T.ShaderMaterial({
-    defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1})},
+    defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
+      ...(softenShirtShadow && {SHIRT_FRONT:1})},
     lights:true, side:spec.double ? T.DoubleSide : T.FrontSide,
     transparent:spec.alpha < 0.98, depthWrite:spec.alpha >= 0.98,
     uniforms:{
