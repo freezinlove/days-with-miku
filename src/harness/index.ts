@@ -4,7 +4,7 @@ export type { SessionSteps, ToolStep, FileChange } from './steps.js';
 export type SessionRole = 'companion' | 'worker' | 'user';
 
 export interface ModelSelection { provider: string; id: string; }
-export interface ModelOption extends ModelSelection { name: string; }
+export interface ModelOption extends ModelSelection { name: string; levels?: string[]; defaultThinking?: string; }
 export interface ModelCatalog { models: ModelOption[]; defaultModel?: ModelSelection; }
 
 export interface Interaction {
@@ -65,7 +65,8 @@ export interface ExecutionSession {
 export interface ExecutionFactory {
   /** Close all live sessions, including idle tool connections, on backend shutdown. */
   close(): void | Promise<void>;
-  getModels?(): Promise<ModelCatalog>;
+  getModels?(currentThinking?: string): Promise<ModelCatalog>;
+  testModel?(selection: ModelSelection): Promise<void>;
   getLoginProviders?(): Promise<LoginProvider[]>;
   getModelPresets?(): Promise<{ id: string; name: string; models: { id: string; name: string }[] }[]>;
   setModelConnection?(model: import('../config.js').ModelConfig, key: string | undefined): void;

@@ -219,9 +219,9 @@ export class WorkService {
   getRun(id: string) { return this.store.run(id); }
 
   async models(sessionId: string) {
-    this.getSession(sessionId);
+    const session = this.getSession(sessionId);
     if (!this.options.factory.getModels) throw new Error('当前执行器不提供模型选择');
-    const catalog = await this.options.factory.getModels();
+    const catalog = await this.options.factory.getModels(session.thinking);
     return { ...catalog, selected: this.getSession(sessionId).model ?? catalog.defaultModel };
   }
 
@@ -233,6 +233,19 @@ export class WorkService {
     this.store.saveSession(session);
     this.emit({ type: 'session', sessionId });
     return session;
+  }
+
+  async selectDesktopModel(model: ModelSelection, level?: string) {
+    const catalog = await this.models(this.companionId);
+    const selected = catalog.models.find(m => m.provider === model.provider && m.id === model.id);
+    if (!selected) throw Error('模型不可用，请检查连接和模型能力');
+    if (level !== undefined && !selected.levels?.includes(level)) throw Error('该模型不支持这个思考档位');
+    const current = this.getSession(this.companionId);
+    const sameModel = current.model?.provider === model.provider && current.model.id === model.id;
+    const thinking = level ?? (sameModel && current.thinking && selected.levels?.includes(current.thinking) ? current.thinking : selected.defaultThinking);
+    this.store.saveSession({ ...current, model, thinking, newWorkerModel: { model, thinking } });
+    this.emit({ type: 'session', sessionId: current.id });
+    return { model, thinking, pending: this.active.has(current.id) };
   }
 
   createSession(role: SessionRole, title: string | undefined, cwd?: string, options: { workspaceId?: string } = {}): SessionRecord {
@@ -267,6 +280,7 @@ export class WorkService {
     const directory = workspace?.cwd ?? cwd;
     if (!directory?.trim() || !isAbsolute(directory)) throw new Error('请明确指定工作目录的绝对路径');
     return {
+      ...(role === 'worker' && this.getSession(this.companionId).newWorkerModel),
       id: randomUUID(), role, title, cwd: workspacePath(directory), workspaceId: workspace?.id, createdAt: this.timestamp(),
     };
   }

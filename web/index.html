@@ -21,13 +21,24 @@
   <div class="rail low" id="rail-low"></div>
   <div class="chat short" id="chat">
     <div class="stream" id="stream" aria-live="polite"></div>
+    <button id="chat-latest" hidden>回到最新 ↓</button>
     <div class="comp" id="comp">
       <div class="ctx" id="ctx" hidden></div>
       <div class="row1">
         <button class="ib0" id="attach-btn" title="添加文件"><svg class="i"><use href="#plus"/></svg></button>
+        <button class="ib0" id="chat-toggle" title="展开对话" aria-label="展开对话" aria-controls="stream" aria-expanded="false"><svg class="i"><use href="#back"/></svg></button>
         <textarea id="input" rows="1" placeholder="和 Miku 说点什么"></textarea>
         <button class="send" id="send-btn" title="发送"><svg class="i"><use href="#send"/></svg></button>
       </div>
+    </div>
+    <div id="model-dock">
+      <button id="model-trigger" aria-controls="model-pop" aria-expanded="false" aria-label="切换模型与思考强度">模型</button>
+      <section id="model-pop" aria-label="模型与思考强度" hidden>
+        <input type="search" id="model-search" aria-label="搜索已配置模型" placeholder="搜索模型或连接">
+        <div id="model-list"></div>
+        <label id="thinking-control" hidden>思考强度 <output></output><input type="range" step="1" aria-label="思考强度"></label>
+        <span id="model-note" role="status"></span>
+      </section>
     </div>
   </div>
   <div class="ws" id="ws" hidden></div>

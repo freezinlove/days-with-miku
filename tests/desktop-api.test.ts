@@ -113,7 +113,7 @@ test('model settings: compatible endpoints and Pi presets write one config secti
     const previous = { provider: 'yoshub', model: 'claude-opus-5-5', baseUrl: 'https://api.example.com/v1', api: 'openai-completions' as const, apiKeyFile: 'X:/key.txt' };
     assert.deepEqual(describeModel(previous), { kind: 'openai-compatible', provider: undefined, model: 'claude-opus-5-5', baseUrl: 'https://api.example.com/v1' });
     const kept = modelFromSettings(previous, { kind: 'anthropic-compatible', model: ' m1 ', baseUrl: 'https://a.example.com/' }, dir);
-    assert.deepEqual(kept, { provider: 'anthropic-compatible', model: 'm1', baseUrl: 'https://a.example.com', api: 'anthropic-messages', apiKeyFile: 'X:/key.txt' });
+    assert.deepEqual(kept, { provider: 'anthropic-compatible', model: 'm1', baseUrl: 'https://a.example.com', api: 'anthropic-messages' });
     const preset = modelFromSettings(previous, { kind: 'preset', provider: 'anthropic', model: 'claude-sonnet-5-5', apiKey: 'sk-test' }, dir);
     assert.deepEqual(preset, { provider: 'anthropic', model: 'claude-sonnet-5-5', apiKeyFile: resolve(dir, 'model-key') });
     assert.throws(() => modelFromSettings(previous, { kind: 'openai-compatible', model: 'x', baseUrl: 'ftp://x' }, dir), /http/);

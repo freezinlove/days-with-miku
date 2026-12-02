@@ -13,7 +13,9 @@ import { readApiKey, redactError } from '../config.js';
 import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, EvidenceRange } from './index.js';
 import { piNative } from './native.js';
 import { configurePiDirectory } from './resources.js';
-import { configureModel } from './models.js';
+import { configureModel, registerConnections } from './models.js';
+import { bookPath, readBook } from '../model-connections.js';
+import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
 import { companionContext, companionMaintenance, promptReview, restoreLegacyOutreachTools } from './companion-context.js';
 
@@ -72,13 +74,13 @@ export class PiSessionFactory implements ExecutionFactory {
   }
 
   private getRuntime(): Promise<ModelRuntime> {
-    const modelsConfig = fileContent(resolve(this.config.dataDir, 'pi', 'models.json'));
+    const modelsConfig = JSON.stringify([fileContent(resolve(this.config.dataDir, 'pi', 'models.json')), fileContent(bookPath(this.config.dataDir))]);
     if (modelsConfig !== this.modelsConfig) { this.modelsConfig = modelsConfig; this.runtime = undefined; }
     this.runtime ??= this.createRuntime(this.config, this.apiKey).catch(error => { this.runtime = undefined; throw error; });
     return this.runtime;
   }
 
-  private async createRuntime(config: AppConfig, key?: string): Promise<ModelRuntime> {
+  private async createRuntime(config: AppConfig, key?: string, strict = false): Promise<ModelRuntime> {
     const dir = resolve(config.dataDir, 'pi');
     mkdirSync(dir, { recursive: true });
     const settings = SettingsManager.create(resolve(config.dataDir, 'companion-workspace'), dir, { projectTrusted: false });
@@ -89,8 +91,11 @@ export class PiSessionFactory implements ExecutionFactory {
       authPath: resolve(dir, 'auth.json'), modelsPath: resolve(dir, 'models.json'),
       modelsStorePath: existsSync(resolve(dir, 'model-catalog.json')) ? resolve(dir, 'model-catalog.json') : undefined,
     });
-    configureModel(runtime, config.model);
-    if (key) await runtime.setRuntimeApiKey(config.model.provider, key);
+    configureModel(runtime, config.model, !strict);
+    if (key && (!config.model.baseUrl || runtime.getModel(config.model.provider, config.model.model))) {
+      await runtime.setRuntimeApiKey(config.model.provider, key);
+    }
+    await registerConnections(runtime, config);
     return runtime;
   }
 
@@ -102,11 +107,29 @@ export class PiSessionFactory implements ExecutionFactory {
     return provider && id ? { provider, id } : undefined;
   }
 
-  async getModels(): Promise<ModelCatalog> {
+  async getModels(currentThinking?: string): Promise<ModelCatalog> {
     const runtime = await this.getRuntime();
-    const models = await runtime.getAvailable();
+    const retired = new Map(readBook(this.config).connections.map(c => [c.id, new Set((c.retired ?? []).filter(id => !c.manual.some(m => m.id === id)))]));
+    const models = (await runtime.getAvailable()).filter(m => !retired.get(m.provider)?.has(m.id));
     // Only presentation data crosses the execution boundary, never SDK objects or credentials.
-    return { models: models.map(({ provider, id, name }) => ({ provider, id, name })), defaultModel: this.defaultModel() };
+    const settings = SettingsManager.create(resolve(this.config.dataDir, 'companion-workspace'), resolve(this.config.dataDir, 'pi'), { projectTrusted: false });
+    const fallback = settings.getDefaultThinkingLevel() ?? (currentThinking as ModelThinkingLevel | undefined) ?? 'medium';
+    return {
+      models: models.map(m => ({
+        provider: m.provider, id: m.id, name: m.name, levels: getSupportedThinkingLevels(m),
+        defaultThinking: clampThinkingLevel(m, settings.getModelThinkingLevel(m.provider, m.id) ?? fallback),
+      })),
+      defaultModel: this.defaultModel(),
+    };
+  }
+
+  async testModel(selection: ModelSelection) {
+    const runtime = await this.getRuntime();
+    const model = runtime.getModel(selection.provider, selection.id);
+    if (!model) throw Error('模型缺少能力信息，请先在设置中补充');
+    const reply = await runtime.complete(model, { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] },
+      { maxTokens: 8, maxRetries: 0, signal: AbortSignal.timeout(30000) });
+    if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw Error(reply.errorMessage || '模型测试失败');
   }
 
   /** Pi's own providers and their known models, for choosing a preset connection. */
@@ -120,7 +143,7 @@ export class PiSessionFactory implements ExecutionFactory {
 
   /** Validate a connection without contacting it: URL, known provider and model capabilities. */
   async checkModel(model: AppConfig['model']) {
-    const runtime = await this.createRuntime({ ...this.config, model: { ...model, apiKeyFile: undefined, apiKeyEnv: undefined } });
+    const runtime = await this.createRuntime({ ...this.config, model: { ...model, apiKeyFile: undefined, apiKeyEnv: undefined } }, undefined, true);
     if (!model.baseUrl && !runtime.getModel(model.provider, model.model)) throw new Error(`服务商 ${model.provider} 没有模型 ${model.model}`);
   }
 

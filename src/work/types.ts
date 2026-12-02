@@ -11,6 +11,8 @@ export interface SessionRecord {
   ref?: string;
   /** Selected model for the next execution; active execution handles are unchanged. */
   model?: ModelSelection;
+  /** Desktop selection inherited only when a new worker is created. */
+  newWorkerModel?: { model: ModelSelection; thinking?: string };
   thinking?: string;
   skillReview?: { sourceId: string; runIds: string[] };
   scheduledWorker?: boolean;

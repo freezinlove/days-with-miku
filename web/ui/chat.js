@@ -26,7 +26,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   const stream = document.getElementById('stream'), chat = document.getElementById('chat');
   const input = document.getElementById('input'), ctxRow = document.getElementById('ctx');
   const nodes = new Map();
-  let context = null, sending = false, expanded = false, full = false;
+  let context = null, sending = false;
+  let expanded = localStorage.getItem('chat-expanded') === 'true';
+  const toggle = document.getElementById('chat-toggle'), latest = document.getElementById('chat-latest');
 
   // ---- transcript ----
   function items(state) {
@@ -87,6 +89,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
         nodes.set(item.key, el);
       }
       el.className = item.sys ? 'sys' : item.me ? 'm me' : 'm her';
+      el.dataset.urgent = String(item.key === 'storage-error' || (item.key.endsWith('/err') && item === list.at(-1)));
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
       if (previous ? previous.nextSibling !== el : stream.firstChild !== el) (previous ? previous.after(el) : stream.prepend(el));
       previous = el;
@@ -96,10 +99,16 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   }
   function markLast() {
     stream.querySelector('.last')?.classList.remove('last');
-    [...stream.children].findLast(el => el.matches('.m.her, .sys'))?.classList.add('last');
+    const children = [...stream.children];
+    const urgent = children.findLast(el => el.querySelector('.ask') || el.dataset.urgent === 'true');
+    (urgent ?? children.findLast(el => el.matches('.m') && !el.querySelector('.dots')) ?? children.at(-1))?.classList.add('last');
   }
   let pinned = true;
-  stream.addEventListener('scroll', () => { pinned = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 1; });
+  stream.addEventListener('scroll', () => {
+    if (!expanded) return;
+    pinned = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 4;
+    latest.hidden = pinned;
+  });
   new ResizeObserver(() => { if (pinned) stream.scrollTop = stream.scrollHeight; }).observe(stream);
   store.subscribe(render);
   render(store.state);
@@ -118,23 +127,25 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       await api(`/sessions/${encodeURIComponent(ask.dataset.session)}/answer`, { id: ask.dataset.ask, value }).catch(error => system(error.message));
       return;
     }
-    if (!full && event.target.closest('.last')) { expanded = true; layout(); }
   });
-  chat.addEventListener('wheel', event => { if (event.deltaY < 0 && !full) { expanded = true; layout(); } });
-  let collapse;
-  chat.addEventListener('mouseleave', () => { if (expanded) collapse = setTimeout(() => { expanded = false; layout(); }, 900); });
-  chat.addEventListener('mouseenter', () => clearTimeout(collapse));
 
   function layout() {
-    const open = full || expanded;
-    if (open === document.body.classList.contains('chat-full')) return;
-    chat.classList.toggle('short', !open);
-    document.body.classList.toggle('chat-full', open);
-    if (open) {
-      pinned = true;
-      stream.scrollTop = stream.scrollHeight;
-    }
+    chat.classList.toggle('short', !expanded);
+    document.body.classList.toggle('chat-full', expanded);
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.title = expanded ? '收起对话' : '展开对话';
+    toggle.setAttribute('aria-label', toggle.title);
+    latest.hidden = true;
+    pinned = true;
+    stream.scrollTop = stream.scrollHeight;
   }
+  toggle.onclick = () => {
+    expanded = !expanded;
+    localStorage.setItem('chat-expanded', String(expanded));
+    layout();
+  };
+  latest.onclick = () => { pinned = true; stream.scrollTop = stream.scrollHeight; latest.hidden = true; };
+  layout();
 
   // ---- composer ----
   function statusLabel(status) {
@@ -207,14 +218,13 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   // System failures are plain text, never her voice.
   function system(text) {
     const el = document.createElement('div');
-    el.className = 'sys'; el.textContent = text;
+    el.className = 'sys'; el.textContent = text; el.dataset.urgent = 'true';
     stream.append(el); markLast();
     if (pinned) stream.scrollTop = stream.scrollHeight;
     setTimeout(() => { el.remove(); markLast(); }, 8000);
   }
 
   return {
-    setFull(value) { full = value; if (value) expanded = false; layout(); },
     setContext, context: () => context, viewTask(id) { openTask = id; }, system,
     busy: () => !!input.value.trim(),
     focus: () => input.focus(),

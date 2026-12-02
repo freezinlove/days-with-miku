@@ -1,4 +1,4 @@
-// Launch the production Electron entry with a fresh local profile and no model calls.
+// Launch the production entry with a fresh local profile and a loopback model fixture.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,11 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { app } from 'electron';
 import { request } from '../dist/client.js';
+import { seedConversation, checkDesktopControls } from './check-desktop-controls.mjs';
 
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
 app.setPath('userData', profile);
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 process.env.MIKU_HOME = join(profile, 'state');
+seedConversation(process.env.MIKU_HOME);
 
 const deadline = Date.now() + 90000;
 const timeout = setTimeout(() => { console.error('Desktop startup timed out'); app.exit(1); }, 100000);
@@ -33,6 +35,7 @@ app.once('browser-window-created', async (_event, window) => {
     assert.deepEqual(music.files.slice(0, playlist.length), playlist);
     const trackUrl = '/music/' + encodeURIComponent(music.files[0]);
     assert.equal(await page.executeJavaScript(`fetch(${JSON.stringify(trackUrl)}).then(r => r.ok)`), true);
+    await checkDesktopControls(window);
     await page.executeJavaScript("document.querySelector('[data-open=tasks]').click()");
     assert.match(await page.executeJavaScript("document.querySelector('#ws').textContent"), /还没有交给她的事/);
     console.log('Desktop ready: room, preload, bundled music, local backend and empty task list');

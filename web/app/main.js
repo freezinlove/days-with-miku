@@ -3,6 +3,7 @@ import { updateRunPreview } from '../../dist/preview.js';
 import { Director } from '../director/director.js';
 import { createStore } from './store.js';
 import { createChat } from '../ui/chat.js';
+import { modelPicker } from '../ui/model-picker.js';
 import { createPanel, icon } from '../ui/panel.js';
 import { tasksPanel, taskPanel } from '../ui/tasks.js';
 import { skillsPanel, skillPanel } from '../ui/skills.js';
@@ -34,6 +35,7 @@ async function start() {
     onSent: () => { userSendAt = Date.now(); },
     onLink: href => desktop.shell.open(href).catch(error => chat.system(error.message)),
   });
+  const picker = modelPicker({ store, api, onSelected: () => chat.setEnabled(true) });
   chat.setEnabled(false, '正在读取模型设置…');
   desktop.onEvent(event => { if (event.type === 'model-config') chat.setEnabled(true); });
   const music = createMusic({ desktop, onChange: state => crt?.update(state), onOpenCrt: () => openCrt() });
@@ -42,9 +44,9 @@ async function start() {
     panels: {
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate }),
       skills: skillsPanel({ api, onChanged: refreshSkills }), skill: skillPanel({ api, onChanged: refreshSkills }),
-      settings: settingsPanel({ api, desktop, music, onModelReady: () => chat.setEnabled(true) }),
+      settings: settingsPanel({ api, desktop, music, onModelReady: () => { chat.setEnabled(true); void picker.refresh(); } }),
     },
-    onChange: () => { if (nav.current()) choosingMusic = false; renderRail(); stage?.setMaxFps(nav.current() ? 30 : 60); chat.setFull(shot === 'phone' || !!nav.current()); },
+    onChange: () => { if (nav.current()) choosingMusic = false; renderRail(); stage?.setMaxFps(nav.current() ? 30 : 60); },
   });
 
   // ---- right rail ----
@@ -133,7 +135,6 @@ async function start() {
     if (out.shot) stage.shot(out.shot);
     if (out.perform) stage.perform(out.perform);
     syncShot();
-    chat.setFull(shot === 'phone' || !!nav.current());
   }, 100);
 
   // ---- connection and first use ----

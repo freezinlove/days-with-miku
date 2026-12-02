@@ -8,6 +8,7 @@ import { describeModel, loadConfig, modelFromSettings, readApiKey, redactError, 
 import { companionTools, contextMessage, loadCompanionPrompt, type MessageContext } from './companion/index.js';
 import { PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
 import { WorkService } from './work/index.js';
+import { saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
 import type { ConnectionInfo } from './protocol.js';
 
 function json(response: ServerResponse, status: number, value: unknown): void {
@@ -106,6 +107,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'tasks' && parts[1]) return json(response, 200, work.taskResult(parts[1]));
       if (url.pathname === '/persona') return json(response, 200, persona());
       if (url.pathname === '/model-config') return json(response, 200, await modelSettings());
+      if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'history') {
         const offset = Number(url.searchParams.get('offset') ?? 0);
         const limit = Number(url.searchParams.get('limit') ?? 16000);
@@ -134,6 +136,29 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     }
     if (request.method === 'POST') {
       const input = await body(request);
+      if (url.pathname === '/connections') {
+        const save = modelSave.then(() => saveConnection(config, input));
+        modelSave = save.then(() => {}, () => {});
+        return json(response, 200, await save);
+      }
+      if (url.pathname === '/connections/preset') {
+        const provider = text(input, 'provider');
+        const presets = await factory.getModelPresets?.() ?? [];
+        if (!presets.some(p => p.id === provider)) throw Error('未知的 Pi 提供商');
+        const save = modelSave.then(() => savePresetKey(config, provider, text(input, 'apiKey')));
+        modelSave = save.catch(() => {});
+        await save;
+        return json(response, 200, { ok: true });
+      }
+      if (url.pathname === '/desktop-model' || url.pathname === '/desktop-model/test') {
+        const model = { provider: text(input, 'provider'), id: text(input, 'id') };
+        if (url.pathname.endsWith('/test')) {
+          if (!factory.testModel) throw Error('当前执行器不支持连接测试');
+          await factory.testModel(model);
+          return json(response, 200, { ok: true });
+        }
+        return json(response, 200, await work.selectDesktopModel(model, input.thinking === undefined ? undefined : text(input, 'thinking')));
+      }
       if (url.pathname === '/skills/review') return json(response, 202, work.skills.request(text(input, 'sessionId'), true, input.focus === undefined ? '' : text(input, 'focus')));
       if (parts[0] === 'skills' && parts[1] && (parts[2] === 'approve' || parts[2] === 'reject' || parts[2] === 'undo')) {
         return json(response, 200, await work.skills.decide(parts[1], parts[2]));
@@ -229,8 +254,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     settings = { ...settings, apiKey: settings.apiKey?.trim() || undefined };
     const saved = loadConfig(config.dataDir);
     const savedKey = readApiKey(saved);
-    const key = settings.apiKey ?? savedKey;
     let next = modelFromSettings(saved.model, settings, config.dataDir);
+    const key = settings.apiKey ?? readApiKey({ ...saved, model: next });
     const previous = describeModel(saved.model);
     const sameConnection = previous.kind === settings.kind && previous.model === next.model && (settings.kind === 'preset'
       ? previous.provider === next.provider : previous.baseUrl === settings.baseUrl?.trim() || previous.baseUrl === next.baseUrl);
