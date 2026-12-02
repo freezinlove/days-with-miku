@@ -85,7 +85,7 @@ const softShadow = `
     }
   #endif
 
-  float softShadowVisibility(vec2 depthSlope, float tieContact) {
+  float softShadowVisibility(vec2 depthSlope, float tieContact, float collarWeight) {
     #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
       if (!receiveShadow) return 1.;
       vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
@@ -94,7 +94,8 @@ const softShadow = `
       vec2 pixel = coord.xy * size - 0.5;
       ivec2 edge = ivec2(size) - 1;
       vec2 depthPerTexel = depthSlope / size;
-      float depth = coord.z + directionalLightShadows[0].shadowBias;
+      // Give the folded collar a small depth tolerance where it nearly meets the neck.
+      float depth = coord.z + directionalLightShadows[0].shadowBias - collarWeight * 0.0012 / shadowDepthRange;
 
       // Estimate blocker separation around the receiving point. Farther blockers,
       // such as the head casting onto the shirt, need a wider penumbra than contacts.
@@ -111,6 +112,7 @@ const softShadow = `
       float separation = totalGap / max(blockers, 0.5);
       float radius = mix(2.75, 5.5, smoothstep(0.008, 0.11, separation));
       radius += 2.1 * tieContact * (1. - smoothstep(0.035, 0.075, separation));
+      radius += collarWeight * (1. - smoothstep(0.055, 0.12, separation));
       int reach = int(ceil(radius));
       ivec2 origin = ivec2(floor(pixel));
       vec2 fraction = fract(pixel);
@@ -204,7 +206,7 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
           lit = max(vec3(0.), lit + boardPower * delta * abs(delta));
         #endif
         #ifdef CHAIR_SHADOW
-           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope, 0.));
+           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope, 0., 0.));
         #else
            vec3 shaded = lit * contactVisibility(depthSlope);
         #endif
@@ -228,13 +230,25 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   #endif
   void main() {
     vec2 depthSlope = shadowDepthSlope();
+    float tieContact = 0.;
+    float collarWeight = 0.;
+    #ifdef SHIRT_FRONT
+      // Use bind-space garment coordinates so the two treatments follow the cloth.
+      tieContact = (1. - smoothstep(0.075, 0.135, abs(bindPosition.x))) *
+        smoothstep(0.014, 0.067, bindPosition.z) *
+        smoothstep(0.96, 1.015, bindPosition.y) *
+        (1. - smoothstep(1.275, 1.328, bindPosition.y));
+      collarWeight = smoothstep(1.282, 1.307, bindPosition.y) *
+        (1. - smoothstep(0.062, 0.099, abs(bindPosition.x))) *
+        smoothstep(-0.02, 0.012, bindPosition.z);
+    #endif
     vec4 base = texture2D(baseMap, authorUv);
     vec3 n = normalize(worldN) * (gl_FrontFacing ? 1. : -1.);
     float bias = (texture2D(biasMap, authorUv).r * 2. - 1.) * hasShade;
     float facingKey = dot(n, keyDirection);
     float light = facingKey + 0.48 * bias;
     // Preserve the authored ramp, but integrate its sharp step over the screen pixel.
-    float lightFootprint = max(0.022, fwidth(light) * 1.5);
+    float lightFootprint = max(mix(0.022, 0.13, collarWeight), fwidth(light) * 1.5);
     if (base.a * alpha < 0.045) discard;
     vec3 vNormal = mat3(viewMatrix) * n;
     vec3 sphere = texture2D(sphereMap, vec2(vNormal.x, -vNormal.y) * 0.5 + 0.5).rgb;
@@ -248,16 +262,7 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     #ifdef PMX_HAIR
       band = mix(band, smoothstep(-0.16, 0.59, light), 0.42);
     #endif
-    float tieContact = 0.;
-    #ifdef SHIRT_FRONT
-      // The tie moves with the shirt. Use its bind-space chest area to keep
-      // the extra filtering on the receiving cloth as the performer moves.
-      tieContact = (1. - smoothstep(0.075, 0.135, abs(bindPosition.x))) *
-        smoothstep(0.014, 0.067, bindPosition.z) *
-        smoothstep(0.96, 1.015, bindPosition.y) *
-        (1. - smoothstep(1.275, 1.328, bindPosition.y));
-    #endif
-    float visibility = softShadowVisibility(depthSlope, tieContact);
+    float visibility = softShadowVisibility(depthSlope, tieContact, collarWeight);
     #ifdef CHARACTER_FACE
       // Keep the eyes and expression readable under moving bangs.
       visibility = mix(visibility, 1., 0.25);
