@@ -110,7 +110,7 @@ const softShadow = `
       }
       float separation = totalGap / max(blockers, 0.5);
       float radius = mix(2.75, 5.5, smoothstep(0.008, 0.11, separation));
-      radius += 3.75 * tieContact * (1. - smoothstep(0.035, 0.075, separation));
+      radius += 2.1 * tieContact * (1. - smoothstep(0.035, 0.075, separation));
       int reach = int(ceil(radius));
       ivec2 origin = ivec2(floor(pixel));
       vec2 fraction = fract(pixel);
