@@ -263,6 +263,15 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       band = mix(band, smoothstep(-0.16, 0.59, light), 0.42);
     #endif
     float visibility = softShadowVisibility(depthSlope, tieContact, collarWeight);
+    #ifdef SHIRT_FRONT
+      // The rolled inner edge sits close to the neck. Attenuate grazing key
+      // light entering that gap without shifting the shadow on the outer flap.
+      float neckDistance = length(bindPosition.xz - vec2(0., 0.003));
+      float neckContact = collarWeight * smoothstep(1.304, 1.319, bindPosition.y) *
+        (1. - smoothstep(0.042, 0.054, neckDistance));
+      float grazingLight = 1. - smoothstep(0.70, 0.82, facingKey);
+      visibility *= 1. - 0.78 * neckContact * grazingLight;
+    #endif
     #ifdef CHARACTER_FACE
       // Keep the eyes and expression readable under moving bangs.
       visibility = mix(visibility, 1., 0.25);
