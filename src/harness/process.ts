@@ -145,7 +145,9 @@ export class PiFactory implements ExecutionFactory {
     this.config = { ...this.config, model };
     this.apiKey = key;
   }
-  getModels() { return this.catalog.getModels(); }
+  getModels(currentThinking?: string) { return this.catalog.getModels(currentThinking); }
+  getRelayModelMatches(draft?: { api: string; ids: string[] }) { return this.catalog.getRelayModelMatches(draft); }
+  testModel(selection: Parameters<PiSessionFactory['testModel']>[0]) { return this.catalog.testModel(selection); }
   getLoginProviders() { return this.catalog.getLoginProviders(); }
   login(...args: Parameters<PiSessionFactory['login']>) { return this.catalog.login(...args); }
   logout(provider: string) { return this.catalog.logout(provider); }

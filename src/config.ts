@@ -97,16 +97,25 @@ export function readApiKey(config: AppConfig): string | undefined {
   if (config.model.apiKeyEnv && process.env[config.model.apiKeyEnv]) return process.env[config.model.apiKeyEnv];
   if (config.model.apiKeyFile) {
     const path = resolve(config.dataDir, config.model.apiKeyFile);
-    if (existsSync(path)) return readFileSync(path, 'utf8').trim() || undefined;
+    try { return readFileSync(path, 'utf8').trim() || undefined; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
   return undefined;
+}
+
+const connectionKeys = new Map<string, Set<string>>();
+export function rememberModelKeys(dir: string, keys: string[]) {
+  if (!keys.length) return;
+  const known = connectionKeys.get(dir) ?? new Set<string>();
+  for (const key of keys) known.add(key);
+  connectionKeys.set(dir, known);
 }
 
 export function redactError(error: unknown, config: AppConfig, activeKey?: string): string {
   let text = error instanceof Error ? error.message : String(error);
   let key: string | undefined;
   try { key = readApiKey(config); } catch { /* A missing/unreadable credential must not mask the original error. */ }
-  for (const secret of [key, activeKey]) if (secret) text = text.split(secret).join('[redacted]');
+  for (const secret of [key, activeKey, ...(connectionKeys.get(config.dataDir) ?? [])]) if (secret) text = text.split(secret).join('[redacted]');
   return text.replace(/(Bearer\s+)\S+/gi, '$1[redacted]');
 }
 
@@ -125,10 +134,13 @@ export function describeModel(model: ModelConfig): Omit<ModelSettings, 'apiKey'>
 /** The model section that settings would write; existing key sources are kept unless a new key is given. */
 export function modelFromSettings(previous: ModelConfig, input: ModelSettings, dataDir: string): ModelConfig {
   if (!input.model.trim()) throw new Error('请填写模型名');
+  const sameEndpoint = input.kind === 'preset'
+    ? !previous.baseUrl && previous.provider === input.provider
+    : !!previous.baseUrl && new URL(previous.baseUrl).href.replace(/\/$/, '') === new URL(input.baseUrl ?? '').href.replace(/\/$/, '');
   const keep = input.apiKey ? { apiKeyFile: resolve(dataDir, 'model-key') }
-    : { ...(previous.apiKeyFile && { apiKeyFile: previous.apiKeyFile }), ...(previous.apiKeyEnv && { apiKeyEnv: previous.apiKeyEnv }) };
+    : sameEndpoint ? { ...(previous.apiKeyFile && { apiKeyFile: previous.apiKeyFile }), ...(previous.apiKeyEnv && { apiKeyEnv: previous.apiKeyEnv }) } : {};
   // Capabilities written for the same model stay with it.
-  const same = previous.model === input.model.trim()
+  const same = sameEndpoint && previous.model === input.model.trim()
     ? Object.fromEntries((['contextWindow', 'maxTokens', 'input', 'reasoning'] as const).filter(key => previous[key] !== undefined).map(key => [key, previous[key]])) : {};
   if (input.kind === 'preset') {
     if (!input.provider) throw new Error('请选择服务商');

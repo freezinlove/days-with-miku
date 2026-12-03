@@ -12,7 +12,8 @@
     "start": "node dist/server.js",
     "cli": "node dist/cli.js",
     "check": "tsc -p tsconfig.check.json && node scripts/check-boundaries.mjs",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test tests/config.test.ts tests/work.test.ts",
+    "test:all": "tsx --test tests/*.test.ts",
     "scene": "node scripts/scene-preview.mjs",
     "scene:build": "python scripts/build-scene-assets.py",
     "scene:check": "node scripts/check-rehearsal.mjs",
@@ -21,6 +22,7 @@
     "desktop": "npm run build && electron desktop/main.js"
   },
   "dependencies": {
+    "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@earendil-works/pi-tui": "1.5.2",
     "@fontsource/noto-sans-sc": "5.3.1",
