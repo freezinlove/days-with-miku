@@ -241,6 +241,7 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       collarWeight = smoothstep(1.282, 1.307, bindPosition.y) *
         (1. - smoothstep(0.062, 0.099, abs(bindPosition.x))) *
         smoothstep(-0.02, 0.012, bindPosition.z);
+      float collarEdgeWidth = max(0.0027, 0.75 * fwidth(bindPosition.y));
     #endif
     vec4 base = texture2D(baseMap, authorUv);
     vec3 n = normalize(worldN) * (gl_FrontFacing ? 1. : -1.);
@@ -281,6 +282,21 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       visibility = mix(visibility,1.,mouthAndNose*faceShadowFade);
     #endif
     band *= visibility;
+    #ifdef SHIRT_FRONT
+      // Give the collar flap one toon edge in garment space. Let the key
+      // direction move it slightly and keep stronger projected shadows.
+      float across = abs(bindPosition.x);
+      float flapWeight = smoothstep(1.292, 1.302, bindPosition.y) *
+        (1. - smoothstep(1.316, 1.326, bindPosition.y)) *
+        smoothstep(0.006, 0.016, across) *
+        (1. - smoothstep(0.055, 0.071, across)) *
+        smoothstep(0.024, 0.036, bindPosition.z);
+      float edgeHeight = 1.3055 + 0.18 * max(0., 0.048 - across) + 0.0025 * (facingKey - 0.30);
+      float flapBand = 1. - smoothstep(edgeHeight - collarEdgeWidth, edgeHeight + collarEdgeWidth, bindPosition.y);
+      float grazingWeight = 1. - smoothstep(0.50, 0.72, facingKey);
+      float castLight = smoothstep(0.08, 0.43, visibility);
+      band = mix(band, min(flapBand, castLight), flapWeight * grazingWeight);
+    #endif
     vec3 fill = vec3(0.);
     for (int i=0; i<5; ++i) {
       vec3 delta = lampPositions[i] - worldP;
