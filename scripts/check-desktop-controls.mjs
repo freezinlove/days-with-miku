@@ -37,7 +37,7 @@ async function checkEditMenu(window, read, until) {
   async function menuAt(selector) {
     popup = undefined;
     const [x, y] = await read(`(() => {const field=document.querySelector(${JSON.stringify(selector)});
-      field.focus(); field.select();
+      field.scrollIntoView({block:'center'}); field.focus(); field.select();
       const r=field.getBoundingClientRect(); return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)];})()`);
     page.sendInputEvent({ type: 'mouseDown', button: 'right', clickCount: 1, x, y });
     page.sendInputEvent({ type: 'mouseUp', button: 'right', clickCount: 1, x, y });
@@ -71,7 +71,7 @@ async function checkEditMenu(window, read, until) {
   }
 }
 
-export async function checkDesktopControls(window, capture) {
+export async function checkDesktopControls(window, capture, resizeDesktop) {
   seedPiCatalog(process.env.MIKU_HOME);
   const page = window.webContents;
   async function read(code) {
@@ -136,13 +136,7 @@ export async function checkDesktopControls(window, capture) {
       assert.ok(!image.isEmpty());
       writeFileSync(join(capture.dir, width + 'x' + (width === 1600 ? 900 : 540) + '-' + name + capture.suffix + '.jpg'), image.toJPEG(89));
     };
-    async function resize(width) {
-      const height = width === 1600 ? 900 : 540;
-      window.setSize(width, height);
-      await until(`innerWidth<=${width} && innerWidth>=${width - 80} && innerHeight<=${height}`);
-      const measured = window.getSize();
-      assert.ok(measured.every((size, i) => Math.abs(size - [width, height][i]) <= 2), `Window requested ${width}×${height}, measured ${measured.join('×')}`);
-    }
+    const resize = width => resizeDesktop(window, width, width === 1600 ? 900 : 540);
     await click('[data-add-provider]');
     for (const width of [1600, 960]) {
       await resize(width);
@@ -166,10 +160,11 @@ export async function checkDesktopControls(window, capture) {
     await read("document.querySelector('[data-add-custom]').focus()");
     key('Enter');
     await until("!!document.querySelector('[data-endpoint]')");
-    await resize(1600);
     const base = 'http://127.0.0.1:' + relay.address().port + '/v1';
     await read(`document.querySelector('[data-endpoint]').value=${JSON.stringify(base)}; document.querySelector('[data-protocol]').value='openai-responses'`);
+    page.disableDeviceEmulation();
     await checkEditMenu(window, read, until);
+    await resize(1600);
     await click('[data-refresh]');
     await until("document.querySelectorAll('.model-candidate').length===10 && !document.querySelector('.connection-form').inert");
     assert.equal(await read("miku.request('/connections').then(c=>c.length)"), 0);
@@ -239,6 +234,9 @@ export async function checkDesktopControls(window, capture) {
     await read("document.querySelector('.current-model').open=true");
     await read(item('.settings-model-list', 'fixture-alias') + '.click()');
     await until(item('.settings-model-list', 'fixture-alias') + ".getAttribute('aria-pressed')==='true'");
+    page.disableDeviceEmulation();
+    const [contentWidth, contentHeight] = window.getContentSize();
+    await until(`Math.abs(innerWidth-${contentWidth})<=1 && Math.abs(innerHeight-${contentHeight})<=1`);
     await read("document.querySelector('[data-nav=close]').click()");
     const [x,y] = await read("(() => {const b=document.querySelector('#model-trigger').getBoundingClientRect();return [Math.round(b.x+8),Math.round(b.y+b.height/2)]})()");
     window.focus();

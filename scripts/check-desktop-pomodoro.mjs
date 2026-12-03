@@ -68,7 +68,7 @@ async function useRoomCamera({ page, read }) {
   } finally { debug.detach(); }
 }
 
-async function layout(window, capture) {
+async function layout(window, capture, resizeDesktop) {
   const a = actions(window);
   const { page, read, until, click } = a;
   await until("!!document.querySelector('.focus-total')?.textContent");
@@ -82,7 +82,6 @@ async function layout(window, capture) {
     await until(`document.querySelector('.focus-ring').getAttribute('aria-valuenow')==='${value}'`);
     assert.equal(await read("document.querySelector('.focus-ring').style.getPropertyValue('--xp')"), value + '%');
   }
-  assert.ok(window.getSize().every((size, i) => Math.abs(size - [1600, 900][i]) <= 1));
   await read("document.querySelector('[data-nav=close]')?.click()");
   window.focus();
   page.focus();
@@ -109,10 +108,7 @@ async function layout(window, capture) {
   };
   for (const [width, height] of [[1600, 900], [960, 540]]) {
     const name = width + 'x' + height;
-    window.setSize(width, height);
-    const measured = window.getSize();
-    assert.ok(measured.every((size, i) => Math.abs(size - [width, height][i]) <= 2), `Window requested ${width}×${height}, measured ${measured.join('×')}`);
-    await until(`innerWidth <= ${width} && innerHeight <= ${height}`);
+    await resizeDesktop(window, width, height);
     await showXp(width === 1600 ? 0 : 50);
     await read("document.querySelector('.focus-toggle').focus()");
     await until("getComputedStyle(document.querySelector('.focus-toggle .tip')).opacity==='1'");
@@ -205,8 +201,8 @@ async function layout(window, capture) {
   return a;
 }
 
-export async function checkDesktopPomodoro(window, capture) {
-  const { page, read, until, click } = await layout(window, capture);
+export async function checkDesktopPomodoro(window, capture, resizeDesktop) {
+  const { page, read, until, click } = await layout(window, capture, resizeDesktop);
   await read(toggle);
   await read("document.querySelector('[name=work]').value=1");
   await read(start);

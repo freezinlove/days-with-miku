@@ -21,6 +21,32 @@ if (evidence) mkdirSync(evidence, { recursive: true });
 process.env.MIKU_HOME = join(profile, 'state');
 seedConversation(process.env.MIKU_HOME);
 
+async function resizeDesktop(window, width, height) {
+  const page = window.webContents;
+  page.disableDeviceEmulation();
+  // Reproduce a constrained runner on a full-size display.
+  const constrained = process.argv.includes('--emulate-viewport');
+  window.setSize(constrained ? Math.min(width, 1024) : width, constrained ? Math.min(height, 768) : height);
+  const outer = window.getSize(), content = window.getContentSize();
+  const native = outer.every((size, i) => Math.abs(size - [width, height][i]) <= 2);
+  if (!native) {
+    if (evidence) throw Error(`Native screenshots requested at ${width}×${height}, window measured ${outer.join('×')}`);
+    const scale = Math.min(1, content[0] / width, content[1] / height);
+    const viewport = { width, height };
+    page.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: viewport, viewPosition: { x: 0, y: 0 },
+      deviceScaleFactor: 0, viewSize: viewport, scale });
+    console.log(`Desktop layout ${width}×${height} emulated in native window ${outer.join('×')}`);
+  }
+  const expected = native ? content : [width, height];
+  const end = Date.now() + 10000;
+  for (;;) {
+    const viewport = await page.executeJavaScript('[innerWidth, innerHeight]');
+    if (viewport.every((size, i) => Math.abs(size - expected[i]) <= 1)) return;
+    if (Date.now() > end) throw Error(`Desktop viewport expected ${expected.join('×')}, measured ${viewport.join('×')} in native window ${outer.join('×')}`);
+    await wait(50);
+  }
+}
+
 const deadline = Date.now() + 90000;
 const timeout = setTimeout(() => { console.error('Desktop check timed out'); app.exit(1); }, 170000);
 app.once('browser-window-created', async (_event, window) => {
@@ -43,8 +69,8 @@ app.once('browser-window-created', async (_event, window) => {
     assert.equal(await page.executeJavaScript(`fetch(${JSON.stringify(trackUrl)}).then(r => r.ok)`), true);
     if (dpi125) assert.equal(await page.executeJavaScript('devicePixelRatio'), 1.25);
     const capture = evidence ? { dir: evidence, suffix: dpi125 ? '-125pct' : '' } : undefined;
-    const active = await checkDesktopPomodoro(window, capture);
-    await checkDesktopControls(active, capture);
+    const active = await checkDesktopPomodoro(window, capture, resizeDesktop);
+    await checkDesktopControls(active, capture, resizeDesktop);
     page = active.webContents;
     await page.executeJavaScript("document.querySelector('[data-open=tasks]').click()");
     assert.match(await page.executeJavaScript("document.querySelector('#ws').textContent"), /还没有交给她的事/);
