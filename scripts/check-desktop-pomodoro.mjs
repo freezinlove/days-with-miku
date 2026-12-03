@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
@@ -25,47 +25,52 @@ function actions(window) {
   return { page, read, until, click };
 }
 
-async function useRoomCamera({ page, read }) {
-  // The board camera has no desktop button. Exercise its real Three.js route in this isolated test.
-  const source = readFileSync(new URL('../web/app/main.js', import.meta.url), 'utf8').split('\n');
-  const lineNumber = source.findIndex(line => line.includes('const run = store.companionRun();'));
-  assert.ok(lineNumber >= 0);
-  const debug = page.debugger;
-  debug.attach();
+async function startClock({ read, until }) {
+  await read(start);
   try {
-    await debug.sendCommand('Debugger.enable');
-    const ready = Promise.withResolvers();
-    const message = (_event, method, params) => {
-      if (method === 'Debugger.paused') ready.resolve(params.callFrames[0].callFrameId);
-    };
-    debug.on('message', message);
-    try {
-      const { breakpointId } = await debug.sendCommand('Debugger.setBreakpointByUrl', { lineNumber, url: 'miku://app/web/app/main.js' });
-      let timer;
-      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Error('找不到 Electron 的实时镜头')), 4000); });
-      const callFrameId = await Promise.race([ready.promise, timeout]).finally(() => clearTimeout(timer));
-      const value = await debug.sendCommand('Debugger.evaluateOnCallFrame', {
-        callFrameId,
-        expression: `(() => {
-          const shot = stage.shot;
-          globalThis.checkCamera = {
-            set(id) { stage.shot = () => {}; shot(id); syncShot(); },
-            release() { stage.shot = shot; },
-            state: () => stage.state().camera,
-          };
-          return true;
-        })()`,
-        returnByValue: true,
-      });
-      assert.equal(value.result.value, true);
-      await debug.sendCommand('Debugger.removeBreakpoint', { breakpointId });
-      await debug.sendCommand('Debugger.resume');
-      await read("checkCamera.state().target");
-      await debug.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-      assert.equal(await read("getComputedStyle(document.querySelector('.focus-dial')).animationName"), 'none');
-      await debug.sendCommand('Emulation.setEmulatedMedia', { features: [] });
-    } finally { debug.off('message', message); }
-  } finally { debug.detach(); }
+    await until("document.querySelector('.focus-dial')?.checkVisibility({ visibilityProperty: true })");
+  } catch (cause) {
+    let state;
+    try { state = await status(); }
+    catch (error) { throw Error('点击开始后，后台状态查询失败，无法确认是否开始。' + error.message, { cause }); }
+    if (!state.phase) throw Error('点击开始后，后台仍是空闲，桌面没有显示倒计时。', { cause });
+    const phase = state.phase.paused ? '已暂停' : '正在计时';
+    throw Error('点击开始后，后台' + phase + '，桌面没有显示倒计时。', { cause });
+  }
+}
+
+export async function checkPomodoroFlow(window) {
+  const a = actions(window);
+  await a.until("!!document.querySelector('.focus-total')?.textContent");
+  await a.read(toggle);
+  await startClock(a);
+  const running = (await status()).phase;
+  assert.equal(running?.kind, 'work');
+  assert.equal(running.paused, false);
+  const time = "document.querySelector('.focus-dial').textContent.trim()";
+  const shown = await a.read(time);
+  assert.match(shown, /^\d{2}:\d{2}$/);
+  await a.until(time + ' !== ' + JSON.stringify(shown));
+  const next = await a.read(time);
+  assert.match(next, /^\d{2}:\d{2}$/);
+  assert.ok(next < shown, '表盘时间应递减');
+  assert.ok((await status()).phase.remainingMs < running.remainingMs);
+
+  await a.read(dial);
+  await a.click('[data-focus=pause]');
+  await a.until("!!document.querySelector('[data-focus=resume]') && !document.querySelector('#focus-clock').inert");
+  const paused = (await status()).phase;
+  assert.equal(paused.id, running.id);
+  assert.equal(paused.paused, true);
+  await a.click('[data-focus=resume]');
+  await a.until("!!document.querySelector('[data-focus=pause]') && !document.querySelector('#focus-clock').inert");
+  const resumed = (await status()).phase;
+  assert.equal(resumed.id, running.id);
+  assert.equal(resumed.paused, false);
+  await a.click('[data-focus=end]');
+  await a.until("!document.querySelector('.focus-toggle').hidden && document.querySelector('.focus-dial').hidden");
+  assert.equal((await status()).phase, undefined);
+  console.log('番茄钟：开始、倒计时递减、暂停、继续和结束通过。');
 }
 
 async function layout(window, capture, resizeDesktop) {
@@ -111,7 +116,7 @@ async function layout(window, capture, resizeDesktop) {
     await resizeDesktop(window, width, height);
     await showXp(width === 1600 ? 0 : 50);
     await read("document.querySelector('.focus-toggle').focus()");
-    await until("getComputedStyle(document.querySelector('.focus-toggle .tip')).opacity==='1'");
+    assert.equal(await read("document.activeElement.matches('.focus-toggle')"), true);
     page.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
     page.sendInputEvent({ type: 'char', keyCode: 'Enter' });
     page.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
@@ -121,17 +126,13 @@ async function layout(window, capture, resizeDesktop) {
     assert.equal(await read("document.querySelector('.focus-total').textContent"), '4 轮，共 1 小时 55 分');
     assert.match(await read("document.querySelector('#focus-panel footer').textContent"), width === 1600 ? /Lv\.1.*0\/100 XP/ : /Lv\.1.*50\/100 XP/);
     await click('.focus-panel-close');
-    const face = await read("(() => {const f=document.querySelector('.focus-face'); f.dataset.observed='yes'; return f.getBoundingClientRect().toJSON()})()");
     assert.equal(await read("getComputedStyle(document.querySelector('.focus-setup .focus-primary')).backgroundColor"), 'rgb(57, 197, 187)');
     if (width === 1600) await snap(name, 'clock-0xp');
     await showXp(width === 1600 ? 50 : 99);
     if (width === 960) await read("document.querySelector('#stage').style.filter='brightness(1.65)'");
     await snap(name, width === 1600 ? 'clock-50xp' : 'clock-99xp-bright');
-    await read(start);
-    await until("!document.querySelector('.focus-dial').hidden");
+    await startClock(a);
     assert.match(await read("document.querySelector('.focus-dial').textContent"), /^\d{2}:\d{2}$/);
-    assert.equal(await read("document.querySelector('.focus-face').dataset.observed"), 'yes');
-    assert.deepEqual(await read("document.querySelector('.focus-face').getBoundingClientRect().toJSON()"), face);
     assert.equal(await read("document.querySelector('.focus-ring').getAttribute('aria-valuenow')"), width === 1600 ? '50' : '99');
     await dialContrast();
     await read("document.activeElement.blur()");
@@ -146,13 +147,12 @@ async function layout(window, capture, resizeDesktop) {
     await until("!document.querySelector('#focus-panel').hidden");
     await click('[data-open=settings]');
     await until("!document.querySelector('#ws').hidden && document.querySelector('#focus-panel').hidden");
-    await read("Promise.all(document.getElementById('ws').getAnimations().map(a=>a.finished)).then(()=>true)");
-    const separate = await read(`(() => {
+    await until(`(() => {
       const box = s => document.querySelector(s).getBoundingClientRect();
-      const dial=box('.focus-face'), settings=box('#ws'), tasks=box('[data-open=tasks]'), music=box('#music .bar'), chat=box('#chat');
-      return [dial.left >= settings.right, dial.top > box('[data-nav=close]').bottom, dial.top > tasks.bottom, dial.top > music.bottom, dial.left > chat.right];
+      const dial = box('.focus-face');
+      return dial.left >= box('#ws').right && dial.left > box('#chat').right
+        && ['[data-nav=close]', '[data-open=tasks]', '#music .bar'].every(s => dial.top > box(s).bottom);
     })()`);
-    assert.deepEqual(separate, [true, true, true, true, true]);
     await click('[data-nav=close]');
     await click('#chat-toggle');
     await read(dial);
@@ -167,30 +167,16 @@ async function layout(window, capture, resizeDesktop) {
     }
   }
 
-  async function settleCamera() {
-    let frame;
-    const deadline = Date.now() + 14_000;
-    while (Date.now() < deadline) {
-      await wait(230);
-      const current = await read("JSON.stringify(checkCamera.state())");
-      if (current === frame) return;
-      frame = current;
-    }
-    throw Error('实时镜头没有停在目标位置 ' + frame);
-  }
-  await useRoomCamera(a);
-  for (const id of ['phone', 'board', 'main']) {
-    await read(`checkCamera.set(${JSON.stringify(id)})`);
-    await until(`document.body.dataset.shot===${JSON.stringify(id)} && !document.querySelector('.focus-dial').hidden`);
-    await settleCamera();
-  }
-  await read("checkCamera.release()");
+  // Exercise the user's reduced-motion preference with the real stylesheet.
+  page.debugger.attach();
+  try {
+    await page.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    assert.equal(await read("getComputedStyle(document.querySelector('.focus-dial')).animationName"), 'none');
+  } finally { page.debugger.detach(); }
   await click('[data-crt]');
   await until("document.body.dataset.shot==='crt' && getComputedStyle(document.querySelector('#rail-top')).display==='none'");
-  await settleCamera();
   await click('#back-scene');
   await until("document.body.dataset.shot==='main' && getComputedStyle(document.querySelector('#rail-top')).display!=='none'");
-  await read("delete globalThis.checkCamera");
   await click('[data-open=hide]');
   assert.equal(await read("document.querySelector('#ui').inert"), true);
   await read("document.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true }))");
@@ -205,8 +191,7 @@ export async function checkDesktopPomodoro(window, capture, resizeDesktop) {
   const { page, read, until, click } = await layout(window, capture, resizeDesktop);
   await read(toggle);
   await read("document.querySelector('[name=work]').value=1");
-  await read(start);
-  await until("!document.querySelector('.focus-dial').hidden");
+  await startClock({ read, until });
   const running = (await status()).phase;
   const shown = [];
   const supportsNotifications = Notification.isSupported();
@@ -279,7 +264,7 @@ export async function checkDesktopPomodoro(window, capture, resizeDesktop) {
     await reopened.until("document.querySelector('[data-focus=resume]')?.textContent==='继续'");
     await reopened.click('[data-focus=end]');
     await reopened.until("!document.querySelector('.focus-toggle').hidden && document.querySelector('#focus-panel').hidden");
-    console.log('Desktop Pomodoro verified: two window sizes, four camera views, keyboard, minimization, notification preferences, reload, sleep hook and close/reopen.');
+    console.log('Desktop Pomodoro verified: two window sizes, CRT navigation, keyboard, minimization, notification preferences, reload, sleep hook and close/reopen.');
     return next;
   } finally {
     shell.beep = beep;

@@ -75,12 +75,28 @@ export async function checkDesktopWrite(window, profile) {
     await request(dir, '/shutdown', {});
     await until(() => !existsSync(join(dir, 'server.json')), 'previous backend shutdown');
     service = await startServer(loadConfig(dir));
-    const { id: provider } = await request(dir, '/connections', {
-      name: 'Local write check', baseUrl: 'http://127.0.0.1:' + relay.address().port + '/v1',
-      api: 'openai-completions', apiKey: 'write-check-fixture',
-      enabled: ['writer', 'new-model'], discovered: ['writer', 'new-model'],
-      models: ['writer', 'new-model'].map(id => ({ id, input: ['text'], reasoning: false, contextWindow: 65536, maxTokens: 2048 })),
-    });
+    const click = selector => read(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    await click('[data-open=settings]');
+    await until(() => read("!!document.querySelector('[data-add-provider]')"), 'provider settings');
+    await click('[data-add-provider]');
+    await click('[data-add-custom]');
+    const base = 'http://127.0.0.1:' + relay.address().port + '/v1';
+    await read(`document.querySelector('[data-name]').value='Local write check';
+      document.querySelector('[data-endpoint]').value=${JSON.stringify(base)};
+      document.querySelector('[data-protocol]').value='openai-completions';
+      document.querySelector('[data-secret]').value='write-check-fixture'`);
+    await click('[data-refresh]');
+    await until(() => read("!!document.querySelector('[data-id=writer]') && !document.querySelector('.connection-form').inert"), 'local model catalog');
+    for (const model of ['writer', 'new-model']) {
+      const row = `.model-candidate[data-id="${model}"]`;
+      await click(row + ' [data-enable]');
+      await click(row + ' [data-expand-model]');
+      await click(row + ' [data-use-suggestion]');
+    }
+    await click('.connection-form [type=submit]');
+    await until(() => read("!!document.querySelector('[data-provider-edit]')"), 'saved provider');
+    const provider = await read("document.querySelector('[data-provider-edit]').dataset.providerEdit");
+    await click('[data-nav=close]');
     const select = async model => {
       await read("document.querySelector('#model-trigger').click()");
       const button = `[...document.querySelectorAll('#model-list button')].find(b=>b.textContent===${JSON.stringify(model)})`;
@@ -115,7 +131,7 @@ export async function checkDesktopWrite(window, profile) {
     await until(() => readFileSync(file, 'utf8') === 'second', 'second written to disk');
     await service.work.wait(worker);
     assert.equal(service.work.getSession(worker).cwd, cwd);
-    assert.equal(service.work.snapshot().tasks.filter(t => t.title === '写入链路验收').length, 1);
+    assert.deepEqual(service.work.snapshot().tasks.map(t => t.id), [task.id]);
     for (const action of ['write', 'edit']) {
       const call = calls.find(c => c.stage === action);
       assert.equal(call?.path, '/v1/chat/completions');
@@ -123,6 +139,7 @@ export async function checkDesktopWrite(window, profile) {
       assert.ok(call.tools.includes('write') && call.tools.includes('edit'));
     }
     const delegation = calls.find(c => c.stage === 'delegate');
+    assert.equal(delegation?.model, 'writer');
     assert.ok(delegation?.tools.includes('work_delegate') && delegation.tools.includes('write') && delegation.tools.includes('edit'));
     assert.equal(calls.find(c => c.stage === 'follow-up')?.model, 'new-model');
     assert.equal(calls.find(c => c.stage === 'follow-up')?.originalWorkerAttached, true);

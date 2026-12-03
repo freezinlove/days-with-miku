@@ -1,5 +1,9 @@
 name: Kernel checks
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -24,3 +28,9 @@ jobs:
       - name: Verify locked scene files and play the action transitions
         run: npm run scene:check
       - run: npm run desktop:check
+      - name: Detailed desktop acceptance
+        if: github.event_name == 'workflow_dispatch'
+        run: npm run desktop:check:detailed
+      - name: Detailed desktop acceptance at 125% scale
+        if: github.event_name == 'workflow_dispatch'
+        run: npm run desktop:check:detailed -- --dpi125

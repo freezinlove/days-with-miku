@@ -18,6 +18,7 @@
     "scene:check": "node scripts/check-rehearsal.mjs",
     "scene:audit-actions": "node scripts/check-action-sources.mjs",
     "desktop:check": "electron scripts/check-desktop.mjs",
+    "desktop:check:detailed": "electron scripts/check-desktop.mjs --detailed",
     "desktop": "npm run build && electron desktop/main.js"
   },
   "dependencies": {

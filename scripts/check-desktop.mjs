@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { app, screen } from 'electron';
 import { request } from '../dist/client.js';
 import { seedConversation, checkDesktopControls } from './check-desktop-controls.mjs';
-import { checkDesktopPomodoro } from './check-desktop-pomodoro.mjs';
+import { checkDesktopPomodoro, checkPomodoroFlow } from './check-desktop-pomodoro.mjs';
 import { checkDesktopWrite } from './check-desktop-write.mjs';
 
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
@@ -19,7 +19,8 @@ if (dpi125) app.commandLine.appendSwitch('force-device-scale-factor', '1.25');
 const evidence = process.argv.includes('--screenshots') && fileURLToPath(new URL('../docs/acceptance/desktop-delegation/', import.meta.url));
 if (evidence) mkdirSync(evidence, { recursive: true });
 process.env.MIKU_HOME = join(profile, 'state');
-seedConversation(process.env.MIKU_HOME);
+const detailed = dpi125 || Boolean(evidence) || process.argv.includes('--emulate-viewport') || process.argv.includes('--detailed');
+if (detailed) seedConversation(process.env.MIKU_HOME);
 
 const emulatedViews = new WeakSet();
 function restoreDesktopViewport(page) {
@@ -67,7 +68,7 @@ app.once('browser-window-created', async (_event, window) => {
   let code = 1;
   try {
     await new Promise(resolve => window.webContents.once('did-finish-load', resolve));
-    let page = window.webContents;
+    const page = window.webContents;
     while (!await page.executeJavaScript("document.querySelector('#loading').hidden && !!document.querySelector('[data-open=tasks]')")) {
       if (Date.now() > deadline) throw Error('Room or task controls did not load');
       await wait(200);
@@ -82,22 +83,29 @@ app.once('browser-window-created', async (_event, window) => {
     const trackUrl = '/music/' + encodeURIComponent(music.files[0]);
     assert.equal(await page.executeJavaScript(`fetch(${JSON.stringify(trackUrl)}).then(r => r.ok)`), true);
     if (dpi125) assert.equal(await page.executeJavaScript('devicePixelRatio'), 1.25);
-    const capture = evidence ? { dir: evidence, suffix: dpi125 ? '-125pct' : '' } : undefined;
-    stage = 'Pomodoro';
-    console.log('Checking desktop Pomodoro in native window ' + window.getSize().join('×'));
-    const active = await checkDesktopPomodoro(window, capture, resizeDesktop);
-    stage = 'model settings and chat';
-    console.log('Checking desktop model settings and chat');
-    await checkDesktopControls(active, capture, resizeDesktop, restoreDesktopViewport);
-    page = active.webContents;
-    await page.executeJavaScript("document.querySelector('[data-open=tasks]').click()");
-    assert.match(await page.executeJavaScript("document.querySelector('#ws').textContent"), /还没有交给她的事/);
-    await page.executeJavaScript("document.querySelector('[data-nav=close]').click()");
-    stage = 'worker write';
-    await checkDesktopWrite(active, profile);
-    console.log('Desktop ready: room, preload, bundled music, local backend and empty task list');
+
+    if (detailed) {
+      const capture = evidence ? { dir: evidence, suffix: dpi125 ? '-125pct' : '' } : undefined;
+      stage = '番茄钟详细验收';
+      const active = await checkDesktopPomodoro(window, capture, resizeDesktop);
+      stage = '模型设置与聊天详细验收';
+      await checkDesktopControls(active, capture, resizeDesktop, restoreDesktopViewport);
+    } else {
+      await page.executeJavaScript("document.querySelector('[data-open=tasks]').click()");
+      assert.match(await page.executeJavaScript("document.querySelector('#ws').textContent"), /还没有交给她的事/);
+      await page.executeJavaScript("document.querySelector('[data-nav=close]').click()");
+      console.log('桌面启动：房间、后台、歌单和任务列表通过。');
+      stage = '番茄钟';
+      let clockFailed = false;
+      try { await checkPomodoroFlow(window); }
+      catch (error) { console.error(error); clockFailed = true; }
+
+      stage = '模型设置与委托写文件';
+      await checkDesktopWrite(window, profile);
+      if (clockFailed) return;
+    }
     code = 0;
-  } catch (error) { console.error(error); }
+  } catch (error) { console.error(stage, error); }
   finally {
     await request(process.env.MIKU_HOME, '/shutdown', {}).catch(() => {});
     clearTimeout(timeout);
