@@ -71,7 +71,7 @@ async function checkEditMenu(window, read, until) {
   }
 }
 
-export async function checkDesktopControls(window, capture, resizeDesktop) {
+export async function checkDesktopControls(window, capture, resizeDesktop, restoreDesktopViewport) {
   seedPiCatalog(process.env.MIKU_HOME);
   const page = window.webContents;
   async function read(code) {
@@ -162,7 +162,7 @@ export async function checkDesktopControls(window, capture, resizeDesktop) {
     await until("!!document.querySelector('[data-endpoint]')");
     const base = 'http://127.0.0.1:' + relay.address().port + '/v1';
     await read(`document.querySelector('[data-endpoint]').value=${JSON.stringify(base)}; document.querySelector('[data-protocol]').value='openai-responses'`);
-    page.disableDeviceEmulation();
+    restoreDesktopViewport(page);
     await checkEditMenu(window, read, until);
     await resize(1600);
     await click('[data-refresh]');
@@ -234,7 +234,7 @@ export async function checkDesktopControls(window, capture, resizeDesktop) {
     await read("document.querySelector('.current-model').open=true");
     await read(item('.settings-model-list', 'fixture-alias') + '.click()');
     await until(item('.settings-model-list', 'fixture-alias') + ".getAttribute('aria-pressed')==='true'");
-    page.disableDeviceEmulation();
+    restoreDesktopViewport(page);
     const [contentWidth, contentHeight] = window.getContentSize();
     await until(`Math.abs(innerWidth-${contentWidth})<=1 && Math.abs(innerHeight-${contentHeight})<=1`);
     await read("document.querySelector('[data-nav=close]').click()");

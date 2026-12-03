@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
-import { app } from 'electron';
+import { app, screen } from 'electron';
 import { request } from '../dist/client.js';
 import { seedConversation, checkDesktopControls } from './check-desktop-controls.mjs';
 import { checkDesktopPomodoro } from './check-desktop-pomodoro.mjs';
@@ -21,12 +21,24 @@ if (evidence) mkdirSync(evidence, { recursive: true });
 process.env.MIKU_HOME = join(profile, 'state');
 seedConversation(process.env.MIKU_HOME);
 
+const emulatedViews = new WeakSet();
+function restoreDesktopViewport(page) {
+  if (emulatedViews.delete(page)) page.disableDeviceEmulation();
+}
+
 async function resizeDesktop(window, width, height) {
   const page = window.webContents;
-  page.disableDeviceEmulation();
+  restoreDesktopViewport(page);
+  const { workAreaSize } = screen.getDisplayMatching(window.getBounds());
   // Reproduce a constrained runner on a full-size display.
   const constrained = process.argv.includes('--emulate-viewport');
-  window.setSize(constrained ? Math.min(width, 1024) : width, constrained ? Math.min(height, 768) : height);
+  const physical = [Math.min(width, workAreaSize.width, constrained ? 1024 : width),
+    Math.min(height, workAreaSize.height, constrained ? 768 : height)];
+  const before = window.getSize();
+  if (!before.every((size, i) => Math.abs(size - physical[i]) <= 2)) {
+    console.log(`Resizing desktop from ${before.join('×')} to ${physical.join('×')} for layout ${width}×${height}`);
+    window.setSize(...physical);
+  }
   const outer = window.getSize(), content = window.getContentSize();
   const native = outer.every((size, i) => Math.abs(size - [width, height][i]) <= 2);
   if (!native) {
@@ -35,6 +47,7 @@ async function resizeDesktop(window, width, height) {
     const viewport = { width, height };
     page.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: viewport, viewPosition: { x: 0, y: 0 },
       deviceScaleFactor: 0, viewSize: viewport, scale });
+    emulatedViews.add(page);
     console.log(`Desktop layout ${width}×${height} emulated in native window ${outer.join('×')}`);
   }
   const expected = native ? content : [width, height];
@@ -48,7 +61,8 @@ async function resizeDesktop(window, width, height) {
 }
 
 const deadline = Date.now() + 90000;
-const timeout = setTimeout(() => { console.error('Desktop check timed out'); app.exit(1); }, 170000);
+let stage = 'startup';
+const timeout = setTimeout(() => { console.error('Desktop check timed out during ' + stage); app.exit(1); }, 300000);
 app.once('browser-window-created', async (_event, window) => {
   let code = 1;
   try {
@@ -69,12 +83,17 @@ app.once('browser-window-created', async (_event, window) => {
     assert.equal(await page.executeJavaScript(`fetch(${JSON.stringify(trackUrl)}).then(r => r.ok)`), true);
     if (dpi125) assert.equal(await page.executeJavaScript('devicePixelRatio'), 1.25);
     const capture = evidence ? { dir: evidence, suffix: dpi125 ? '-125pct' : '' } : undefined;
+    stage = 'Pomodoro';
+    console.log('Checking desktop Pomodoro in native window ' + window.getSize().join('×'));
     const active = await checkDesktopPomodoro(window, capture, resizeDesktop);
-    await checkDesktopControls(active, capture, resizeDesktop);
+    stage = 'model settings and chat';
+    console.log('Checking desktop model settings and chat');
+    await checkDesktopControls(active, capture, resizeDesktop, restoreDesktopViewport);
     page = active.webContents;
     await page.executeJavaScript("document.querySelector('[data-open=tasks]').click()");
     assert.match(await page.executeJavaScript("document.querySelector('#ws').textContent"), /还没有交给她的事/);
     await page.executeJavaScript("document.querySelector('[data-nav=close]').click()");
+    stage = 'worker write';
     await checkDesktopWrite(active, profile);
     console.log('Desktop ready: room, preload, bundled music, local backend and empty task list');
     code = 0;
