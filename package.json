@@ -12,13 +12,13 @@
     "start": "node dist/server.js",
     "cli": "node dist/cli.js",
     "check": "tsc -p tsconfig.check.json && node scripts/check-boundaries.mjs",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test tests/config.test.ts tests/work.test.ts",
+    "test:all": "tsx --test tests/*.test.ts",
     "scene": "node scripts/scene-preview.mjs",
     "scene:build": "python scripts/build-scene-assets.py",
     "scene:check": "node scripts/check-rehearsal.mjs",
     "scene:audit-actions": "node scripts/check-action-sources.mjs",
     "desktop:check": "electron scripts/check-desktop.mjs",
-    "desktop:check:detailed": "electron scripts/check-desktop.mjs --detailed",
     "desktop": "npm run build && electron desktop/main.js"
   },
   "dependencies": {

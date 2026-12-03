@@ -136,9 +136,8 @@ git diff --cached --stat
 
 ```powershell
 npm ci
-npm run check
-npm test
 npm run build
+npm test
 npm run cli -- init
 ```
 
@@ -407,14 +406,12 @@ HTTP 仅监听 127.0.0.1，要求本机连接令牌并拒绝带 Origin 的浏览
 
 ## 验证与下一步
 
-在全新检出中先运行 `npm ci` 和 `npm run build`。`npm run check` 检查类型与模块边界，`npm test` 运行自动测试，`npm run scene:check` 核对场景资源并播放关键动作衔接。
+GitHub 在 PR 更新和推送到 `main` 时检查两件事。
 
-- Windows 默认桌面检查 `npm run desktop:check` 用临时资料打开真实应用，验证启动、番茄钟、从设置接入本地模拟模型、委托写文件和在同一任务中修改文件。GitHub 在 PR 更新和推送到 `main` 时运行。
-- 改动桌面布局或交互时运行 `npm run desktop:check:detailed`。它检查两种布局、键盘、剪贴板、聊天滚动、番茄钟提醒和关窗恢复。用 `npm run desktop:check:detailed -- --dpi125` 验证 125% 缩放，或加 `--screenshots` 在支持相应原生尺寸的显示器上重拍截图。GitHub 的 Kernel checks 可手动运行默认和两种缩放的详细验收。[验收记录和截图](docs/开发与验收记录.md)
+1. 安装锁定依赖、编译应用并运行 `npm test`。默认测试保护个人数据位置、工作目录、任务和消息，覆盖停止、持久化、重启和重复执行。
+2. Windows 上运行 `npm run desktop:check`。真实桌面接入本地模拟模型，发送写文件请求，再引用同一任务修改文件。检查模型实际收到的请求、worker、目录和磁盘内容。
 
-npm run check 检查类型、Pi 引用范围、模块公开入口、前后端依赖及循环依赖。Pi 执行 SDK 仅在 src/harness/，Pi TUI 仅在 src/terminal/；终端经 client/protocol 接后台，不嵌入 Pi InteractiveMode、不访问任务数据库。npm test 覆盖并发交流、全局排队、指定会话控制、通知汇总、会话恢复、定时创建／暂停／重启、共享目录、统一消息、下一轮顺序与停止边界、TUI 输入／列表／重连／结果、历史资料按需读取与应用／撤回、旧数据兼容、写入中断及子进程直接退出后的恢复，以及违反模块边界的反例。
-
-其中真实 Pi 集成测试使用本地、确定性的模型协议返回器：Pi 实际调用委托与定时工具、执行文件写入，处理改向与取消，再打开原 JSONL 继续；另外验证两个 worker 共用安装的 Skill／扩展／真实 stdio MCP、按需读 Skill、扩展命令和资源清理。TUI 行为测试使用真实 Pi 组件、虚拟终端和受控执行器。**这些证明工程接线与交互行为，不证明模型会正确规划、自然主动交流或完成真实任务。** 插话和 worker 回传相遇的两个顺序另用真实 Pi 子进程、终端组件和可控模型响应重现，并用真实服务做了读文件验收。实测条件和结果见[开发与验收记录](docs/开发与验收记录.md)。三至五项真实任务与原生 Pi 的质量对照仍待进行。
+改动具体功能时按[实施指南的模块表](docs/开发实施指南.md#2-模块与数据归属)运行对应测试。例如改番茄钟可运行 `node --import tsx --test tests/pomodoro.test.ts` 和 `npm run desktop:check -- --pomodoro`；改场景运行 `npm run scene:check`。桌面命令需要先构建。类型和模块边界用 `npm run check`，全量模块回归用 `npm run test:all`。涉及布局、缩放或剪贴板时在真实桌面核对改动。模型任务质量另行实测。[验收记录](docs/开发与验收记录.md)
 
 主 Agent 使用本地 Markdown 个人记忆。用户数据目录的 `memory/我.md` 写她对自己的认识和眼下的兴趣，`memory/笔记/YYYY-MM.md` 按月存放完整手记。日常直接和她交流即可，也可以请她翻笔记、改正理解、忘掉某件事或查主对话原话。累计 10 个完成的用户回合后，独立后台 Pi 读这段对话，用原生文件工具直接改 Markdown。想核对原话时可翻主会话原记录。纠正会在当下对话生效，个人笔记在下一次回顾时整理。主对话安静一小时且窗口用量达到 70% 时，可以提前整理旧上下文。worker 和普通 session 继续使用原生 Pi。参见 [长期记忆与工作区上下文设计](docs/Miku%20长期记忆与工作区上下文设计.md) 和 [开发与验收记录](docs/开发与验收记录.md)。
 

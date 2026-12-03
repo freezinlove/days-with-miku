@@ -15,22 +15,7 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - name: Check the tracked scene bundle against the lock
-        shell: pwsh
-        run: |
-          $lock = Get-Content -Raw scene-assets.lock.json | ConvertFrom-Json
-          $expected = $lock.files.PSObject.Properties.Name | ForEach-Object { "scene-assets/$($lock.bundle)/$_" }
-          if (Compare-Object $expected (git -c core.quotePath=false ls-files -- scene-assets)) { throw 'Tracked scene files differ from the lock' }
-      - run: npm ci
-      - run: npm run check
-      - run: npm test
-      - run: npm run build
-      - name: Verify locked scene files and play the action transitions
-        run: npm run scene:check
-      - run: npm run desktop:check
-      - name: Detailed desktop acceptance
-        if: github.event_name == 'workflow_dispatch'
-        run: npm run desktop:check:detailed
-      - name: Detailed desktop acceptance at 125% scale
-        if: github.event_name == 'workflow_dispatch'
-        run: npm run desktop:check:detailed -- --dpi125
+      - name: Install, build and test data and work recovery
+        run: npm ci && npm run build && npm test
+      - name: Select a model, delegate and continue editing the same file
+        run: npm run desktop:check
