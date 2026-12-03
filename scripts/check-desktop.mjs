@@ -1,6 +1,6 @@
 // Launch the production entry with a fresh local profile and a loopback model fixture.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,10 @@ import { checkDesktopWrite } from './check-desktop-write.mjs';
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
 app.setPath('userData', profile);
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+const dpi125 = process.argv.includes('--dpi125');
+if (dpi125) app.commandLine.appendSwitch('force-device-scale-factor', '1.25');
+const evidence = process.argv.includes('--screenshots') && fileURLToPath(new URL('../docs/acceptance/desktop-delegation/', import.meta.url));
+if (evidence) mkdirSync(evidence, { recursive: true });
 process.env.MIKU_HOME = join(profile, 'state');
 seedConversation(process.env.MIKU_HOME);
 
@@ -37,8 +41,10 @@ app.once('browser-window-created', async (_event, window) => {
     assert.deepEqual(music.files.slice(0, playlist.length), playlist);
     const trackUrl = '/music/' + encodeURIComponent(music.files[0]);
     assert.equal(await page.executeJavaScript(`fetch(${JSON.stringify(trackUrl)}).then(r => r.ok)`), true);
-    const active = await checkDesktopPomodoro(window, process.argv.includes('--screenshots'));
-    await checkDesktopControls(active);
+    if (dpi125) assert.equal(await page.executeJavaScript('devicePixelRatio'), 1.25);
+    const capture = evidence ? { dir: evidence, suffix: dpi125 ? '-125pct' : '' } : undefined;
+    const active = await checkDesktopPomodoro(window, capture);
+    await checkDesktopControls(active, capture);
     page = active.webContents;
     await page.executeJavaScript("document.querySelector('[data-open=tasks]').click()");
     assert.match(await page.executeJavaScript("document.querySelector('#ws').textContent"), /还没有交给她的事/);

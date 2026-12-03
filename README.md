@@ -407,7 +407,7 @@ HTTP 仅监听 127.0.0.1，要求本机连接令牌并拒绝带 Origin 的浏览
 
 ## 验证与下一步
 
-在全新应用检出中执行 `npm ci`、`npm run check`、`npm run build`、`npm test`。`npm run scene:check` 校验正式包并播放关键动作衔接。Windows 上的 `npm run desktop:check` 用临时数据打开真实窗口，检查房间、模型与编辑、番茄钟和通过桌面委托写文件的链路。运行 `npm run desktop:check -- --screenshots` 可重拍[圆表盘验收截图](docs/acceptance/round-clock/)。
+在全新应用检出中执行 `npm ci`、`npm run check`、`npm run build`、`npm test`。`npm run scene:check` 校验正式包并播放关键动作衔接。Windows 上的 `npm run desktop:check` 用临时数据打开真实窗口，检查房间、模型与编辑、番茄钟和通过桌面委托写文件的链路。用 `npm run desktop:check -- --screenshots` 重拍桌面验收截图，加上 `--dpi125` 可在 125% 设备缩放下复测。 [验收记录和截图](docs/开发与验收记录.md)
 
 npm run check 检查类型、Pi 引用范围、模块公开入口、前后端依赖及循环依赖。Pi 执行 SDK 仅在 src/harness/，Pi TUI 仅在 src/terminal/；终端经 client/protocol 接后台，不嵌入 Pi InteractiveMode、不访问任务数据库。npm test 覆盖并发交流、全局排队、指定会话控制、通知汇总、会话恢复、定时创建／暂停／重启、共享目录、统一消息、下一轮顺序与停止边界、TUI 输入／列表／重连／结果、历史资料按需读取与应用／撤回、旧数据兼容、写入中断及子进程直接退出后的恢复，以及违反模块边界的反例。
 

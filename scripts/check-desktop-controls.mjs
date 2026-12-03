@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { clipboard, ClipboardItem, Menu } from 'electron';
@@ -61,13 +61,17 @@ async function checkEditMenu(window, read, until) {
     const label = await menuAt('[data-name]');
     assert.equal(label.cut.enabled, true);
     assert.equal(label.copy.enabled, true);
+    await clipboard.writeText(' manual-paste-check ');
+    (await menuAt('[data-model]')).paste.click({}, window, page);
+    await until("document.querySelector('[data-model]').value===' manual-paste-check '");
+    await read("document.querySelector('[data-model]').value=''");
   } finally {
     Menu.prototype.popup = original;
     if (previous.length) await clipboard.write(previous); else clipboard.clear();
   }
 }
 
-export async function checkDesktopControls(window) {
+export async function checkDesktopControls(window, capture) {
   seedPiCatalog(process.env.MIKU_HOME);
   const page = window.webContents;
   async function read(code) {
@@ -83,12 +87,14 @@ export async function checkDesktopControls(window) {
   }
   const reply = Promise.withResolvers();
   const requests = [];
+  const longId = 'vendor/long-context-text-model-' + 'advanced-instruction-following-'.repeat(3) + '2026-12';
+  const catalog = [...relayIds.slice(0, -1), longId];
   const relay = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (req.method === 'GET') {
       const first = !url.searchParams.has('after');
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      const ids = first ? relayIds.slice(0, 5) : relayIds.slice(5);
+      const ids = first ? catalog.slice(0, 5) : catalog.slice(5);
       return res.end(JSON.stringify({ data: ids.map(id => ({ id })), has_more: first, last_id: ids.at(-1) }));
     }
     const chunks = [];
@@ -117,7 +123,50 @@ export async function checkDesktopControls(window) {
     await read("if (!document.querySelector('[data-add-provider]')) document.querySelector('[data-open=settings]').click()");
     await until("!!document.querySelector('[data-add-provider]')");
     const click = selector => read(`document.querySelector(${JSON.stringify(selector)}).click()`);
-    await click('[data-add-provider]'); await click('[data-add-custom]');
+    const key = code => {
+      page.sendInputEvent({ type: 'keyDown', keyCode: code });
+      if (code === 'Enter' || code === 'Space') page.sendInputEvent({ type: 'char', keyCode: code });
+      page.sendInputEvent({ type: 'keyUp', keyCode: code });
+    };
+    const snap = async (width, name) => {
+      if (!capture) return;
+      await read("Promise.all(document.querySelector('#ws').getAnimations().map(a=>a.finished.catch(()=>{}))).then(()=>true)");
+      await delay(140);
+      const image = await page.capturePage();
+      assert.ok(!image.isEmpty());
+      writeFileSync(join(capture.dir, width + 'x' + (width === 1600 ? 900 : 540) + '-' + name + capture.suffix + '.jpg'), image.toJPEG(89));
+    };
+    async function resize(width) {
+      const height = width === 1600 ? 900 : 540;
+      window.setSize(width, height);
+      await until(`innerWidth<=${width} && innerWidth>=${width - 80} && innerHeight<=${height}`);
+      const measured = window.getSize();
+      assert.ok(measured.every((size, i) => Math.abs(size - [width, height][i]) <= 2), `Window requested ${width}×${height}, measured ${measured.join('×')}`);
+    }
+    await click('[data-add-provider]');
+    for (const width of [1600, 960]) {
+      await resize(width);
+      const geometry = await read(`(() => {
+        const boxes = ['[data-back]','[data-add-native]','[data-add-custom]'].map(s=>document.querySelector(s).getBoundingClientRect());
+        const [back,pi,custom] = boxes;
+        return [back.bottom <= pi.top, pi.height>=56, custom.height>=56, Math.abs(pi.width-custom.width)<1,
+          Math.abs(pi.top-custom.top)<1, custom.top>=pi.bottom];
+      })()`);
+      assert.deepEqual(geometry, [true, true, true, true, width === 1600, width === 960]);
+      await snap(width, 'provider-choices');
+    }
+    window.focus(); page.focus();
+    await read("document.querySelector('[data-back]').focus()");
+    key('Tab');
+    await until("document.activeElement.hasAttribute('data-add-native')");
+    key('Space');
+    await until("!!document.querySelector('[data-provider]')");
+    await click('[data-cancel]');
+    await click('[data-add-provider]');
+    await read("document.querySelector('[data-add-custom]').focus()");
+    key('Enter');
+    await until("!!document.querySelector('[data-endpoint]')");
+    await resize(1600);
     const base = 'http://127.0.0.1:' + relay.address().port + '/v1';
     await read(`document.querySelector('[data-endpoint]').value=${JSON.stringify(base)}; document.querySelector('[data-protocol]').value='openai-responses'`);
     await checkEditMenu(window, read, until);
@@ -126,10 +175,36 @@ export async function checkDesktopControls(window) {
     assert.equal(await read("miku.request('/connections').then(c=>c.length)"), 0);
     const row = id => `document.querySelector('.model-candidate[data-id="${id}"]')`;
     const chosen = ['fixture-agree', 'fixture-alias'];
+    await read(row(longId) + ".querySelector('.candidate-name').click()");
+    assert.ok(await read(row(longId) + ".querySelector('[data-enable]').checked"));
+    assert.ok(await read(row(longId) + ".querySelector('.candidate-params').hidden"));
+    await read(row(longId) + ".querySelector('[data-expand-model]').focus()");
+    key('Enter');
+    await until("!" + row(longId) + ".querySelector('.candidate-params').hidden");
+    assert.ok(await read(row(longId) + ".querySelector('[data-enable]').checked"));
+    await read(row(longId) + ".querySelector('[data-expand-model]').click()");
+    for (const width of [1600, 960]) {
+      await resize(width);
+      await read(row(longId) + ".scrollIntoView({block:'nearest'})");
+      assert.deepEqual(await read(`(() => {
+        const list=document.querySelector('.candidate-list'), row=${row(longId)};
+        const [check,name,arrow]=[...row.querySelector('.candidate-heading').children].map(e=>e.getBoundingClientRect());
+        const input=row.querySelector('[data-enable]').getBoundingClientRect();
+        return [check.width>=40,check.height>=40,input.width===18,check.right<=name.left+.4,name.right<=arrow.left+.4,
+          list.scrollHeight>list.clientHeight,list.scrollWidth===list.clientWidth, getComputedStyle(list).scrollbarGutter === 'stable'];
+      })()`), Array(8).fill(true));
+      await snap(width, 'long-model-id');
+      await read("document.querySelector('[data-model]').scrollIntoView({block:'center'})");
+      await snap(width, 'manual-id');
+    }
+    await resize(1600);
+    await read(row(longId) + ".querySelector('[data-enable]').focus()");
+    key('Space');
+    await until("!" + row(longId) + ".querySelector('[data-enable]').checked");
     await read(chosen.map(id => row(id) + ".querySelector('[data-enable]').click()").join(';'));
     await click('[data-refresh]');
     await until("!document.querySelector('.connection-form').inert && document.querySelectorAll('[data-enable]:checked').length===2");
-    await read(`${row('fixture-alias')}.querySelector('details').open=true;
+    await read(`${row('fixture-alias')}.querySelector('[data-expand-model]').click();
       ${row('fixture-alias')}.querySelector('[data-base]').value='desk-base-a/fixture-auto';
       ${row('fixture-alias')}.querySelector('[data-context]').value='1.5m';
       ${row('fixture-alias')}.querySelector('[data-max]').value='128K';
@@ -145,6 +220,19 @@ export async function checkDesktopControls(window) {
     await click('[data-provider-edit]');
     assert.equal(await read(row('fixture-alias') + ".querySelector('[data-context]').value"), '1500000');
     assert.equal(await read("document.querySelectorAll('[data-enable]:checked').length"), 2);
+    await read("document.querySelector('[data-candidate-search]').value='fixture-auto'; document.querySelector('[data-candidate-search]').dispatchEvent(new Event('input')); document.querySelector('[data-model]').focus()");
+    key('Enter');
+    assert.equal(await read("document.querySelectorAll('.model-candidate').length"), 10);
+    await read("document.querySelector('[data-model]').value=' manual-probe '; document.querySelector('[data-model]').focus()");
+    key('Enter');
+    await until("!!document.querySelector('[data-id=manual-probe]')");
+    assert.equal(await read("document.querySelector('[data-candidate-search]').value"), 'fixture-auto');
+    assert.ok(await read(row('fixture-agree') + ".querySelector('[data-enable]').checked"));
+    await read("document.querySelector('[data-model]').value='fixture-auto'; document.querySelector('[data-model]').focus()");
+    key('Enter');
+    await until("document.activeElement.closest('.model-candidate')?.dataset.id==='fixture-auto'");
+    assert.equal(await read("document.querySelectorAll('.model-candidate').length"), 11);
+    assert.ok(await read("!document.querySelector('[data-id=fixture-auto] [data-enable]').checked"));
     await read("document.querySelector('[data-name]').value='Discarded draft'");
     await click('[data-cancel]');
     assert.match(await read("document.querySelector('.provider-row').textContent"), /Desktop fixture/);

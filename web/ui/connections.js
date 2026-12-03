@@ -46,9 +46,11 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
     if (!signal.aborted) home();
   }
   function add() {
-    replace(`<div class="provider-choices"><button class="b2" data-back>‹ 返回</button>
-      <button class="b2" data-add-native>第三方提供商 · Pi 预设</button>
-      <button class="b2" data-add-custom>自定义模型 API</button></div>`);
+    replace(`<div class="provider-chooser"><button type="button" class="b2" data-back>‹ 返回</button>
+      <div class="provider-choices">
+        <button type="button" data-add-native><strong>使用 Pi 预设</strong><span>从内置提供商中选择，填写凭据即可配置</span></button>
+        <button type="button" data-add-custom><strong>自定义模型 API</strong><span>连接中转站或自建服务，按地址获取模型</span></button>
+      </div></div>`);
     $('[data-back]').onclick = home;
     $('[data-add-custom]').onclick = () => editor(false);
     $('[data-add-native]').onclick = () => editor(true, providers.native.find(p => !p.configured) ?? providers.native[0]);
@@ -70,7 +72,9 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
         <div class="fld"><label>协议<select data-protocol>${protocols.map(([id, name]) => option(id, name)).join('')}</select></label></div>`}
       <div class="fld" data-key><label>API Key<input data-secret type="password" autocomplete="off" placeholder="${provider?.hasKey ? '留空沿用已有密钥' : '输入此提供商的密钥'}"></label></div>
       ${native && provider.methods.includes('oauth') ? '<button type="button" class="b2" data-oauth>使用 OAuth 登录</button><div data-auth-flow></div>' : ''}
-      ${native ? '' : '<div class="connection-actions"><button type="button" class="b2" data-refresh>获取可用模型</button><label>手动添加 ID <input data-model></label><button type="button" class="b2" data-add-model>添加</button></div>'}
+      ${native ? '' : `<div class="connection-actions"><button type="button" class="b2" data-refresh>获取可用模型</button></div>
+      <div class="fld manual-model"><label for="manual-model-id">手动添加 ID</label>
+        <div><input id="manual-model-id" data-model autocomplete="off" spellcheck="false"><button type="button" class="b2" data-add-model>添加</button></div></div>`}
       <div class="fld"><label>常用模型<input type="search" data-candidate-search placeholder="搜索候选模型"></label>
       <small data-count></small><div class="candidate-list"></div></div>
       <datalist id="connection-bases"></datalist>
@@ -93,7 +97,7 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
       id: provider?.id, name: $('[data-name]').value, baseUrl: $('[data-endpoint]').value,
       api: $('[data-protocol]').value, apiKey: $('[data-secret]').value,
     };
-    let lastFetch, oauthActive = false;
+    let lastFetch, oauthActive = false, revealed, fieldNumber = 0;
     const names = new Map(provider?.models?.map(m => [m.id, m.name]) ?? []);
     let matches = new Map(provider?.matches?.map(m => [m.id, m]) ?? []);
     let metadata = provider?.metadata ?? {};
@@ -104,8 +108,9 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
       let checked = 0, visible = 0;
       for (const [id, row] of rows) {
         checked += Number(row.querySelector('[data-enable]').checked);
-        row.hidden = ![id, names.get(id)].join(' ').toLowerCase().includes(query);
-        visible += Number(!row.hidden);
+        const matchesSearch = [id, names.get(id)].join(' ').toLowerCase().includes(query);
+        row.hidden = row !== revealed && !matchesSearch;
+        visible += Number(matchesSearch);
       }
       $('[data-count]').textContent = '已选 ' + checked + ' 项 · ' + (query ? visible + '/' : '') + rows.size + ' 个候选';
     };
@@ -115,22 +120,32 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
       const remote = Object.hasOwn(metadata, id) && metadata[id];
       return remote ? { ...remote, label: '服务商目录' } : { contextWindow: 512000, maxTokens: 256000, label: '建议值，需按服务商规格确认', suggested: true };
     }
+    function showParameters(row, open) {
+      row.querySelector('.candidate-params').hidden = !open;
+      row.querySelector('[data-expand-model]').setAttribute('aria-expanded', String(open));
+    }
     function append(id, manual = false, checked = false) {
       if (rows.has(id)) return rows.get(id);
       const m = saved.get(id), row = document.createElement('div');
       row.className = 'model-candidate';
       row.dataset.id = id;
       row.dataset.manual = String(manual);
-      row.innerHTML = `<details><summary><span>${esc(id)}</span><small data-match></small></summary>
+      const field = 'candidate-model-' + ++fieldNumber;
+      row.innerHTML = `<div class="candidate-heading">
+        <label class="candidate-check"><input type="checkbox" id="${field}" data-enable aria-label="${esc('启用 ' + id)}"></label>
+        <label for="${field}" class="candidate-name"><span>${esc(id)}</span><small data-match></small></label>
+        <button type="button" class="candidate-expand" data-expand-model aria-label="${esc(id + ' 的模型参数')}" aria-controls="${field}-params" aria-expanded="false"></button>
+        </div><div id="${field}-params" class="candidate-params" hidden>
         ${native ? '' : '<label>Pi 基础模型<input data-base list="connection-bases" placeholder="提供商/模型 ID"></label><select hidden data-conflict aria-label="同名候选"></select>'}
         <div class="model-limit-fields"><label>上下文窗口<input data-context placeholder="继承"><small data-context-error></small></label>
         <label>最大输出<input data-max placeholder="继承"><small data-max-error></small></label></div>
         <small data-recommendation></small><button type="button" class="b2" data-use-suggestion>采用并确认能力</button>
         <label data-explicit-label><input type="checkbox" data-explicit>手动指定输入及推理能力</label>
         <div data-capabilities><label><input type="checkbox" data-image>图片输入</label><label><input type="checkbox" data-reason>推理</label></div>
-        </details><label class="candidate-check"><input type="checkbox" data-enable aria-label="${esc('启用 ' + id)}"></label>`;
+        </div>`;
       const f = s => row.querySelector(s);
       f('[data-enable]').checked = checked;
+      f('[data-expand-model]').onclick = () => showParameters(row, f('.candidate-params').hidden);
       f('[data-context]').value = m?.contextWindow ?? '';
       f('[data-max]').value = m?.maxTokens ?? '';
       f('[data-explicit]').checked = Boolean(m?.input || m?.reasoning !== undefined);
@@ -143,7 +158,8 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
         f('[data-recommendation]').textContent = hint.label + ' · ' + hint.contextWindow + ' / ' + hint.maxTokens;
         f('[data-use-suggestion]').hidden = !hint.suggested && !!(native || reference() || match?.limits || f('[data-explicit]').checked);
         f('[data-capabilities]').hidden = !f('[data-explicit]').checked;
-        f('[data-match]').textContent = !native && !reference() && !match?.limits && !f('[data-explicit]').checked ? '待匹配' : '';
+        f('[data-match]').textContent = !native && !reference() && !match?.limits && !f('[data-explicit]').checked
+          ? match?.candidates?.length ? '能力有冲突' : '待匹配' : '';
         if (!native) {
           f('[data-conflict]').hidden = !match?.candidates?.length;
           f('[data-conflict]').innerHTML = option('', '选择同名候选') + (match?.candidates ?? []).map(c => option(ref(c), ref(c))).join('');
@@ -195,12 +211,12 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
     }
     const originals = new Set(native ? names.keys() : provider?.discovered ?? []);
     for (const id of new Set([...originals, ...enabled, ...saved.keys()])) append(id, !native && !originals.has(id), enabled.has(id));
-    $('[data-candidate-search]').oninput = count;
+    $('[data-candidate-search]').oninput = () => { revealed = undefined; count(); };
     count();
     if (focusModel && rows.has(focusModel)) {
-      const details = rows.get(focusModel).querySelector('details');
-      details.open = true;
-      details.querySelector('summary').focus();
+      const row = rows.get(focusModel);
+      showParameters(row, true);
+      row.querySelector('[data-expand-model]').focus();
     }
     let busy = false;
     const run = async fn => {
@@ -214,12 +230,15 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
       const addModel = () => {
         const input = $('[data-model]'), id = input.value.trim();
         if (!id) return;
-        const row = append(id, true);
-        row.querySelector('[data-enable]').checked = true;
-        row.querySelector('details').open = true;
-        input.value = ''; count();
+        const existing = rows.get(id);
+        revealed = existing ?? append(id, true, true);
+        if (!existing) showParameters(revealed, true);
+        input.value = '';
+        count();
+        revealed.scrollIntoView({ block: 'nearest' });
+        revealed.querySelector('[data-expand-model]').focus({ preventScroll: true });
       };
-      $('[data-model]').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addModel(); } };
+      $('[data-model]').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addModel(); } };
       $('[data-add-model]').onclick = addModel;
       $('[data-refresh]').onclick = () => run(async () => {
         note('正在获取目录…');
@@ -254,7 +273,7 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
         const draft = data(), list = [...rows.values()], models = [];
         for (const row of list) {
           try { const model = row.readModel(); if (model) models.push(model); }
-          catch (error) { row.hidden = false; row.querySelector('details').open = true; throw error; }
+          catch (error) { row.hidden = false; showParameters(row, true); throw error; }
         }
         const input = { ...draft, enabled: list.filter(row => row.querySelector('[data-enable]').checked).map(row => row.dataset.id), models };
         if (lastFetch && ['apiKey', 'baseUrl', 'api'].every(k => lastFetch.draft[k] === draft[k])) {

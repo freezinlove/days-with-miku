@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { app, Notification, powerMonitor, shell } from 'electron';
 import { request } from '../dist/client.js';
 
-const screenshots = fileURLToPath(new URL('../docs/acceptance/round-clock/', import.meta.url));
 const start = "document.querySelector('.focus-setup [type=submit]').click()";
 const toggle = "document.querySelector('.focus-toggle').click()";
 const dial = "document.querySelector('.focus-dial').click()";
@@ -75,12 +73,16 @@ async function layout(window, capture) {
   const { page, read, until, click } = a;
   await until("!!document.querySelector('.focus-total')?.textContent");
   assert.equal(await read("document.querySelector('#input').disabled"), true);
-  const db = new DatabaseSync(join(process.env.MIKU_HOME, 'focus.sqlite'));
-  try {
-    db.prepare("INSERT INTO focus VALUES (?, 'pomodoro', ?, ?)").run('screenshot-focus', '2020-01-01', 75 * 36000);
-  } finally { db.close(); }
-  await until("document.querySelector('.focus-ring').getAttribute('aria-valuenow')==='75'");
-  assert.deepEqual(window.getSize(), [1600, 900]);
+  async function showXp(value) {
+    const db = new DatabaseSync(join(process.env.MIKU_HOME, 'focus.sqlite'));
+    try {
+      db.prepare("INSERT INTO focus VALUES (?, 'pomodoro', ?, ?) ON CONFLICT(id) DO UPDATE SET ms=excluded.ms")
+        .run('screenshot-focus', '2020-01-01', value * 36000);
+    } finally { db.close(); }
+    await until(`document.querySelector('.focus-ring').getAttribute('aria-valuenow')==='${value}'`);
+    assert.equal(await read("document.querySelector('.focus-ring').style.getPropertyValue('--xp')"), value + '%');
+  }
+  assert.ok(window.getSize().every((size, i) => Math.abs(size - [1600, 900][i]) <= 1));
   await read("document.querySelector('[data-nav=close]')?.click()");
   window.focus();
   page.focus();
@@ -89,9 +91,8 @@ async function layout(window, capture) {
     await wait(250);
     const image = await page.capturePage();
     assert.ok(!image.isEmpty());
-    writeFileSync(join(screenshots, size + '-' + name + '.jpg'), image.toJPEG(89));
+    writeFileSync(join(capture.dir, size + '-' + name + capture.suffix + '.jpg'), image.toJPEG(89));
   };
-  if (capture) mkdirSync(screenshots, { recursive: true });
   const dialContrast = async () => {
     const colors = await read(`(() => {
       const { color } = getComputedStyle(document.querySelector('.focus-dial'));
@@ -109,9 +110,10 @@ async function layout(window, capture) {
   for (const [width, height] of [[1600, 900], [960, 540]]) {
     const name = width + 'x' + height;
     window.setSize(width, height);
-    assert.deepEqual(window.getSize(), [width, height]);
+    const measured = window.getSize();
+    assert.ok(measured.every((size, i) => Math.abs(size - [width, height][i]) <= 2), `Window requested ${width}×${height}, measured ${measured.join('×')}`);
     await until(`innerWidth <= ${width} && innerHeight <= ${height}`);
-    await snap(name, 'stowed');
+    await showXp(width === 1600 ? 0 : 50);
     await read("document.querySelector('.focus-toggle').focus()");
     await until("getComputedStyle(document.querySelector('.focus-toggle .tip')).opacity==='1'");
     page.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
@@ -121,19 +123,24 @@ async function layout(window, capture) {
     assert.deepEqual(await read("['work','rest','rounds'].map(name=>document.querySelector('[name='+name+']').value)"), ['25','05','4']);
     await click('.focus-more');
     assert.equal(await read("document.querySelector('.focus-total').textContent"), '4 轮，共 1 小时 55 分');
-    assert.match(await read("document.querySelector('#focus-panel footer').textContent"), /Lv\.1.*75\/100 XP/);
+    assert.match(await read("document.querySelector('#focus-panel footer').textContent"), width === 1600 ? /Lv\.1.*0\/100 XP/ : /Lv\.1.*50\/100 XP/);
     await click('.focus-panel-close');
     const face = await read("(() => {const f=document.querySelector('.focus-face'); f.dataset.observed='yes'; return f.getBoundingClientRect().toJSON()})()");
-    await snap(name, 'panel');
+    assert.equal(await read("getComputedStyle(document.querySelector('.focus-setup .focus-primary')).backgroundColor"), 'rgb(57, 197, 187)');
+    if (width === 1600) await snap(name, 'clock-0xp');
+    await showXp(width === 1600 ? 50 : 99);
+    if (width === 960) await read("document.querySelector('#stage').style.filter='brightness(1.65)'");
+    await snap(name, width === 1600 ? 'clock-50xp' : 'clock-99xp-bright');
     await read(start);
     await until("!document.querySelector('.focus-dial').hidden");
     assert.match(await read("document.querySelector('.focus-dial').textContent"), /^\d{2}:\d{2}$/);
     assert.equal(await read("document.querySelector('.focus-face').dataset.observed"), 'yes');
     assert.deepEqual(await read("document.querySelector('.focus-face').getBoundingClientRect().toJSON()"), face);
-    assert.equal(await read("document.querySelector('.focus-ring').getAttribute('aria-valuenow')"), '75');
+    assert.equal(await read("document.querySelector('.focus-ring').getAttribute('aria-valuenow')"), width === 1600 ? '50' : '99');
     await dialContrast();
     await read("document.activeElement.blur()");
-    await snap(name, 'dial');
+    if (width === 1600) await snap(name, 'clock-running');
+    await read("document.querySelector('#stage').style.filter=''");
     await click('#chat-toggle');
     assert.equal(await read("document.querySelector('#chat-toggle').getAttribute('aria-expanded')"), 'true');
     await read("document.querySelector('.focus-dial').focus()");
@@ -246,6 +253,7 @@ export async function checkDesktopPomodoro(window, capture) {
 
     powerMonitor.emit('suspend');
     await until("miku.pomodoro.command('status').then(r=>r.state.phase.paused)");
+    assert.equal(await read("getComputedStyle(document.querySelector('[data-focus=resume]')).backgroundColor"), 'rgb(57, 197, 187)');
     const asleep = await status();
     await wait(1200);
     powerMonitor.emit('resume');
