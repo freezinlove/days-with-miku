@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -77,8 +78,34 @@ export async function checkDesktopWrite(window, profile) {
     await click(row + ' [data-enable]');
     await click(row + ' [data-expand-model]');
     await click(row + ' [data-use-suggestion]');
-    await click('.connection-form [type=submit]');
-    await until(() => read("!!document.querySelector('[data-provider-edit]')"), 'saved provider');
+    const began = Date.now();
+    const paths = new Set(['/connections', '/desktop-providers', '/desktop-models']);
+    const subscriptions = ['create', 'headers', 'error'].map(event => {
+      const topic = channel('undici:request:' + event);
+      const listen = ({ request, response, error }) => {
+        if (paths.has(request.path)) console.log('模型设置', Date.now() - began, 'ms', request.method, request.path, event, response?.statusCode ?? error?.name ?? '');
+      };
+      topic.subscribe(listen);
+      return () => topic.unsubscribe(listen);
+    });
+    try {
+      await click('.connection-form [type=submit]');
+      await until(() => read("!!document.querySelector('[data-provider-edit]')"), 'saved provider');
+    } catch (error) {
+      const form = () => read(`(() => {
+        const f = document.querySelector('.connection-form');
+        return { busy: f?.inert, valid: f?.checkValidity(), listed: !!document.querySelector('[data-provider-edit]'),
+          note: f?.querySelector('[data-note]')?.textContent.replaceAll('write-check-fixture', '[redacted]') };
+      })()`);
+      console.log('达到测试时限', Date.now() - began, 'ms', await form());
+      const saved = await request(dir, '/connections');
+      console.log('后台已保存测试连接', saved.some(c => c.name === 'Local write check'));
+      // Only observe the outstanding operation. Preserve the original failure.
+      const end = began + 75000;
+      while ((await form()).busy && Date.now() < end) await wait(250);
+      console.log('表单最终状态', Date.now() - began, 'ms', await form());
+      throw error;
+    } finally { for (const unsubscribe of subscriptions) unsubscribe(); }
     const provider = await read("document.querySelector('[data-provider-edit]').dataset.providerEdit");
     await click('[data-nav=close]');
     await click('#model-trigger');
