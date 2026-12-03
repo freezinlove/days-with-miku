@@ -37,6 +37,7 @@ export async function checkDesktopWrite(window, profile) {
   let worker, sequence = 0;
   const relay = createServer(async (req, res) => {
     if (req.method === 'GET') {
+      console.log('模拟服务收到模型目录请求', Date.now() - began, 'ms');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ data: [{ id: 'writer' }] }));
       return;
@@ -62,9 +63,46 @@ export async function checkDesktopWrite(window, profile) {
     answer(res, result, ++sequence);
   });
   await new Promise(resolve => relay.listen(0, '127.0.0.1', resolve));
+  const began = Date.now();
+  const paths = new Set(['/connections/discover', '/connections', '/desktop-providers', '/desktop-models']);
+  const subscriptions = ['create', 'headers', 'error'].map(event => {
+    const topic = channel('undici:request:' + event);
+    const listen = ({ request, response, error }) => {
+      if (paths.has(request.path)) console.log('模型设置', Date.now() - began, 'ms', request.method, request.path, event, response?.statusCode ?? error?.name ?? '');
+    };
+    topic.subscribe(listen);
+    return () => topic.unsubscribe(listen);
+  });
+  const late = [];
+  async function watchForm(condition, label) {
+    const start = Date.now();
+    let reported = false;
+    for (;;) {
+      const state = await read(`(() => {
+        const f = document.querySelector('.connection-form');
+        return { ready: ${condition}, busy: f?.inert, valid: f?.checkValidity(),
+          note: f?.querySelector('[data-note]')?.textContent.replaceAll('write-check-fixture', '[redacted]') };
+      })()`);
+      const elapsed = Date.now() - start;
+      if (elapsed > 15000 && !reported) {
+        reported = true;
+        console.log(label, '已耗时', elapsed, 'ms', state);
+      }
+      if (state.ready) {
+        console.log(label, '界面就绪', elapsed, 'ms');
+        return;
+      }
+      if (reported && !late.includes(label)) late.push(label);
+      if (elapsed >= 85000 || (!state.busy && state.note && !state.note.startsWith('获取到') && !state.note.startsWith('正在获取'))) {
+        const saved = await request(dir, '/connections');
+        throw Error(label + '未完成 ' + JSON.stringify(state) + '；后台已保存测试连接=' + saved.some(c => c.name === 'Local write check'));
+      }
+      await wait(100);
+    }
+  }
   try {
     const click = selector => read(`document.querySelector(${JSON.stringify(selector)}).click()`);
-    await until(() => read("!!document.querySelector('[data-add-provider]')"), 'provider settings');
+    await watchForm("!!document.querySelector('[data-add-provider]')", '打开设置');
     await click('[data-add-provider]');
     await click('[data-add-custom]');
     const base = 'http://127.0.0.1:' + relay.address().port + '/v1';
@@ -72,40 +110,16 @@ export async function checkDesktopWrite(window, profile) {
       document.querySelector('[data-endpoint]').value=${JSON.stringify(base)};
       document.querySelector('[data-protocol]').value='openai-completions';
       document.querySelector('[data-secret]').value='write-check-fixture'`);
+    console.log('点击获取目录', Date.now() - began, 'ms');
     await click('[data-refresh]');
-    await until(() => read("!!document.querySelector('[data-id=writer]') && !document.querySelector('.connection-form').inert"), 'local model catalog');
+    await watchForm("!!document.querySelector('[data-id=writer]') && !document.querySelector('.connection-form').inert", '获取模型目录');
     const row = '.model-candidate[data-id=writer]';
     await click(row + ' [data-enable]');
     await click(row + ' [data-expand-model]');
     await click(row + ' [data-use-suggestion]');
-    const began = Date.now();
-    const paths = new Set(['/connections', '/desktop-providers', '/desktop-models']);
-    const subscriptions = ['create', 'headers', 'error'].map(event => {
-      const topic = channel('undici:request:' + event);
-      const listen = ({ request, response, error }) => {
-        if (paths.has(request.path)) console.log('模型设置', Date.now() - began, 'ms', request.method, request.path, event, response?.statusCode ?? error?.name ?? '');
-      };
-      topic.subscribe(listen);
-      return () => topic.unsubscribe(listen);
-    });
-    try {
-      await click('.connection-form [type=submit]');
-      await until(() => read("!!document.querySelector('[data-provider-edit]')"), 'saved provider');
-    } catch (error) {
-      const form = () => read(`(() => {
-        const f = document.querySelector('.connection-form');
-        return { busy: f?.inert, valid: f?.checkValidity(), listed: !!document.querySelector('[data-provider-edit]'),
-          note: f?.querySelector('[data-note]')?.textContent.replaceAll('write-check-fixture', '[redacted]') };
-      })()`);
-      console.log('达到测试时限', Date.now() - began, 'ms', await form());
-      const saved = await request(dir, '/connections');
-      console.log('后台已保存测试连接', saved.some(c => c.name === 'Local write check'));
-      // Only observe the outstanding operation. Preserve the original failure.
-      const end = began + 75000;
-      while ((await form()).busy && Date.now() < end) await wait(250);
-      console.log('表单最终状态', Date.now() - began, 'ms', await form());
-      throw error;
-    } finally { for (const unsubscribe of subscriptions) unsubscribe(); }
+    console.log('点击保存', Date.now() - began, 'ms');
+    await click('.connection-form [type=submit]');
+    await watchForm("!!document.querySelector('[data-provider-edit]')", '保存模型设置');
     const provider = await read("document.querySelector('[data-provider-edit]').dataset.providerEdit");
     await click('[data-nav=close]');
     await click('#model-trigger');
@@ -142,8 +156,10 @@ export async function checkDesktopWrite(window, profile) {
     assert.equal(after.sessions.find(s => s.id === worker)?.cwd, cwd);
     assert.deepEqual([...models], ['writer']);
     assert.ok(referencedWorker, '后续要求应引用原 worker');
+    assert.deepEqual(late, [], '超出原测试时限的操作');
     console.log('桌面通过：所选模型收到请求，原 worker 在同一目录写入 first，再改为 second。');
   } finally {
+    for (const unsubscribe of subscriptions) unsubscribe();
     relay.closeAllConnections();
     await new Promise(resolve => relay.close(resolve));
   }
