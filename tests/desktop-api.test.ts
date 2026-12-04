@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { describeModel, loadConfig, modelFromSettings, saveModelConfig } from '../src/config.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
 import { createStore } from '../web/app/store.js';
 import { updateRunPreview } from '../src/preview.js';
-import { companionTools } from '../src/companion/index.js';
+import { companionTools, contextMessage } from '../src/companion/index.js';
+import { PiFactory } from '../src/harness/index.js';
 import { stepsFromMessages, toolDetail } from '../src/harness/steps.js';
 import type { RunRecord, TaskRecord } from '../src/work/index.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
@@ -17,7 +19,8 @@ test('tool use becomes display steps; only successful write/edit calls list chan
   const result = (id: string, isError = false, text = 'ok') => ({ role: 'toolResult', toolCallId: id, isError, content: [{ type: 'text', text }] });
   const { steps, changes } = stepsFromMessages([
     { role: 'assistant', content: [{ type: 'text', text: '先看看' }, call('a', 'read', { path: 'src/a.ts' })] }, result('a'),
-    { role: 'assistant', content: [call('b', 'edit', { path: 'src/a.ts', edits: [{ oldText: 'x', newText: 'y' }] })] }, result('b'),
+    { role: 'assistant', content: [call('b', 'edit', { path: 'src/a.ts', edits: [{ oldText: 'x', newText: 'y' }] })] },
+    { ...result('b'), details:{diff:'-17 x\n+17 y'} },
     { role: 'assistant', content: [call('c', 'edit', { path: 'src/b.ts', edits: [{ oldText: 'q', newText: 'r' }] })] }, result('c', true, 'not found'),
     { role: 'assistant', content: [call('d', 'write', { path: 'notes.md', content: 'one two' })] }, result('d'),
     { role: 'assistant', content: [call('e', 'edit', { path: 'notes.md', edits: [{ oldText: 'two', newText: 'three' }] })] }, result('e'),
@@ -28,12 +31,40 @@ test('tool use becomes display steps; only successful write/edit calls list chan
   assert.equal(steps[2]!.isError, true);
   assert.equal(steps[5]!.output, '14 passed');
   assert.deepEqual(changes, [
-    { path: 'src/a.ts', kind: 'edit', edits: [{ oldText: 'x', newText: 'y' }] },
+    { path: 'src/a.ts', kind: 'edit', edits: [{ oldText: 'x', newText: 'y' }], diff:'-17 x\n+17 y' },
     { path: 'notes.md', kind: 'write', content: 'one three' },
   ]);
   assert.equal(toolDetail({ url: 'https://example.com' }), 'https://example.com');
   assert.deepEqual(stepsFromMessages([{ role: 'assistant', content: [call('pending', 'write', { path: 'pending.txt', content: 'x' })] }]).changes, []);
   assert.equal(toolDetail(undefined), '');
+});
+
+test('saved Pi write and edit paths project to a single task result', async () => {
+  const tmp = temporary(), cwd = tmp.dir('project');
+  const factory = new PiFactory(loadConfig(tmp.dir('state')));
+  try {
+    const file = resolve(cwd, 'index.html');
+    const alias = process.platform === 'win32' && /^[a-z]:/i.test(file)
+      ? '/mnt/' + file[0]!.toLowerCase() + file.slice(2).replaceAll('\\', '/')
+      : pathToFileURL(file).href;
+    const writes = [
+      ['write', { path: alias, content: '<button>waiting</button>' }],
+      ['edit', { path: file, edits: [{ oldText: 'waiting', newText: '待确认' }] }],
+      ['edit', { path: './index.html', edits: [{ oldText: '待确认', newText: '待人工确认' }] }],
+    ] as const;
+    const messages = writes.flatMap(([name, args], index) => [
+      { role: 'assistant', content: [{ type: 'toolCall', id: String(index), name, arguments: args }] },
+      { role: 'toolResult', toolCallId: String(index), isError: false, content: [] },
+    ]);
+    const timestamp = new Date().toISOString();
+    const records = [{ type: 'session', version: 3, id: 'fixture', timestamp, cwd },
+      ...messages.map((message, i) => ({ type: 'message', id: String(i + 1), parentId: i ? String(i) : null, timestamp, message }))];
+    const ref = resolve(tmp.root, 'worker.jsonl');
+    writeFileSync(ref, records.map(record => JSON.stringify(record)).join('\n') + '\n');
+    const { steps, changes } = await factory.readSteps(ref);
+    assert.deepEqual(steps.map(step => step.detail), [alias, file, './index.html']);
+    assert.deepEqual(changes, [{ path: 'index.html', kind: 'write', content: '<button>待人工确认</button>' }]);
+  } finally { await factory.close(); tmp.cleanup(); }
 });
 
 test('desktop reconnect replaces display state and queued messages promoted to steering appear only once', () => {
@@ -52,6 +83,16 @@ test('desktop reconnect replaces display state and queued messages promoted to s
   assert.equal(store.preview('one'), undefined);
 });
 
+test('a message about a task carries the reference, quoted step, annotations and the original words', () => {
+  const text = contextMessage({ id: 'task-1', title: '报表按月筛选', sessionId: 'worker-1' }, { taskId: 'task-1', step: 1, notes: ['按钮换蓝色', ''] },
+    '文件名用两位月份', { tool: 'bash', detail: 'npm test' });
+  assert.match(text, /报表按月筛选.*task-1/);
+  assert.match(text, /work_message.*sessionId：worker-1/);
+  assert.match(text, /引用第 2 步：bash npm test/);
+  assert.match(text, /1\. 按钮换蓝色\n2\. （没写说明，见截图）/);
+  assert.match(text, /用户原话：文件名用两位月份$/);
+});
+
 test('desktop routes: task steps, message context, notification task ids and the persona override', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
   factory.readSteps = async () => ({ steps: [{ tool: 'bash', detail: 'npm test' }], changes: [] });
@@ -68,15 +109,16 @@ test('desktop routes: task steps, message context, notification task ids and the
     assert.deepEqual(notice.taskIds, [task.id]);
 
     await assert.rejects(request(config.dataDir, '/messages', { text: 'x', context: { taskId: task.id, step: 4 } }), /步骤不存在/);
-    await request(config.dataDir, '/messages', { text: '文件名用两位月份', context: { taskId: task.id, step: 0, notes: ['蓝色', ''] } });
+    await request(config.dataDir, '/messages', { text: '文件名用两位月份', context: { taskId: task.id, file:'月报.csv', step: 0, notes: ['蓝色', ''] } });
     await until(() => factory.inputs.some(input => input.text.includes('用户原话：文件名用两位月份')));
     const sent = factory.inputs.findLast(input => input.text.includes('用户原话'))!.text;
+    assert.match(sent, /用户引用的文件：月报\.csv/);
     assert.match(sent, /引用第 1 步：bash npm test/);
     assert.ok(sent.includes(task.id) && sent.includes(task.title));
     assert.match(sent, /1\. 蓝色\n2\. （没写说明，见截图）/);
     assert.match(sent, /用户原话：文件名用两位月份$/);
     const inputRun = app.work.snapshot().runs.find(run => run.input === sent)!;
-    assert.deepEqual(inputRun.taskMessages?.[0], { title: '报表', text: '文件名用两位月份', taskId: task.id, step: 0, notes: ['蓝色', ''] });
+    assert.deepEqual(inputRun.taskMessages?.[0], { title: '报表', text: '文件名用两位月份', taskId: task.id, file:'月报.csv', step: 0, notes: ['蓝色', ''] });
     const attachment = resolve(tmp.root, 'review.png');
     await request(config.dataDir, '/messages', { text: '用户原话：保持不变', attachments: [attachment], context: { taskId: task.id, notes: ['保留留白'] } });
     assert.equal(app.work.getRun(inputRun.id).taskMessages?.[1]?.text, '用户原话：保持不变');

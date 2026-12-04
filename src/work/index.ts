@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { AppTool, ExecutionFactory, ExecutionSession, HarnessEvent, Interaction, InteractionAnswer, ModelSelection, SessionRole, RunResult } from '../harness/index.js';
 import { updateRunPreview } from '../preview.js';
 import { workspacePath, WorkspaceManager } from '../workspace/index.js';
@@ -197,15 +197,43 @@ export class WorkService {
     const foreground = session.role !== 'companion' && this.skills.allowed(session.id)
       ? this.skills.toolsFor(session.id, active ? [active.record.id] : [], () => active?.handle?.reviewSkills ?? [],
         () => !!active && this.active.get(session.id) === active && !active.abort.signal.aborted) : undefined;
+    const tools = foreground?.tools(false) ?? [];
+    if (session.role === 'worker') tools.push(this.fileDeliveryTool(session));
     const directoryRule = '工作目录可能由其他会话共用。修改前核对文件现状，保留他人已有改动。仅在用户明确要求时创建 worktree。';
     const collaboration = (foreground ? '按需使用 Skill。明确可复用的经验可以通过 skill_manage 提出待审修改。只有用户明确要求直接编辑技能文件时才用通用文件工具修改它。\n' : '') +
       '除非用户明确要求隔离，否则直接使用指定目录，不自行建立副本或 worktree。当前工作目录可能被其他会话同时使用。修改前核对相关文件，保留非本任务的已有修改；发现外部变化时重新读取并调整，无法协调时报告具体问题。不要覆盖或撤销他人的工作。';
     return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model, thinking: session.thinking,
       rolePrompt:session.role === 'companion' ? companionRole + '\n- ' + directoryRule : undefined,
       speakingFirst: isOutreach(active?.record),
+      quoteInputs: session.role === 'companion' ? this.companionQuoteInputs() : undefined,
       personalContext: this.options.personalMemory && session.role === 'companion' ? this.personalContext(session.ref) : undefined,
-      projectContext: session.role !== 'companion', appendPrompt: session.role === 'companion' ? this.options.companionPrompt : collaboration,
-      tools: session.role === 'companion' ? this.companionTools : foreground?.tools(false) ?? [], onEvent: event => this.executionEvent(session.id, event) });
+      projectContext: session.role !== 'companion', appendPrompt: session.role === 'companion' ? this.options.companionPrompt : collaboration + (session.role === 'worker' ? '\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : ''),
+      tools: session.role === 'companion' ? this.companionTools : tools, onEvent: event => this.executionEvent(session.id, event) });
+  }
+
+  private fileDeliveryTool(session: SessionRecord): AppTool {
+    return {
+      name: 'work_deliver', description: '登记本轮最终交给用户的文件。paths 为完整清单，优先传相对工作目录的实际文件路径；重复调用替换本轮清单。',
+      parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, minItems: 1 } }, required: ['paths'] },
+      execute: async ({ paths }) => {
+        const active = this.active.get(session.id);
+        if (!active?.accepting || active.abort.signal.aborted) throw new Error('当前没有可交付的运行');
+        if (!Array.isArray(paths) || !paths.length) throw new Error('请提供成果文件路径');
+        const root = realpathSync(session.cwd);
+        const files = paths.map(path => {
+          if (typeof path !== 'string' || !path.trim()) throw new Error('无效的文件路径');
+          const file = realpathSync(resolve(root, path));
+          const local = relative(root, file);
+          if (isAbsolute(local) || local === '..' || local.startsWith('..' + sep) || !statSync(file).isFile()) {
+            throw new Error('请提供工作目录内的文件：' + path);
+          }
+          return local.split(sep).join('/');
+        });
+        active.record.files = [...new Set(files)];
+        this.store.saveRun(active.record);
+        return { files: active.record.files };
+      },
+    };
   }
 
   getSession(id: string) { return this.store.session(id); }
@@ -426,6 +454,28 @@ export class WorkService {
     return { prompt: index === 0 ? run.input : run.directives[index - 1]!, attachments: message?.attachments };
   }
 
+  private companionQuoteInputs(): string[] {
+    const runs = this.store.memoryRuns(this.companionId);
+    const active = this.active.get(this.companionId)?.record;
+    if (active) runs.push(active);
+    return runs.flatMap(run =>
+      [run.source === 'user' ? run.input : '', ...run.directives]
+        .filter((text, index) => text.trim() && !run.taskMessages?.[index]));
+  }
+
+  async companionQuotes(references: readonly string[]): Promise<string[]> {
+    if (!references.length) return [];
+    const eligible = new Set(this.companionQuoteInputs());
+    const entries = await this.entries(this.companionId);
+    const quotes = new Map(entries.filter(entry => entry.role === 'user' && eligible.has(entry.text))
+      .map(entry => [`u${entry.id}`, entry.text]));
+    return [...new Set(references)].map(reference => {
+      const quote = quotes.get(reference);
+      if (quote === undefined) throw new Error(`找不到可引用的用户原话：${reference}`);
+      return quote;
+    });
+  }
+
   listTasks() {
     return this.store.tasks().map(task => ({
       id: task.id, sessionId: task.sessionId, title: task.title, status: this.getRun(task.runId).status,
@@ -637,6 +687,7 @@ export class WorkService {
       run.notices = [...(run.notices ?? []), { text: event.text.slice(-12000), level: event.level }].slice(-20);
       this.store.saveRun(run);
     } else if (active) {
+      if (event.type === 'tool-end' && !event.isError && (event.name === 'write' || event.name === 'edit')) run.changedFiles = true;
       if (event.type === 'next-reply') {
         if (sessionId !== this.companionId) return;
         if (event.text && (run.source !== 'review' || isOutreach(run))) {
@@ -788,7 +839,7 @@ export class WorkService {
     if (pending.length === 0) return;
     const results = pending.map(task => {
       const run = this.getRun(task.runId);
-      return { id: task.id, title: task.title, status: run.status, result: run.result ?? '', error: run.error };
+      return { id: task.id, title: task.title, status: run.status, result: run.result ?? '', files: run.files, error: run.error };
     });
     const run = this.submit(this.companionId,
       `后台工作有更新：${JSON.stringify(results)}。`,
@@ -797,6 +848,7 @@ export class WorkService {
     // The live record is the one later saves write; mark it, not a copy.
     const record = current.record.id === run.id ? current.record : run;
     record.taskIds = pending.map(task => task.id);
+    record.reportedRuns = Object.fromEntries(pending.map(task => [task.id, task.runId]));
     this.store.saveRun(record);
     this.emit({ type: 'run', sessionId: this.companionId, runId: run.id });
     void current.done.then(() => {

@@ -3,17 +3,27 @@
 
 export const escapeHtml = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function inline(text) {
-  let html = escapeHtml(text);
-  const codes = [];
-  html = html.replace(/`([^`]+)`/g, (_, code) => `\u0000${codes.push(code) - 1}\u0000`);
-  html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => `<a data-href="${href}">${label}</a>`);
+function inlineMarkup(text, renderFile) {
+  const tokens = [];
+  const source = text.replaceAll('\u0000','').replace(/`([^`]+)`|(!?)\[([^\]]*)\]\((?:<([^<>]*?)>|([^\s()]*(?:\([^()]*\)[^\s()]*)*))\)/g,
+    (_, code, embed, label, spaced, plain) => {
+      let html;
+      if (code !== undefined) html = renderFile?.('',code) ?? '<code>'+escapeHtml(code)+'</code>';
+      else {
+        const path = spaced ?? plain;
+        html = renderFile?.(label,path,Boolean(embed)) ??
+          (embed || '')+'<a data-href="'+escapeHtml(path)+'">'+escapeHtml(label)+'</a>';
+      }
+      return '\u0000'+(tokens.push(html)-1)+'\u0000';
+    });
+  let html = escapeHtml(source);
   html = html.replace(/(^|[\s(])((?:https?:\/\/)[^\s<)]+)/g, (_, pre, url) => `${pre}<a data-href="${url}">${url}</a>`);
   html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
-  return html.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+  return html.replace(/\u0000(\d+)\u0000/g, (_, i) => tokens[i]);
 }
 
-export function markdown(source) {
+export function markdown(source, renderFile) {
+  const inline = text => inlineMarkup(text,renderFile);
   const lines = String(source).replace(/\r\n/g, '\n').split('\n');
   const out = [];
   for (let i = 0; i < lines.length;) {

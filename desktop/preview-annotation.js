@@ -10,7 +10,9 @@
     parent.postMessage({ kind, sel, r: { x, y, w, h }, ...fields }, appOrigin);
   }
   addEventListener('message', e => {
-    if (e.source !== parent || e.origin !== appOrigin || e.data?.kind !== 'annotation') return;
+    if (e.source !== parent || e.origin !== appOrigin) return;
+    if (e.data?.kind === 'restore-scroll') { scrollTo(e.data.x || 0,e.data.y || 0); return; }
+    if (e.data?.kind !== 'annotation') return;
     tool = e.data.tool;
     for (const [el, text] of originals) el.textContent = text;
     originals.clear();
@@ -18,6 +20,17 @@
       const el = document.querySelector(note.target);
       if (el) { if (!originals.has(el)) originals.set(el, el.textContent); el.textContent = note.to; }
     }
+  });
+  addEventListener('scroll', () => parent.postMessage({kind:'result-scroll',x:scrollX,y:scrollY},appOrigin), {passive:true});
+  addEventListener('DOMContentLoaded', () => {
+    const root = document.documentElement;
+    const reportSize = () => {
+      // The root includes collapsed margins around the first and last blocks.
+      const height = Math.ceil(root.getBoundingClientRect().height);
+      parent.postMessage({kind:'result-size',height},appOrigin);
+    };
+    new ResizeObserver(reportSize).observe(root);
+    reportSize();
   });
   addEventListener('mousemove', e => {
     if (tool === 'select' && e.target instanceof Element) report('hover', e.target);

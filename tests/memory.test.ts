@@ -24,7 +24,7 @@ test('the main context reads the current self and points to the latest notebook 
     assert.match(foreground,/我喜欢画窗子。/); assert.match(foreground,/actual\/history.jsonl/);
     assert.doesNotMatch(foreground,/只在旧笔记里/);
     const review = notes.reviewContext(new Date(2026,11,1));
-    assert.match(review,/2026-11.md/); assert.match(review,/2026-12.md/);
+    assert.match(review,/月标题：# 2026-12\n本次时间标题：## 写于 2026-12-01 00 时/); assert.match(review,/2026-11.md/); assert.match(review,/2026-12.md/);
     assert.match(review,/只在旧笔记里/);
   } finally { tmp.cleanup(); }
 });

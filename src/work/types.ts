@@ -32,6 +32,7 @@ export interface TaskMessage {
   taskId: string;
   title: string;
   text: string;
+  file?: string;
   step?: number;
   notes?: string[];
   attachments?: string[];
@@ -63,6 +64,9 @@ export interface RunRecord {
   notices?: { text: string; level: 'info' | 'warning' | 'error' }[];
   /** Tasks reported by this notification run. */
   taskIds?: string[];
+  reportedRuns?: Record<string, string>;
+  files?: string[];
+  changedFiles?: boolean;
 }
 
 export interface TaskRecord {

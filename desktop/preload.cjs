@@ -13,7 +13,7 @@ if (process.isMainFrame && location.href === 'miku://app/web/index.html') contex
   onConnection: callback => listen('api:connection', callback),
   music: { list: () => ipcRenderer.invoke('music:list'), choose: () => ipcRenderer.invoke('music:choose') },
   files: { pick: () => ipcRenderer.invoke('files:pick'), capture: rect => ipcRenderer.invoke('files:capture', rect) },
-  preview: { open: (taskId, file) => ipcRenderer.invoke('preview:open', taskId, file), close: url => ipcRenderer.invoke('preview:close', url) },
+  preview: { open: (taskId, file, runId) => ipcRenderer.invoke('preview:open', taskId, file, runId), openPath: (taskId,file,runId,folder) => ipcRenderer.invoke('preview:open-path',taskId,file,runId,folder), close: url => ipcRenderer.invoke('preview:close', url) },
   shell: { open: target => ipcRenderer.invoke('shell:open', target), show: target => ipcRenderer.invoke('shell:show', target) },
   app: { info: () => ipcRenderer.invoke('app:info') },
   prefs: { get: () => ipcRenderer.invoke('prefs:get'), set: value => ipcRenderer.invoke('prefs:set', value) },

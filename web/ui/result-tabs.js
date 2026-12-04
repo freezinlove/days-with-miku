@@ -1,0 +1,92 @@
+import { escapeHtml as esc } from './markdown.js';
+import { icon } from './panel.js';
+import { fileName } from './results.js';
+
+// Tabs belong to the open panel. Each file keeps the delivery that authorized it.
+export function openTaskResult(nav, params) {
+  const top = nav.current();
+  const tabs = top?.kind === 'task' ? top.params.tabs : [];
+  if (params.file && top?.kind === 'task' && top.params.id === params.id && top.params.openDelivery?.(params)) return;
+  nav.open('task', { ...params, tabs:tabs || [] }, { replace:true });
+}
+
+export function fileTab(tabs, id, runId, file) {
+  let tab = tabs.find(item => item.id === id && item.file === file);
+  if (!tab) {
+    tab = { id, runId, file, position:{} };
+    tabs.push(tab);
+  } else if (runId) tab.runId = runId;
+  return tab;
+}
+
+const button = (attrs, name, glyph) => `<button class="ib" ${attrs} aria-label="${name}" title="${name}">${icon(glyph)}</button>`;
+
+function fileLocation(cwd, file) {
+  const path = file.replaceAll('\\','/');
+  if (!cwd) return path;
+  const root = cwd.replaceAll('\\','/').replace(/\/+$/,'');
+  const prefix = root + '/';
+  const windows = /^(?:[a-z]:|\/\/)/i.test(root);
+  const inside = windows ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix);
+  if (!inside && /^(?:[a-z]:\/|\/)/i.test(path)) return path;
+  const relative = inside ? path.slice(prefix.length) : path.replace(/^\.\//,'');
+  return fileName(root) + '/' + relative;
+}
+
+export function resultHeader({tabs, active, files, changes, viewingChanges, taskTitle, cwd}) {
+  const names = tabs.map(tab => fileName(tab.file));
+  const items = tabs.map((tab,i) => {
+    const name = names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : tab.file;
+    return `<div class="file-tab" data-current="${tab === active}" data-missing="${!!tab.missing}">
+      <button data-tab="${i}" aria-current="${tab === active}" title="${esc(tab.file)}">${icon('file')}<span>${esc(name)}</span></button>
+      ${button('data-close-tab="'+i+'"','关闭 '+esc(name),'x')}</div>`;
+  }).join('');
+  const picker = files.length ? button('popovertarget="result-picker"','打开任务成果','plus') +
+    '<div popover id="result-picker" class="result-menu">' + files.map(file =>
+      `<button data-pick-file="${esc(file)}">${icon('file')}${esc(file)}</button>`).join('') + '</div>' : '';
+  const changesTab = changes ? `<button class="changes-tab" data-view-changes aria-current="${!active && viewingChanges}">${icon('changes')}改动</button>` : '';
+  const path = active && fileLocation(cwd,active.file);
+  const parts = path?.split('/') || [];
+  const name = parts.pop();
+  return `<div class="result-bar">
+    ${active && !active.id ? '' : button('data-back-to-tasks','返回任务','back')}
+    ${changesTab}<div class="file-tabs">${items || (changes ? '' : '<span class="result-title">'+esc(taskTitle)+'</span>')}</div>
+    ${picker}${button('data-nav="close"','关闭面板','x')}</div>` +
+    (path ? `<div class="file-actions"><span class="file-path" title="${esc(path)}"><bdi>${parts.map(esc).join(' / ')}${parts.length ? ' / ' : ''}<strong>${esc(name)}</strong></bdi></span>
+      ${button('data-retry-file','刷新当前文件','refresh')}
+      ${active.id ? button('data-reference aria-pressed="false"','把此文件加入下一条消息','chat-plus') : ''}
+      ${button('data-file-open="lead"','用系统应用打开','ext')}
+      ${button('data-file-open="folder"','在资源管理器中显示','folder')}</div>` : '');
+}
+
+const linesOf = text => text ? text.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n') : [];
+const lineHtml = ([type,text,n]) => '<span class="diff-line '+type+'">'+
+  (n ? '<i aria-hidden="true">'+n+'</i>' : '')+esc(text || ' ')+'</span>';
+const firstWrittenLines = 400;
+
+export function expandWrittenFile(button, file) {
+  const rest = linesOf(file.content).slice(firstWrittenLines);
+  button.previousElementSibling.insertAdjacentHTML('beforeend',rest.map((text,i)=>lineHtml(['ct',text,firstWrittenLines+i+1])).join(''));
+  button.remove();
+}
+
+export function changesHtml(changes) {
+  return changes.map((file,i) => {
+    const written = file.kind === 'write';
+    let lines;
+    const content = written ? linesOf(file.content) : [];
+    if (written) lines = content.slice(0,firstWrittenLines).map((text,n) => ['ct',text,n+1]);
+    else if (file.diff) lines = linesOf(file.diff).map(line => {
+      const match = /^([-+ ])\s*(\d+) (.*)$/.exec(line);
+      if (!match) return ['ct',line];
+      const [,sign,n,text] = match;
+      return [sign === '+' ? 'ad' : sign === '-' ? 'rm' : 'ct',sign+' '+text,n];
+    });
+    else lines = file.edits.flatMap(edit => [...linesOf(edit.oldText).map(text => ['rm','− '+text]), ...linesOf(edit.newText).map(text => ['ad','+ '+text])]);
+    const added = lines.filter(([type]) => type === 'ad').length;
+    const stats = written ? '写入 '+content.length+' 行' : '+'+added+' −'+lines.filter(([type]) => type === 'rm').length;
+    const more = content.length > lines.length ? '<button class="more" data-expand-write="'+i+'">展开剩余 '+(content.length-lines.length)+' 行</button>' : '';
+    return `<details class="file-change" ${i === 0 ? 'open' : ''}><summary>${icon('back')}<span>${esc(file.path)}</span><small>${stats}</small>${button('data-change-file="'+esc(file.path)+'"','打开文件','ext')}</summary>
+      <pre>${lines.map(lineHtml).join('')}</pre>${more}</details>`;
+  }).join('');
+}

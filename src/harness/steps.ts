@@ -2,7 +2,7 @@
 // Display truncation here never reaches model inputs.
 
 export interface ToolStep { tool: string; detail: string; isError?: boolean; output?: string; }
-export interface FileChange { path: string; kind: 'write' | 'edit'; edits?: { oldText: string; newText: string }[]; content?: string; }
+export interface FileChange { path: string; kind: 'write' | 'edit'; edits?: { oldText: string; newText: string }[]; content?: string; diff?: string; }
 export interface SessionSteps { steps: ToolStep[]; changes: FileChange[]; }
 
 const clip = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + '…' : text;
@@ -18,11 +18,12 @@ export function toolDetail(args: unknown): string {
 }
 
 interface Part { type: string; id?: string; name?: string; arguments?: Record<string, unknown>; text?: string; }
-interface Message { role: string; content?: unknown; toolCallId?: string; isError?: boolean; }
+interface Message { role: string; content?: unknown; toolCallId?: string; isError?: boolean; details?: { diff?: unknown }; }
 type Edit = { oldText: string; newText: string };
 
-export function stepsFromMessages(messages: Message[]): SessionSteps {
+export function stepsFromMessages(messages: Message[], resultPath: (path: string) => string = path => path): SessionSteps {
   const steps: ToolStep[] = [], byCall = new Map<string, ToolStep>();
+  const editDiffs = new Map<string,string>();
   const mutations: { call?: string; path: string; content?: string; edits?: Edit[] }[] = [];
   for (const message of messages) {
     if (message.role === 'assistant' && Array.isArray(message.content)) {
@@ -45,6 +46,7 @@ export function stepsFromMessages(messages: Message[]): SessionSteps {
       if (!step) continue;
       const text = Array.isArray(message.content) ? (message.content as Part[]).filter(part => part.type === 'text').map(part => part.text ?? '').join('\n') : '';
       step.isError = Boolean(message.isError);
+      if (step.tool === 'edit' && typeof message.details?.diff === 'string') editDiffs.set(message.toolCallId,message.details.diff);
       if (text) step.output = clip(text, 2000);
     }
   }
@@ -52,11 +54,16 @@ export function stepsFromMessages(messages: Message[]): SessionSteps {
   const changes = new Map<string, FileChange>();
   for (const mutation of mutations) {
     if (!mutation.call || byCall.get(mutation.call)?.isError !== false) continue;
-    const prior = changes.get(mutation.path);
-    if (mutation.content !== undefined) changes.set(mutation.path, { path: mutation.path, kind: 'write', content: mutation.content });
+    const path = resultPath(mutation.path);
+    const prior = changes.get(path);
+    if (mutation.content !== undefined) changes.set(path, { path, kind: 'write', content: mutation.content });
     else if (prior?.kind === 'write') {
       prior.content = mutation.edits!.reduce((text, edit) => text.replace(edit.oldText, () => edit.newText), prior.content ?? '');
-    } else changes.set(mutation.path, { path: mutation.path, kind: 'edit', edits: [...(prior?.edits ?? []), ...mutation.edits!] });
+    } else {
+      const diff = editDiffs.get(mutation.call);
+      changes.set(path, { path, kind:'edit', edits:[...(prior?.edits ?? []), ...mutation.edits!],
+        ...(diff && (!prior || prior.diff) ? { diff:prior ? prior.diff + '\n' + diff : diff } : {}) });
+    }
   }
   return { steps, changes: [...changes.values()] };
 }

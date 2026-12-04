@@ -5,9 +5,10 @@ import { createStore } from './store.js';
 import { createChat } from '../ui/chat.js';
 import { modelPicker } from '../ui/model-picker.js';
 import { createPanel, icon } from '../ui/panel.js';
-import { tasksPanel, taskPanel } from '../ui/tasks.js';
+import { tasksPanel, taskPanel, localFilePanel } from '../ui/tasks.js';
 import { skillsPanel, skillPanel } from '../ui/skills.js';
 import { settingsPanel } from '../ui/settings.js';
+import { openTaskResult } from '../ui/result-tabs.js';
 import { createAnnotator } from '../ui/annotate.js';
 import { createMusic } from '../ui/music.js';
 import { createPomodoro } from '../ui/pomodoro.js';
@@ -32,9 +33,15 @@ async function start() {
   let stage, crt;
   const chat = createChat({
     store, api, desktop,
-    onOpenTask: id => nav.open('task', { id }, { replace: true }),
+    onOpenTask: params => openTaskResult(nav,params),
     onSent: () => { userSendAt = Date.now(); },
-    onLink: href => desktop.shell.open(href).catch(error => chat.system(error.message)),
+    onLink: href => {
+      if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(href)) {
+        let file = href;
+        try { file = decodeURIComponent(href); } catch { /* Literal filename. */ }
+        nav.open('localFile',{file},{replace:nav.current()?.kind === 'localFile'});
+      } else desktop.shell.open(href).catch(error => chat.system(error.message));
+    },
   });
   const picker = modelPicker({ store, api, onAvailability: ready => chat.setEnabled(ready, '请在设置里选择已启用的模型'),
     onEdit: edit => nav.open('settings', { page: 'model', edit }, { replace: true }) });
@@ -43,7 +50,8 @@ async function start() {
   const annotate = createAnnotator({ chat, desktop });
   const nav = createPanel({
     panels: {
-      tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate }),
+      tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
+      localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, onChanged: refreshSkills }), skill: skillPanel({ api, onChanged: refreshSkills }),
       settings: settingsPanel({ api, desktop, music, picker }),
     },
@@ -115,7 +123,7 @@ async function start() {
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     if (document.body.classList.contains('ui-hidden')) return hideUi(false);
-    if (document.querySelector('.cm.open')) return;
+    if (document.querySelector('.cm.open, :popover-open')) return;
     if (nav.current()) return nav.current().kind === 'task' || nav.current().kind === 'skill' ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
     pomodoro.collapse(true);

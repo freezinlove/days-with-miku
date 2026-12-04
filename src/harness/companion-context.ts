@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { companionToolGuide, handoffInput } from '../companion/index.js';
 import type { AppTool } from './index.js';
 import { piNative } from './native.js';
 import { convertToLlm, serializeConversation, type ExtensionFactory, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 
-export function companionContext(companionPrompt: string | undefined, tools: AppTool[] | undefined, notes: () => string | undefined, outreach: () => string | undefined): ExtensionFactory {
+export function companionContext(companionPrompt: string | undefined, tools: AppTool[] | undefined, notes: () => string | undefined,
+  outreach: () => string | undefined, quoteInputs: () => readonly string[] | undefined): ExtensionFactory {
   const companion = ['## 陪伴', companionPrompt].filter(Boolean).join('\n\n');
   return pi => {
     pi.on('before_agent_start', ({systemPromptOptions}) => {
@@ -16,7 +18,7 @@ export function companionContext(companionPrompt: string | undefined, tools: App
     pi.on('tool_call', ({toolName}) => {
       if (outreach() !== undefined && toolName !== 'read') return { block: true, reason: '这次只主动说一句，可以读取资料。' };
     });
-    pi.on('context_with_system', event => {
+    pi.on('context_with_system', (event, ctx) => {
       const intention = outreach();
       const readOnly = intention !== undefined;
       const active = new Set(pi.getActiveTools().filter(name => !readOnly || name === 'read'));
@@ -37,6 +39,31 @@ export function companionContext(companionPrompt: string | undefined, tools: App
       const body = [companion, notes(), intention].filter(Boolean).join('\n\n');
       const last = messages[index];
       if (last?.role === 'system') messages[index] = { ...last, sections: { ...last.sections, companion: '<companion>\n' + body + '\n</companion>' } };
+      const quotable = new Set(quoteInputs());
+      if (quotable.size) {
+        // Pi clones the projected messages before the hook, so match by timestamp and content.
+        const sources = ctx.sessionManager.buildSessionProjection().entries.flatMap(({ sourceEntry, messages: projected }) => {
+          if (sourceEntry.type !== 'message' || sourceEntry.message.role !== 'user') return [];
+          const [message] = projected;
+          if (message?.role !== 'user' || !isDeepStrictEqual(message, sourceEntry.message)) return [];
+          const text = typeof message.content === 'string' ? message.content
+            : message.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
+          return quotable.has(text) ? [{ id: sourceEntry.id, message }] : [];
+        });
+        for (const [i, message] of messages.entries()) {
+          if (message.role !== 'user') continue;
+          const position = sources.findIndex(candidate => candidate.message.timestamp === message.timestamp && isDeepStrictEqual(candidate.message.content, message.content));
+          if (position < 0) continue;
+          const [source] = sources.splice(position, 1);
+          const label = `[u${source!.id}] `;
+          if (typeof message.content === 'string') messages[i] = { ...message, content: label + message.content };
+          else {
+            const firstText = message.content.findIndex(part => part.type === 'text');
+            messages[i] = { ...message, content: message.content.map((part, index) =>
+              index === firstText && part.type === 'text' ? { ...part, text: label + part.text } : part) };
+          }
+        }
+      }
       return { messages };
     });
   };

@@ -28,6 +28,29 @@ test('storage failure releases execution bookkeeping, blocks new work and preser
   } finally { await work.close(); tmp.cleanup(); }
 });
 
+test('worker file delivery validates the whole list and belongs to the reporting run', async () => {
+  const tmp = temporary(), cwd = tmp.dir('project'), dataDir = tmp.dir('state'), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir, companionPrompt:'main', factory });
+  try {
+    const task = work.delegate('正式交付', '交付报表', cwd);
+    await until(() => factory.pending.has(task.sessionId));
+    const tool = factory.opened.find(s => s.id === task.sessionId)!.tools!.find(t => t.name === 'work_deliver')!;
+    writeFileSync(join(cwd,'月报.csv'),'name,total');
+    writeFileSync(join(tmp.root,'outside.txt'),'other');
+    await tool.execute({paths:['./月报.csv',join(cwd,'月报.csv')]});
+    await assert.rejects(tool.execute({paths:['月报.csv','missing.txt']}));
+    await assert.rejects(tool.execute({paths:['../outside.txt']}));
+    assert.deepEqual(work.taskResult(task.id).run.files,['月报.csv']);
+    factory.finish(task.sessionId); await work.wait(task.sessionId);
+    await until(() => work.snapshot().runs.some(r => r.reportedRuns?.[task.id] === task.runId));
+    await work.send(task.sessionId,'只核对数字','followUp','delegation');
+    await until(() => factory.pending.has(task.sessionId));
+    assert.equal(work.taskResult(task.id).run.files,undefined);
+    assert.deepEqual(work.getRun(task.runId).files,['月报.csv']);
+    factory.finish(task.sessionId); await work.wait(task.sessionId);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
 test('pending worker results are delivered after restart without unrelated user input; failed delivery retries without rerunning worker', async () => {
   const tmp = temporary(), dataDir = tmp.dir('state'), factory = new ControlledFactory();
   let now = Date.now();
@@ -80,7 +103,7 @@ test('two workers do not block conversation; steering and stopping are session-s
     const main = factory.opened.find(value => value.id === work.companionId)!;
     assert.match(child.appendPrompt!, /其他会话/);
     assert.ok(!child.appendPrompt?.includes('main identity'));
-    assert.deepEqual(child.tools?.map(t => t.name), ['skills_list','skill_view','skill_manage']);
+    assert.deepEqual(child.tools?.map(t => t.name), ['skills_list','skill_view','skill_manage','work_deliver']);
     assert.ok(main.appendPrompt?.includes('main identity'));
     assert.ok(main.tools?.some(tool => tool.name === 'work_delegate'));
   } finally { await work.close(); tmp.cleanup(); }

@@ -147,6 +147,11 @@ export async function checkDesktopWrite(window, profile) {
     await read("document.querySelector('[data-open=tasks]').click()");
     await until(() => read(`!!${taskButton}`), 'original task visible');
     await read(`${taskButton}.click()`);
+    await until(() => read("!!document.querySelector('[data-change-file]')"), 'written file in changes');
+    assert.ok(await read("document.querySelector('#ctx').hidden"), 'browsing alone leaves the composer empty');
+    await click('[data-change-file]');
+    await until(() => read("!!document.querySelector('[data-reference]')"), 'file reference action');
+    await click('[data-reference]');
     await until(() => read("!document.querySelector('#ctx').hidden"), 'composer carries original task');
     await send(second);
     await until(() => readFileSync(file, 'utf8') === 'second', 'second written to disk');

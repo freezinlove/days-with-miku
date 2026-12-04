@@ -178,6 +178,46 @@ test('companion forwards selected images on delegation and on a message to the s
   } finally { await work.close(); await f.close(); }
 });
 
+test('companion delegates with stable references to original user messages already in model context', { timeout: 30000 }, async () => {
+  const first = 'CSV_EXPORT_COLUMNS', second = 'DATE_FILTER_ONLY', final = 'START_WORK', notice = 'AUTO_WORK_NOTICE';
+  const seen: string[][] = [];
+  const f = await fixture({}, (input, response) => {
+    if (!input.tools?.some((tool: Packet) => tool.function.name === 'work_delegate')) return answer(response, 'DONE');
+    const userMessages = input.messages.filter((message: Packet) => message.role === 'user');
+    const references = userMessages.flatMap((message: Packet) =>
+      Array.from(JSON.stringify(message.content).matchAll(/\[(u[0-9a-f]{8})\] (?:CSV_EXPORT_COLUMNS|DATE_FILTER_ONLY)/g), match => match[1]!));
+    seen.push(references);
+    assert.doesNotMatch(JSON.stringify(userMessages), /\[u[0-9a-f]{8}\] AUTO_WORK_NOTICE/);
+    if (input.messages.at(-1).role === 'user' && JSON.stringify(userMessages.at(-1)).includes(final)) {
+      return answer(response, { name: 'work_delegate', args: { title: 'CSV', cwd: f.cwd, goal: 'FIX_DATES', references: [...references, references[0]] } });
+    }
+    answer(response, 'OK');
+  });
+  const work = new WorkService({ dataDir: f.config.dataDir, companionPrompt: 'Delegate', factory: new PiFactory(f.config), notifyCompanion: false });
+  const tools = companionTools(work);
+  work.setCompanionTools(tools);
+  try {
+    await work.send(work.companionId, first); await work.wait(work.companionId);
+    work.submit(work.companionId, notice, 'notification'); await work.wait(work.companionId);
+    await work.send(work.companionId, second); await work.wait(work.companionId);
+    await work.send(work.companionId, final); await work.wait(work.companionId);
+    assert.equal(seen[3]?.length, 2);
+    assert.equal(seen[0]?.[0], seen[3]?.[0]);
+    assert.equal(seen[1]?.[0], seen[3]?.[0]);
+    assert.equal(seen[2]?.[0], seen[3]?.[0]);
+    const [task] = work.listTasks(); assert.ok(task);
+    await work.wait(task.sessionId);
+    assert.equal(work.taskResult(task.id).run.input, `FIX_DATES\n\n用户原始输入：\n${final}\n\n引用的用户原话：\n${first}\n\n${second}`);
+    assert.match(await work.history(task.sessionId), /CSV_EXPORT_COLUMNS/);
+    assert.doesNotMatch(await work.history(work.companionId), /\[u[0-9a-f]{8}\]/);
+    const notifyEntry = (await work.entries(work.companionId)).find(entry => entry.text === notice);
+    assert.ok(notifyEntry);
+    const delegate = tools.find(tool => tool.name === 'work_delegate')!;
+    await assert.rejects(delegate.execute({ title: 'CSV', cwd: f.cwd, goal: 'FIX_DATES', references: [`u${notifyEntry.id}`] }), /找不到可引用/);
+    assert.equal(work.listTasks().length, 1);
+  } finally { await work.close(); await f.close(); }
+});
+
 test('large image attachments preserve the same pixels as native CLI @file input', { timeout: 30000 }, async () => {
   const f = await fixture();
   const modelsPath = join(f.pi, 'models.json');

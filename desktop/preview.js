@@ -1,35 +1,69 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { net } from 'electron';
+import { parse } from 'parse5';
 
 const openViews = new Map();
 const editor = new URL('./preview-annotation.js', import.meta.url);
-const types = new Set('.html .htm .css .js .mjs .json .png .jpg .jpeg .gif .webp .svg .ico .woff .woff2 .ttf .avif'.split(' '));
+const assets = new Set('.css .js .mjs .png .jpg .jpeg .gif .webp .svg .ico .woff .woff2 .ttf .avif'.split(' '));
+const mediaTypes = { '.mp4':'video/mp4', '.webm':'video/webm', '.mov':'video/quicktime', '.ogv':'video/ogg', '.mp3':'audio/mpeg', '.wav':'audio/wav', '.m4a':'audio/mp4', '.flac':'audio/flac', '.ogg':'audio/ogg', '.opus':'audio/ogg', '.aac':'audio/aac', '.pdf':'application/pdf' };
 const policy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors miku://app";
 const inside = (base, file) => { const part = relative(base, file); return part !== '..' && !part.startsWith('..' + sep) && !isAbsolute(part); };
+const pathKey = (root, file) => '/' + relative(root,file).split(sep).map(encodeURIComponent).join('/');
 
-export async function openPreview(owner, request, taskId, selected) {
+async function resultLocation(request, taskId, selected, runId) {
+  if (taskId == null) {
+    if (typeof selected !== 'string' || !isAbsolute(selected)) throw Error('请提供文件的绝对路径');
+    const entry = await resolveExisting(selected,selected), root = dirname(entry);
+    return { root, actualRoot:root, entry, expected:entry, changes:[] };
+  }
   const route = '/tasks/' + encodeURIComponent(taskId);
-  const [{ session }, { changes }] = await Promise.all([request(route), request(route + '/steps')]);
-  if (!changes.some(change => change.path === selected)) throw Error('该文件不在任务成果中');
+  const { session, run: latest } = await request(route);
+  const run = runId && runId !== latest.id ? await request('/runs/' + encodeURIComponent(runId)) : latest;
+  if (run.sessionId !== session.id) throw Error('文件与任务不匹配');
+  const isWebPage = /\.html?$/i.test(selected);
+  const changes = run.files?.includes(selected) && !isWebPage ? [] : (await request(route + '/steps')).changes;
+  if (!run.files?.includes(selected) && !changes.some(c => c.path === selected)) throw Error('该文件不在任务成果中');
   const entry = resolve(session.cwd, selected);
   const root = inside(session.cwd, entry) ? session.cwd : dirname(entry);
-  const actualRoot = await realpath(root);
-  const files = new Map();
-  let entryPath;
+  const actualRoot = await resolveExisting(root,selected);
+  const expected = resolve(actualRoot,relative(root,entry));
+  return {session, root, actualRoot, entry, expected, changes};
+}
+
+async function resolveExisting(path, selected) {
+  try { return await realpath(path); }
+  catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw Error('原位置找不到 ' + selected);
+    throw error;
+  }
+}
+async function existingFile(entry,expected,selected) {
+  const actual = await resolveExisting(entry,selected);
+  if (relative(expected,actual) || !(await stat(actual)).isFile()) throw Error('成果路径已变化：' + selected);
+  return actual;
+}
+
+export async function resultOpenPath(request, taskId, selected, runId) {
+  const {entry,expected} = await resultLocation(request,taskId,selected,runId);
+  return existingFile(entry,expected,selected);
+}
+
+export async function openPreview(owner, request, taskId, selected, runId) {
+  const {session, root, actualRoot, entry, expected, changes} = await resultLocation(request,taskId,selected,runId);
+  const actual = await existingFile(entry,expected,selected);
+  const host = 'result-' + randomUUID(), key = pathKey(root,entry);
+  const files = new Map([[key,actual]]);
   for (const change of changes) {
     const file = resolve(session.cwd, change.path);
-    if (!inside(root, file) || !types.has(extname(file).toLowerCase())) continue;
-    const path = '/' + relative(root, file).split(sep).map(encodeURIComponent).join('/');
-    files.set(path, resolve(actualRoot, relative(root, file)));
-    if (file === entry) entryPath = path;
+    if (inside(root,file) && (assets.has(extname(file).toLowerCase()) || extname(file).toLowerCase() === '.json')) files.set(pathKey(root,file),resolve(actualRoot,relative(root,file)));
   }
-  if (!entryPath || relative(files.get(entryPath), await realpath(entry))) throw Error('成果路径不可预览');
-  const host = 'result-' + randomUUID();
-  openViews.set(host, { owner, files });
-  return 'miku://' + host + entryPath;
+  openViews.set(host,{ owner, root:actualRoot, files });
+  return 'miku://' + host + key;
 }
 
 export function closePreview(target) {
@@ -37,26 +71,79 @@ export function closePreview(target) {
   else for (const [host, view] of openViews) if (view.owner === target) openViews.delete(host);
 }
 
-export async function servePreview(url) {
-  const view = openViews.get(url.hostname);
-  if (!view) return new Response('预览已关闭', { status: 404 });
+// Grant only local resources referenced by the document or its stylesheets.
+function allowResource(view, base, raw) {
+  if (!raw || raw.startsWith('#')) return;
   try {
-    if (url.pathname === '/.miku-annotation.js') return new Response(await readFile(editor), { headers: { 'Content-Type': 'text/javascript' } });
-    const file = view.files.get(url.pathname);
-    if (!file) return new Response('此文件不在任务成果中', { status: 403 });
-    const actual = await realpath(file);
-    if (relative(file, actual)) return new Response('路径越界', { status: 403 });
-    if (/\.html?$/i.test(file)) {
-      const html = await readFile(actual, 'utf8');
-      const head = html.match(/^(\s*<!doctype[^>]*>)/i)?.[0] ?? '';
-      return new Response(head + '<script src="/.miku-annotation.js"></script>' + html.slice(head.length), {
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': policy, 'Cache-Control': 'no-store' },
-      });
+    const url = new URL(raw,base);
+    if (url.protocol !== base.protocol || url.host !== base.host) return;
+    const file = resolve(view.root,'.' + decodeURIComponent(url.pathname));
+    if (inside(view.root,file) && assets.has(extname(file).toLowerCase())) view.files.set(url.pathname,file);
+  } catch { /* invalid resource URL */ }
+}
+function cssResources(view,url,css) {
+  for (const match of css.matchAll(/url\(\s*['"]?([^)'"]+)['"]?\s*\)|@import\s+['"]([^'"]+)['"]/gi)) allowResource(view,url,(match[1] || match[2]).trim());
+}
+function htmlResources(view,url,html) {
+  const visit = node => {
+    const attr = Object.fromEntries((node.attrs || []).map(a=>[a.name,a.value]));
+    if (node.tagName === 'link' && /\b(stylesheet|icon|modulepreload)\b/i.test(attr.rel)) allowResource(view,url,attr.href);
+    if (['img','script','source'].includes(node.tagName)) allowResource(view,url,attr.src);
+    if (attr.srcset && ['img','source'].includes(node.tagName)) {
+      for (const candidate of attr.srcset.split(',')) allowResource(view,url,candidate.trim().split(/\s+/)[0]);
     }
-    const result = await net.fetch(pathToFileURL(actual).href);
-    const headers = new Headers(result.headers);
-    headers.set('Content-Security-Policy', policy);
-    headers.set('Cache-Control', 'no-store');
-    return new Response(result.body, { headers });
-  } catch { return new Response('无法读取成果文件', { status: 404 }); }
+    if (attr.style) cssResources(view,url,attr.style);
+    if (node.tagName === 'style') cssResources(view,url,(node.childNodes || []).map(n=>n.value || '').join(''));
+    for (const child of node.childNodes || []) visit(child);
+  };
+  visit(parse(html));
+}
+
+async function ranged(file,type,request,headers) {
+  const {size} = await stat(file);
+  headers.set('Content-Type',type);
+  headers.set('Accept-Ranges','bytes');
+  const range = request.headers.get('range');
+  let start = 0, end = size - 1;
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (match && (match[1] || match[2])) {
+      start = match[1] ? Number(match[1]) : Math.max(0,size - Number(match[2]));
+      end = match[1] && match[2] ? Math.min(end,Number(match[2])) : end;
+    } else start = size;
+    if (start >= size || start > end) { headers.set('Content-Range','bytes */' + size); return new Response(null,{status:416,headers}); }
+    headers.set('Content-Range',`bytes ${start}-${end}/${size}`);
+  }
+  headers.set('Content-Length',String(end - start + 1));
+  const body = size && request.method !== 'HEAD' ? Readable.toWeb(createReadStream(file,{start,end,signal:request.signal})) : null;
+  return new Response(body,{headers,status:range ? 206 : 200});
+}
+
+export async function servePreview(request) {
+  const url = new URL(request.url), view = openViews.get(url.hostname);
+  if (!view) return new Response('预览已关闭', { status:404 });
+  const headers = new Headers({'Cache-Control':'no-store','Access-Control-Allow-Origin':'miku://app','X-Content-Type-Options':'nosniff','Content-Security-Policy':policy});
+  try {
+    if (url.pathname === '/.miku-annotation.js') return new Response(await readFile(editor),{headers:{'Content-Type':'text/javascript'}});
+    const file = view.files.get(url.pathname);
+    if (!file) return new Response('此文件不在任务成果中',{status:403});
+    if (relative(file,await realpath(file))) return new Response('成果路径已变化',{status:403});
+    const ext = extname(file).toLowerCase();
+    if (mediaTypes[ext]) return await ranged(file,mediaTypes[ext],request,headers);
+    if (ext === '.html' || ext === '.htm') {
+      const html = await readFile(file,'utf8');
+      htmlResources(view,url,html);
+      const head = html.match(/^(\s*<!doctype[^>]*>)/i)?.[0] ?? '';
+      headers.set('Content-Type','text/html; charset=utf-8');
+      if (url.searchParams.has('thumbnail')) return new Response(html,{headers});
+      return new Response(head + '<script src="/.miku-annotation.js"></script>' + html.slice(head.length),{headers});
+    }
+    if (ext === '.css') {
+      const css = await readFile(file,'utf8'); cssResources(view,url,css);
+      headers.set('Content-Type','text/css; charset=utf-8'); return new Response(css,{headers});
+    }
+    const response = await net.fetch(pathToFileURL(file).href);
+    headers.set('Content-Type',response.headers.get('Content-Type') || 'application/octet-stream');
+    return new Response(response.body,{headers,status:response.status});
+  } catch { return new Response('无法读取成果文件',{status:404}); }
 }

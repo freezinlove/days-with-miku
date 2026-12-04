@@ -1,6 +1,8 @@
 // Tasks: the list, a running task's steps with stop, and a finished task's result with annotations.
 // Input about a task always goes through the chat composer as context.
 import { escapeHtml as esc, markdown } from './markdown.js';
+import { showResult } from './results.js';
+import { changesHtml, expandWrittenFile, fileTab, openTaskResult, resultHeader } from './result-tabs.js';
 import { header, icon } from './panel.js';
 
 const live = new Set(['queued', 'running']);
@@ -8,14 +10,6 @@ const verbs = { read: '读取', write: '写入', edit: '修改', bash: '运行',
 const stepIcon = { read: 'file', write: 'edit', edit: 'edit', bash: 'term', powershell: 'term', grep: 'search', find: 'search', ls: 'folder' };
 const clock = iso => new Date(iso).toTimeString().slice(0, 5);
 const today = iso => new Date(iso).toDateString() === new Date().toDateString();
-const base = path => String(path).split(/[\\/]/).filter(Boolean).pop() || path;
-const extOf = path => (/\.([a-z0-9]+)$/i.exec(path)?.[1] || '').toLowerCase();
-const isPage = path => ['html', 'htm'].includes(extOf(path));
-const isImage = path => ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(extOf(path));
-const isDoc = path => ['md', 'markdown', 'txt'].includes(extOf(path));
-const absolute = (cwd, path) => /^([a-z]:[\\/]|\/)/i.test(path) ? path : `${cwd.replace(/[\\/]$/, '')}\\${path}`;
-
-
 export function rowHtml(task, preview) {
   const status = task.run.status, running = live.has(status);
   const si = running ? '<span class="si"><span class="spin"></span></span>'
@@ -63,12 +57,29 @@ export function tasksPanel({ store }) {
   };
 }
 
-export function taskPanel({ store, api, desktop, chat, annotate }) {
+export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
   return {
     child: true,
-    render(el, { id }, nav) {
-      let steps = { steps: [], changes: [] }, loaded = false, mode = null, selectedPath, expanded = false, closed = false, request = 0;
-      let detachAnnotation, displayedRun;
+    render(el, params, nav) {
+      const { id, file, runId } = params;
+      const tabs = params.tabs ??= [];
+      let active, deliveryRunId, initialized = false, changesVisible = Boolean(params.changes);
+      let steps = { steps: [], changes: [] }, loaded = false, mode = null, closed = false, request = 0;
+      let detachResult, displayedRun;
+      const remember = () => {
+        if (active && detachResult) active.scrollTop = el.querySelector('[data-result]')?.scrollTop ?? active.scrollTop;
+        detachResult?.(); detachResult = null;
+      };
+      const syncReference = () => {
+        const button = el.querySelector('[data-reference]');
+        if (button) button.setAttribute('aria-pressed',String(chat.context()?.taskId === id && (chat.context()?.file === active?.file || chat.context()?.annotations?.some(a => a.file === active?.file))));
+      };
+      const historical = Boolean(runId);
+      let lastFinished = store.task(id)?.run.endedAt;
+      const currentTask = () => {
+        const task = store.task(id), run = historical && store.state.runs.get(runId);
+        return task && run ? { ...task, runId:run.id, run } : task;
+      };
       const fetchSteps = async () => {
         const current = ++request;
         try {
@@ -76,7 +87,11 @@ export function taskPanel({ store, api, desktop, chat, annotate }) {
           if (closed || current !== request) return;
           steps = value; loaded = true; draw();
         } catch (error) {
-          if (!closed && current === request) chat.system(error.message);
+          if (!closed && current === request) {
+            const body = el.querySelector('.wb');
+            if (body && !loaded) body.textContent = '读取任务失败：' + error.message;
+            else chat.system(error.message);
+          }
         }
       };
       const quoted = () => { const c = chat.context(); return c?.taskId === id ? c.step : undefined; };
@@ -88,12 +103,12 @@ export function taskPanel({ store, api, desktop, chat, annotate }) {
           ${step.output && (step.isError || step.tool === 'bash' || step.tool === 'powershell') ? `<div class="out">${esc(step.output.split('\n').slice(-6).join('\n'))}</div>` : ''}</div>`;
       }
       function draw() {
-        const task = store.task(id);
+        const task = currentTask();
         if (!task) { el.innerHTML = header({ title: '任务', back: true }) + '<div class="wb"><div class="empty">找不到这件任务</div></div>'; return; }
         const status = task.run.status, running = live.has(status);
-        const session = store.state.sessions.get(task.sessionId);
+        if (running && mode === 'result' && el.querySelector('[data-result]') && active) return;
         if (running) {
-          detachAnnotation?.(); detachAnnotation = null;
+          remember();
           const preview = store.preview(task.runId);
           const now = preview?.tool ? stepRow({ tool: preview.tool, detail: preview.toolDetail || '' }, steps.steps.length, true) : '';
           const scroller = el.querySelector('.wb'), atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
@@ -105,99 +120,172 @@ export function taskPanel({ store, api, desktop, chat, annotate }) {
         if (mode === 'result' && displayedRun === task.runId && el.querySelector('[data-result]')) return;
         displayedRun = task.runId;
         mode = 'result';
-        detachAnnotation?.(); detachAnnotation = null;
-        const openers = `<button class="ib" data-file-open="folder" data-tip="打开文件夹">${icon('folder')}</button>`;
-        if (!loaded) { el.innerHTML = header({ title: task.title, back: true, right: openers }) + '<div class="wb"><div class="empty">正在读取成果…</div></div>'; return; }
-        const files = steps.changes.map(change => ({ ...change, abs: absolute(session?.cwd || '', change.path) }));
-        const lead = files.find(f => f.path === selectedPath) || files.find(f => isPage(f.path)) || files.find(f => isImage(f.path)) || files.find(f => isDoc(f.path) && f.kind === 'write') || files[0];
-        selectedPath = lead?.path;
-        const picker = files.length > 1 ? '<select data-result-file aria-label="选择成果文件">' + files.map(f =>
-          '<option value="' + esc(f.path) + '"' + (f === lead ? ' selected' : '') + '>' + esc(f.path) + '</option>').join('') + '</select>' : '';
-        const right = (lead ? `<button class="ib" data-file-open="lead" data-tip="用系统程序打开">${icon('ext')}</button>` : '') + openers;
-        let body = '';
-        if (lead && (isPage(lead.path) || isImage(lead.path))) body = `<div class="canvas" data-result>${isPage(lead.path)
-          ? `<iframe class="page-frame" title="网页成果" sandbox="allow-scripts allow-same-origin"></iframe>` : `<img class="page-img" alt="">`}</div>`;
-        else if (lead && isDoc(lead.path) && lead.kind === 'write') body = `<div class="wb" data-result><div class="doc">${markdown(lead.content || '')}</div></div>`;
-        else body = `<div class="wb" data-result>${task.run.result ? `<div class="doc">${markdown(task.run.result)}</div>` : ''}${lead ? diffHtml(lead) : ''}${status !== 'returned' ? `<p class="stopped-note">${esc(task.run.error || '这件事停在了这里。要接着做，跟她说一声。')}</p>` : ''}</div>`;
-        el.innerHTML = header({ title: task.title, back: true, right }) + picker + body;
-        const canvas = el.querySelector('.canvas');
-        if (canvas) {
-          const detach = annotate(canvas, task, lead.path);
-          const media = canvas.querySelector('iframe, img');
-          let previewUrl;
-          detachAnnotation = () => { detach(); if (previewUrl) void desktop.preview.close(previewUrl); };
-          desktop.preview.open(task.id, lead.path).then(url => {
-            if (closed || !canvas.isConnected) return desktop.preview.close(url);
-            previewUrl = url; media.src = url;
-          }).catch(error => { if (canvas.isConnected) chat.system(error.message); });
+        remember();
+        if (!loaded) {
+          el.innerHTML = header({title:task.title,back:true}) + '<div class="wb"><div class="empty">正在读取成果…</div></div>';
+          return;
         }
-        el.lead = lead; el.cwd = session?.cwd;
-      }
-      function diffHtml(file) {
-        const split = text => text ? text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n') : [];
-        let lines, summary, more = '';
-        if (file.kind === 'write') {
-          const all = split(file.content);
-          const visible = expanded ? all : all.slice(0, 400);
-          lines = visible.map(line => ['ct', line]);
-          summary = '写入 ' + all.length + ' 行';
-          if (visible.length < all.length) {
-            summary += ' · 已显示 ' + visible.length + ' 行';
-            more = '<button class="more" data-expand>展开剩余 ' + (all.length - visible.length) + ' 行</button>';
-          }
-        } else {
-          lines = file.edits.flatMap(e => [...split(e.oldText).map(l => ['rm', '− ' + l]), ...split(e.newText).map(l => ['ad', '+ ' + l])]);
-          summary = '+' + lines.filter(l => l[0] === 'ad').length + ' −' + lines.filter(l => l[0] === 'rm').length;
+        // A chat link selects its delivery. Opening the task uses its latest delivery.
+        const delivery = task.run.files?.length || runId ? task.run :
+          [...store.state.runs.values()].filter(r => r.sessionId === task.sessionId && r.files?.length)
+            .sort((a,b) => b.startedAt.localeCompare(a.startedAt))[0];
+        const files = delivery?.files || [];
+        deliveryRunId = delivery?.id;
+        if (!initialized) {
+          const path = file || (!changesVisible && files[0]);
+          if (path) active = fileTab(tabs,id,runId || delivery?.id || task.runId,path);
+          else changesVisible ||= !task.run.result || Boolean(task.run.changedFiles) || (!runId && steps.changes.length > 0);
+          initialized = true;
         }
-        return '<div class="files"><div class="fd"><div class="fh">' + icon('file') + esc(file.path) + '<em>' + summary +
-          '</em></div><pre>' + lines.map(([c, l]) => '<span class="' + c + '">' + esc(l) + '</span>').join('') + '</pre>' + more + '</div></div>';
+        const hasChanges = steps.changes.length > 0;
+        const cwd = store.state.sessions.get(task.sessionId)?.cwd;
+        const shell = resultHeader({tabs, active, files, changes:hasChanges, viewingChanges:changesVisible, taskTitle:task.title, cwd});
+        const summary = task.run.result ? '<article class="doc md">' + markdown(task.run.result) + '</article>' : '';
+        el.innerHTML = shell + '<div class="wb" data-result>' +
+          (active ? '' : changesVisible && hasChanges ? changesHtml(steps.changes) : summary) +
+          (status !== 'returned' ? '<p class="stopped-note">' + esc(task.run.error || '这件事停在了这里。') + '</p>' : '') + '</div>';
+        const holder = el.querySelector('[data-result]');
+        if (active) {
+          const tab = active;
+          detachResult = showResult(holder,{task,runId:tab.runId,file:tab.file,desktop,annotate,onPlayback,
+            scrollTop:tab.scrollTop,pagePosition:tab.position,onMissing(missing) {
+              tab.missing = missing;
+              const tabEl = el.querySelector('.file-tab[data-current="true"]');
+              if (tabEl) tabEl.dataset.missing = String(missing);
+              const actions = el.querySelector('.file-actions');
+              if (actions) actions.classList.toggle('missing',missing);
+            }});
+        }
+        el.querySelector('.file-tab[data-current="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+        syncReference();
+        if (params.listFiles) {
+          params.listFiles = false;
+          el.querySelector('#result-picker')?.showPopover();
+        }
       }
-      el.onchange = event => {
-        if (!event.target.matches('[data-result-file]')) return;
-        selectedPath = event.target.value; expanded = false;
-        chat.setContext({ ...chat.context(), taskId: id, annotation: undefined, quote: undefined });
-        mode = null; draw();
+      function select(tab) {
+        if (tab && (tab.id !== id || tab.runId !== deliveryRunId && tab.runId !== currentTask().runId)) {
+          openTaskResult(nav,{id:tab.id,file:tab.file,runId:tab.runId});
+          return;
+        }
+        remember(); active = tab; changesVisible = !tab; mode = null; draw();
+      }
+      params.openDelivery = ({file,runId}) => {
+        if (!loaded || mode !== 'result' || deliveryRunId !== runId) return false;
+        const tab = fileTab(tabs,id,runId,file);
+        if (tab !== active) select(tab);
+        return true;
       };
       el.onclick = async event => {
-        if (event.target.closest('[data-expand]')) { expanded = true; mode = null; draw(); return; }
+        const link = event.target.closest('[data-href]');
+        if (link) { await desktop.shell.open(link.dataset.href).catch(error => chat.system(error.message)); return; }
+        const target = event.target.closest('button');
+        if (!target) return;
+        if (target.hasAttribute('data-expand-write')) { expandWrittenFile(target,steps.changes[Number(target.dataset.expandWrite)]); return; }
+        if (target.hasAttribute('data-back-to-tasks')) { nav.open('tasks',{}, { replace:true }); return; }
+        if (target.hasAttribute('data-retry-file')) { mode = null; draw(); return; }
+        if (target.hasAttribute('data-view-changes')) { select(undefined); return; }
+        if (target.hasAttribute('data-change-file')) {
+          event.preventDefault();
+          select(fileTab(tabs,id,currentTask().runId,target.dataset.changeFile)); return;
+        }
+        if (target.hasAttribute('data-tab')) {
+          const tab = tabs[Number(target.dataset.tab)];
+          if (tab !== active) select(tab);
+          return;
+        }
+        if (target.hasAttribute('data-close-tab')) {
+          const index = Number(target.dataset.closeTab), [tab] = tabs.splice(index,1);
+          if (tab === active) {
+            if (!tabs.length && !steps.changes.length) return nav.back();
+            select(tabs[Math.min(index,tabs.length-1)]);
+          } else {
+            // Keep the current viewer and playback alive while closing a background tab.
+            el.querySelectorAll('.file-tab')[index]?.remove();
+            el.querySelectorAll('.file-tab').forEach((item,i) => {
+              item.querySelector('[data-tab]').dataset.tab = i;
+              item.querySelector('[data-close-tab]').dataset.closeTab = i;
+            });
+          }
+          return;
+        }
+        if (target.hasAttribute('data-pick-file')) {
+          el.querySelector('#result-picker').hidePopover();
+          const path = target.dataset.pickFile;
+          const tab = fileTab(tabs,id,deliveryRunId,path);
+          if (tab !== active) select(tab);
+          return;
+        }
+        if (target.hasAttribute('data-reference') && active) {
+          const draft = annotate.draftFor(id,active.file);
+          if (draft?.notes.length) chat.updateAnnotation(id,draft);
+          else chat.reference({taskId:id,file:active.file});
+          chat.focus(); return;
+        }
         const quote = event.target.closest('[data-quote]');
-        if (quote) { chat.setContext({ ...(chat.context()?.taskId === id ? chat.context() : {}), taskId: id, step: +quote.dataset.quote }); chat.focus(); mode = null; draw(); return; }
+        if (quote) { chat.reference({ taskId: id, step: +quote.dataset.quote }); chat.focus(); mode = null; draw(); return; }
         if (event.target.closest('[data-stop]')) {
-          const task = store.task(id);
+          const task = currentTask();
           await api(`/sessions/${encodeURIComponent(task.sessionId)}/stop`, {}).catch(error => chat.system(error.message));
           return;
         }
-        const open = event.target.closest('[data-file-open]')?.dataset.fileOpen;
-        if (open === 'folder' && el.cwd) desktop.shell.open(el.cwd);
-        if (open === 'lead' && el.lead) desktop.shell.open(el.lead.abs);
+        const open = target.dataset.fileOpen;
+        if (open && active) {
+          try { await desktop.preview.openPath(id,active.file,active.runId,open === 'folder'); }
+          catch (error) { chat.system(error.message.replace(/^Error invoking remote method .*?: Error: /,'')); }
+        }
       };
       // Selecting text in a written result quotes it into the composer.
       el.onmouseup = () => setTimeout(() => {
-        const text = getSelection().toString().trim();
+        const selection = getSelection(), text = selection.toString().trim();
         el.querySelector('.pop')?.remove();
-        if (!text || !el.contains(getSelection().anchorNode) || !getSelection().anchorNode.parentElement?.closest('.doc, pre, .out')) return;
-        const r = getSelection().getRangeAt(0).getBoundingClientRect(), w = el.getBoundingClientRect();
+        const source = selection.anchorNode?.parentElement?.closest('.doc, pre, .out, .result-table');
+        if (!text || !source || !el.contains(source)) return;
+        const file = active?.file ?? source.closest('.file-change')?.querySelector('[data-change-file]')?.dataset.changeFile;
+        const r = selection.getRangeAt(0).getBoundingClientRect(), w = el.getBoundingClientRect();
         const pop = document.createElement('div');
         pop.className = 'pop'; pop.style.left = Math.max(8, r.left - w.left) + 'px'; pop.style.top = (r.top - w.top - 40) + 'px';
         pop.innerHTML = '<button>问 Miku</button>';
         pop.onmousedown = e => e.preventDefault();
-        pop.onclick = () => { pop.remove(); getSelection().removeAllRanges(); chat.setContext({ taskId: id, quote: text }); chat.focus(); };
+        pop.onclick = () => { pop.remove(); selection.removeAllRanges(); chat.reference({ taskId: id, file, quote: text }); chat.focus(); };
         el.append(pop);
       }, 0);
-      chat.viewTask(id);
-      if (!chat.context() || chat.context().taskId !== id) chat.setContext({ taskId: id });
+      const stopContext = chat.onContextChange(syncReference);
       draw();
       fetchSteps();
       const stop = store.subscribe((_state, events) => {
-        const task = store.task(id);
+        const task = currentTask();
         const changed = events.some(e => e.type === 'snapshot' || (e.sessionId === task?.sessionId && e.type === 'tool-end'));
         const finished = task && !live.has(task.run.status);
-        const ended = finished && (mode === 'running' || displayedRun !== task.runId);
-        if (ended) { mode = null; loaded = false; draw(); }
+        const latestEnd = store.task(id)?.run.endedAt;
+        const updatedFile = historical && latestEnd && latestEnd !== lastFinished;
+        if (latestEnd) lastFinished = latestEnd;
+        const ended = finished && (updatedFile || mode === 'running' || displayedRun !== task.runId);
+        if (ended) { remember(); mode = null; loaded = false; draw(); }
         if (ended || changed) void fetchSteps();
         if (task && (!finished || mode === 'running')) draw();
       });
-      return () => { closed = true; detachAnnotation?.(); chat.viewTask(null); stop(); el.onclick = el.onmouseup = el.onchange = null; if (chat.context()?.taskId === id && !chat.context().annotation?.notes.length) chat.setContext(null); };
+      return () => { closed = true; delete params.openDelivery; remember(); stopContext(); stop(); el.onclick = el.onmouseup = null; };
     },
   };
+}
+
+// A companion can reference a known local file without a task or a worker run.
+export function localFilePanel({desktop,chat,onPlayback}) {
+  return { render(el,{file},nav) {
+    const tab = {file};
+    el.innerHTML = resultHeader({tabs:[tab],active:tab,files:[]}) + '<div class="wb" data-result></div>';
+    const close = showResult(el.querySelector('[data-result]'),{file,desktop,onPlayback,pagePosition:{},
+      onMissing(value) { el.querySelector('.file-tab').dataset.missing = String(value); }});
+    el.onclick = async event => {
+      const button = event.target.closest('button');
+      if (button?.hasAttribute('data-close-tab')) nav.close();
+      if (button?.hasAttribute('data-retry-file')) nav.refresh();
+      if (button?.dataset.fileOpen) {
+        try { await desktop.preview.openPath(null,file,null,button.dataset.fileOpen === 'folder'); }
+        catch (error) { chat.system(error.message); }
+      }
+    };
+    return () => { close(); el.onclick = null; };
+  }};
 }

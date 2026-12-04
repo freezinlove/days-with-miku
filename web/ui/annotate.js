@@ -18,34 +18,43 @@ export function createAnnotator({ chat, desktop }) {
       },
     };
   }
-  return function annotate(canvas, task, file) {
+  function annotate(canvas, task, file, viewport) {
     const key = JSON.stringify([task.id, file]);
     const draft = drafts.get(key) || newDraft(key, file);
     const frame = canvas.querySelector('iframe'), rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    let tool = 'select', editor = null, hl = null;
-    canvas.insertAdjacentHTML('beforeend', `<svg class="ink"></svg><div class="tools">
-      ${frame ? `<button class="t on" data-tool="select" data-tip="选择元素">${icon('cursor')}</button>` : ''}
-      <button class="t ${frame ? '' : 'on'}" data-tool="pen" data-tip="画笔">${icon('pen')}</button>
+    let tool = 'browse', editor = null, hl = null;
+    const dock = document.createElement('div');
+    dock.className = 'annotation-dock';
+    canvas.insertAdjacentHTML('beforeend','<svg class="ink"></svg>');
+    dock.innerHTML = `<button class="ib" data-annotate aria-label="批注" title="批注" aria-expanded="false">${icon('edit')}</button><div class="tools" hidden>
+      ${frame ? `<button class="t" data-tool="select" data-tip="选择元素">${icon('cursor')}</button>` : ''}
+      <button class="t" data-tool="pen" data-tip="画笔">${icon('pen')}</button>
       ${frame ? `<button class="t" data-tool="type" data-tip="改文字">${icon('type')}</button>` : ''}
-      <span class="sep"></span><button class="t" data-tool="undo" data-tip="撤销">${icon('undo')}</button><span class="n"></span></div>`);
-    if (!frame) tool = 'pen';
+      <span class="sep"></span><button class="t" data-tool="undo" data-tip="撤销">${icon('undo')}</button></div>`;
+    viewport.append(dock);
+    const toggle = dock.querySelector('[data-annotate]'), tools = dock.querySelector('.tools');
+    for (const button of tools.querySelectorAll('button')) button.setAttribute('aria-label',button.dataset.tip);
+    toggle.onclick = () => {
+      tools.hidden = !tools.hidden;
+      toggle.setAttribute('aria-expanded',String(!tools.hidden));
+      setTool(tools.hidden ? 'browse' : frame ? 'select' : 'pen');
+    };
     canvas.classList.add('mode-' + tool);
     const ink = canvas.querySelector('.ink');
     const offset = () => { const c = canvas.getBoundingClientRect(), f = frame?.getBoundingClientRect() ?? c; return { x: f.left - c.left, y: f.top - c.top }; };
 
     function capture() {
-      const r = canvas.getBoundingClientRect();
+      const r = (canvas.closest('.image-scroll') || canvas).getBoundingClientRect();
       return desktop.files.capture({ x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }).catch(() => null);
     }
-    function sync(changed = true) {
-      canvas.querySelector('.n').textContent = `${draft.notes.length} 条批注`;
-      if (changed) draft.shot = draft.notes.length ? capture() : null;
+    function sync(attach = true) {
+      toggle.title = draft.notes.length ? '批注（'+draft.notes.length+'）' : '批注';
+      if (attach) draft.shot = draft.notes.length ? capture() : null;
       if (draft.notes.length || draft.editor) drafts.set(key, draft); else drafts.delete(key);
-      if (!canvas.isConnected) return;
-      const ctx = chat.context();
-      chat.setContext({ ...(ctx?.taskId === task.id ? ctx : {}), taskId: task.id, annotation: draft });
+      if (!canvas.isConnected || !attach) return;
+      chat.updateAnnotation(task.id,draft);
     }
-    draft.refresh = () => { restoreText(); draw(); sync(); };
+    draft.refresh = () => { restoreText(); draw(); if (draft.notes.length) draft.shot = capture(); sync(false); };
     function draw() {
       canvas.querySelectorAll('.mark,.pin,.cm.saved').forEach(e => e.remove());
       ink.innerHTML = '';
@@ -87,10 +96,10 @@ export function createAnnotator({ chat, desktop }) {
       }
       canvas.classList.remove('mode-' + tool); tool = tool === next ? 'browse' : next; canvas.classList.add('mode-' + tool);
       restoreText();
-      canvas.querySelectorAll('.tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool));
+      tools.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool));
       hl?.remove(); hl = null;
     }
-    canvas.querySelector('.tools').addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool); });
+    tools.addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool); });
     canvas.addEventListener('click', e => { const s = e.target.closest('.cm.saved'); if (s) openEditor(draft.notes[+s.dataset.note], false); });
 
     function restoreText() {
@@ -125,7 +134,8 @@ export function createAnnotator({ chat, desktop }) {
       if (tool !== 'pen') return;
       ink.setPointerCapture(e.pointerId);
       const c = canvas.getBoundingClientRect();
-      pts = [[e.clientX - c.left, e.clientY - c.top]];
+      const scale = c.width / canvas.clientWidth;
+      pts = [[(e.clientX - c.left) / scale, (e.clientY - c.top) / scale]];
       path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       path.setAttribute('fill', 'none'); path.setAttribute('stroke', '#e0a14a'); path.setAttribute('stroke-width', '2.5'); path.setAttribute('stroke-linecap', 'round');
       ink.append(path);
@@ -133,7 +143,8 @@ export function createAnnotator({ chat, desktop }) {
     ink.addEventListener('pointermove', e => {
       if (!pts) return;
       const c = canvas.getBoundingClientRect();
-      pts.push([e.clientX - c.left, e.clientY - c.top]);
+      const scale = c.width / canvas.clientWidth;
+      pts.push([(e.clientX - c.left) / scale, (e.clientY - c.top) / scale]);
       path.setAttribute('d', 'M' + pts.map(p => p.join(' ')).join('L'));
     });
     ink.addEventListener('pointerup', () => {
@@ -149,6 +160,7 @@ export function createAnnotator({ chat, desktop }) {
       if (draft.notes.length && canvas.isConnected) draft.shot = capture();
     });
     if (draft.editor) {
+      toggle.click();
       const { note, text } = draft.editor;
       openEditor(note, !draft.notes.includes(note));
       editor.el.querySelector('textarea').value = text;
@@ -156,11 +168,14 @@ export function createAnnotator({ chat, desktop }) {
     }
     return () => {
       window.removeEventListener('message', receive);
+      dock.remove();
       draft.refresh = null;
       if (editor) {
         draft.editor = { note: editor.note, text: editor.el.querySelector('textarea').value };
         drafts.set(key, draft);
       } else if (!draft.notes.length) drafts.delete(key);
     };
-  };
+  }
+  annotate.draftFor = (id,file) => drafts.get(JSON.stringify([id,file]));
+  return annotate;
 }

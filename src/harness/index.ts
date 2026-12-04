@@ -102,6 +102,7 @@ export interface ExecutionFactory {
     reviewUsage?: { iterations: number; inputTokens: number };
     appendPrompt?: string;
     personalContext?: string;
+    quoteInputs?: readonly string[];
     tools?: AppTool[];
     onEvent(event: HarnessEvent): void;
   }): Promise<ExecutionSession>;

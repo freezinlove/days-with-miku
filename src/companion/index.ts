@@ -4,12 +4,13 @@ export { companionRole, companionToolGuide, loadCompanionPrompt } from './prompt
 export { PersonalNotes, reflectionPrompt, handoffPrompt, handoffInput, ownTimePrompt } from './memory.js';
 
 /** What the desktop attaches when the user speaks about an open task: a quoted step and inline annotations. */
-export interface MessageContext { taskId: string; step?: number; notes?: string[]; }
+export interface MessageContext { taskId: string; file?: string; step?: number; notes?: string[]; }
 
 // The companion receives the task reference and the user's original words together and forwards them.
 export function contextMessage(task: { id: string; title: string; sessionId?: string }, context: MessageContext, text: string, step?: { tool: string; detail: string }): string {
-  const worker = task.sessionId ? `，原 worker 的 sessionId：${task.sessionId}` : '';
+  const worker = task.sessionId ? `。继续这项工作时调用 work_message，原 worker 的 sessionId：${task.sessionId}` : '';
   const lines = [`（用户在看后台任务「${task.title}」，任务 ID：${task.id}${worker}。）`];
+  if (context.file) lines.push('用户引用的文件：' + context.file);
   if (context.step !== undefined && step) lines.push(`引用第 ${context.step + 1} 步：${step.tool} ${step.detail}`.trimEnd());
   if (context.notes?.length) lines.push('成果上的批注：', ...context.notes.map((note, i) => `${i + 1}. ${note || '（没写说明，见截图）'}`));
   lines.push(text.trim() ? `用户原话：${text}` : '用户没有另外说话。');
@@ -40,10 +41,14 @@ export function companionTools(work: WorkService): AppTool[] {
     {
       name: 'work_delegate',
       description: '在指定目录启动 worker，传入任务要求和相关材料。',
-      parameters: schema({ title: text, goal: text, cwd: directory, attachments }, ['title', 'goal', 'cwd']),
+      parameters: schema({ title: text, goal: text, cwd: directory, attachments, references: { type: 'array', items: text,
+        description: '从近期消息的 [u…] 标记选与本任务有关的用户原话，填标记内的 ID。' } }, ['title', 'goal', 'cwd']),
       execute: async args => {
         const input = workerInput(string(args, 'goal'), args.attachments as string[] | undefined);
-        const { id, sessionId } = work.delegate(string(args, 'title'), input.text, string(args, 'cwd'), { attachments: input.attachments });
+        const quotes = (await work.companionQuotes((args.references as string[] | undefined) ?? []))
+          .filter(quote => !input.text.includes(quote));
+        const goal = quotes.length ? `${input.text}\n\n引用的用户原话：\n${quotes.join('\n\n')}` : input.text;
+        const { id, sessionId } = work.delegate(string(args, 'title'), goal, string(args, 'cwd'), { attachments: input.attachments });
         return { id, sessionId };
       },
     },
@@ -56,7 +61,7 @@ export function companionTools(work: WorkService): AppTool[] {
       parameters: schema({ taskId: text }), execute: async args => work.taskResult(string(args, 'taskId')),
     },
     {
-      name: 'work_message', description: '向已有 worker 或工作会话追加要求，可立即引导或留到下一轮。',
+      name: 'work_message', description: '继续已有任务与成果批注，使用该任务原 worker 的 sessionId。也可向普通工作会话追加要求。',
       parameters: schema({ sessionId: text, message: text, attachments, mode: { type: 'string', enum: ['steer', 'followUp'], description: '默认 steer。' } }, ['sessionId', 'message']),
       execute: async args => {
         const id = string(args, 'sessionId');

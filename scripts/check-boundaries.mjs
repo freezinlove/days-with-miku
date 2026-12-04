@@ -81,6 +81,9 @@ if (!process.argv[2]) {
     const from = relative(project, file).split(sep).join('/'), layer = from.split('/')[0];
     for (const { path } of importsOf(file)) {
       if (layer === 'desktop' && (path === 'electron' || path.startsWith('node:'))) continue;
+      if (from === 'web/ui/pdf.js' && path === '/pdfjs/build/pdf.min.mjs') continue;
+      if (from === 'web/ui/results.js' && path === '/syntax/highlight.min.js') continue;
+      if (from === 'desktop/preview.js' && path === 'parse5') continue;
       if (layer === 'scene' && (path === 'three' || path.startsWith('three/'))) continue;
       const target = path.startsWith('.') ? relative(project, resolve(dirname(file), path)).split(sep).join('/') : path;
       if (!rules[layer](target)) layerErrors.push(`${from} imports ${target}`);

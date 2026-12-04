@@ -380,8 +380,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     const input = value as Record<string, unknown>;
     if (!input || typeof input !== 'object' || typeof input.taskId !== 'string') throw new Error('context.taskId 必须为文本');
     if (input.step !== undefined && (!Number.isInteger(input.step) || (input.step as number) < 0)) throw new Error('context.step 必须为非负整数');
+    if (input.file !== undefined && (typeof input.file !== 'string' || !input.file.trim())) throw new Error('context.file 必须为文件路径');
     if (input.notes !== undefined && (!Array.isArray(input.notes) || input.notes.some(note => typeof note !== 'string'))) throw new Error('context.notes 必须为文本列表');
-    return { taskId: input.taskId, step: input.step as number | undefined, notes: input.notes as string[] | undefined };
+    return { taskId: input.taskId, file: input.file as string | undefined, step: input.step as number | undefined, notes: input.notes as string[] | undefined };
   }
 
   async function withContext(context: MessageContext, said: string) {
