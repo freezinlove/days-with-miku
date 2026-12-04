@@ -1,6 +1,6 @@
 // Windows shell. Owns the window, starts or joins the user's backend, and relays the
 // product protocol to the page. The page never sees the backend token.
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { loadConfig } from '../dist/config.js';
 import { closePreview, openPreview, resultOpenPath, servePreview } from './preview.js';
+import { desktopPomodoro } from './pomodoro.js';
 import { events, request } from '../dist/client.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -17,6 +18,8 @@ app.setName('Days with Miku');
 const config = loadConfig();
 const prefsPath = () => join(app.getPath('userData'), 'desktop.json');
 const audio = new Set(['.mp3', '.ogg', '.flac', '.wav', '.m4a', '.aac', '.opus']);
+const desktopUrl = 'miku://app/web/index.html';
+let pomodoro, mainWindow;
 
 function prefs() {
   try { return JSON.parse(readFileSync(prefsPath(), 'utf8')); } catch { return {}; }
@@ -70,7 +73,7 @@ function serve() {
     const url = new URL(requestInfo.url);
     if (url.hostname !== 'app') return servePreview(requestInfo);
     const [mount, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-    const dir = url.pathname === '/dist/preview.js' ? join(root, 'dist') :
+    const dir = ['/dist/preview.js', '/dist/model-limits.js'].includes(url.pathname) ? join(root, 'dist') :
       mount === 'music' ? musicFolder() : Object.hasOwn(base, mount) && base[mount];
     if (!dir) return new Response('not found', { status: 404 });
     const file = resolve(dir, rest.join('/') || 'index.html');
@@ -92,7 +95,7 @@ function relay(window, abort) {
 
 function handle(channel, action) {
   ipcMain.handle(channel, (event, ...args) => {
-    if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== 'miku://app/web/index.html') throw Error('请求来源无效');
+    if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== desktopUrl) throw Error('请求来源无效');
     return action(event, ...args);
   });
 }
@@ -148,14 +151,51 @@ handle('shell:show', async (_event, target) => { if (typeof target === 'string' 
 handle('app:info', async () => ({ dataDir: config.dataDir, version: app.getVersion() }));
 handle('prefs:get', async () => prefs());
 handle('prefs:set', async (_event, value) => savePrefs(value && typeof value === 'object' ? value : {}));
+handle('pomodoro:command', (_event, action, values) => pomodoro.command(action, values));
+
+function editMenu(window) {
+  const page = window.webContents;
+  page.on('context-menu', async (_event, params) => {
+    if (params.frame !== page.mainFrame || params.frameURL !== desktopUrl) return;
+    const target = params.sourceType === 'keyboard' ? 'document.activeElement' :
+      `document.elementFromPoint(${Number(params.x)},${Number(params.y)})`;
+    const field = await page.executeJavaScript(`!!${target}?.matches('#ws .set textarea, #ws .set input:not([type=checkbox],[type=range])')`).catch(() => false);
+    if (!field || page.isDestroyed() || page.getURL() !== desktopUrl) return;
+    const { isEditable, editFlags: f } = params;
+    Menu.buildFromTemplate([
+      { label: '撤销', role: 'undo', enabled: isEditable && f.canUndo },
+      { label: '重做', role: 'redo', enabled: isEditable && f.canRedo },
+      { type: 'separator' },
+      { label: '剪切', role: 'cut', enabled: isEditable && f.canCut },
+      { label: '复制', role: 'copy', enabled: f.canCopy },
+      { label: '粘贴', role: 'paste', enabled: isEditable && f.canPaste },
+      { type: 'separator' },
+      { label: '全选', role: 'selectAll', enabled: f.canSelectAll },
+    ]).popup({ window, frame: params.frame });
+  });
+}
 
 async function open() {
-  const window = new BrowserWindow({
+  if (mainWindow) return;
+  const window = mainWindow = new BrowserWindow({
     width: 1600, height: 900, minWidth: 960, minHeight: 540, backgroundColor: '#0d1220', title: 'Days with Miku',
     autoHideMenuBar: true, show: false,
     webPreferences: { preload: join(root, 'desktop/preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: true, autoplayPolicy: 'no-user-gesture-required' },
   });
   window.once('ready-to-show', () => window.show());
+  pomodoro.bind(window);
+  let closing = false, detached = false;
+  window.on('close', event => {
+    if (detached) return;
+    event.preventDefault();
+    if (closing) return;
+    closing = true;
+    void pomodoro.detach().catch(error => console.error('番茄钟关窗保存失败', error.message)).finally(() => {
+      detached = true;
+      if (!window.isDestroyed()) window.close();
+    });
+  });
+  editMenu(window);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-frame-navigate', event => {
     const url = new URL(event.url);
@@ -169,16 +209,18 @@ async function open() {
   window.webContents.on('did-finish-load', () => {
     release(); stream = new AbortController(); relay(window, stream);
   });
-  window.on('closed', release);
-  await window.loadURL('miku://app/web/index.html');
+  window.on('closed', () => { mainWindow = undefined; release(); });
+  await window.loadURL(desktopUrl);
 }
 
 app.whenReady().then(async () => {
   serve();
+  if (process.platform === 'win32' && !app.isPackaged) app.setAppUserModelId(process.execPath);
+  pomodoro = desktopPomodoro((path, body) => request(config.dataDir, path, body, 2500));
   try { await ensureBackend(); }
   catch (error) { dialog.showErrorBox('Days with Miku', String(error.message ?? error)); }
   await open();
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) void open(); });
+  app.on('activate', () => void open());
 });
 // Closing the window leaves the backend and its workers running.
 app.on('window-all-closed', () => app.quit());

@@ -4,8 +4,17 @@ export type { SessionSteps, ToolStep, FileChange } from './steps.js';
 export type SessionRole = 'companion' | 'worker' | 'user';
 
 export interface ModelSelection { provider: string; id: string; }
-export interface ModelOption extends ModelSelection { name: string; }
+export interface ModelOption extends ModelSelection { name: string; levels?: string[]; defaultThinking?: string; }
 export interface ModelCatalog { models: ModelOption[]; defaultModel?: ModelSelection; }
+export interface RelayModelMatch extends ModelSelection {
+  match: 'mapped' | 'explicit' | 'configured' | 'automatic' | 'conflict' | 'unmatched';
+  candidates?: ModelSelection[];
+  limits?: { contextWindow: number; maxTokens: number };
+}
+export interface ModelPreset {
+  id: string; name: string; methods: ('oauth' | 'api_key')[]; authenticated?: boolean;
+  models: { id: string; name: string; contextWindow: number; maxTokens: number }[];
+}
 
 export interface Interaction {
   id: string; kind: 'input' | 'editor' | 'confirm' | 'select'; title: string;
@@ -65,9 +74,11 @@ export interface ExecutionSession {
 export interface ExecutionFactory {
   /** Close all live sessions, including idle tool connections, on backend shutdown. */
   close(): void | Promise<void>;
-  getModels?(): Promise<ModelCatalog>;
+  getModels?(currentThinking?: string): Promise<ModelCatalog>;
+  getRelayModelMatches?(draft?: { api: string; ids: string[] }): Promise<RelayModelMatch[]>;
+  testModel?(selection: ModelSelection): Promise<void>;
   getLoginProviders?(): Promise<LoginProvider[]>;
-  getModelPresets?(): Promise<{ id: string; name: string; models: { id: string; name: string }[] }[]>;
+  getModelPresets?(): Promise<ModelPreset[]>;
   setModelConnection?(model: import('../config.js').ModelConfig, key: string | undefined): void;
   checkModel?(model: import('../config.js').ModelConfig): Promise<void>;
   login?(provider: string, method: 'api_key' | 'oauth', interaction: {

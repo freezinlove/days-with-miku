@@ -8,7 +8,9 @@ import { describeModel, loadConfig, modelFromSettings, readApiKey, redactError, 
 import { companionTools, contextMessage, loadCompanionPrompt, type MessageContext } from './companion/index.js';
 import { PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
 import { WorkService } from './work/index.js';
-import type { ConnectionInfo } from './protocol.js';
+import { deleteConnection, discoverDraft, readBook, recordModelTest, saveConnection, visibleConnections, savePresetKey, connectionKey } from './model-connections.js';
+import { Pomodoro } from './pomodoro.js';
+import type { ConnectionInfo, DesktopModel, DesktopModels } from './protocol.js';
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -57,6 +59,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   const connectionPath = resolve(config.dataDir, 'server.json');
   acquireLock(lockPath);
   let work: WorkService;
+  let pomodoro: Pomodoro;
   try {
     work = new WorkService({
       dataDir: config.dataDir,
@@ -67,6 +70,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       formatError,
     });
     work.setCompanionTools(companionTools(work));
+    pomodoro = new Pomodoro(config.dataDir);
   } catch (error) { unlinkSync(lockPath); throw error; }
   const token = randomBytes(32).toString('hex');
   const resources = new PiResources(config);
@@ -91,6 +95,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/skills') return json(response, 200, { candidates: work.skills.list(), reviews: work.skills.status() });
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId });
+      if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
       if (url.pathname === '/resources') return json(response, 200, resources.list());
       if (url.pathname === '/schedules') return json(response, 200, work.listSchedules());
@@ -106,6 +111,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'tasks' && parts[1]) return json(response, 200, work.taskResult(parts[1]));
       if (url.pathname === '/persona') return json(response, 200, persona());
       if (url.pathname === '/model-config') return json(response, 200, await modelSettings());
+      if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
+      if (url.pathname === '/desktop-providers') return json(response, 200, await desktopProviders());
+      if (url.pathname === '/desktop-models') return json(response, 200, await desktopModels());
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'history') {
         const offset = Number(url.searchParams.get('offset') ?? 0);
         const limit = Number(url.searchParams.get('limit') ?? 16000);
@@ -134,6 +142,49 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     }
     if (request.method === 'POST') {
       const input = await body(request);
+      if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
+      if (url.pathname === '/connections/discover') {
+        const result = await discoverDraft(config, input);
+        return json(response, 200, { ...result, matches: await factory.getRelayModelMatches?.(result) ?? [] });
+      }
+      if (url.pathname === '/connections/delete') {
+        const save = modelSave.then(() => deleteConnection(config, text(input, 'provider')));
+        modelSave = save.catch(() => {});
+        await save;
+        return json(response, 200, { ok: true });
+      }
+      if (url.pathname === '/connections') {
+        const save = modelSave.then(() => saveConnection(config, input, async (api, ids) => {
+          const [presets, matches] = await Promise.all([factory.getModelPresets?.(), factory.getRelayModelMatches?.({ api, ids })]);
+          const defaults = new Map(matches?.map(m => [m.id, m.limits]));
+          return model => model.base ? presets?.find(p => p.id === model.base?.provider)?.models.find(m => m.id === model.base?.id) : defaults.get(model.id);
+        }));
+        modelSave = save.then(() => {}, () => {});
+        return json(response, 200, await save);
+      }
+      if (url.pathname === '/connections/preset') {
+        const provider = text(input, 'provider');
+        const presets = await factory.getModelPresets?.() ?? [];
+        const preset = presets.find(p => p.id === provider);
+        if (!preset) throw Error('未知的 Pi 提供商');
+        const save = modelSave.then(() => savePresetKey(config, provider, input, preset.models));
+        modelSave = save.catch(() => {});
+        await save;
+        return json(response, 200, { ok: true });
+      }
+      if (url.pathname === '/desktop-model' || url.pathname === '/desktop-model/test') {
+        const model = { provider: text(input, 'provider'), id: text(input, 'id') };
+        if (url.pathname.endsWith('/test')) {
+          if (!factory.testModel) throw Error('当前执行器不支持连接测试');
+          const test = factory.testModel.bind(factory);
+          const save = modelSave.then(async () => { await test(model); recordModelTest(config, model.provider, model.id); });
+          modelSave = save.catch(() => {});
+          await save;
+          return json(response, 200, { ok: true });
+        }
+        if (!(await desktopModels()).groups.some(g => g.provider === model.provider && g.models.some(m => m.id === model.id && m.available))) throw Error('模型不可用，请检查是否启用及其能力和凭据');
+        return json(response, 200, await work.selectDesktopModel(model, input.thinking === undefined ? undefined : text(input, 'thinking')));
+      }
       if (url.pathname === '/skills/review') return json(response, 202, work.skills.request(text(input, 'sessionId'), true, input.focus === undefined ? '' : text(input, 'focus')));
       if (parts[0] === 'skills' && parts[1] && (parts[2] === 'approve' || parts[2] === 'reject' || parts[2] === 'undo')) {
         return json(response, 200, await work.skills.decide(parts[1], parts[2]));
@@ -229,8 +280,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     settings = { ...settings, apiKey: settings.apiKey?.trim() || undefined };
     const saved = loadConfig(config.dataDir);
     const savedKey = readApiKey(saved);
-    const key = settings.apiKey ?? savedKey;
     let next = modelFromSettings(saved.model, settings, config.dataDir);
+    const key = settings.apiKey ?? readApiKey({ ...saved, model: next });
     const previous = describeModel(saved.model);
     const sameConnection = previous.kind === settings.kind && previous.model === next.model && (settings.kind === 'preset'
       ? previous.provider === next.provider : previous.baseUrl === settings.baseUrl?.trim() || previous.baseUrl === next.baseUrl);
@@ -257,6 +308,64 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     const saved = loadConfig(config.dataDir).model;
     const key = Boolean(saved.apiKeyEnv && process.env[saved.apiKeyEnv]) || Boolean(saved.apiKeyFile && existsSync(resolve(config.dataDir, saved.apiKeyFile)));
     return { pending: work.modelChangePending, current: { ...describeModel(saved), hasKey: key }, running: describeModel(config.model), presets: await factory.getModelPresets?.() ?? [] };
+  }
+
+  async function desktopModels(): Promise<DesktopModels> {
+    await modelSave;
+    const [catalog, matches, presets] = await Promise.all([
+      factory.getModels && work.models(work.companionId), factory.getRelayModelMatches?.(), factory.getModelPresets?.(),
+    ]);
+    const groups: DesktopModels['groups'] = [];
+    const book = readBook(config);
+    const connections = book.connections;
+    const remaining = new Map<string, Map<string, DesktopModel>>();
+    for (const model of catalog?.models ?? []) {
+      if (!remaining.has(model.provider)) remaining.set(model.provider, new Map());
+      remaining.get(model.provider)!.set(model.id, { ...model, match: 'configured', available: true });
+    }
+    const addGroup = (provider: string, name: string, models: DesktopModel[]) => {
+      groups.push({ provider, name, total: models.length, available: models.filter(m => m.available).length, models });
+    };
+    for (const connection of connections) {
+      const provider = connection.id, available = remaining.get(provider);
+      remaining.delete(provider);
+      if (connection.deleted) continue;
+      const metadata = new Map(matches?.filter(m => m.provider === provider).map(m => [m.id, m]));
+      const ids = new Set(connection.enabled ?? [...connection.discovered, ...connection.manual.map(m => m.id), ...metadata.keys(), ...available?.keys() ?? []]);
+      const models = [...ids].map(id => {
+        const model = available?.get(id), match = metadata.get(id);
+        return { provider, id, name: id, available: false, match: 'unmatched' as const, ...model, ...match };
+      });
+      addGroup(provider, connection.name, models);
+    }
+    for (const [provider, models] of remaining) {
+      const enabled = book.presets?.[provider]?.enabled;
+      addGroup(provider, presets?.find(p => p.id === provider)?.name ?? provider, [...models.values()].filter(m => !enabled || enabled.includes(m.id)));
+    }
+    const selected = catalog?.selected ?? groups.flatMap(g => g.models).find(m => m.available);
+    return { selected: selected && { provider: selected.provider, id: selected.id }, groups };
+  }
+
+  async function desktopProviders() {
+    await modelSave;
+    const book = readBook(config);
+    const [presets, available, matches] = await Promise.all([
+      factory.getModelPresets?.() ?? [], factory.getModels?.(), factory.getRelayModelMatches?.() ?? [],
+    ]);
+    const native = presets.map(p => {
+      const saved = Object.hasOwn(book.presets ?? {}, p.id) ? book.presets?.[p.id] : undefined;
+      const models = available?.models.filter(m => m.provider === p.id).map(m => m.id) ?? [];
+      const hasKey = Boolean(connectionKey(config, book, p.id));
+      const authenticated = p.authenticated || models.length > 0;
+      return { ...p, configured: !!saved || hasKey || authenticated, hasKey, authenticated,
+        enabled: saved?.enabled ?? models, manual: saved?.manual ?? [], tested: saved?.tested };
+    });
+    const relays = visibleConnections(config).map(c => ({
+      ...c,
+      enabled: c.enabled ?? [...new Set([...c.discovered, ...c.manual.map(m => m.id), ...(available?.models.filter(m => m.provider === c.id).map(m => m.id) ?? [])])],
+      matches: matches.filter(m => m.provider === c.id),
+    }));
+    return { native, relays };
   }
 
   // The running companion keeps the persona it started with; an edit applies from the next backend start.
@@ -292,6 +401,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     await accounts.close();
     await work.close();
     await stopped;
+    pomodoro.close();
     if (existsSync(connectionPath)) unlinkSync(connectionPath);
     if (existsSync(lockPath)) unlinkSync(lockPath);
   }
@@ -304,7 +414,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     writeFileSync(connectionPath, JSON.stringify(connection), { mode: 0o600 });
     work.startBackground();
     return { connection, work, close };
-  } catch (error) { await work.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
+  } catch (error) { pomodoro.close(); await work.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,5 +1,5 @@
 import type { AppTool } from '../harness/index.js';
-import type { TaskRecord, WorkService } from '../work/index.js';
+import type { WorkService } from '../work/index.js';
 export { companionRole, companionToolGuide, loadCompanionPrompt } from './prompt.js';
 export { PersonalNotes, reflectionPrompt, handoffPrompt, handoffInput, ownTimePrompt } from './memory.js';
 
@@ -7,8 +7,9 @@ export { PersonalNotes, reflectionPrompt, handoffPrompt, handoffInput, ownTimePr
 export interface MessageContext { taskId: string; file?: string; step?: number; notes?: string[]; }
 
 // The companion receives the task reference and the user's original words together and forwards them.
-export function contextMessage(task: Pick<TaskRecord, 'id' | 'title' | 'sessionId'>, context: MessageContext, text: string, step?: { tool: string; detail: string }): string {
-  const lines = [`（本条消息关于已有任务「${task.title}」，任务 ID：${task.id}。继续这项工作时调用 work_message，原 worker 的 sessionId：${task.sessionId}。）`];
+export function contextMessage(task: { id: string; title: string; sessionId?: string }, context: MessageContext, text: string, step?: { tool: string; detail: string }): string {
+  const worker = task.sessionId ? `。继续这项工作时调用 work_message，原 worker 的 sessionId：${task.sessionId}` : '';
+  const lines = [`（用户在看后台任务「${task.title}」，任务 ID：${task.id}${worker}。）`];
   if (context.file) lines.push('用户引用的文件：' + context.file);
   if (context.step !== undefined && step) lines.push(`引用第 ${context.step + 1} 步：${step.tool} ${step.detail}`.trimEnd());
   if (context.notes?.length) lines.push('成果上的批注：', ...context.notes.map((note, i) => `${i + 1}. ${note || '（没写说明，见截图）'}`));

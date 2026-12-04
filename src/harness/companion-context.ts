@@ -15,19 +15,28 @@ export function companionContext(companionPrompt: string | undefined, tools: App
     pi.on('before_agent_start', ({systemPromptOptions}) => {
       systemPromptOptions.sections.companion = companion;
     });
+    pi.on('tool_call', ({toolName}) => {
+      if (outreach() !== undefined && toolName !== 'read') return { block: true, reason: '这次只主动说一句，可以读取资料。' };
+    });
     pi.on('context_with_system', (event, ctx) => {
-      const active = new Set(pi.getActiveTools());
+      const intention = outreach();
+      const readOnly = intention !== undefined;
+      const active = new Set(pi.getActiveTools().filter(name => !readOnly || name === 'read'));
       for (const tool of pi.getAllTools()) if (tool.exposure === 'hidden') active.delete(tool.name);
       // Pi can update a named section later in a resumed conversation. Enrich the
       // current section only, keeping transient notebook text out of the transcript.
-      const index = event.messages.findLastIndex(m => m.role === 'system' && !!m.sections?.companion);
-      const first = event.messages[0];
-      if (first?.role !== 'system' || index < 0) return;
-      const messages = event.messages.slice();
+      // Pi sends tools declared in the projected transcript. Keep this filter out of the saved branch.
+      const messages = readOnly ? event.messages.map(message => message.role === 'system' ? {
+        ...message, toolsAdded: message.toolsAdded?.filter(tool => tool.name === 'read'),
+        toolsRemoved: message.toolsRemoved?.filter(tool => tool.name === 'read'),
+      } : message) : event.messages.slice();
+      const index = messages.findLastIndex(m => m.role === 'system' && !!m.sections?.companion);
+      const first = messages[0];
+      if (first?.role !== 'system' || index < 0) return readOnly ? { messages } : undefined;
       const { preamble, ...rest } = first.sections ?? {};
       const guide = companionToolGuide(active, tools ?? []);
       messages[0] = { ...first, sections: { ...(preamble !== undefined && { preamble }), worktools: guide, ...rest } };
-      const body = [companion, notes(), outreach()].filter(Boolean).join('\n\n');
+      const body = [companion, notes(), intention].filter(Boolean).join('\n\n');
       const last = messages[index];
       if (last?.role === 'system') messages[index] = { ...last, sections: { ...last.sections, companion: '<companion>\n' + body + '\n</companion>' } };
       const quotable = new Set(quoteInputs());
@@ -58,6 +67,33 @@ export function companionContext(companionPrompt: string | undefined, tools: App
       return { messages };
     });
   };
+}
+
+export function restoreLegacyOutreachTools(session: AgentSession, defaults: readonly string[]) {
+  const branch = session.sessionManager.getBranch();
+  const configured = session.settingsManager.getDefaultTools();
+  const missing = new Set<string>();
+  let firstSystem = true;
+  for (const [i, entry] of branch.entries()) {
+    if (entry.type !== 'message' || entry.message.role !== 'system') continue;
+    const { toolsAdded = [], toolsRemoved = [] } = entry.message;
+    const next = branch[i + 1];
+    // Before request-only filtering, Pi saved the narrowed loadout just before this marker.
+    const legacyOutreach = next?.type === 'custom_message' && next.customType === 'miku-outreach' &&
+      toolsAdded.every(tool => tool.name === 'read') && toolsRemoved.every(tool => tool.name !== 'read');
+    if (legacyOutreach && firstSystem) for (const name of configured ?? defaults) missing.add(name);
+    for (const { name } of toolsRemoved) {
+      if (legacyOutreach) missing.add(name);
+      else missing.delete(name);
+    }
+    for (const { name } of toolsAdded) missing.delete(name);
+    firstSystem = false;
+  }
+  if (!missing.size) return;
+  const active = session.getActiveToolNames();
+  const restored = session.getAllTools().filter(tool => missing.has(tool.name) && !active.includes(tool.name) &&
+    (tool.sourceInfo.source !== 'builtin' || configured === undefined || configured.includes(tool.name)));
+  if (restored.length) session.setActiveToolsByName([...active, ...restored.map(tool => tool.name)]);
 }
 
 export async function promptReview(session: AgentSession, conversation: string) {

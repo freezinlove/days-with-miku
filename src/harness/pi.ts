@@ -10,12 +10,14 @@ import {
 import type { TSchema } from 'typebox';
 import type { AppConfig } from '../config.js';
 import { readApiKey, redactError } from '../config.js';
-import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, EvidenceRange } from './index.js';
+import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, EvidenceRange, RelayModelMatch, ModelPreset } from './index.js';
 import { piNative } from './native.js';
 import { configurePiDirectory } from './resources.js';
-import { configureModel } from './models.js';
+import { configureModel, draftMatches, registerConnections } from './models.js';
+import { bookPath, readBook } from '../model-connections.js';
+import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
-import { companionContext, companionMaintenance, promptReview } from './companion-context.js';
+import { companionContext, companionMaintenance, promptReview, restoreLegacyOutreachTools } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 const fileContent = (path: string) => existsSync(path) ? readFileSync(path, 'utf8') : '';
@@ -55,6 +57,8 @@ export function digestReviewInput(input: string) {
 
 export class PiSessionFactory implements ExecutionFactory {
   private runtime?: Promise<ModelRuntime>;
+  private readonly relayMatches = new WeakMap<ModelRuntime, RelayModelMatch[]>();
+  private readonly presets = new WeakMap<ModelRuntime, ModelPreset[]>();
   private modelsConfig?: string;
   private interactions = new Map<string, (value: InteractionAnswer) => void>();
   private readonly sessions = new Map<string, {
@@ -72,13 +76,13 @@ export class PiSessionFactory implements ExecutionFactory {
   }
 
   private getRuntime(): Promise<ModelRuntime> {
-    const modelsConfig = fileContent(resolve(this.config.dataDir, 'pi', 'models.json'));
+    const modelsConfig = JSON.stringify([fileContent(resolve(this.config.dataDir, 'pi', 'models.json')), fileContent(bookPath(this.config.dataDir))]);
     if (modelsConfig !== this.modelsConfig) { this.modelsConfig = modelsConfig; this.runtime = undefined; }
     this.runtime ??= this.createRuntime(this.config, this.apiKey).catch(error => { this.runtime = undefined; throw error; });
     return this.runtime;
   }
 
-  private async createRuntime(config: AppConfig, key?: string): Promise<ModelRuntime> {
+  private async createRuntime(config: AppConfig, key?: string, strict = false): Promise<ModelRuntime> {
     const dir = resolve(config.dataDir, 'pi');
     mkdirSync(dir, { recursive: true });
     const settings = SettingsManager.create(resolve(config.dataDir, 'companion-workspace'), dir, { projectTrusted: false });
@@ -89,8 +93,17 @@ export class PiSessionFactory implements ExecutionFactory {
       authPath: resolve(dir, 'auth.json'), modelsPath: resolve(dir, 'models.json'),
       modelsStorePath: existsSync(resolve(dir, 'model-catalog.json')) ? resolve(dir, 'model-catalog.json') : undefined,
     });
-    configureModel(runtime, config.model);
-    if (key) await runtime.setRuntimeApiKey(config.model.provider, key);
+    configureModel(runtime, config.model, !strict);
+    if (key && (!config.model.baseUrl || runtime.getModel(config.model.provider, config.model.model))) {
+      await runtime.setRuntimeApiKey(config.model.provider, key);
+    }
+    const relays = new Set(readBook(config).connections.map(c => c.id));
+    this.presets.set(runtime, runtime.getProviders().filter(provider => !relays.has(provider.id))
+      .map(provider => ({ id: provider.id, name: provider.name,
+        methods: [...(provider.auth.oauth ? ['oauth' as const] : []), ...(provider.auth.apiKey ? ['api_key' as const] : [])],
+        models: runtime.getModels(provider.id).map(({ id, name, contextWindow, maxTokens }) => ({ id, name, contextWindow, maxTokens })),
+      })).filter(provider => provider.models.length));
+    this.relayMatches.set(runtime, await registerConnections(runtime, config));
     return runtime;
   }
 
@@ -102,25 +115,52 @@ export class PiSessionFactory implements ExecutionFactory {
     return provider && id ? { provider, id } : undefined;
   }
 
-  async getModels(): Promise<ModelCatalog> {
+  async getModels(currentThinking?: string): Promise<ModelCatalog> {
     const runtime = await this.getRuntime();
-    const models = await runtime.getAvailable();
+    const book = readBook(this.config), connections = new Map(book.connections.map(c => [c.id, c]));
+    const models = (await runtime.getAvailable()).filter(m => {
+      const c = connections.get(m.provider);
+      if (c?.deleted) return false;
+      if (c?.enabled) return c.enabled.includes(m.id);
+      if (c?.retired?.includes(m.id) && !c.manual.some(model => model.id === m.id)) return false;
+      const enabled = Object.hasOwn(book.presets ?? {}, m.provider) ? book.presets?.[m.provider]?.enabled : undefined;
+      return !enabled || enabled.includes(m.id);
+    });
     // Only presentation data crosses the execution boundary, never SDK objects or credentials.
-    return { models: models.map(({ provider, id, name }) => ({ provider, id, name })), defaultModel: this.defaultModel() };
+    const settings = SettingsManager.create(resolve(this.config.dataDir, 'companion-workspace'), resolve(this.config.dataDir, 'pi'), { projectTrusted: false });
+    const fallback = settings.getDefaultThinkingLevel() ?? (currentThinking as ModelThinkingLevel | undefined) ?? 'medium';
+    return {
+      models: models.map(m => ({
+        provider: m.provider, id: m.id, name: m.name, levels: getSupportedThinkingLevels(m),
+        defaultThinking: clampThinkingLevel(m, settings.getModelThinkingLevel(m.provider, m.id) ?? fallback),
+      })),
+      defaultModel: this.defaultModel(),
+    };
+  }
+
+  async getRelayModelMatches(draft?: { api: string; ids: string[] }) {
+    const runtime = await this.getRuntime();
+    return draft ? draftMatches(runtime, this.config, draft) : this.relayMatches.get(runtime) ?? [];
+  }
+
+  async testModel(selection: ModelSelection) {
+    const runtime = await this.getRuntime();
+    const model = runtime.getModel(selection.provider, selection.id);
+    if (!model) throw Error('模型缺少能力信息，请先在设置中补充');
+    const reply = await runtime.complete(model, { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] },
+      { maxTokens: 8, maxRetries: 0, signal: AbortSignal.timeout(30000) });
+    if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw Error(reply.errorMessage || '模型测试失败');
   }
 
   /** Pi's own providers and their known models, for choosing a preset connection. */
   async getModelPresets() {
-    const runtime = await this.getRuntime();
-    return runtime.getProviders().filter(provider => !this.config.model.baseUrl || provider.id !== this.config.model.provider)
-      .map(provider => ({ id: provider.id, name: provider.name,
-        models: runtime.getAllModels(provider.id).map(model => ({ id: model.id, name: model.name })) }))
-      .filter(provider => provider.models.length);
+    const runtime = await this.getRuntime(), authenticated = new Set(runtime.getAvailableSnapshot().map(m => m.provider));
+    return (this.presets.get(runtime) ?? []).map(p => ({ ...p, authenticated: authenticated.has(p.id) }));
   }
 
   /** Validate a connection without contacting it: URL, known provider and model capabilities. */
   async checkModel(model: AppConfig['model']) {
-    const runtime = await this.createRuntime({ ...this.config, model: { ...model, apiKeyFile: undefined, apiKeyEnv: undefined } });
+    const runtime = await this.createRuntime({ ...this.config, model: { ...model, apiKeyFile: undefined, apiKeyEnv: undefined } }, undefined, true);
     if (!model.baseUrl && !runtime.getModel(model.provider, model.model)) throw new Error(`服务商 ${model.provider} 没有模型 ${model.model}`);
   }
 
@@ -288,6 +328,7 @@ export class PiSessionFactory implements ExecutionFactory {
         },
         onError: error => notice(`扩展错误：${error.error}`, 'error'),
       });
+      if (isCompanion && options.ref) restoreLegacyOutreachTools(session, native.defaultTools);
     } catch (error) { await dispose(); throw error; }
     const toolText = (result: unknown) => {
       const content = (result as { content?: unknown } | null)?.content;
@@ -372,12 +413,6 @@ export class PiSessionFactory implements ExecutionFactory {
       return native.files.processFileArguments(attachments, { autoResizeImages: false });
     };
     const maintenance = options.personalContext !== undefined ? companionMaintenance(session, runtime) : undefined;
-    let beforeOutreach: string[] | undefined;
-    const restoreTools = () => {
-      if (beforeOutreach) session.setActiveToolsByName(beforeOutreach);
-      beforeOutreach = undefined;
-      outreachPrompt = undefined;
-    };
     const handle: ExecutionSession = {
       ref,
       ...maintenance,
@@ -398,18 +433,15 @@ export class PiSessionFactory implements ExecutionFactory {
             native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
             return { text: '已重新加载 Pi 资源；原工作记录保留，工具连接已重新建立。' };
           }
-          if (current.speakingFirst) {
-            outreachPrompt = text;
-            beforeOutreach = session.getActiveToolNames();
-            session.setActiveToolsByName(beforeOutreach.filter(name => name === 'read'));
-          }
           if (routedReview) text = digestReviewInput(text);
           const files = await filesFor(attachments);
           if (options.memoryReview) await promptReview(session,text);
-          else if (current.speakingFirst) await session.sendCustomMessage({
-            customType:'miku-outreach', content:'[Miku 主动发言]', display:false,
-          }, { triggerTurn:true });
-          else await session.prompt((files?.text ?? '') + text, { images: files?.images });
+          else if (current.speakingFirst) {
+            outreachPrompt = text;
+            await session.sendCustomMessage({
+              customType:'miku-outreach-message', content:'[Miku 主动发言]', display:false,
+            }, { triggerTurn:true });
+          } else await session.prompt((files?.text ?? '') + text, { images: files?.images });
           const last = lastAssistant as Extract<(typeof session.messages)[number], { role: 'assistant' }> | undefined;
           if (exhaustedReview) return { reviewLimit: exhaustedReview, text: '复盘达到 Hermes 的' + exhaustedReview + '预算，保留已完成的候选。' };
           if (last?.stopReason === 'error' || last?.stopReason === 'aborted') throw new Error(last.errorMessage ?? `模型运行 ${last.stopReason}`);
@@ -418,14 +450,13 @@ export class PiSessionFactory implements ExecutionFactory {
           const end = manager.getLeafId();
           return { text: output, evidence: end && !options.skillReview && end !== start ? { start, end, toolIterations, modelIterations: iterations, skillManaged,
             model: session.model ? { provider: session.model.provider, id: session.model.id } : undefined } : undefined };
-        } finally { restoreTools(); running = false; }
+        } finally { outreachPrompt = undefined; running = false; }
       },
       steer: async (text, attachments) => {
         if (!running) return false;
         const files = await filesFor(attachments);
-        if (!running || !session.isStreaming) return false;
+        if (!running || outreachPrompt !== undefined || !session.isStreaming) return false;
         text = (files?.text ?? '') + text;
-        restoreTools();
         const disposition = await session.steer(text, files?.images);
         // Input preprocessing may finish after prompt(). A message still in Pi's
         // queue at that point was not consumed; work persists it for the next turn.

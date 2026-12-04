@@ -17,4 +17,6 @@ if (process.isMainFrame && location.href === 'miku://app/web/index.html') contex
   shell: { open: target => ipcRenderer.invoke('shell:open', target), show: target => ipcRenderer.invoke('shell:show', target) },
   app: { info: () => ipcRenderer.invoke('app:info') },
   prefs: { get: () => ipcRenderer.invoke('prefs:get'), set: value => ipcRenderer.invoke('prefs:set', value) },
+  pomodoro: { command: (action, values) => ipcRenderer.invoke('pomodoro:command', action, values),
+    onState: callback => listen('pomodoro:state', callback) },
 });

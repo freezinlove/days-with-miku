@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { Pomodoro } from '../src/pomodoro.js';
+import { temporary } from './helpers.js';
+
+function fixture(start = new Date(2026, 11, 2, 10).getTime(), heartbeatGrace = Infinity) {
+  const temp = temporary(), dir = temp.dir('focus');
+  let at = start, owner = 'desktop', timer = new Pomodoro(dir, () => at, heartbeatGrace);
+  const state = () => timer.snapshot();
+  const command = (action: string, extra = {}) => timer.command({ action, owner, phaseId: state().phase?.id, ...extra });
+  command('attach');
+  return {
+    dir, state, command,
+    elapse(ms: number) { at += ms; },
+    tick(ms: number) { at += ms; return command('tick'); },
+    restart(newOwner = 'next-desktop') { timer.close(); owner = newOwner; timer = new Pomodoro(dir, () => at, heartbeatGrace); command('attach'); },
+    close() { timer.close(); temp.cleanup(); },
+  };
+}
+
+test('default length, final work with no rest, multiple rounds and long rest at the configured interval', () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(f.state().settings, { work: 25, rounds: 4, rest: 5,
+      longEnabled: false, longEvery: 4, longRest: 15, sound: true, notifications: true });
+    assert.deepEqual([f.state().level, f.state().xp], [1, 0]);
+    assert.equal(f.state().totalMinutes, 115);
+    f.command('start', { settings: { work: 1, rounds: 1 } });
+    assert.equal(f.tick(60_000).transitioned, true);
+    assert.equal(f.state().phase, undefined);
+    assert.equal(f.state().todayMs, 60_000);
+    f.command('start', { settings: { rounds: 4, rest: 1, longEnabled: true, longEvery: 2, longRest: 2 } });
+    assert.equal(f.state().totalMinutes, 8);
+    for (const [ms, kind, round] of [
+      [60_000, 'rest', 1], [60_000, 'work', 2], [60_000, 'longRest', 2],
+      [120_000, 'work', 3], [60_000, 'rest', 3], [60_000, 'work', 4],
+    ] as const) {
+      const result = f.tick(ms);
+      assert.equal(result.transitioned, true);
+      assert.equal(result.state.phase?.kind, kind);
+      assert.equal(result.state.phase?.round, round);
+    }
+    assert.equal(f.tick(60_000).state.phase, undefined);
+    assert.equal(f.state().todayMs, 300_000);
+  } finally { f.close(); }
+});
+
+test('pause, resume, skip and end settle the same phase without crediting rest or replaying a stale command', () => {
+  const f = fixture();
+  try {
+    f.command('start', { settings: { work: 1, rounds: 2, sound: false } });
+    const phaseId = f.state().phase!.id;
+    f.elapse(18_000);
+    const paused = f.command('pause').state;
+    assert.equal(paused.phase?.remainingMs, 42_000);
+    assert.equal(paused.todayMs, 18_000);
+    f.tick(100_000);
+    assert.deepEqual(f.command('pause').state, paused);
+    f.command('resume');
+    f.elapse(18_000);
+    f.command('skip');
+    assert.equal(f.state().xp, 1);
+    assert.equal(f.state().todayMs, 36_000);
+    assert.equal(f.command('skip', { phaseId }).state.phase?.kind, 'rest');
+    f.tick(20_000);
+    f.command('skip');
+    f.elapse(1_200);
+    assert.equal(f.command('end').state.todayMs, 37_200);
+    f.command('end');
+    f.restart();
+    assert.equal(f.state().todayMs, 37_200);
+    assert.equal(f.state().settings.sound, false);
+    const db = new DatabaseSync(join(f.dir, 'focus.sqlite'), { readOnly: true });
+    try {
+      const rows = db.prepare('SELECT id, source, ms FROM focus ORDER BY ms').all();
+      assert.deepEqual(rows.map(r => [r.source, r.ms]), [['pomodoro', 1_200], ['pomodoro', 36_000]]);
+      assert.equal(new Set(rows.map(r => r.id)).size, 2);
+    } finally { db.close(); }
+  } finally { f.close(); }
+});
+
+test('remainders cross groups and midnight, and one hour reaches Lv.2', () => {
+  const f = fixture(new Date(2026, 11, 2, 23, 59, 33).getTime());
+  try {
+    for (let i = 0; i < 2; i++) {
+      f.command('start', { settings: { work: 60, rounds: 1 } });
+      f.elapse(18_000); f.command('end');
+      assert.equal(f.state().xp, i);
+    }
+    assert.equal(f.state().todayMs, 9_000);
+    f.command('start', { settings: {} });
+    f.elapse(3_564_000); f.command('end');
+    const { todayMs, level, xp } = f.state();
+    assert.deepEqual({ todayMs, level, xp }, { todayMs: 3_573_000, level: 2, xp: 0 });
+  } finally { f.close(); }
+});
+
+test('sleep, closing, a lost heartbeat and a backend restart preserve only confirmed time', () => {
+  const f = fixture(undefined, 8_000);
+  try {
+    f.command('start', { settings: {} });
+    f.tick(2_000);
+    f.elapse(1_000); f.command('suspend');
+    f.tick(180_000);
+    assert.equal(f.state().todayMs, 3_000);
+    assert.equal(f.state().phase?.paused, true);
+    f.command('resume'); f.elapse(2_000); f.command('detach');
+    assert.equal(f.state().todayMs, 5_000);
+    f.elapse(60_000); f.command('attach'); f.command('resume');
+    const saved = f.tick(2_000).state;
+    f.elapse(5_000); f.restart();
+    assert.equal(f.state().phase?.paused, true);
+    assert.equal(f.state().phase?.id, saved.phase?.id);
+    assert.equal(f.state().phase?.remainingMs, saved.phase?.remainingMs);
+    f.command('resume'); f.tick(20_000);
+    assert.equal(f.state().phase?.paused, true);
+    assert.equal(f.state().todayMs, 7_000);
+  } finally { f.close(); }
+});

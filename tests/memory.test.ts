@@ -299,20 +299,34 @@ test('the idle buffer starts after both a worker delivery and a pending main int
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('speaking first supplies the intention in the system prompt and ordinary work tools return on the next turn', async () => {
-  const f=await fixture(), factory=new PiFactory(f.config);
+test('a proactive reply can read, blocks a requested write, and leaves normal tools available after reopening', async () => {
+  let call = 0;
+  const f = await fixture({}, (_input, response) => {
+    if (++call === 1) return answer(response, { name:'read', args:{ path:source } });
+    if (call === 2 || call === 4) return answer(response, { name:'write', args:{ path:target, content:'allowed on ordinary input' } });
+    answer(response, '收到。');
+  });
+  const source = join(f.cwd, 'source.txt'), target = join(f.cwd, 'target.txt');
+  writeFileSync(source, 'READ_FIXTURE');
+  let factory = new PiFactory(f.config);
   const options={id:'main',cwd:f.cwd,rolePrompt:'## 工作\n工作职责',appendPrompt:'人格原文',personalContext:'我.md\n自述原文',onEvent:()=>{}};
   try {
     const main=await factory.open({...options,speakingFirst:true});
     await main.run(ownTimePrompt);
-    const outreach=f.requests.at(-1)!;
+    const [outreach, afterRead, afterBlockedWrite] = f.requests;
+    assert.ok(outreach && afterRead && afterBlockedWrite);
+    assert.match(JSON.stringify(afterRead.messages), /READ_FIXTURE/);
+    assert.match(JSON.stringify(afterBlockedWrite.messages), /这次只主动说一句/);
+    assert.equal(existsSync(target), false);
+    for (const input of f.requests) assert.deepEqual(input.tools.map((tool: { function: { name: string } }) => tool.function.name), ['read']);
     const firstPrompt=outreach.messages.find((m:{role:string})=>['system','developer'].includes(m.role)).content;
     assert.match(firstPrompt,/## 工作[\s\S]*- read — [\s\S]*## 陪伴[\s\S]*人格原文[\s\S]*自述原文/);
     assert.ok(firstPrompt.includes('自述原文\n\n' + ownTimePrompt));
     assert.doesNotMatch(firstPrompt,/- (?:bash|edit|write) — /);
     const encodedPrompt = JSON.stringify(ownTimePrompt).slice(1,-1);
     assert.ok(!JSON.stringify(outreach.messages.filter((m:{role:string})=>m.role==='user')).includes(encodedPrompt));
-    assert.ok(!outreach.tools?.some((t:{function:{name:string}})=>t.function.name==='bash'));
+    await factory.close();
+    factory = new PiFactory(f.config);
     const resumed=await factory.open({...options,ref:main.ref});
     await resumed.run('可以，现在动手');
     const normal=f.requests.at(-1)!;
@@ -320,7 +334,74 @@ test('speaking first supplies the intention in the system prompt and ordinary wo
     assert.match(nextPrompt,/- edit — [\s\S]*## 陪伴[\s\S]*自述原文/);
     assert.ok(!JSON.stringify(normal.messages).includes(encodedPrompt));
     assert.ok(normal.tools.some((t:{function:{name:string}})=>t.function.name==='bash'));
+    assert.equal(readFileSync(target, 'utf8'), 'allowed on ordinary input');
   } finally {await factory.close();await f.close();}
+});
+
+test('old read-only outreach transcripts recover prior or configured tools when reopened', async t => {
+  for (const firstMessage of [true, false]) await t.test(firstMessage ? 'outreach began the history' : 'outreach removed recorded tools', async () => {
+    const defaults = firstMessage ? ['read', 'write'] : ['read', 'write', 'edit'];
+    const f = await fixture({ defaultTools: defaults });
+    let factory = new PiFactory(f.config);
+    const options = { id:'main', cwd:f.cwd, rolePrompt:'## 工作', personalContext:'日记', onEvent:()=>{} };
+    try {
+      const initial = await factory.open({ ...options, speakingFirst: firstMessage });
+      await initial.run(firstMessage ? ownTimePrompt : '已有对话');
+      if (!firstMessage) await (await factory.open({ ...options, ref:initial.ref, speakingFirst:true })).run(ownTimePrompt);
+      await factory.close();
+
+      // Reproduce the two JSONL shapes saved by Pi 1.5.2 before the fix.
+      const records = readFileSync(initial.ref, 'utf8').trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
+      const firstSystem = records.find(entry => entry.message?.role === 'system');
+      const markerIndex = records.findIndex(entry => entry.customType === 'miku-outreach-message');
+      const marker = records[markerIndex];
+      marker.customType = 'miku-outreach';
+      const declarations = firstSystem.message.toolsAdded;
+      if (firstMessage) {
+        firstSystem.message.toolsAdded = declarations.filter((tool: {name: string}) => tool.name === 'read');
+      } else {
+        const patch = { type:'message', id:'badc0ffe', parentId:marker.parentId, timestamp:marker.timestamp,
+          message:{ role:'system', content:'', timestamp:Date.now(), toolsRemoved:declarations.filter((tool: {name: string}) => tool.name !== 'read') } };
+        marker.parentId = patch.id;
+        records.splice(markerIndex, 0, patch);
+      }
+      writeFileSync(initial.ref, records.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+
+      factory = new PiFactory(f.config);
+      const resumed = await factory.open({ ...options, ref:initial.ref });
+      await resumed.run('从这里继续');
+      assert.equal(resumed.ref, initial.ref);
+      const restored = f.requests.at(-1)!.tools.map((tool: { function: { name: string } }) => tool.function.name);
+      assert.deepEqual(new Set(restored), new Set(defaults));
+    } finally { await factory.close(); await f.close(); }
+  });
+});
+
+test('a user message during a proactive reply runs separately even when the reply fails', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir:tmp.root, companionPrompt:'persona', personalMemory:true, factory });
+  const id = work.companionId;
+  try {
+    for (const fails of [false, true]) {
+      const outreach = work.submit(id, ownTimePrompt, 'review');
+      await until(() => factory.pending.has(id));
+      const words = fails ? '搭话失败后照常处理' : '用户正常回复';
+      const reply = await work.send(id, words);
+      assert.equal(reply.delivery, 'queued');
+      assert.notEqual(reply.runId, outreach.id);
+      assert.deepEqual(work.getRun(outreach.id).directives, []);
+      assert.deepEqual(factory.steering, []);
+      if (fails) factory.pending.get(id)!.reject(new Error('fixture outreach failed'));
+      else factory.finish(id, '主动开口');
+      await until(() => factory.inputs.at(-1)?.text === words);
+      assert.equal(factory.opened.at(-1)?.speakingFirst, false);
+      assert.equal(work.getRun(outreach.id).status, fails ? 'failed' : 'returned');
+      assert.equal(work.getRun(reply.runId).source, 'user');
+      factory.finish(id, '普通回复');
+      await work.wait(id);
+      assert.equal(work.getRun(reply.runId).status, 'returned');
+    }
+  } finally { await work.close(); tmp.cleanup(); }
 });
 
 test('the companion can edit its self description and write a monthly note with native Pi tools', async () => {

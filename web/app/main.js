@@ -3,6 +3,7 @@ import { updateRunPreview } from '../../dist/preview.js';
 import { Director } from '../director/director.js';
 import { createStore } from './store.js';
 import { createChat } from '../ui/chat.js';
+import { modelPicker } from '../ui/model-picker.js';
 import { createPanel, icon } from '../ui/panel.js';
 import { tasksPanel, taskPanel, localFilePanel } from '../ui/tasks.js';
 import { skillsPanel, skillPanel } from '../ui/skills.js';
@@ -10,6 +11,7 @@ import { settingsPanel } from '../ui/settings.js';
 import { openTaskResult } from '../ui/result-tabs.js';
 import { createAnnotator } from '../ui/annotate.js';
 import { createMusic } from '../ui/music.js';
+import { createPomodoro } from '../ui/pomodoro.js';
 
 const desktop = window.miku;
 const api = (path, body) => desktop.request(path, body);
@@ -41,8 +43,9 @@ async function start() {
       } else desktop.shell.open(href).catch(error => chat.system(error.message));
     },
   });
+  const picker = modelPicker({ store, api, onAvailability: ready => chat.setEnabled(ready, '请在设置里选择已启用的模型'),
+    onEdit: edit => nav.open('settings', { page: 'model', edit }, { replace: true }) });
   chat.setEnabled(false, '正在读取模型设置…');
-  desktop.onEvent(event => { if (event.type === 'model-config') chat.setEnabled(true); });
   const music = createMusic({ desktop, onChange: state => crt?.update(state), onOpenCrt: () => openCrt() });
   const annotate = createAnnotator({ chat, desktop });
   const nav = createPanel({
@@ -50,15 +53,16 @@ async function start() {
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, onChanged: refreshSkills }), skill: skillPanel({ api, onChanged: refreshSkills }),
-      settings: settingsPanel({ api, desktop, music, onModelReady: () => chat.setEnabled(true) }),
+      settings: settingsPanel({ api, desktop, music, picker }),
     },
-    onChange: () => { if (nav.current()) choosingMusic = false; renderRail(); stage?.setMaxFps(nav.current() ? 30 : 60); chat.setFull(shot === 'phone' || !!nav.current()); },
+    onChange: top => { if (top) { choosingMusic = false; pomodoro.collapse(); } renderRail(); stage?.setMaxFps(top ? 30 : 60); },
   });
+  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, closePanels: () => nav.close() });
 
   // ---- right rail ----
   function renderRail() {
     const kind = nav.current()?.kind;
-    $('rail-top').innerHTML = `
+    $('rail-actions').innerHTML = `
       <button class="rb ${kind === 'tasks' || kind === 'task' ? 'on' : ''}" data-open="tasks">${icon('list')}<span class="tip">任务</span></button>
       <button class="rb ${kind === 'skills' || kind === 'skill' ? 'on' : ''}" data-open="skills">${icon('book')}${pendingSkills ? '<span class="dot"></span>' : ''}<span class="tip">做法</span></button>`;
     $('rail-low').innerHTML = `
@@ -112,7 +116,7 @@ async function start() {
   canvas.addEventListener('wheel', event => { if (shot === 'crt') crt.scroll(Math.sign(event.deltaY)); });
 
   // ---- hide interface ----
-  function hideUi(on) { document.body.classList.toggle('ui-hidden', on); hint.hidden = true; }
+  function hideUi(on) { document.body.classList.toggle('ui-hidden', on); $('ui').inert = on; hint.hidden = true; }
   document.addEventListener('pointerdown', event => {
     if (document.body.classList.contains('ui-hidden')) { event.preventDefault(); hideUi(false); }
   }, true);
@@ -122,6 +126,7 @@ async function start() {
     if (document.querySelector('.cm.open, :popover-open')) return;
     if (nav.current()) return nav.current().kind === 'task' || nav.current().kind === 'skill' ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
+    pomodoro.collapse(true);
   });
 
   // ---- director: product facts → performer and camera ----
@@ -141,7 +146,6 @@ async function start() {
     if (out.shot) stage.shot(out.shot);
     if (out.perform) stage.perform(out.perform);
     syncShot();
-    chat.setFull(shot === 'phone' || !!nav.current());
   }, 100);
 
   // ---- connection and first use ----
@@ -173,8 +177,7 @@ async function start() {
   retry.onclick = loadRoom;
   void loadRoom();
   await music.reload();
-  const catalog = await api(`/sessions/${encodeURIComponent(store.state.companionId)}/models`).catch(() => ({ models: [] }));
-  if (catalog.models.length) chat.setEnabled(true);
+  if (await picker.refresh()) chat.setEnabled(true);
   else {
     chat.setEnabled(false, '先在设置里接上模型');
     nav.open('settings', { page: 'model' });
