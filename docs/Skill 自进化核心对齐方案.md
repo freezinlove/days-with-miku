@@ -46,18 +46,18 @@
 
 ### 改法
 
-1. **复盘会话从来源 worker 的 Pi 记录分叉。** harness 用 `SessionManager.inMemory(cwd, options, entries)` 建立内存会话，`entries` 是来源会话当前分支上直到最后一轮被复盘工作结束的条目（沿用现有 `evidence.end` 定位）。不写新的会话文件；复盘中断后重新分叉，不声称恢复了进程状态。
+1. **复盘会话从来源 worker 的 Pi 记录分叉。** 首次打开复盘会话时，harness 用 `SessionManager.open(来源记录).createBranchedSession(结束条目)` 在复盘会话自己的目录里生成一份会话文件，内容是来源会话从开头到被复盘工作结束为止的路径（沿用现有 `evidence.end` 定位）。这与现有的「历史分支」用的是同一个 Pi 接口；复盘会话照常持有自己的记录，让出槽位后按现有方式继续。来源会话的文件不变。
 2. **系统提示与来源 worker 相同。** work 打开复盘会话时，传入与来源 worker 相同的提示参数（`projectContext: true`、同一段协作说明、worker 的交付说明），去掉现在的 `systemPromptOverride`。
-3. **工具定义与来源 worker 相同，运行时只放行 Skill 工具。** 在 harness 内以内联扩展工厂注册一个处理器处理 `tool_call` 事件：工具名不在 `skills_list`、`skill_view`、`skill_manage` 之内时返回 `{ block: true, reason }`。`reason` 照搬 Hermes 的拒绝信息（只把工具名换成 Miku 的）。
+3. **工具定义与来源 worker 相同，运行时只放行 Skill 工具和只读文件工具。** 在 harness 内以内联扩展工厂注册一个处理器处理 `tool_call` 事件。放行范围对应 Hermes `_review_tool_whitelist`（`background_review.py:1204-1244`）：`skills_list`、`skill_view`、`skill_manage`，加上只读的 `read`、`grep`、`find`、`ls`；其余返回 `{ block: true, reason }`。`reason` 与追加在复盘提示后的那句「只能调用 Skill 管理工具」都照搬 Hermes（`:1301-1323`），只换工具名。扩展在复盘中弹出的对话框一律取消，不自动接受。
 4. **复盘提示作为用户消息追加。** `skillReviewPrompt` 加关注点，作为分叉会话的下一条用户消息发出，与 Hermes 一致。
-5. **路由到别的模型时，** 分叉条目改为 Hermes `_digest_history` 的做法：保留末尾 24 条，替换现在的 JSON 摘要。
+5. **路由到别的模型时，** 照 Hermes `_digest_history`（`background_review.py:408-438`）：保留末尾 24 条消息原样（不能从工具结果开头），更早的压成一条摘要用户消息，写进复盘会话的新文件。
 6. **兼容旧记录。** 来源 run 没有 Pi 条目边界（旧版本的记录）时，保留现有 JSON 打包作为退路；这条路径不再扩展。
 
 Pi 能力核实：
 
 | 需要的能力 | 结论 |
 |---|---|
-| 用已有条目建内存会话 | 已核实：`SessionManager.inMemory(cwd, options, entries)` |
+| 从来源记录的某个条目分出一份会话文件 | 已核实：`SessionManager.createBranchedSession(leafId)`，Miku 的历史分支已在用（`src/harness/pi.ts:518`） |
 | 运行时拒绝工具并给出理由 | 已核实：扩展的 `tool_call` 事件可返回 `ToolCallEventResult { block?: boolean; reason?: string }` |
 | harness 在不写扩展文件的情况下注册上面的处理器 | 已核实：资源加载器的 `extensionFactories?: InlineExtension[]`（`dist/core/resource-loader.d.ts:81`）。harness 已用它给 companion 挂 `companionContext`（`src/harness/pi.ts:273`），复盘照同样方式挂一个拦截工厂即可 |
 | 追加一条用户消息继续运行 | 已有：现有 `session.prompt` 路径 |
@@ -120,8 +120,8 @@ Pi 能力核实：
 ### 改法
 
 - 复盘结束时，work 根据本次实际生效（或在审批模式下实际暂存）的候选生成结果，例如「新建做法『月度报表』；补充做法『数据清洗』」。模型自己的结尾文字只留在复盘详情里。
-- 有写入时，聊天中出现一行系统文字（不用她的口吻），带「去查看」，打开「做法」面板对应项；没有写入就不出现。这与现有的扩展失败提示是同一种系统行。
-- 「做法」面板顶部的复盘状态行改用同一条结果。
+- 「做法」面板顶部的复盘状态行和任务详情使用这条结果。
+- 不在聊天里加系统行：AGENTS.md 规定委托、回执和 worker 结果不进主对话，只有需要用户处理的事由她在聊天中提出。用户怎样知道她学到了东西，沿用现有的提及机制：直接写入后，新生效的做法与待确认候选一样记为「未提及」，她在下一次空闲搭话时用自己的话顺带提起，并附 `miku:skill/<id>` 链接；每项只提一次。没有写入就不提。
 
 ## 6. 第三阶段：Curator 精简版（只定范围，暂不实施）
 

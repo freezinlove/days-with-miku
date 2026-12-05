@@ -100,6 +100,7 @@ export interface ExecutionFactory {
     speakingFirst?: boolean;
     rolePrompt?: string;
     skillReview?: boolean;
+    reviewSource?: { ref: string; end: string };
     reviewUsage?: { iterations: number; inputTokens: number };
     appendPrompt?: string;
     personalContext?: string;

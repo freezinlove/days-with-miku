@@ -2,7 +2,7 @@ import { checkScripts } from './checks.js';
 import { scanChanges } from './hermes.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createTwoFilesPatch } from 'diff';
 
@@ -83,6 +83,16 @@ export class Candidates {
     const row = this.db.prepare('SELECT body FROM candidates WHERE id=?').get(id);
     if (!row) throw new Error('找不到 Skill 候选');
     return JSON.parse(String(row.body));
+  }
+  summarize(ids: string[]) {
+    return ids.map(id => {
+      const { name, title, changes } = this.find(id);
+      const names = name.split(', ');
+      const main = changes.find(change => (change.main === change.path || (!change.main && basename(change.path) === 'SKILL.md'))
+        && (names.length === 1 || basename(dirname(change.path)) === names[0]));
+      const action = main?.before === null ? '新建' : main?.after === null ? '删除' : '修改';
+      return action + '做法『' + (title ?? name) + '』';
+    }).join('；');
   }
   details(id: string) {
     const { changes, createdDirectories, mentioned, ...item } = this.find(id);

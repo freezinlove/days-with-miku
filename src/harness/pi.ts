@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import {
-  createAgentSessionFromServices, createAgentSessionServices, DefaultPackageManager, hasTrustRequiringProjectResources, ProjectTrustStore,
+  buildSessionContext, convertToLlm, createAgentSessionFromServices, createAgentSessionServices, DefaultPackageManager, hasTrustRequiringProjectResources, ProjectTrustStore,
   loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import type { TSchema } from 'typebox';
@@ -20,6 +20,44 @@ import { stepsFromMessages, toolDetail } from './steps.js';
 import { companionContext, companionMaintenance, promptReview, restoreLegacyOutreachTools } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
+const skillReviewTools = new Set(['skills_list', 'skill_view', 'skill_manage', 'read', 'grep', 'find', 'ls']);
+
+function forkSkillReview(source: NonNullable<OpenOptions['reviewSource']>, sessionDir: string, cwd: string, routed: boolean) {
+  if (!existsSync(source.ref)) throw new Error('本轮 Pi 记录不可用');
+  const original = SessionManager.open(source.ref, sessionDir, cwd);
+  if (!routed) {
+    const ref = original.createBranchedSession(source.end);
+    if (!ref) throw new Error('Pi 未提供分支会话文件');
+    return SessionManager.open(ref, sessionDir, cwd);
+  }
+  if (!original.getEntry(source.end)) throw new Error('本轮 Pi 记录不可用');
+  // Pi's projection resolves compaction and context edits at the selected leaf.
+  // System/tool declarations are rebuilt from the worker configuration.
+  const messages = convertToLlm(buildSessionContext(original.getEntries(), source.end).messages).filter(m => m.role !== 'system');
+  let first = Math.max(0, messages.length - 24);
+  while (first > 0 && messages[first]?.role === 'toolResult') first--;
+  const manager = SessionManager.create(cwd, sessionDir, { parentSession: source.ref });
+  if (first > 0) {
+    const lines: string[] = [];
+    const clip = (text: string, size: number) => Array.from(text).slice(0, size).join('');
+    for (const message of messages.slice(0, first)) {
+      if (message.role === 'toolResult') continue;
+      const text = (typeof message.content === 'string' ? message.content : message.content.map(part => part.type === 'text' ? part.text : '').join(' '))
+        .trim().replaceAll('\n', ' ');
+      if (message.role === 'user' && text) lines.push('USER: ' + clip(text, 300));
+      if (message.role === 'assistant') {
+        const tools = message.content.flatMap(part => part.type === 'toolCall' ? [part.name] : []);
+        if (tools.length) lines.push('ASSISTANT[tools: ' + tools.join(', ') + ']');
+        if (text) lines.push('ASSISTANT: ' + clip(text, 200));
+      }
+    }
+    const digest = "[Earlier conversation digest — older turns summarised to bound the review's cold-write cost on the routed aux model. Recent turns follow verbatim below.]\n" + lines.join('\n');
+    manager.appendMessage({ role: 'user', content: digest, timestamp: Date.now() });
+  }
+  for (const message of messages.slice(first)) manager.appendMessage(message);
+  return manager;
+}
+
 const fileContent = (path: string) => existsSync(path) ? readFileSync(path, 'utf8') : '';
 const historyEntries = (manager: SessionManager) => manager.getEntries().map(entry => ({ id: entry.id, parentId: entry.parentId,
   role: entry.type === 'message' ? entry.message.role : entry.type,
@@ -190,6 +228,7 @@ export class PiSessionFactory implements ExecutionFactory {
 
   async open(options: OpenOptions): Promise<ExecutionSession> {
     let current = options;
+    const reviewSource = options.skillReview ? options.reviewSource : undefined;
     let outreachPrompt: string | undefined;
     const emit = (event: Parameters<OpenOptions['onEvent']>[0]) => current.onEvent(event);
     const notice = (text: string, level: 'info' | 'warning' | 'error' = 'info', link?: string) => {
@@ -204,7 +243,8 @@ export class PiSessionFactory implements ExecutionFactory {
     };
     const interactions = this.interactions;
     const ask = (kind: 'input' | 'editor' | 'confirm' | 'select', title: string, extra: Record<string, unknown> = {}, signal?: AbortSignal, timeout?: number): Promise<InteractionAnswer> => {
-      if (signal?.aborted) return Promise.resolve(undefined);
+      // Work does not forward review interactions, so nobody could answer them.
+      if (reviewSource || signal?.aborted) return Promise.resolve(undefined);
       const id = randomUUID();
       return new Promise(resolve => {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -242,7 +282,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const agentDir = resolve(this.config.dataDir, 'pi');
     const projectFiles = () => options.projectContext === false ? [] : loadProjectContextFiles({ cwd: options.cwd, agentDir })
       .filter(file => resolve(dirname(file.path)) !== agentDir);
-    const stamp = JSON.stringify([routedReview, options.personalContext !== undefined, options.tools?.map(t => t.name), options.skillReview, options.rolePrompt, options.cwd, options.appendPrompt, projectFiles(),
+    const stamp = JSON.stringify([routedReview, reviewSource, options.personalContext !== undefined, options.tools?.map(t => t.name), options.skillReview, options.rolePrompt, options.cwd, options.appendPrompt, projectFiles(),
       ...['settings.json', 'mcp.json', 'models.json', 'trust.json'].map(name => fileContent(resolve(agentDir, name))),
       ...['settings.json', 'mcp.json'].map(name => fileContent(resolve(options.cwd, '.pi', name)))]);
     const cached = this.sessions.get(options.id);
@@ -253,11 +293,15 @@ export class PiSessionFactory implements ExecutionFactory {
     }
     if (cached) await cached.handle.dispose();
     const privateReview = options.memoryReview || options.skillReview;
+    const isolatedResources = privateReview && !reviewSource;
     const isCompanion = !!options.rolePrompt || options.personalContext !== undefined;
     const sessionDir = resolve(this.config.dataDir, 'sessions', options.id);
     if (!options.memoryReview) mkdirSync(sessionDir, { recursive: true });
     if (options.ref && !existsSync(options.ref)) throw new Error('原 Pi 会话文件不存在，不能静默创建新会话冒充恢复');
-    const manager = options.memoryReview ? SessionManager.inMemory(options.cwd) : options.ref ? SessionManager.open(options.ref, sessionDir, options.cwd) : SessionManager.create(options.cwd, sessionDir);
+    const manager = options.memoryReview ? SessionManager.inMemory(options.cwd)
+      : options.ref ? SessionManager.open(options.ref, sessionDir, options.cwd)
+      : reviewSource ? forkSkillReview(reviewSource, sessionDir, options.cwd, routedReview)
+      : SessionManager.create(options.cwd, sessionDir);
     const trustStore = new ProjectTrustStore(agentDir), resolveTrust = hasTrustRequiringProjectResources(options.cwd);
     const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
     const native = await piNative();
@@ -270,14 +314,19 @@ export class PiSessionFactory implements ExecutionFactory {
         projectTrustContext: { cwd: options.cwd, mode: 'rpc', hasUI: true, ui }, onExtensionError: text => notice(text, 'warning'),
       }) } : undefined,
       resourceLoaderOptions: {
-        extensionFactories: privateReview ? [] : isCompanion
+        extensionFactories: isolatedResources ? [] : reviewSource ? [...native.extensions, pi => {
+          pi.on('tool_call', async ({ toolName }) => {
+            if (!skillReviewTools.has(toolName)) return { block: true, reason:
+              `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
+          });
+        }] : isCompanion
           ? [...native.extensions, companionContext(options.appendPrompt, options.tools, () => current.personalContext, () => outreachPrompt, () => current.quoteInputs)] : native.extensions,
         ...(options.rolePrompt ? { systemPromptOverride:(base: string | undefined) => [options.rolePrompt,base].filter(Boolean).join('\n\n') } : {}),
-        ...(privateReview ? { noExtensions: true, noPromptTemplates: true,
+        ...(isolatedResources ? { noExtensions: true, noPromptTemplates: true,
           systemPromptOverride: () => options.appendPrompt, appendSystemPrompt: [] } : {}),
         noSkills: options.memoryReview, noThemes: true, noContextFiles: true,
         agentsFilesOverride: () => ({ agentsFiles: projectFiles() }),
-        appendSystemPromptOverride: base => privateReview ? [] : [...base, ...(options.appendPrompt && !isCompanion ? [options.appendPrompt] : [])],
+        appendSystemPromptOverride: base => isolatedResources ? [] : [...base, ...(options.appendPrompt && !isCompanion ? [options.appendPrompt] : [])],
       },
     });
     const resources = services.resourceLoader;
@@ -326,7 +375,7 @@ export class PiSessionFactory implements ExecutionFactory {
     }));
     const ref = options.memoryReview ? options.id : manager.getSessionFile();
     if (!ref) throw new Error('Pi 未提供持久会话路径');
-    if (!options.ref && !options.memoryReview) {
+    if (!options.ref && !options.memoryReview && (!reviewSource || !existsSync(ref))) {
       // Work can persist this reference before the first chat message. Reopen the
       // native header so Pi appends to it even if the first turn is only a command.
       writeFileSync(ref, JSON.stringify(manager.getHeader()) + '\n', { flag: 'wx', mode: 0o600 });
@@ -334,7 +383,7 @@ export class PiSessionFactory implements ExecutionFactory {
     }
     const { session, modelFallbackMessage } = await createAgentSessionFromServices({
       services, model, sessionManager: manager, customTools,
-      tools: options.memoryReview ? ['read','bash','edit','write'] : options.skillReview ? customTools.map(tool => tool.name) : undefined,
+      tools: options.memoryReview ? ['read','bash','edit','write'] : options.skillReview && !reviewSource ? customTools.map(tool => tool.name) : undefined,
     });
     if (modelFallbackMessage) notice(modelFallbackMessage, 'warning');
     let disposed = false;
@@ -349,11 +398,13 @@ export class PiSessionFactory implements ExecutionFactory {
     };
     const unsupported = async () => { throw new Error('此扩展使用自定义 Pi 终端组件；请使用 Pi CLI 的交互界面。普通选择、确认和输入已支持。'); };
     try {
+      const defaultUi = session.extensionRunner.getUIContext();
       await session.bindExtensions({ mode: 'rpc',
-        uiContext: { ...session.extensionRunner.getUIContext(), ...ui,
+        uiContext: { ...defaultUi, ...ui,
           setStatus: (_key, text) => emit({ type: 'status', text: text ?? '' }),
           setWorkingMessage: text => emit({ type: 'status', text: text ?? '' }),
-          editor: async (title, initial) => await ask('editor', title, { initial }) as string | undefined, custom: unsupported,
+          editor: async (title, initial) => await ask('editor', title, { initial }) as string | undefined,
+          custom: reviewSource ? defaultUi.custom : unsupported,
         },
         onError: error => notice(`扩展错误：${error.error}`, 'error'),
       });
@@ -464,7 +515,7 @@ export class PiSessionFactory implements ExecutionFactory {
             native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
             return { text: failed.length ? `已重新加载 Pi 资源，原工作记录保留。加载失败：${failed.join('、')}。` : '已重新加载 Pi 资源，原工作记录保留。' };
           }
-          if (routedReview) text = digestReviewInput(text);
+          if (routedReview && !reviewSource) text = digestReviewInput(text);
           const files = await filesFor(attachments);
           if (options.memoryReview) await promptReview(session,text);
           else if (current.speakingFirst) {
