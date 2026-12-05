@@ -117,3 +117,4 @@ export interface ExecutionFactory {
 export { PiFactory } from './process.js';
 export { PiResources } from './resources.js';
 export { PiAccounts, type LoginState } from './accounts.js';
+export { matchQuoteInput } from './native.js';

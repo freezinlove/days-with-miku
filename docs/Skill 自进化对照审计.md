@@ -34,6 +34,17 @@
 
 其余段落（类级 Skill 的形态、Skill 的写法、优先顺序、先读后写、不要记录的失败类型）保持 Hermes 原文。
 
+## 按任务线适配学习信号（2026-12-05）
+
+Hermes 假设用户在同一个 session 里干活和纠正。Miku 的用户只和 companion 对话，worker 只和 companion 对话，所以学习信号的来源按[任务线与 Skill 自进化统一设计](任务线与%20Skill%20自进化统一设计.md)调整。
+
+| Hermes | Miku | 理由 |
+| --- | --- | --- |
+| 前台指引「After difficult/iterative tasks, offer to save as a skill.」 | 改为「save the approach as a skill with skill_manage」 | worker 不面对用户，没有人可以问 |
+| 复盘看到的 `user` 就是用户 | 分叉复盘追加 `skillReviewDelegationNote`：`user` 角色是委托方，只有标着「用户原始输入」「引用的用户原话」「用户原话」的才是用户的话 | 否则她转述的要求会被当成用户纠正和偏好 |
+| 只按迭代计数触发（`_skill_nudge_interval`） | 计数触发保留；任务线在原委托之后又收到过消息，这次交付后直接复盘 | 用户反馈经 companion 转回原 worker，续做的请求数很少，到不了门槛；按任务线规则，继续原 worker 只因用户反馈，这是结构信号，不需要分类器 |
+| 用户在 session 里说出长期偏好，复盘直接看到 | companion 用 `skill_review` 带关注点复盘相关任务线，或在下次委托时带上原话 | worker 看不到主对话 |
+
 ## 修正后复核（2026-11-18）
 
 对照固定提交 `f7e2898a`。按用户选择，Miku 在未配置时采用 Hermes 配置示例的 **15**，保留已有显式设置。Hermes 本身省略该配置时回退到 10。原版 Agent 接本地受控响应连续回答 15 次纯文字问题，前 14 次没有启动复盘，第 15 次启动一次并清零。Miku 通过真实 Pi 子进程在同一边界触发一次，复盘正常完成、零候选。[上游示例](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/cli-config.yaml.example#L1220) · [上游初始化](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/agent/agent_init.py#L1219-L1222)

@@ -538,6 +538,8 @@ export class PiSessionFactory implements ExecutionFactory {
         if (!running) return false;
         const files = await filesFor(attachments);
         if (!running || outreachPrompt !== undefined || !session.isStreaming) return false;
+        // Work persists steering before delivery, after this turn's quote list was opened.
+        if (current.quoteInputs) current = { ...current, quoteInputs: [...current.quoteInputs, text] };
         text = (files?.text ?? '') + text;
         const disposition = await session.steer(text, files?.images);
         // Input preprocessing may finish after prompt(). A message still in Pi's

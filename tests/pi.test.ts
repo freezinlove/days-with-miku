@@ -236,12 +236,12 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     const mainRequest = requests.find(input => input.tools?.some(tool => tool.function.name === 'work_delegate'))!;
     const workerRequest = requests.find(input => JSON.stringify(input.messages).includes('WRITE_FIXTURE') && !input.tools?.some(tool => tool.function.name === 'work_delegate'))!;
     assert.ok(mainRequest && workerRequest);
-    assert.ok(!mainRequest.tools?.some(tool => tool.function.name === 'wait_for_user'));
+    assert.ok(!mainRequest.tools?.some(tool => ['wait_for_user', 'work_list'].includes(tool.function.name)));
     assert.ok(JSON.stringify(mainRequest.messages).includes('MAIN_ONLY_PERSONA_MARKER'));
     const system = String(mainRequest.messages.find(m => m.role === 'system' || m.role === 'developer')?.content);
     const [workPrompt, personal] = system.split('## 陪伴');
     assert.match(workPrompt!, /## 工作[\s\S]*第一步调用 work_delegate[\s\S]*已给出确切文件路径/);
-    assert.match(workPrompt!, /成果批注明确提出修改时.*先用 work_message.*再回复用户/);
+    assert.match(workPrompt!, /用户从任务面板引用或批注成果、要求检查或修改时.*先用 work_message.*再回复用户/);
     assert.ok(personal?.includes('MAIN_ONLY_PERSONA_MARKER'));
     assert.match(personal!, /## 我的记忆[\s\S]*月笔记/);
     assert.doesNotMatch(workPrompt!, /MAIN_ONLY_PERSONA_MARKER|## 我的记忆/);

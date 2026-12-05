@@ -9,7 +9,7 @@ import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { PiFactory, type HarnessEvent } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
-import { companionTools } from '../src/companion/index.js';
+import { companionTools, contextMessage } from '../src/companion/index.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
 import type { MessageReceipt } from '../src/protocol.js';
@@ -216,6 +216,78 @@ test('companion delegates with stable references to original user messages alrea
     await assert.rejects(delegate.execute({ title: 'CSV', cwd: f.cwd, goal: 'FIX_DATES', references: [`u${notifyEntry.id}`] }), /找不到可引用/);
     assert.equal(work.listTasks().length, 1);
   } finally { await work.close(); await f.close(); }
+});
+
+test('work_message forwards earlier user words and the selected panel screenshot only to its original worker', { timeout: 30000 }, async () => {
+  const earlier = 'USE_TWO_DIGIT_MONTHS', latest = 'REVISE_REPORT';
+  const notes = ['保留标题留白', '这里改蓝色'];
+  let workerId: string, panelRef: string;
+  let release: (() => void) | undefined;
+  const f = await fixture({}, (packet, response) => {
+    const last = packet.messages.at(-1);
+    if (!packet.tools?.some((tool: Packet) => tool.function.name === 'work_message') || last.role !== 'user') return answer(response, 'DONE');
+    const content = JSON.stringify(last.content);
+    if (content.includes('WAIT_FOR_ANNOTATION')) {
+      release = () => answer(response, '收到');
+      return;
+    }
+    if (!content.includes(latest)) return answer(response, 'DONE');
+    const marked = (needle: string) => (packet.messages as Packet[]).filter(message => message.role === 'user')
+      .flatMap(message => Array.from(JSON.stringify(message.content)
+        .matchAll(/\[(u[0-9a-f]{8})\] /g), match => ({ id: match[1]!, text: JSON.stringify(message.content) })))
+      .filter(({ text }) => text.includes(needle)).map(({ id }) => id);
+    const panels = marked(notes[0]!);
+    assert.equal(panels.length, 2);
+    assert.notEqual(panels[0], panels[1]);
+    panelRef = panels[0]!;
+    return answer(response, { name: 'work_message', args: { sessionId: workerId, message: '更新报表',
+      references: [...marked(earlier), panelRef, panelRef, ...marked(latest)], attachments: [extra] } });
+  });
+  const first = join(f.cwd, 'first.png'), second = join(f.cwd, 'second.png'), extra = join(f.cwd, 'extra.txt');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAABcAAAAQAQAAAADVVNm1AAAAKElEQVR42mN8+Ogww+F2PoZ2PhlGPj4ZJj4ZCyYZiwImi8JHjETIAQBSNRLgGTZntgAAAABJRU5ErkJggg==';
+  for (const path of [first, second]) writeFileSync(path, Buffer.from(png, 'base64'));
+  writeFileSync(extra, 'EXTRA');
+  const work = new WorkService({ dataDir: f.config.dataDir, companionPrompt: 'Delegate', factory: new PiFactory(f.config), notifyCompanion: false,
+    automaticSkillReviews: false });
+  const tools = companionTools(work);
+  work.setCompanionTools(tools);
+  try {
+    const task = work.delegate('报表', 'CREATE_REPORT', f.cwd);
+    const unrelated = work.delegate('其他任务', 'OTHER', f.cwd);
+    workerId = task.sessionId;
+    await Promise.all([work.wait(workerId), work.wait(unrelated.sessionId)]);
+    const say = async (text: string) => { await work.send(work.companionId, text); await work.wait(work.companionId); };
+    await say(earlier);
+    const context = { taskId: task.id, file: 'report.html', notes };
+    const original = contextMessage(task, context, '先查清楚，不要改');
+    const panel = (path: string) => ({ ...context, title: task.title, text: '先查清楚，不要改', attachments: [path] });
+    await work.send(work.companionId, original, undefined, 'user', [first], panel(first));
+    await work.wait(work.companionId);
+    await work.send(work.companionId, 'WAIT_FOR_ANNOTATION');
+    await until(() => !!release);
+    const receipt = await work.send(work.companionId, original, 'steer', 'user', [second], panel(second));
+    assert.equal(receipt.delivery, 'steering');
+    release!(); release = undefined;
+    await work.wait(work.companionId);
+    const steered = f.requests.find(packet => JSON.stringify(packet.messages.at(-1)?.content)?.includes('second.png'));
+    assert.match(JSON.stringify(steered?.messages.at(-1)?.content) ?? '', /\[u[0-9a-f]{8}\] /);
+    await say(latest);
+    await work.wait(workerId);
+    const run = work.taskResult(task.id).run;
+    assert.equal(run.input, `更新报表\n\n用户原始输入：\n${latest}\n\n引用的用户原话：\n${earlier}\n\n${original}`);
+    assert.deepEqual(run.attachments, [extra, first]);
+    const transferred = f.requests.find(packet => JSON.stringify(packet.messages.at(-1)?.content).includes('更新报表')
+      && !packet.tools?.some((tool: Packet) => tool.function.name === 'work_message'))!;
+    assert.deepEqual(transferred.messages.at(-1).content.filter((part: Packet) => part.type === 'image_url')
+      .map((part: Packet) => part.image_url.url), [`data:image/png;base64,${png}`]);
+    assert.doesNotMatch(await work.history(work.companionId), /\[u[0-9a-f]{8}\]/);
+    const forward = tools.find(tool => tool.name === 'work_message')!;
+    const delegate = tools.find(tool => tool.name === 'work_delegate')!;
+    await assert.rejects(forward.execute({ sessionId: unrelated.sessionId, message: '检查', references: [panelRef!] }), /其他任务的面板消息.*原 worker/);
+    await assert.rejects(delegate.execute({ title: '新任务', goal: '检查', cwd: f.cwd, references: [panelRef!] }), /不能在 work_delegate 中引用任务面板消息/);
+    assert.equal(work.taskResult(unrelated.id).run.input, 'OTHER');
+    assert.equal(work.listTasks().length, 2);
+  } finally { release?.(); await work.close(); await f.close(); }
 });
 
 test('large image attachments preserve the same pixels as native CLI @file input', { timeout: 30000 }, async () => {

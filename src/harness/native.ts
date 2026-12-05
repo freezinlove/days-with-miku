@@ -11,6 +11,21 @@ function piBase() {
   return import.meta.resolve('@earendil-works/pi-coding-agent');
 }
 
+/** Match the original prompt behind Pi's native @file prefix without reading the files again. */
+export function matchQuoteInput(text: string, inputs: Pick<ReadonlySet<string>, 'has'>) {
+  if (text.startsWith('<file name="')) {
+    for (const end of text.matchAll(/<\/file>\n/g)) {
+      const offset = end.index + end[0].length;
+      const prompt = text.slice(offset);
+      if (inputs.has(prompt)) {
+        const files = text.slice(0, offset).matchAll(/(?:^|<\/file>\n)<file name="([^"]+)">/g);
+        return { prompt, paths: new Set(Array.from(files, file => file[1]!)) };
+      }
+    }
+  }
+  if (inputs.has(text)) return { prompt: text, paths: new Set<string>() };
+}
+
 export async function piResourceHelpers() {
   const base = piBase();
   const mcpPackage = findPackageJSON('@earendil-works/pi-mcp', base);

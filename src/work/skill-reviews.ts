@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { saveSkillWriteApproval } from '../config.js';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { ExecutionFactory, SkillResource } from '../harness/index.js';
-import { Candidates, SkillReview, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
+import { Candidates, SkillReview, skillReviewDelegationNote, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import type { WorkStore } from './store.js';
 import type { RunRecord, SessionRecord } from './types.js';
 
@@ -14,9 +14,10 @@ function deliveredWork(run: RunRecord) {
 // A source session spans follow-ups on the same task. An automatic pass is
 // considered only after delivery; an interrupted review is retried on request
 // or when new work arrives, never solely because the backend restarted.
-function reviewBatch(sourceId: string, sessions: SessionRecord[], runs: RunRecord[], manual: boolean, interval: number) {
-  const source = runs.filter(run => run.sessionId === sourceId && deliveredWork(run));
-  const reviews = sessions.filter(session => session.skillReview?.sourceId === sourceId);
+function reviewBatch(session: SessionRecord, sessions: SessionRecord[], runs: RunRecord[], manual: boolean, interval: number) {
+  const sourceRuns = runs.filter(run => run.sessionId === session.id);
+  const source = sourceRuns.filter(deliveredWork);
+  const reviews = sessions.filter(review => review.skillReview?.sourceId === session.id);
   const covered = new Set<string>();
   let active: RunRecord | undefined;
   for (const session of reviews) {
@@ -27,7 +28,10 @@ function reviewBatch(sourceId: string, sessions: SessionRecord[], runs: RunRecor
   const batch = manual ? source : source.filter(run => !covered.has(run.id) && run.evidence);
   const iterations = batch.reduce((sum, run) => (run.evidence?.skillManaged ? 0 : sum) +
     (run.evidence?.modelIterations ?? run.evidence?.toolIterations ?? 0), 0);
-  return { active, ids: manual || (interval > 0 && iterations >= interval) ? batch.map(run => run.id) : [] };
+  const feedback = session.role === 'worker' && !batch.at(-1)?.evidence?.skillManaged
+    && batch.some(run => run !== sourceRuns[0] || run.directives.length > 0);
+  const threshold = !session.scheduledWorker && interval > 0 && iterations >= interval;
+  return { active, ids: manual || feedback || threshold ? batch.map(run => run.id) : [] };
 }
 
 export class WorkSkillReviews {
@@ -108,9 +112,10 @@ export class WorkSkillReviews {
       this.store.saveRun(busy);
       return { sourceRunId: busy.id, status: 'after-turn' };
     }
-    if (!manual && (this.options.automaticSkillReviews === false || this.store.session(id).scheduledWorker)) return;
+    if (!manual && this.options.automaticSkillReviews === false) return;
+    const source = this.store.session(id);
     const {sessions, runs} = this.store.reviewRecords(id);
-    const { active, ids } = reviewBatch(id, sessions, runs, manual, this.options.skillInterval ?? 15);
+    const { active, ids } = reviewBatch(source, sessions, runs, manual, this.options.skillInterval ?? 15);
     if (active) {
       const queued = this.store.session(active.sessionId);
       const coversRequest = queued.skillReview!.runIds.length === ids.length && queued.skillReview!.runIds.every((runId,i) => runId === ids[i]);
@@ -132,7 +137,6 @@ export class WorkSkillReviews {
       if (manual) throw new Error('此会话还没有已完成的工作');
       return;
     }
-    const source = this.store.session(id);
     const interrupted = manual && !focus ? sessions.findLast(s => s.skillReview?.sourceId === id
       && s.skillReview.runIds.length === ids.length && s.skillReview.runIds.every((runId, i) => runId === ids[i])
       && runs.some(r => r.sessionId === s.id && ['failed','interrupted'].includes(r.status))) : undefined;
@@ -163,17 +167,18 @@ export class WorkSkillReviews {
     const requested = runs.findLast(r => r.sessionId === id && r.status === 'returned' && r.requestedSkillReview !== undefined);
     if (requested && !this.queue.busy(id)) {
       // Another review may still be finishing. Its completion will reconsider this request.
-      const { active, ids } = reviewBatch(id, sessions, runs, true, this.options.skillInterval ?? 15);
+      const { active, ids } = reviewBatch(this.store.session(id), sessions, runs, true, this.options.skillInterval ?? 15);
       if (!active && ids.length) this.request(id, true, requested.requestedSkillReview);
     } else if (automatic) this.request(id, false);
   }
 
   input(session: SessionRecord, focus: string) {
     const { sourceId, runIds } = session.skillReview!;
-    const { ref } = this.store.session(sourceId);
+    const { ref, role } = this.store.session(sourceId);
     const end = this.store.run(runIds.at(-1)!).evidence?.end;
     if (!ref || !end) return { text: () => this.legacyInput(session) };
     return { reviewSource: { ref, end }, text: () => [skillReviewPrompt, skillReviewToolNotice,
+      role === 'worker' && skillReviewDelegationNote,
       focus && skillReviewFocus + '\n' + focus].filter(Boolean).join('\n\n') };
   }
 

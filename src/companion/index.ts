@@ -31,44 +31,43 @@ function schema(properties: Record<string, unknown>, required: string[] = Object
 }
 
 export function companionTools(work: WorkService): AppTool[] {
-  function workerInput(instruction: string, selected: string[] | undefined, workerId?: string) {
+  async function workerInput(instruction: string, selected: string[] | undefined, references: string[] | undefined, workerId?: string) {
     const input = work.companionInputFor(workerId);
-    const text = input && !instruction.includes(input.prompt) ? instruction + '\n\n用户原始输入：\n' + input.prompt : instruction;
-    const attachments = input?.attachments?.length ? [...new Set([...(selected ?? []), ...input.attachments])] : selected;
+    let text = input && !instruction.includes(input.prompt) ? instruction + '\n\n用户原始输入：\n' + input.prompt : instruction;
+    const quotes = await work.companionQuotes(references ?? [], workerId);
+    const attached = [...(input?.attachments ?? []), ...quotes.flatMap(quote => quote.attachments ?? [])];
+    const attachments = attached.length ? [...new Set([...(selected ?? []), ...attached])] : selected;
+    const quoted = [...new Set(quotes.map(quote => quote.prompt).filter(prompt => !text.includes(prompt)))];
+    if (quoted.length) text += '\n\n引用的用户原话：\n' + quoted.join('\n\n');
     return { text, attachments };
   }
   return [
     {
       name: 'work_delegate',
-      description: '在指定目录启动 worker，传入任务要求和相关材料。',
+      description: '在指定目录启动新的 worker，传入任务要求和相关材料。',
       parameters: schema({ title: text, goal: text, cwd: directory, attachments, references: { type: 'array', items: text,
         description: '从近期消息的 [u…] 标记选与本任务有关的用户原话，填标记内的 ID。' } }, ['title', 'goal', 'cwd']),
       execute: async args => {
-        const input = workerInput(string(args, 'goal'), args.attachments as string[] | undefined);
-        const quotes = (await work.companionQuotes((args.references as string[] | undefined) ?? []))
-          .filter(quote => !input.text.includes(quote));
-        const goal = quotes.length ? `${input.text}\n\n引用的用户原话：\n${quotes.join('\n\n')}` : input.text;
-        const { id, sessionId } = work.delegate(string(args, 'title'), goal, string(args, 'cwd'), { attachments: input.attachments });
+        const input = await workerInput(string(args, 'goal'), args.attachments as string[] | undefined, args.references as string[] | undefined);
+        const { id, sessionId } = work.delegate(string(args, 'title'), input.text, string(args, 'cwd'), { attachments: input.attachments });
         return { id, sessionId };
       },
-    },
-    {
-      name: 'work_list', description: '查看委托任务的主题和状态。',
-      parameters: schema({}), execute: async () => work.listTasks(),
     },
     {
       name: 'work_result', description: '查看指定任务的最新结果、工作目录和记录入口。',
       parameters: schema({ taskId: text }), execute: async args => work.taskResult(string(args, 'taskId')),
     },
     {
-      name: 'work_message', description: '继续已有任务与成果批注，使用该任务原 worker 的 sessionId。也可向普通工作会话追加要求。',
-      parameters: schema({ sessionId: text, message: text, attachments, mode: { type: 'string', enum: ['steer', 'followUp'], description: '默认 steer。' } }, ['sessionId', 'message']),
+      name: 'work_message', description: '继续对话里出现过的任务，转交追加、纠正、返工或成果批注，使用该任务原 worker 的 sessionId。',
+      parameters: schema({ sessionId: text, message: text, attachments, references: { type: 'array', items: text,
+        description: '从近期消息的 [u…] 标记选这件事仍需要的用户原话，填标记内的 ID。面板消息只能带给它所属任务的 worker。' },
+        mode: { type: 'string', enum: ['steer', 'followUp'], description: '默认 steer。' } }, ['sessionId', 'message']),
       execute: async args => {
         const id = string(args, 'sessionId');
         if (id === work.companionId) throw new Error('此工具用于工作会话，主对话直接回复用户');
         const mode = args.mode;
         if (mode !== undefined && mode !== 'steer' && mode !== 'followUp') throw new Error('未知消息模式');
-        const input = workerInput(string(args, 'message'), args.attachments as string[] | undefined, id);
+        const input = await workerInput(string(args, 'message'), args.attachments as string[] | undefined, args.references as string[] | undefined, id);
         return work.send(id, input.text, mode ?? 'steer', 'delegation', input.attachments);
       },
     },

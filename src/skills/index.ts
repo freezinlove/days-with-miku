@@ -10,7 +10,7 @@ export { Candidates };
 export type CandidateList = ReturnType<Candidates['list']>;
 export type CandidateDetails = ReturnType<Candidates['details']>;
 
-export { foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from './prompt.js';
+export { foregroundSkillGuidance, skillReviewDelegationNote, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from './prompt.js';
 
 const string = { type: 'string' };
 function schema(properties: Record<string, unknown>, required: string[]) {
