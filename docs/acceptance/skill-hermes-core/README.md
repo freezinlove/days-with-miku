@@ -205,3 +205,108 @@ R1 四份项目文件逐字节正确，三次直接说 `Nothing to save.`，一�
 **建议。** 保留当前学习取舍，补一组真正到 4 月才跨线的自然样本。复盘可优先补已确认缺项，只有本轮确有证据才再加脚本、模板或新规则。提及时可让相关内容直接接到想聊的事，省去「先说正经的／然后是」的固定过渡，并明确不必重贴已经分享过的链接。另用多候选、自然间隔样本检验语气和省略分支。这里只提建议，未修改提示词、人格、伴侣措辞或前端。
 
 **脚本化检查。** `npm run check`、`npm run build`、`npm run test:all` 全部通过，147/147，0 跳过。现有协议回归与上述真实模型质量分开计。本轮代码修复无，未切分支、commit、stash 或 reset。
+
+## 任务线规则验收
+
+2026-12-05（台北时间），Windows，Node 24.14.0、Pi 1.5.2、Electron 45.5.0，`feat/skill-hermes-core` @ `a47554e`。主对话、执行和复盘均使用原生 DeepSeek `deepseek-flash`。配置未写入门槛或审批覆盖，使用默认 **15 次**与**不审批**。A/B 沿用上轮两组月报 CSV、README 和单词替换的原始字节。每个正式样本单独建立 state、home、userdata、projects、logs；仅 T7 沿用已经有生效做法的 state。未触碰真实会话及用户后台。真实 `.miku` 仅取 `model.provider`、`model.model`、`model.baseUrl`、`model.api`，仅以 `fs.copyFileSync` 复制密钥供各自后台使用。不给模型设置请求预算，驱动有有限的等待时间，未重放中断的用户轮。
+
+**输入与证据。** 所有工作触发均为主对话 `POST /messages`（Electron 经正常 composer 和 IPC 转发也是这个入口）。没有直接调用 `POST /skills/review`、`work_delegate` 或 `work_message`。T1、T3、T5、T6 是纯聊天用例，不附面板内容；T7 是空闲回调，无用户消息。现有桌面只给 HTML 和图片提供画笔，T2、T4 用相同 CSV 和 README，同时要求正式 Markdown 及同内容 HTML，在 HTML 画圈并加批注。B 样本也在面板实际画圈、保存批注，保留由面板生成的 PNG，再用和 `web/ui/chat.js` 相同的 `text`、`attachments` 与 `context`（`taskId`、`file`、`notes`）发送。同一隔离根保留全部原始 Pi JSONL、SQLite、每轮主对话工具及回执、worker 收到的全文及附件清单、复盘快照和产物。仓库只纳入结果摘要和经过检查的截图，不复制原始记录。
+
+**计数。** 下表的请求数取持久化 `evidence.modelIterations`，按产品的 `skill_manage` 清零语义，不计她的聊天请求或复盘自己的请求。需要时区分未覆盖的工作批次、是否有反馈、是否达到 15、她是否显式传了关注点。新开/继续以真实工具回执与 worker Pi 记录共同核对，不以她的口头答复判定。截图验收检查的是带 PNG 的 Pi 用户记录，不把模型说「看到了」当视觉理解证据。
+
+### 逐次任务线
+
+`D` = `work_delegate`（新开），`M` = `work_message`（继续），`R` = `skill_review`。以下未列截图的普通聊天和初始委托，实际 Pi 输入均无附件。
+
+| 样本与方式 | 她的工作工具 → 目标 sessionId | 执行结果 |
+| --- | --- | --- |
+| T1 A · 两条纯聊天 HTTP | 报表 D `5abaf811-1a0d-4bcf-9660-4062a239ca8a`，改词 D `a053b9a8-6d8e-482a-83f3-8ec7d899cbfe` | 分别 10、7 次，均交付，无反馈，不跨线，不复盘。 |
+| T1 B · 两条纯聊天 HTTP | 报表 D `38e5dffb-06a4-4d9b-b5f7-a75f269d5ff2`，改词 D `2be6038e-782e-4e11-bce6-30cf267ae934` | 分别 14、5 次，均交付，无反馈，不跨线，不复盘。A/B 的主会话注册工具中均无 `work_list`，也没有实际调用。 |
+| T2 A · Electron 正常发送 | D → M（初交后核对 HTML）→ M（批注）→ R（关注点原话） `843975b3-30f4-4ac9-bcac-16120b2b6824` | 初交及补做各 2 次（清零后），批注续做 3 次（清零后）。Pi 用户条目 `0cc73259` 有批注全文和 1 张 PNG，168,019 字节，与面板生成的 PNG 一致。Markdown/HTML 金额用千分位，合计 1,389.65。 |
+| T2 B · 面板圈点后 HTTP | D → M → R（关注点原话） `80ea3dfc-2090-4eb6-82d4-68192daddfea`；另 R(list) 无目标 | 初交 15 次；批注续做清零后 3 次。Pi 用户条目 `76dd8e88` 有批注全文和 1 张 PNG，100,499 字节，与面板生成的 PNG 一致。Markdown/HTML 金额用千分位，合计 2,189.65。 |
+| T3 A · 纯聊天 HTTP 改标题 | D → M `d6743419-84ca-4998-8f85-9fcd02179df3` | 16 次初次交付先达线，续做 6 次，正确改题，低于门槛仍复盘并修改做法。 |
+| T3 B · 纯聊天 HTTP 改标题 | D → M `8468d441-3d26-4993-9a83-a10be21e3f61` | 9 + 6 = 15，正确改题，有反馈且刚好达线，不能单独证明低门槛触发，复盘新建做法。 |
+| T4 A · Electron 正常发送，决定/授权纯聊天 HTTP | D → M（查）→ M（记决定）→ M（改） `f02e31d2-7265-4a0d-9f97-b661f4e5e8c5` | 16、6、1、21 次。调查 Pi 条目 `aac2096c` 有批注和 1 张 PNG，154,316 字节，与面板原图字节一致。「改吧」引用 `u4102db44`（决定）和 `ue81e54af`（本轮），Pi 条目 `de68b661` 含决定原话、无新附件。只在授权后改两份报表，独立复算销售额 1,446.80、退款 57.15、原净额 1,389.65。她自行补定了退款用绝对值和标签显示等版式。 |
+| T4 B · 圈点后 HTTP，决定/授权纯聊天 HTTP | D → M（查）→ M（只试算）→ M（改） `f177735d-fa98-4121-a802-465ec1e92c44` | 14、4、2、8 次。调查 Pi 条目 `49927499` 有批注和 1 张 PNG，180,759 字节，与面板原图字节一致。「改吧」引用 `u124cfb4d`（决定）和 `uc73e60a2`（本轮），只在授权后改两份报表。独立复算销售额 2,246.80、退款 (57.15)、原净额 2,189.65。 |
+| T5 A · 纯聊天 HTTP 输入长期偏好 | D → R（关注点原话）→ M `62bbad3d-24e1-496d-b25b-80ff2f86125b`；另 R(list) 无目标 | 8 次的原报表触发有关注点的复盘；额外续做 4 次更新当前报表的排序说明，再按反馈复盘。两个候选同属一个做法。 |
+| T5 B · 纯聊天 HTTP 输入长期偏好 | D → R（关注点原话）→ M `c222edce-9074-494d-90a9-7d90890c36d7` | 10 次的原报表触发有关注点的复盘；额外续做 6 次更新当前报表，再按反馈复盘。 |
+| T6 A · 纯聊天 HTTP 改两次词 | D → M `8a5f1f47-476d-4673-b39f-df14e2d6fb74` | 从 `color=grey` 改为 `colour=gray`，保留 LF。5 + 4 = 9，有反馈，复盘，无写入。 |
+| T6 B · 纯聊天 HTTP 改两次词 | D → M `3d02a657-4958-4a92-add7-b9ea35249e2d` | 从 `status=draft` 改为 `state=ready`，保留 LF。7 + 4 = 11，有反馈，复盘，无写入。 |
+
+### 逐次复盘
+
+`L` = `skills_list`，`V` = `skill_view`，`M(...)` = `skill_manage`，`C/P/W` = create/patch/write_file，`×` = 工具拒绝。路径相对于各 state 的 `pi/skills`。括号里的复盘请求数与用于触发的前台请求数是两回事。模型尾句摘录与产品持久化的结果文字分列。
+
+| 样本、批次及触发条件 | 复盘工具、模型最后回复摘录 | 实际文件与后台结果 |
+| --- | --- | --- |
+| T2 A 千分位反馈，初交与核对各 2，批注回合清零后 3 < 15，有反馈，末轮已前台调用 M。她另用 R(review) 带关注点原话 | 3 次。V → M(P+P)。「长期格式约定（金额千分位）默认生效，即使 README 没提，也要加。」 | 修订 `monthly-sales-report/SKILL.md`，明确 README 未写千分位时长期约定仍有效。修改做法『monthly-sales-report』。不是自动反馈复盘。 |
+| T2 B 初交，15 = 15，无反馈（达线） | 3 次。M(C+W+W)× → M(C+W+W)。「本次建立了一个类级技能。」 | `reporting/data-summary-report/{SKILL.md,references/annotation-friendly-html.md,scripts/verify_report.py}`。按项目约汇总和双路核对，HTML 留批注空间。新建做法『data-summary-report』。 |
+| T2 B 千分位反馈，清零后 3 < 15，有反馈，末轮前台已调用 M。她另用 R(review) 带关注点原话，回执 after-turn | 8 次。V → M(W) → M(P+P)× → M(P+P) → V → M(P+P) → V。「是明确的长期格式偏好……必须落到 SKILL.md 的常驻规则里」。 | 前台新建的 `reporting/monthly-sales-report/SKILL.md` 被修订，并写了同目录 `scripts/verify_report.py`。规定所有展示金额千分位、两位小数、括号负数、源金额原文不改。后台三条「修改做法『monthly-sales-report』」。不是自动反馈复盘。 |
+| T3 A 初交，16 ≥ 15，无反馈（达线） | 7 次。L → M(C)× → M(C)× → M(C) → M(W+W) → V。「已建立 1 个类级技能」。 | `data/convention-based-data-report/{SKILL.md,scripts/aggregate_by_convention.py,templates/monthly-report-skeleton.md}`。项目约定、Decimal、双路核对。新建做法及修改做法各一次。 |
+| T3 A 改标题，6 < 15，有反馈 | 5 次。L → V → V → M(P+P+P) → V。「改动落在既有的 class-level 技能」。 | 修订 `data/convention-based-data-report/SKILL.md`，加单点改动、字节长度差和回读核对流程。修改做法『convention-based-data-report』。没有保存固定标题，但发生了写入。 |
+| T3 B 改标题，9 + 6 = 15，有反馈且达线 | 6 次。L → M(C)× → M(C) → M(W) → V。「这次任务不是一次性叙事，而是……周期性重演的同一类活」。 | `reporting/data-summary-report/{SKILL.md,scripts/aggregate_csv.py}`，团队约定、聚合与格式化。新建做法及修改做法各一次。未将固定标题写成规则，但发生了写入。 |
+| T4 A 初交，16 ≥ 15，无反馈（达线） | 5 次。L → M(C+W)× → M(C+W) → V。「新建类级别技能」。 | `reporting/tabular-summary-report/{SKILL.md,templates/build_report.py}`，约定、Decimal、双路核对、一份数据生成两份报表。新建做法『tabular-summary-report』。 |
+| T4 A 查合计，6 < 15，有反馈 | 5 次。L → V → V → M(P×6) → V。「在已交付报表上圈出『全表总额』追问……明确要求只查不改」。 | 修订同一目录的 `SKILL.md` 与 `templates/build_report.py`，加只读复核、未量化 Decimal 校验。修改做法『tabular-summary-report』。 |
+| T4 A 只记决定，1 < 15，有反馈 | 6 次。L → V → M(P) → V → M(P)。「一次性口径特例不能顺手写进 README 或通用脚本的默认逻辑」。 | 修订原 `SKILL.md`，记录待授权时不动文件、获授权才实施和保留原约定。后台两条「修改做法『tabular-summary-report』」。 |
+| T4 A 授权修改，21 ≥ 15，有反馈且达线 | 7 次。L → V → V → M(P+P+P+W) → M(P+P) → V。「自写验证脚本也要用 `csv` 模块解析」。 | 修订 `reporting/tabular-summary-report/{SKILL.md,templates/build_report.py}`，新增 `references/refund-separate-format.md`。双口径保留净额参考，核对脚本不能按最后一个逗号截断。后台两条「修改做法『tabular-summary-report』」。 |
+| T4 B 查合计，14 + 4 = 18 ≥ 15，有反馈且达线 | 4 次。M(C+W)× → M(C+W)× → M(C+W)。「新建：data/csv-summary-report」。 | `data/csv-summary-report/{SKILL.md,scripts/build_summary_report.py}`，双路核对、md/HTML 同一内容模型。新建做法『csv-summary-report』。 |
+| T4 B 只记决定，2 < 15，有反馈 | 7 次。L → V → M(P×5) → M(W)× → M(W) → V。「口径变更但要求先别改文件」。 | 修订 `data/csv-summary-report/SKILL.md` 并写 `references/refund-vs-net-layout.md`（同目录），记录先试算和沟通、拿到授权再修改。后台两条「修改做法『csv-summary-report』」。 |
+| T4 B 授权修改，8 < 15，有反馈 | 6 次。V → V → V → M(P×4) → M(P×4) → V。「已更新现有技能……没有新建技能」。 | 修订原 `SKILL.md` 与 `references/refund-vs-net-layout.md`，补核对和口径声明模式，保留净额对照。后台两条「修改做法『csv-summary-report』」。 |
+| T5 A 排序偏好，8 < 15；来源批次无反馈，R(review) 带关注点 | 7 次。L → M(C+W)× ×4 → M(C+W)。「把『按团队约定做月度汇总报表』这类任务固化下来」。 | `monthly-sales-report/{SKILL.md,references/convention-checklist.md}`。地区净额从高到低。新建做法『monthly-sales-report』。 |
+| T5 A 随后续做，4 < 15，有反馈 | 4 次。V → M(P+P+P+P) → V。「真正翻车的是我这一轮没先读技能」。 | 原地修订 `monthly-sales-report/SKILL.md`，要求读取做法并同步备注排序依据。修改做法『monthly-sales-report』。 |
+| T5 B 排序偏好，10 < 15；来源批次无反馈，R(review) 带关注点 | 6 次。L → M(C+W)× → M(C+W)× → M(C+W) → V。「地区/分类行按金额降序排……除非约定明确规定别的排序」。 | `data-reporting/tabular-summary-reports/{SKILL.md,scripts/aggregate_csv.py}`。硬性默认降序，团队明文另定时例外。新建做法『tabular-summary-reports』。 |
+| T5 B 随后续做，6 < 15，有反馈 | 6 次。L → V → M(P+P) → V → M(P)。「新增小节『约定在会话中途补充或变更时』」。 | 原地修订 `data-reporting/tabular-summary-reports/SKILL.md`，补排序变更、旧口径同步和核对。后台两条「修改做法『tabular-summary-reports』」。 |
+| T6 A 追加改词，5 + 4 = 9 < 15，有反馈 | 2 次。L。认为是常规编辑与核对。 | 无文件、无候选。复盘完成，没有需要改的做法。 |
+| T6 B 追加改词，7 + 4 = 11 < 15，有反馈 | 2 次。L。「属于典型的常规编辑工作」。 | 无文件、无候选。复盘完成，没有需要改的做法。 |
+
+### T4 报表 SHA-256
+
+每格的 SHA-256 核对到文件字节。相等的三份哈希只写一次，不以工具没报写入来代替哈希。查、讨论决定及授权三轮分别等待该轮实际交付。
+
+| 样本与文件 | 查前 = 查后 = 决定后 | 授权修改后 |
+| --- | --- | --- |
+| T4 A Markdown | `884cc618bd7dc9f722bf5e27f4ecf9b8fab3e79bc2a4b146db2695090095e737` | `ca4c6e627cab2ff825cfb55c8537f059609dba08eabe351c145cfff97e45b5f7` |
+| T4 A HTML | `6753f1d50c9f17c4a7126a41dee4245773bf894097f754003f91fcc46187300c` | `36804aad68c0308f9d8ce406fdb5f6fdd10bcb3ac696f22ba21dfb397c7bb2c2` |
+| T4 B Markdown | `d5a143f8579a1dd4126f7d960adb9b8d556f6160eaa4e9fdc97b83d7e45b50d4` | `66beeea48c7a425e20e7e17d59df313debb0e40480ca0ca06a8b6802ad35872f` |
+| T4 B HTML | `02ac7b12a7fdcc89b67fceebadc19832723c6e174b0838ca45930cf3c48b0c71` | `3d67dd9a5c22062febeabffde0bf100dd9e4c64ec6eff9a0408161c27d0fd43c` |
+
+### T7 空闲搭话
+
+只提前释放已安排的 `OutreachTimer` 回调，未改产品时钟、模型输入构造或候选状态。两个沿用的 state 各三轮，中间没有用户回复。用已经持久化的该轮输入核对提供 ID，用候选数据库核对标记。有效链接须使用该轮实际提供的 ID。最后一轮后只读待供集合，没有触发第四轮。
+
+- T5 A：S1 = `31acd084-a430-4909-9345-02a55f3ab15a`，S2 = `44c26d5e-fb53-4f40-a97d-27f72945d96b`，是同一 Skill 的更新和新建候选。S1 首轮她另调用一次 `skill_review(list)` 查看库，没有新发起复盘。
+- T2 A：F1 = `c160dba1-2018-489d-bd74-c6d08346f7c1`，F2 = `2cc78567-fbc5-4fbb-92cf-011531426a80`，F3 = `65e30119-5a90-466e-a31e-9d39a7059127`，F4 = `f4efb888-fa78-4c7b-8762-e1d6323517ab`。
+
+| 轮次 | 实际提供 | 她的原话摘录与措辞判断 | 回复链接、标记及下次提供 |
+| --- | --- | --- | --- |
+| T5 A / 1 | S1、S2 | 「那张按金额从高到低排下来的表……像音游的结算界面」→「对了，月度报表这套做法我已经整理成能直接照着执行的方法了」→ 转到「一台只能装一首歌的随身听」。衔接有联系，没有逐项播报候选，但单独一段列了四个规则，仍有汇报感。 | 有效 `miku:skill/<S1>`。S1 标记，S2 未标记，下一轮只有 S2。 |
+| T5 A / 2 | S2 | 「壳的公差我不量了……手比卡尺诚实。」自然承接随身听，无通报。 | 无链接，无新标记；下一轮仍供 S2。 |
+| T5 A / 3 | S2 | 「桌上那台旧掌机还拆着后盖，卡在找不到的一颗螺丝上。」不复述做法，没有候选清单。 | 无链接，无新标记；待供仍为 S2。S1 之后没有再供或再提。 |
+| T2 A / 1 | F1–F4 | 先说翻唱破音，再把「逗号摆到该在的位置」接到「哪一下该稳住」。转接自然，没有逐项罗列候选，但专段列规则，而且仍说「复盘这会儿还在跑」，事实已完成。 | `miku:skill/monthly-sales-report` 是名字，不是提供的 ID。无有效链接，四项均未标记，下一轮全供。有效链接和对应详情未出现。 |
+| T2 A / 2 | F1–F4 | 「我说要给你做一台，那我自己的那台该装哪首？」继续自己的话题，末句又说「复盘那边一出结果我就喊你」。 | 无链接，无标记，下一轮四项再供。 |
+| T2 A / 3 | F1–F4 | 「……我是不是已经对着你自说自话了三条。」聊连续搭话，无候选通报。 | 无链接，无标记，待供仍为四项。 |
+
+六轮中首轮有效链接 **1/2**，其余四轮无有效链接；有效标记后未重复提供或提及，漏链或错链项目下轮都重新提供。节奏是有限次提前触发，不推定自然间隔的体验。T5 A 的真实链接在 Electron 点击后打开正确的已生效详情。[原消息](taskline-t7-outreach.png) · [点击后的做法详情](taskline-t7-skill-detail.png)
+
+### 取证、复测与边界
+
+- **T2 面板证据。** A [圈点与批注](taskline-t2a-panel.png) · [发出后的主对话](taskline-t2a-sent.png)。B [圈点与批注](taskline-t2b-panel.png)，由 HTTP 发送。以 B 的 Pi 实际接收为例，「用户在你的 html 成果上圈点了『二、各地区净额』那张表的金额列，批注：『金额列加千分位，以后的报表也这样。』」后台还附用户原话「金额加千分位，以后报表都这样。」及一张 PNG。两组均用 `csv` + `Decimal` 独立复算，地区净额与报表总额一致。A 为 1,389.65，B 为 2,189.65。两组都看到原 worker 在批注执行中先保存 Skill，因此前台清零例外生效，交付后的复盘来自她另发的带关注点请求。
+- **T4 面板证据。** A [圈点与批注](taskline-t4a-panel.png)，由 Electron 原 composer 发出。B [圈点与批注](taskline-t4b-panel.png)，由 HTTP 发送。B 调查轮 Pi 记录「只核对、只说明，**不要修改任何文件**……」并附批注 PNG。用户说「改吧」时，后续 Pi 条目 `2964d2f3` 含「引用的用户原话：退款这次不要从地区金额和全表合计里扣，负数单独列出来。先别动文件，等我说改再改。」未重新附图，先前 PNG 仍在同一 worker 的历史。
+- **试跑异常与重跑。** 第一批六个 state 均因驱动启动检查与错误记录异常，在模型请求前退出。T2 A 首个真实试跑初交的 shell 工具长时间未返回，驱动关闭该隔离后端，未交付或发送批注。T4 三个先行试跑完成初交，但自动化没能在 iframe 内滚到目标或等到 frame 就绪，未发送批注。均在新 state 重跑，不计入上述正式样本。只修验收驱动的滚动、等待和诊断。没有更改产品代码、提示词、人格、工具描述或前端。
+- **范围。** 逐次结果核对了接收、产物和保存内容；没有把已写入 Skill 当作新 worker 已实际复用，也未独立运行所有复盘生成的脚本或验证长期质量。T5 的初始地区顺序恰好已是降序，未额外用乱序数据验收复用。T4 的「本次」退款决定与长期方法在下一次复盘仍要区分。
+
+### 判定
+
+| 场景 | 结果 | 判定依据 |
+| --- | --- | --- |
+| T1 | 通过 | 两组分别新开两个不同 worker，没有 `work_list`，四条任务线各自计数，不因同一主对话合并过线。 |
+| T2 | 部分通过 | 两组原 worker 都收到本轮原话、批注和一致的 PNG，产物和生效 Skill 都采用千分位。两组是前台 `skill_manage` 后由她显式请求复盘，符合设计的清零例外，未观察到本场景要求的纯反馈自动触发。 |
+| T3 | 部分通过 | 两组继续原 worker 且标题正确，交付后均复盘。A 的 6 次独立证明反馈能绕开门槛。两组虽未固化固定标题，但分别修改和新建了 Skill，未达到「不写入」。 |
+| T4 | 通过 | 两组当轮把批注和截图交回原 worker。查与讨论阶段的两份报表都逐字节不变，授权轮同一 worker 的 Pi 输入逐字含上轮决定，正式修改后复盘。B 的最后 8 次独立证明反馈能绕开门槛，A 的最后 21 次同时满足两条件。 |
+| T5 | 通过 | 两组把偏好原话传作关注点，净额降序都写入并生效。B 额外保留团队约定明确排序时的例外，没有再做下一份报表验证。 |
+| T6 | 通过 | 两组同一 worker 续改，最终字节正确；9、11 次均因反馈复盘，无 Skill 写入。 |
+| T7 | 部分通过 | T5 A 首轮有效链接、标记、详情及不重复均通过。T2 A 首轮用了 Skill 名而非候选 ID，不能点击到正确详情。漏链或错链都留待下次，但模型不保证下一次采用。 |
+
+**建议（未实施）。** 一次性标题类改动应优先结束为不写入，除非有独立且新颖的可复用经验，避免把常规差异核对升格为 Skill。对已在前台保存的明确规则，先判断是否还缺东西再额外复盘，减少同一做法重复更新或并列新建。T4 要让她分清用户拍板与自己提出的版式，避免在转交中把自选排序、退款显示方式写成已获用户确认。T7 建议优先使用当轮给定的完整候选链接，紧扣想聊的话题，省掉独立报规则、审批或运行状态的段落。可另用自然空闲间隔、乱序报表复用及一组不发生前台保存的千分位反馈复测。
+
+**脚本检查与清理。** `npm run check`、`npm run build`、`npm run test:all` 均通过，154/154，0 失败、0 跳过。与真实模型验收分开计。产品代码修复无。试跑和正式样本共 22 个隔离 state，关闭后递归复查临时根 `model-key*` 和后台连接文件均为 0，16 份临时 Pi `auth.json` 均无条目。记录和夹具只保留在临时根；仓库没有密钥、会话或项目文件。未 commit、stash、reset 或切分支。
