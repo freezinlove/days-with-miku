@@ -18,6 +18,22 @@
 
 第一阶段的复盘用户消息和运行时拒绝分别参考 `agent/background_review.py:1317–1323` 和 `:1303–1307` 的无记忆、无额外工具版本。用户消息中的 Skill 工具限制句未改，拒绝理由中的 `read_file/search_files` 换为 `read/grep/find/ls`。路由摘要参考 `:408–438`，只处理 Pi 压缩后实际可见的对话。候选摘要参考 `:753–830`。从第二阶段起，默认汇总已生效的做法，打开审批时汇总已暂存的候选并加「待确认」。
 
+## 复盘提示词的调整（2026-12-05）
+
+`src/skills/prompt.ts` 的 `skillReviewPrompt` 原本照搬 Hermes `_SKILL_REVIEW_PROMPT`（`agent/background_review.py:532`）。真实模型验收中，琐碎任务（单词替换）被手动复盘时次次写入 Skill：对齐前 2/2，对齐后 2/2。Hermes 用合并版提示词做的对照是 3 次中写了 1 次。用户决定改写其中过于积极的部分。不引入 Hermes 合并版（`:605`）的记忆段，因为 Miku 的 worker 没有个人记忆，关于用户的记忆只归 companion。
+
+| 原文 | 调整 | 理由 |
+| --- | --- | --- |
+| 开头「Be ACTIVE — most sessions produce at least one skill update, even if small. A pass that does nothing is a missed learning opportunity…」 | 改为：判断是否需要更新；只有未来会话确实受益、又自己做不对的内容才写；只复述常识的 Skill 是噪音，会在之后的任务中被加载，挤占有用的 Skill | 原句把「不写」定性为失误，推动模型在琐碎任务上硬写 |
+| 「This shapes HOW you update, not WHETHER you update.」 | 删除 | 同上 |
+| 信号「…that a future session would benefit from」 | 改为「…would not arrive at on its own」 | 排除任何会话都能自己做到的通用做法 |
+| — | 新增信号：任务依赖用户或项目特有、未在 AGENTS.md 等常驻上下文中出现的要求（约定、格式、核对、偏好工具） | 原信号以纠正和技巧为主；像团队报表约定这样的内容，即使没有被纠正也应当记下 |
+| 「Do NOT capture」 | 新增：常规工作和通用常识，例如简单编辑、改名或替换、读写移动文件、按要求运行命令；「小心编辑」「验证改动」之类的 Skill 不算技巧 | 直接对应验收中琐碎任务写出的 `text-file-surgical-edit`、`constrained-text-edits` |
+| 结尾「'Nothing to save.' is a real option but should NOT be the default…」 | 改为：上面的信号都没出现，任务常规、顺利、没被纠正、没留下未来缺的东西时，说 'Nothing to save.'，这是正确结果，不是错过的机会 | 原句先否定再许可，模型倾向于避开它 |
+| 两处提到 memory 的比较句 | 删去 memory 的部分 | Miku 的 worker 没有记忆，保留会误导模型 |
+
+其余段落（类级 Skill 的形态、Skill 的写法、优先顺序、先读后写、不要记录的失败类型）保持 Hermes 原文。
+
 ## 修正后复核（2026-11-18）
 
 对照固定提交 `f7e2898a`。按用户选择，Miku 在未配置时采用 Hermes 配置示例的 **15**，保留已有显式设置。Hermes 本身省略该配置时回退到 10。原版 Agent 接本地受控响应连续回答 15 次纯文字问题，前 14 次没有启动复盘，第 15 次启动一次并清零。Miku 通过真实 Pi 子进程在同一边界触发一次，复盘正常完成、零候选。[上游示例](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/cli-config.yaml.example#L1220) · [上游初始化](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/agent/agent_init.py#L1219-L1222)
