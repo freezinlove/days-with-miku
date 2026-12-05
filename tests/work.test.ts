@@ -50,7 +50,7 @@ test('idle outreach offers a candidate once across turns and backend restarts', 
     assert.match(first.text, new RegExp(candidate));
     assert.match(first.text, /新的核对方法/);
     assert.ok(factory.opened.findLast(o => o.id === main)?.speakingFirst);
-    factory.finish(main, 'NO_REPLY'); await work.wait(main);
+    factory.finish(main, `[新的核对方法](miku:skill/${candidate})`); await work.wait(main);
     t.mock.timers.tick(120 * 60_000); await flush();
     assert.doesNotMatch(factory.inputs.filter(i => i.id === main).at(-1)!.text, new RegExp(candidate));
     factory.finish(main, '聊聊别的'); await work.wait(main);
