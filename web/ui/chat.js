@@ -58,8 +58,15 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
         // Model retries and waits are system facts, shown in plain text.
         if (preview?.activity) list.push({ key: run.id + '/activity', sys: true, html: esc(preview.activity) });
       }
+      // Notices meant for the user carry a link to where they can act on them.
+      run.notices?.forEach((notice, n) => {
+        if (notice.link) list.push({ key: `${run.id}/n${n}`, sys: true, linked: true, html: `${esc(notice.text)} <a href="#" data-href="${esc(notice.link)}">去查看</a>` });
+      });
       const failure = run.error || failed[run.status];
-      if (failure && run.source !== 'review') list.push({ key: run.id + '/err', sys: true, html: esc(run.error ? '出错了：' + run.error : failure) });
+      // A failure is one plain line; the full text (stacks, paths) stays in the tooltip.
+      const firstLine = run.error?.split(/\r?\n/)[0].replace(/\s+Require stack:.*$/, '');
+      if (failure && run.source !== 'review') list.push({ key: run.id + '/err', sys: true,
+        html: run.error ? `<span title="${esc(run.error)}">${esc('出错了：' + firstLine)}</span>` : esc(failure) });
     }
     if (state.storageError) list.push({ key: 'storage-error', sys: true, html: esc(state.storageError) });
     for (const [id, { sessionId, request }] of state.interactions) list.push({ key: 'ask/' + id, sys: true, ask: { id, sessionId, request } });
@@ -87,7 +94,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
         nodes.set(item.key, el);
       }
       el.className = item.sys ? 'sys' : item.me ? 'm me' : 'm her';
-      el.dataset.urgent = String(item.key === 'storage-error' || (item.key.endsWith('/err') && item === list.at(-1)));
+      el.dataset.urgent = String(item.key === 'storage-error' || ((item.linked || item.key.endsWith('/err')) && item === list.at(-1)));
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
       if (previous ? previous.nextSibling !== el : stream.firstChild !== el) (previous ? previous.after(el) : stream.prepend(el));
       previous = el;
@@ -116,7 +123,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     if (task) return onOpenTask({id:task.dataset.task,file:task.dataset.file,runId:task.dataset.run,
       changes:task.hasAttribute('data-changes'),listFiles:task.hasAttribute('data-list-files')});
     const link = event.target.closest('[data-href]');
-    if (link) return onLink(link.dataset.href);
+    if (link) { event.preventDefault(); return onLink(link.dataset.href); }
     const ask = event.target.closest('[data-ask]');
     if (ask) {
       const button = event.target.closest('[data-answer], [data-answer-field]');

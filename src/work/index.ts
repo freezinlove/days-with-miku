@@ -7,7 +7,7 @@ import { workspacePath, WorkspaceManager } from '../workspace/index.js';
 import { type SkillReview, skillReviewPrompt } from '../skills/index.js';
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
-import { companionRole, ownTimePrompt, reflectionPrompt } from '../companion/index.js';
+import { companionRole, ownTimePrompt, ownTimeWithSkills, reflectionPrompt } from '../companion/index.js';
 import { WorkMemory } from './personal-memory.js';
 import { OutreachTimer } from './outreach.js';
 import { nextSchedule, prepareSchedule } from './schedules.js';
@@ -40,11 +40,12 @@ interface WorkOptions {
   skillInterval?: number;
   skillKeyEnv?: string;
   automaticSkillReviews?: boolean;
+  resourceDiagnostics?: (loaded: string[], failed: string[]) => void;
   now?: () => number;
 }
 
 function isOutreach(run?: RunRecord) {
-  return run?.source === 'review' && run.input === ownTimePrompt;
+  return run?.source === 'review' && (run.input === ownTimePrompt || run.input.startsWith(ownTimePrompt + '\n\n'));
 }
 
 function validateAttachments(paths?: string[]): void {
@@ -78,6 +79,7 @@ export class WorkService {
     this.store = new WorkStore(resolve(options.dataDir, 'work.sqlite'));
     this.skills = new WorkSkillReviews(options, this.store, {
       ready: () => !this.closing && !this.storageError, busy: id => this.active.get(id)?.record, pump: () => this.pumpQueue(),
+      changed: () => this.emit({ type: 'skills', sessionId: this.companionId }),
     });
     this.store.transaction(() => {
       const interrupted = new Set<string>();
@@ -137,6 +139,9 @@ export class WorkService {
     return () => this.listeners.delete(listener);
   }
 
+  resourcesChanged() { if (!this.closing) this.emit({ type: 'resources', sessionId: this.companionId }); }
+  hasRunningWork() { return this.active.size > 0; }
+
   private emit(event: Omit<WorkEvent, 'seq'>): void {
     // Durable changes are already saved. Include their public records so clients
     // need not race a separate HTTP lookup against later stream events.
@@ -195,7 +200,7 @@ export class WorkService {
       appendPrompt: skillReviewPrompt + (active?.record.input ? '\n\nThe user explicitly requested this review with the following focus — prioritize it over the general instructions above:\n' + active.record.input : ''),
       tools: review.tools(), onEvent: event => this.executionEvent(session.id, event) });
     const foreground = session.role !== 'companion' && this.skills.allowed(session.id)
-      ? this.skills.toolsFor(session.id, active ? [active.record.id] : [], () => active?.handle?.reviewSkills ?? [],
+      ? this.skills.toolsFor(session.id, active ? [active.record.id] : [], () => active?.handle?.reviewSkills?.() ?? [],
         () => !!active && this.active.get(session.id) === active && !active.abort.signal.aborted) : undefined;
     const tools = foreground?.tools(false) ?? [];
     if (session.role === 'worker') tools.push(this.fileDeliveryTool(session));
@@ -387,6 +392,7 @@ export class WorkService {
       this.failStorage(error);
     });
     this.emit({ type: 'run', sessionId, runId: run.id });
+    if (session.skillReview) this.skills.candidates.changed();
   }
 
   private failStorage(error: unknown): void {
@@ -664,6 +670,10 @@ export class WorkService {
   }
 
   private executionEvent(sessionId: string, event: HarnessEvent): void {
+    if (event.type === 'resource-diagnostics') {
+      if (!this.closing) this.options.resourceDiagnostics?.(event.loaded, event.failed);
+      return;
+    }
     if (event.type === 'review-usage') {
       const active = this.active.get(sessionId);
       if (active) {
@@ -684,7 +694,8 @@ export class WorkService {
     const run = active?.record ?? (event.type === 'notice' ? this.store.runs().findLast(item => item.sessionId === sessionId) : undefined);
     if (!run) { if (event.type === 'interaction' || event.type === 'interaction-end') this.emit({ ...event, sessionId }); return; }
     if (event.type === 'notice') {
-      run.notices = [...(run.notices ?? []), { text: event.text.slice(-12000), level: event.level }].slice(-20);
+      const { text, level, link } = event;
+      run.notices = [...(run.notices ?? []), { text: text.slice(-12000), level, ...(link ? { link } : {}) }].slice(-20);
       this.store.saveRun(run);
     } else if (active) {
       if (event.type === 'tool-end' && !event.isError && (event.name === 'write' || event.name === 'edit')) run.changedFiles = true;
@@ -708,7 +719,7 @@ export class WorkService {
     const run = active.record;
     const previousRef = session.ref;
     const source = session.skillReview;
-    const review = this.skills.prepare(session, () => active.handle?.reviewSkills ?? [], () => !this.closing && !active.abort.signal.aborted);
+    const review = this.skills.prepare(session, () => active.handle?.reviewSkills?.() ?? [], () => !this.closing && !active.abort.signal.aborted);
     try {
       active.abort.signal.throwIfAborted();
       // Old sessions retain their actual cwd; never rebuild or relocate their files.
@@ -767,8 +778,10 @@ export class WorkService {
         if (result.evidence && !review && this.skills.allowed(session.id)) run.evidence = result.evidence;
         if (review && source && !active.abort.signal.aborted && !this.closing) {
           const ids = await review.finish();
+          const error = run.notices?.findLast(notice => notice.level === 'error');
           run.result = (result.reviewLimit ? '复盘达到' + result.reviewLimit + '预算。' : '') +
-            (ids.length ? '已提交 ' + ids.length + ' 个待审候选。' : '复盘完成，没有新候选。') + (ids.length && result.text ? '\n' + result.text : '');
+            (ids.length ? '已提交 ' + ids.length + ' 个待审候选。' : error ? '未能提交改动：' + error.text.split(/\r?\n/, 1)[0] : '复盘完成，没有新候选。') +
+            (ids.length && result.text ? '\n' + result.text : '');
         } else run.result = run.source === 'review' && result.text.trim() === 'NO_REPLY' ? '' : result.text;
       }
       run.status = run.stopRequested ? 'stopped' : active.shutdown ? 'interrupted' : 'returned';
@@ -777,6 +790,8 @@ export class WorkService {
       run.result ??= active.preview.text || undefined;
       run.status = run.stopRequested ? 'stopped' : active.shutdown ? 'interrupted' : 'failed';
       run.error = this.options.formatError?.(error) ?? (error instanceof Error ? error.message : String(error));
+      if (review && run.status === 'failed' && !this.skills.candidates.draft(session.id))
+        run.result = '未能提交改动：' + run.error.split(/\r?\n/, 1)[0];
     } finally {
       active.accepting = false;
       await active.deliveries;
@@ -814,13 +829,15 @@ export class WorkService {
       for (const [id, item] of this.interactions) if (item.sessionId === session.id) this.interactions.delete(id);
       this.updateOutreachBusy();
       this.emit({ type: 'run', sessionId: session.id, runId: run.id });
+      if (review) this.skills.candidates.changed();
       if (this.closing || (!outreach && (run.status === 'failed' || run.status === 'interrupted'))) {
         this.endQueued(session.id, 'interrupted', '前一轮未正常完成，排队消息未执行；核对记录后显式继续。');
       }
       this.pumpQueue();
       if (!this.closing && !this.storageError) {
-        if (run.status === 'returned' && (source || run.requestedSkillReview !== undefined || (run.evidence && run.result?.trim()))) {
-          this.skills.afterDelivery(source?.sourceId ?? session.id);
+        if (source && run.status !== 'queued') this.skills.afterDelivery(source.sourceId, run.status === 'returned');
+        else if (run.status === 'returned' && session.role !== 'companion') {
+          this.skills.afterDelivery(session.id, !!run.evidence && !!run.result?.trim());
         }
         if (run.source !== 'notification') this.drainNotifications();
       }
@@ -915,7 +932,11 @@ export class WorkService {
     if (this.timer || this.closing) return;
     if (this.options.personalMemory) {
       this.outreach = new OutreachTimer(() => this.now(), () => {
-        try { this.submit(this.companionId, ownTimePrompt, 'review'); }
+        try {
+          const candidates = this.skills.candidates.unmentioned().filter(item => item.sources.every(source => this.skills.allowed(source.sessionId)));
+          this.submit(this.companionId, ownTimeWithSkills(candidates), 'review');
+          if (candidates.length) this.skills.candidates.markMentioned(candidates.map(item => item.id));
+        }
         catch (error) { this.failStorage(error); }
       });
       this.updateOutreachBusy();

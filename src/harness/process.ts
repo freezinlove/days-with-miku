@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { AppConfig } from '../config.js';
 import { readApiKey, redactError } from '../config.js';
-import type { ExecutionFactory, ExecutionSession, HarnessEvent, InteractionAnswer, SessionDetails } from './index.js';
+import type { ExecutionFactory, ExecutionSession, HarnessEvent, InteractionAnswer, SessionDetails, SkillResource } from './index.js';
 import { PiSessionFactory } from './pi.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
-export type ProcessRequest = { id: number; method: 'open' | 'run' | 'steer' | 'abort' | 'dispose' | 'inspect' | 'compact' | 'fork' | 'answer' | 'title' | 'tidy' | 'cancelMaintenance'; args: unknown[] };
+export type ProcessRequest = { id: number; method: 'open' | 'run' | 'steer' | 'abort' | 'dispose' | 'inspect' | 'compact' | 'fork' | 'answer' | 'title' | 'tidy' | 'cancelMaintenance' | 'reviewSkills'; args: unknown[] };
 export type ProcessMessage = { type: 'response'; id: number; value?: unknown; error?: string }
   | { type: 'event'; event: HarnessEvent }
   | { type: 'tool'; id: number; name: string; args: Record<string, unknown> };
@@ -82,11 +82,11 @@ class SessionProcess {
     this.apiKey = key;
     this.options = options;
     const { onEvent: _onEvent, tools, ...rest } = options;
-    const { ref, reviewSkills } = await this.request<Pick<ExecutionSession, 'ref' | 'reviewSkills'>>('open', config, { ...rest,
+    const { ref } = await this.request<Pick<ExecutionSession, 'ref'>>('open', config, { ...rest,
       tools: tools?.map(({ execute: _execute, ...tool }) => tool) }, key);
     this.opened = true;
     return {
-      ref, reviewSkills, run: (text, attachments) => this.execute('run', text, attachments),
+      ref, reviewSkills: () => this.request<SkillResource[]>('reviewSkills'), run: (text, attachments) => this.execute('run', text, attachments),
       generateTitle: text => this.request<string | undefined>('title', text),
       tidy: prompt => this.request<boolean>('tidy',prompt),
       cancelMaintenance: () => { void this.request('cancelMaintenance').catch(() => {}); },

@@ -513,7 +513,7 @@ test('user can request review, inspect the actual skill diff, return to approve,
   factory.open = async options => {
     const session = await open(options);
     if (!options.skillReview) return session;
-    return { ...session, reviewSkills: [{ name:'delivery', description:'Verify', filePath:path }], run: async () => {
+    return { ...session, reviewSkills: () => [{ name:'delivery', description:'Verify', filePath:path }], run: async () => {
       const tool = (name: string) => options.tools!.find(t => t.name === name)!;
       await tool('skill_view').execute({name:'delivery'});
       await tool('skill_manage').execute({operations:[{name:'delivery',action:'patch',old_string:'Reopen the file.',new_string:'Check the exported file.'}]});

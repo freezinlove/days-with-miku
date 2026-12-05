@@ -1,13 +1,14 @@
-// Settings: model connection, extensions, persona, sound and music folder, data, about.
+// Settings: model connection, tools and extensions, persona, sound and music folder, data, about.
 import { escapeHtml as esc } from './markdown.js';
 import { header } from './panel.js';
 import { connectionForm } from './connections.js';
+import { mountResources } from './resources.js';
 
-const pages = [['model', '模型'], ['ext', '扩展'], ['persona', '人格'], ['sound', '声音'], ['data', '数据'], ['about', '关于']];
+const pages = [['model', '模型'], ['ext', '工具与扩展'], ['persona', '人格'], ['sound', '声音'], ['data', '数据'], ['about', '关于']];
 
-export function settingsPanel({ api, desktop, music, picker }) {
+export function settingsPanel({ api, desktop, music, picker, store }) {
   return {
-    render(el, params) {
+    render(el, params, nav) {
       let page = params.page || 'model';
       el.innerHTML = header({ title: '设置' }) + `<div class="set"><nav>${pages.map(([k, n]) => `<button data-page="${k}">${n}</button>`).join('')}</nav><div class="pg"></div></div>`;
       const pg = el.querySelector('.pg');
@@ -15,7 +16,7 @@ export function settingsPanel({ api, desktop, music, picker }) {
       const show = async next => {
         view?.abort(); view = new AbortController();
         const { signal } = view;
-        page = next;
+        page = params.page = next;
         el.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.page === page));
         pg.innerHTML = '<p class="from">正在读取…</p>';
         try { await views[page](signal); } catch (error) { if (!signal.aborted) pg.innerHTML = `<p class="bad">${esc(error.message)}</p>`; }
@@ -27,12 +28,7 @@ export function settingsPanel({ api, desktop, music, picker }) {
           await connectionForm(mount, { api, desktop, picker, edit: params.edit, signal });
           params.edit = undefined;
         },
-        async ext() {
-          const resources = await api('/resources');
-          const rows = resources.packages.map(r => `<div class="sw"><div><b>${esc(r.source)}</b><span>${r.installed ? '已安装' : '未安装完成'}</span></div><button class="b2 danger" data-remove="${esc(r.source)}">移除</button></div>`).join('');
-          pg.innerHTML = `${rows || '<p class="from">还没有安装扩展</p>'}
-            <div class="fld"><label>安装扩展</label><div class="row"><input data-source placeholder="npm 包名或 Git 地址"><button class="b1" data-install>安装</button></div><small data-note></small></div>`;
-        },
+        ext(signal) { mountResources(pg, { api, desktop, store, nav, signal }); },
         async persona() {
           const persona = await api('/persona');
           pg.innerHTML = `<div class="fld"><label>她的档案</label><textarea data-persona>${esc(persona.text)}</textarea>
@@ -58,22 +54,20 @@ export function settingsPanel({ api, desktop, music, picker }) {
       };
       el.onclick = async event => {
         const t = event.target.closest('button'); if (!t) return;
+        if (t.dataset.page) return show(t.dataset.page);
+        // A reply that arrives after the user moved to another page must not pull them back.
+        const at = view, current = () => view === at;
         const note = text => { const n = pg.querySelector('[data-note]'); if (n) n.textContent = text; };
         try {
-          if (t.dataset.page) return show(t.dataset.page);
-
-          if (t.hasAttribute('data-install')) {
-            note('正在安装…');
-            await api('/resources', { action: 'install', source: pg.querySelector('[data-source]').value.trim() });
-            return show('ext');
-          }
-          if (t.dataset.remove) { await api('/resources', { action: 'remove', source: t.dataset.remove }); return show('ext'); }
-          if (t.hasAttribute('data-save-persona')) { await api('/persona', { text: pg.querySelector('[data-persona]').value }); return show('persona'); }
-          if (t.hasAttribute('data-reset-persona')) { await api('/persona', { reset: true }); return show('persona'); }
-          if (t.hasAttribute('data-folder')) { await desktop.music.choose(); await music.reload(); return show('sound'); }
-          if (t.hasAttribute('data-open-data')) return desktop.shell.open(pg.dataset.dir);
-          if (t.dataset.url) return desktop.shell.open(t.dataset.url);
-        } catch (error) { note(error.message); if (!pg.querySelector('[data-note]')) pg.insertAdjacentHTML('beforeend', `<p class="bad">${esc(error.message)}</p>`); }
+          if (t.hasAttribute('data-save-persona')) { await api('/persona', { text: pg.querySelector('[data-persona]').value }); return current() && show('persona'); }
+          if (t.hasAttribute('data-reset-persona')) { await api('/persona', { reset: true }); return current() && show('persona'); }
+          if (t.hasAttribute('data-folder')) { await desktop.music.choose(); await music.reload(); return current() && show('sound'); }
+          if (t.hasAttribute('data-open-data')) return await desktop.shell.open(pg.dataset.dir);
+          if (t.dataset.url) return await desktop.shell.open(t.dataset.url);
+        } catch (error) {
+          if (!current()) return;
+          note(error.message); if (!pg.querySelector('[data-note]')) pg.insertAdjacentHTML('beforeend', `<p class="bad">${esc(error.message)}</p>`);
+        }
       };
       el.oninput = event => {
         if (event.target.matches('[data-volume]')) {

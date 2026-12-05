@@ -31,6 +31,7 @@ function field(args: Record<string, unknown>, key: string): string {
   return args[key] as string;
 }
 const identifier = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const skillIdentifier = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 function safeSegment(name: string) {
   return !!name && name !== '.' && name !== '..' && !/[<>:"|?*\\/\x00-\x1f]/.test(name)
     && !/[. ]$/.test(name) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
@@ -49,7 +50,8 @@ export class SkillReview {
   private ids: string[] = [];
   private legacy = false;
   private pending = Promise.resolve();
-  constructor(private newSkillsDir: string, private catalog: () => SkillResource[], private allowed: () => boolean,
+  private currentSkills: SkillResource[] = [];
+  constructor(private newSkillsDir: string, private catalog: () => SkillResource[] | Promise<SkillResource[]>, private allowed: () => boolean,
     private store: Candidates, private source: SkillSource, private reviewId?: string, private cwd = newSkillsDir) {
     const body = reviewId && store.draft(reviewId);
     if (body) {
@@ -62,7 +64,12 @@ export class SkillReview {
   }
   private resources() {
     if (!this.allowed()) throw new Error('此工作记录已排除或复盘已停止');
-    return this.catalog();
+    return this.currentSkills;
+  }
+  private owned(path: string, packaged = false) {
+    const rel = relative(this.newSkillsDir, checkedFile(path));
+    if (packaged || !rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel))
+      throw new Error('只能修改 Miku 共享 Skill 目录中的技能；此技能只读，请新建一个 Skill。');
   }
   private list(category?: string) {
     const entries = new Map(this.resources().map(skill => [skill.name, skill]));
@@ -81,7 +88,7 @@ export class SkillReview {
     }).filter(skill => !category || skill.category === category)
       .sort((a, b) => (a.category ?? '').localeCompare(b.category ?? '') || a.name.localeCompare(b.name));
     return { success: true, skills, categories: [...new Set(skills.flatMap(s => s.category ? [s.category] : []))],
-      count: skills.length, hint: 'Use skill_view(name) to load a skill and its linked files.' };
+      count: skills.length, hint: '用 skill_view 读取技能及支持文件。' };
   }
   private main(name: string) {
     const skill = this.resources().find(item => item.name === name);
@@ -119,17 +126,20 @@ export class SkillReview {
     const resources = this.resources();
     const name = field(args, 'name');
     const action = args.action === 'patch' && args.content !== undefined ? 'edit' : field(args, 'action');
-    const relative = args.file_path === undefined ? '' : field(args, 'file_path');
+    const filePath = args.file_path === undefined ? '' : field(args, 'file_path');
     let main: string;
     if (action === 'create') {
-      if (!identifier.test(name) || !safeSegment(name)) throw new Error('无效技能名称');
+      if (!skillIdentifier.test(name) || !safeSegment(name)) throw new Error('无效技能名称');
       if (this.drafts.has(name) || resources.some(item => item.name === name)) throw new Error('已有同名技能，请读取后修订');
       const category = args.category === undefined ? '' : field(args, 'category');
       if (category && (!identifier.test(category) || !safeSegment(category))) throw new Error('无效分类名称');
       main = checkedFile(resolve(this.newSkillsDir, category.trim(), name, 'SKILL.md'));
       if (existsSync(dirname(main)) && readdirSync(dirname(main)).length) throw new Error('已有非空目录，不能接管');
-    } else main = this.main(name);
-    const file = supportPath(main, relative);
+    } else {
+      main = this.main(name);
+      this.owned(main, resources.some(item => item.filePath === main && item.packaged));
+    }
+    const file = supportPath(main, filePath);
     const support = file !== main;
     if (touched.has(file) && action !== 'patch') throw new Error('同批完整覆盖会丢弃先前操作，请合并修改或使用 patch');
     touched.add(file);
@@ -159,9 +169,11 @@ export class SkillReview {
       const parts = after.replace(/^\uFEFF/,'').match(/^---\r?\n([\s\S]*?)\r?\n---\s*\n([\s\S]*)$/);
       if (!parts || !parts[2]!.trim()) throw new Error('SKILL.md 需要 YAML 文件头和非空正文');
       const metadata = parse(parts[1]!);
-      if (typeof metadata?.description !== 'string' || !metadata.description.trim() || !Object.hasOwn(metadata, 'name')) {
+      if (typeof metadata?.description !== 'string' || !metadata.description.trim() || typeof metadata.name !== 'string') {
         throw new Error('请提供技能名称 name 和描述 description');
       }
+      if (!skillIdentifier.test(metadata.name) || !safeSegment(metadata.name)) throw new Error('SKILL.md 的 name 无效');
+      if (action === 'create' && metadata.name !== basename(dirname(main))) throw new Error('技能目录名必须与 SKILL.md 的 name 一致');
       const previousHeader = current?.replace(/^\uFEFF/,'').match(/^---\r?\n([\s\S]*?)\r?\n---/);
       if (Array.from(metadata.description).length > 60 && (!previousHeader || parse(previousHeader[1]!)?.description !== metadata.description)) throw new Error('Hermes 要求新写的技能描述在 60 字符内');
       if (Array.from(metadata.description).length > 1024) throw new Error('技能描述超过 1024 字符');
@@ -169,7 +181,7 @@ export class SkillReview {
     deltas.set(file, { main, path: file, before: deltas.has(file) ? deltas.get(file)!.before : current, after });
     draft.changes.set(file, { main, path: file, before: disk, after });
     this.drafts.set(name, draft);
-    return { staged: true, name, path: relative || 'SKILL.md' };
+    return { staged: true, name, path: filePath || 'SKILL.md' };
   }
   private async batch(args: Record<string, unknown>) {
     if (!Array.isArray(args.operations) || !args.operations.length || args.operations.length > 20) throw new Error('每批应包含 1—20 项操作');
@@ -184,7 +196,16 @@ export class SkillReview {
         names.add(op.name);
         actions.push(op.action + ' ' + op.name + (op.file_path ? '/' + op.file_path : ''));
       }
-      const id = await this.submit([...names].join(', '), actions.join(', '), [...deltas.values()]);
+      const first = this.drafts.get(names.values().next().value!)!;
+      const raw = first.changes.get(first.main)?.after ?? contents(first.main);
+      const header = raw?.replace(/^\uFEFF/, '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+      const metadata = header && parse(header[1]!);
+      const summary = typeof metadata?.description === 'string' ? metadata.description.trim() || undefined : undefined;
+      const rationale = args.rationale === undefined ? undefined : field(args, 'rationale').trim().split(/\r?\n/, 1)[0] || undefined;
+      const id = await this.submit([...names].join(', '), rationale ?? summary ?? '建议更新这个 Skill。', [...deltas.values()], {
+        title: typeof metadata?.name === 'string' && metadata.name.trim() ? metadata.name : [...names].join(', '),
+        summary, rationale,
+      });
       return { success: true, staged: !!id, pending_id: id, changes: actions };
     }
     catch (error) { this.drafts = previous; throw error; }
@@ -244,8 +265,8 @@ export class SkillReview {
         execute: async args => this.list(args.category === undefined ? undefined : field(args, 'category')) },
       { name: 'skill_view', description: '读取现有技能或指定支持文件的当前内容，含本轮已提交的改动。', parameters: schema({ name: string, file_path: string }, ['name']),
         execute: async args => this.view(field(args,'name'), args.file_path === undefined ? '' : field(args,'file_path')) },
-      { name: 'skill_manage', description: '提交有序 operations，单项也用数组。create 和整篇改写用 content；局部 patch 用唯一原文和替换文本。修改已有文件前先读取。成功时整批暂存为一项候选，用户启用后写入正式文件。',
-        parameters: schema({ operations }, ['operations']),
+      { name: 'skill_manage', description: '提交有序 operations，单项也用数组。只写 Miku 共享 Skill 目录，修改前先读取。可用 rationale 一句话说明为什么值得改。成功时整批暂存为一项候选，用户启用后写入正式文件。',
+        parameters: schema({ operations, rationale: string }, ['operations']),
         execute: async args => this.batch(args) },
     ];
     if (readOnlyFiles) tools.push(
@@ -270,25 +291,33 @@ export class SkillReview {
       }, ['pattern']), execute: args => this.search(args) });
     // Pi can dispatch parallel tools from the same assistant message. A batch sees only complete earlier batches.
     return tools.map(tool => ({ ...tool, execute: args => {
-      const result = this.pending.then(() => tool.execute(args));
+      const result = this.pending.then(async () => {
+        if (!this.allowed()) throw new Error('此工作记录已排除或复盘已停止');
+        this.currentSkills = await this.catalog();
+        return tool.execute(args);
+      });
       this.pending = result.then(() => {}, () => {});
       return result;
     } }));
   }
-  private async submit(name: string, reason: string, edits: SkillChange[]) {
+  private async submit(name: string, reason: string, edits: SkillChange[], metadata?: { title: string; summary?: string; rationale?: string }) {
     const changes = edits.filter(c => c.before !== c.after);
     if (!changes.length) return;
+    for (const change of changes) this.owned(change.path);
     await scanChanges(changes, this.store.keyNames);
     const checks = await checkScripts(changes);
     if (!this.allowed()) throw new Error('复盘已停止或来源会话已排除');
     const id = this.store.checkpoint(() => {
-      const id = this.store.stage(name, reason, this.source, changes, checks);
+      const id = this.store.stage(name, reason, this.source, changes, checks, metadata);
       const ids = id && !this.ids.includes(id) ? [...this.ids, id] : this.ids;
       if (this.reviewId) this.store.saveDraft(this.reviewId, JSON.stringify({ids,
         entries: [...this.drafts].map(([n,d]) => [n,d.main,[...d.changes.values()]])}));
       return id;
     });
-    if (id && !this.ids.includes(id)) this.ids.push(id);
+    if (id) {
+      if (!this.ids.includes(id)) this.ids.push(id);
+      this.store.changed();
+    }
     return id;
   }
   private async finishLegacy() {

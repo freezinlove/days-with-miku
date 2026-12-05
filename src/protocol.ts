@@ -27,7 +27,30 @@ export interface PomodoroState {
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord } from './work/index.js';
 export type { ScheduleInput, ScheduleRecord } from './work/index.js';
 export type { WorkspaceState, WorkspaceRecord, RevisionInfo, RevisionDiff, OperationInfo } from './workspace/index.js';
-export type { ResourceInfo } from './harness/index.js';
+export interface ResourceItem {
+  id: string;
+  kind: 'skill' | 'package' | 'mcp';
+  name: string;
+  summary?: string;
+  status: 'ok' | 'disabled' | 'missing' | 'failed' | 'installing';
+  error?: string;
+  source: string;
+  editable?: boolean;
+  path?: string;
+  contents?: { skills: string[]; prompts: string[]; extensions: string[] };
+}
+export interface ResourceInfo {
+  directory: string;
+  mcpConfig: string;
+  packages: { source: string; installed: boolean }[];
+  items: ResourceItem[];
+}
+export type ResourceDetail = ResourceItem & { body?: string };
+export interface McpCheck {
+  status: 'connected' | 'failed' | 'disabled';
+  tools: string[];
+  error?: string;
+}
 
 export type { CandidateList, CandidateDetails } from './skills/index.js';
 export interface SkillReviewSummary { id: string; sourceId: string; title: string; status?: string; result?: string; error?: string; notices?: import('./work/index.js').RunRecord['notices']; usage?: import('./work/index.js').RunRecord['reviewUsage']; }

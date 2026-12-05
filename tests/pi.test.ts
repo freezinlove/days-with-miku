@@ -8,9 +8,96 @@ import { PiFactory } from '../src/harness/index.js';
 import { companionTools, loadCompanionPrompt } from '../src/companion/index.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
-import type { SessionModels } from '../src/protocol.js';
+import type { ResourceInfo, SessionModels } from '../src/protocol.js';
 import { WorkService } from '../src/work/index.js';
 import { temporary, until } from './helpers.js';
+import { answer, fixture } from './model-fixture.js';
+
+test('shared bad factories are isolated for companion and old/new workers, with a truthful reload and linked notice', { timeout: 30000 }, async () => {
+  const f = await fixture({ defaultProjectTrust: 'always' });
+  const app = await startServer(f.config);
+  const work = app.work;
+  const run = async (id: string, input: string) => {
+    const sent = await work.send(id, input);
+    await work.wait(id);
+    return work.getRun(sent.runId);
+  };
+  try {
+    const old = work.delegate('旧工作', '先跑一轮', f.cwd);
+    await work.wait(old.sessionId); await work.wait(work.companionId);
+    const oldRef = work.getSession(old.sessionId).ref;
+    const external = f.tmp.dir('shared-extension'), path = join(external, 'fault.mjs');
+    writeFileSync(path, "export default () => { throw new Error('FACTORY_STACK_SECRET_FIXTURE'); };");
+    // Simulate a previously registered shared path, outside the Pi directory.
+    writeFileSync(join(f.pi, 'settings.json'), JSON.stringify({ packages: [path], defaultProjectTrust: 'always' }));
+    const main = await run(work.companionId, '测试共享故障');
+    assert.equal(main.status, 'returned', main.error);
+    assert.deepEqual(main.notices?.filter(n => n.link), [{ level: 'warning', text: '扩展「fault.mjs」加载失败，已跳过', link: 'miku:settings/resources' }]);
+    assert.doesNotMatch(JSON.stringify(main), /FACTORY_STACK_SECRET_FIXTURE/);
+    const items = (await request<ResourceInfo>(f.config.dataDir, '/resources')).items;
+    assert.equal(items.find(item => item.kind === 'package')?.status, 'failed');
+    const reloaded = await run(work.companionId, '/reload');
+    assert.equal(reloaded.status, 'returned');
+    assert.match(reloaded.result!, /加载失败：fault\.mjs/);
+    assert.doesNotMatch(reloaded.result!, /工具连接已重新建立/);
+    const continued = await run(old.sessionId, '继续旧工作');
+    assert.equal(continued.status, 'returned', continued.error);
+    assert.equal(work.getSession(old.sessionId).ref, oldRef);
+    const fresh = work.delegate('新工作', '照常完成', f.cwd);
+    await work.wait(fresh.sessionId); await work.wait(work.companionId);
+    assert.equal(work.taskResult(fresh.id).run.status, 'returned');
+    assert.equal(work.taskResult(fresh.id).run.notices?.filter(n => n.text.includes('fault.mjs')).length, 1);
+    const projectPath = join(f.tmp.dir('project/.pi/extensions'), 'project-bad.js');
+    writeFileSync(projectPath, "export default () => { throw new Error('project failure'); };");
+    writeFileSync(join(f.cwd, '.pi', 'settings.json'), '{}');
+    const project = work.createSession('user', '项目扩展仍严格', f.cwd);
+    const failed = await run(project.id, '项目错误不能吞');
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.error!, /project-bad\.js/);
+    const fixedPath = join(external, 'fixed.mjs');
+    writeFileSync(fixedPath, 'export default () => {};');
+    writeFileSync(join(f.pi, 'settings.json'), JSON.stringify({ packages: [fixedPath], defaultProjectTrust: 'always' }));
+    const fixed = await run(work.companionId, '/reload');
+    assert.doesNotMatch(fixed.result!, /加载失败/);
+    assert.equal((await request<ResourceInfo>(f.config.dataDir, '/resources')).items.find(item => item.kind === 'package')?.status, 'ok');
+  } finally { await app.close(); await f.close(); }
+});
+
+test('current loader catalog and project MCP fingerprint follow reloads without losing Pi history', { timeout: 25000 }, async () => {
+  const f = await fixture({ defaultProjectTrust: 'always' }, (packet, response) => {
+    const scope = packet.messages.slice(packet.messages.findLastIndex((m: {role: string}) => m.role === 'user'));
+    if (JSON.stringify(scope[0]?.content).includes('VIEW_CURRENT') && scope.at(-1)?.role !== 'tool')
+      return answer(response, { name: 'skill_view', args: { name: 'fresh' } });
+    return answer(response, 'fixture');
+  });
+  const work = new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config), companionPrompt: '', notifyCompanion: false });
+  try {
+    const user = work.createSession('user', '资源重载', f.cwd);
+    const run = async (input: string) => {
+      const receipt = await work.send(user.id, input); await work.wait(user.id);
+      assert.equal(work.getRun(receipt.runId).status, 'returned', work.getRun(receipt.runId).error);
+    };
+    const life = join(f.tmp.root, 'resource-lifetimes.txt');
+    writeFileSync(join(f.tmp.dir('state/pi/extensions'), 'lifetime.js'), "import { appendFileSync } from 'node:fs'; export default () => appendFileSync(" + JSON.stringify(life) + ", 'open\\n');");
+    await run('VIEW_CURRENT without fresh');
+    assert.doesNotMatch(JSON.stringify(f.requests[0]!.messages[0]), /Skill after reload/);
+    assert.match(JSON.stringify(f.requests[1]!.messages.at(-1)), /技能不存在/);
+    const fresh = f.tmp.dir('state/pi/skills/fresh');
+    writeFileSync(join(fresh, 'SKILL.md'), '---\nname: fresh\ndescription: Skill after reload\n---\nRELOAD_SKILL_BODY\n');
+    await run('/reload');
+    await run('VIEW_CURRENT with fresh');
+    const wire = f.requests.at(-1)!;
+    assert.match(JSON.stringify(wire.messages[0]), /Skill after reload/);
+    assert.match(JSON.stringify(wire.messages.at(-1)), /RELOAD_SKILL_BODY/);
+    const ref = work.getSession(user.id).ref;
+    const opens = readFileSync(life, 'utf8');
+    writeFileSync(join(f.tmp.dir('project/.pi'), 'mcp.json'), '{"mcpServers":{}}');
+    await run('MCP_CHANGED');
+    assert.equal(work.getSession(user.id).ref, ref);
+    assert.ok(readFileSync(life, 'utf8').length > opens.length, 'project MCP edit must rebuild the cached runtime');
+    assert.match(await work.history(user.id), /VIEW_CURRENT without fresh/);
+  } finally { await work.close(); await f.close(); }
+});
 
 interface WireMessage { role: string; content?: unknown; }
 interface WireRequest { messages: WireMessage[]; tools?: { function: { name: string } }[]; }

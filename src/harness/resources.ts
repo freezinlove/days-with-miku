@@ -1,12 +1,76 @@
-import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { DefaultPackageManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { execFile } from 'node:child_process';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+import { DefaultPackageManager, SettingsManager, loadSkills, parseFrontmatter, type ResolvedPaths } from '@earendil-works/pi-coding-agent';
 import type { AppConfig } from '../config.js';
+import type { ResourceDetail, ResourceInfo, ResourceItem } from '../protocol.js';
+import { capturePiPackageOutput, checkPiMcp, piResourceHelpers } from './native.js';
 
-export interface ResourceInfo {
-  directory: string;
-  mcpConfig: string;
-  packages: { source: string; installed: boolean }[];
+const exec = promisify(execFile);
+const skillFile = 'SKILL.md';
+const skillName = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const within = (root: string, path: string) => {
+  const rel = relative(root, path);
+  return !!rel && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+};
+
+function publicSource(source: string) {
+  // Git sources may wrap a URL. Never disclose userinfo, query parameters or fragments.
+  return source.replace(/([a-z]+:\/\/)(?:[^/\s]*@)?([^/\s?#]+)([^?\s#]*)(?:[?#]\S*)?/gi, '$1$2$3');
+}
+
+function mcpSource(config: unknown) {
+  if (record(config)) {
+    if (typeof config.url === 'string' && URL.canParse(config.url)) {
+      const url = new URL(config.url);
+      return url.origin + url.pathname.replace(/\$\{[^}]*\}/g, '…');
+    }
+    // Show the executable only, not its arguments, shell fragments or environment.
+    if (typeof config.command === 'string' && !/[&|;<>\r\n]/.test(config.command)) {
+      const name = basename(config.command);
+      if (name && (isAbsolute(config.command) || !/\s/.test(name))) return name;
+    }
+  }
+  return 'MCP 配置';
+}
+
+function jsonObject(path: string, label: string): Record<string, unknown> {
+  if (!existsSync(path)) return {};
+  let value: unknown;
+  try { value = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')); }
+  catch { throw new Error(label + ' 无法读取，请检查 ' + path); }
+  if (!record(value)) throw new Error(label + ' 应为 JSON 对象，请检查 ' + path);
+  return value;
+}
+
+function writeJson(path: string, value: unknown) {
+  const temporary = join(dirname(path), '.' + randomUUID() + '.tmp');
+  try {
+    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, path);
+  } finally { if (existsSync(temporary)) rmSync(temporary); }
+}
+
+function packageError(cause: unknown): Error {
+  const error = cause as NodeJS.ErrnoException;
+  const message = error?.message ?? '';
+  if (error?.code === 'ENOENT' || /(?:is not recognized|not found|无法将.+识别为).*(?:command|命令)|spawn .* ENOENT/i.test(message)) {
+    return new Error(/^(?:spawn )?git\b/i.test(message) ? '没有找到 Git，请安装后重试。' : '没有找到 npm 或配置的包管理器，请安装后重试。');
+  }
+  if (/ETARGET|No matching version|ERR_PNPM_NO_MATCHING_VERSION|couldn.t find remote ref|pathspec .*did not match|error: remote ref does not exist/i.test(message)) {
+    return new Error('找不到指定版本，请核对版本或提交后重试。');
+  }
+  if (/ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|ERR_SOCKET_TIMEOUT|timed? ?out|could not resolve host|unable to access|network|CERT_/i.test(message)) {
+    return new Error('下载连接失败，请检查网络或代理后重试。');
+  }
+  if (/E404|ERR_PNPM_FETCH_404|repository not found/i.test(message)) return new Error('找不到此包或仓库，请核对来源与访问权限。');
+  if (/Path does not exist/.test(message)) return new Error('找不到本地资源，请核对路径。');
+  return new Error('Pi 未能处理此包，请检查来源、包管理器和共享目录权限。');
 }
 
 // Pi's built-in MCP extension also resolves its credentials/config through this
@@ -21,40 +85,340 @@ export function configurePiDirectory(dataDir: string): string {
 export class PiResources {
   readonly directory: string;
   private changing = false;
+  private readonly installs = new Map<string, string | undefined>();
+  private readonly extensionFailures = new Set<string>();
 
-  constructor(config: AppConfig) {
+  constructor(config: AppConfig, private changed = () => {}) {
     this.directory = resolve(config.dataDir, 'pi');
   }
 
-  private manager() {
+  extensionDiagnostics(loaded: string[], failed: string[]) {
+    let changed = false;
+    for (const path of loaded) if (this.extensionFailures.delete(path)) changed = true;
+    for (const path of failed) if (!this.extensionFailures.has(path)) { this.extensionFailures.add(path); changed = true; }
+    if (changed) this.changed();
+  }
+
+  private get mcpConfig() { return resolve(this.directory, 'mcp.json'); }
+
+  private mcpSettings() {
+    const settings = jsonObject(this.mcpConfig, 'MCP 配置');
+    const servers = settings.mcpServers ?? {};
+    if (!record(servers)) throw new Error('mcpServers 应为 JSON 对象，请检查 ' + this.mcpConfig);
+    return { settings, servers };
+  }
+
+  private manager(settings?: SettingsManager) {
     mkdirSync(this.directory, { recursive: true });
-    // Shared explicit installs only. Do not execute project-local resources merely
-    // because an agent was asked to read a new directory.
-    const settings = SettingsManager.create(this.directory, this.directory, { projectTrusted: false });
-    const errors = settings.drainErrors();
-    if (errors.length) throw new Error('Pi settings.json 无法读取，请检查共享资源目录中的配置。');
-    return { settings, packages: new DefaultPackageManager({ cwd: this.directory, agentDir: this.directory, settingsManager: settings }) };
+    settings ??= SettingsManager.create(this.directory, this.directory, { projectTrusted: false });
+    this.checkSettings(settings);
+    const packages = new DefaultPackageManager({ cwd: this.directory, agentDir: this.directory, settingsManager: settings });
+    capturePiPackageOutput(packages);
+    return { settings, packages };
   }
 
-  list(): ResourceInfo {
-    return { directory: this.directory, mcpConfig: resolve(this.directory, 'mcp.json'),
-      packages: this.manager().packages.listConfiguredPackages().filter(item => item.scope === 'user')
-        .map(item => ({ source: item.source, installed: Boolean(item.installedPath) })) };
+  private checkSettings(settings: SettingsManager) {
+    const [error] = settings.drainErrors();
+    if (!error) return;
+    // Some Node JSON errors quote the input. Keep Pi's path and parser position,
+    // but never echo settings contents (e.g. malformed embedded credentials).
+    const message = error.error.message.split(/\r?\n/, 1)[0]!;
+    const safe = error.error instanceof SyntaxError
+      ? message.replace(/,?\s*".*?"\s+is not valid JSON.*|".*"/g, '').replace(/\s+/g, ' ').trim() || 'JSON 语法错误'
+      : message;
+    throw new Error('Pi 设置：' + (error.path ?? error.scope) + '：' + safe);
   }
 
-  async change(action: 'install' | 'remove', source: string): Promise<ResourceInfo> {
-    if (this.changing) throw new Error('正在修改共享扩展，请等待当前安装或移除完成。');
-    if (!source.trim()) throw new Error('请提供 Pi package 来源或本地路径。');
+  private skills(path: string) {
+    return loadSkills({ cwd: this.directory, agentDir: this.directory, includeDefaults: false, skillPaths: [path] });
+  }
+
+  private editable(path: string) {
+    const root = join(this.directory, 'skills');
+    if (!within(root, path) || !existsSync(path)) return false;
+    return within(join(realpathSync(this.directory), 'skills'), realpathSync(path));
+  }
+
+  private packageItem(source: string, installed: boolean, resources: ResolvedPaths): ResourceItem {
+    const belongs = (r: ResolvedPaths['skills'][number]) =>
+      r.metadata.scope === 'user' && r.metadata.origin === 'package' && r.metadata.source === source;
+    const skills = resources.skills.filter(belongs);
+    const prompts = resources.prompts.filter(belongs), extensions = resources.extensions.filter(belongs);
+    const themes = resources.themes.filter(belongs);
+    const contents = {
+      skills: skills.flatMap(r => this.skills(r.path).skills.map(skill => skill.name)),
+      prompts: prompts.map(r => basename(r.path, extname(r.path))),
+      extensions: extensions.map(r => basename(r.path)),
+    };
+    const enabled = [...skills, ...prompts, ...extensions, ...themes].filter(r => r.enabled);
+    const visible = publicSource(source);
+    const status = !installed ? 'missing' : extensions.some(r => r.enabled && this.extensionFailures.has(r.path)) ? 'failed'
+      : enabled.length ? 'ok' : skills.length || prompts.length || extensions.length || themes.length ? 'disabled' : 'failed';
+    const summary = [
+      contents.skills.length ? 'Skill：' + contents.skills.join('、') : '',
+      contents.prompts.length ? '提示模板：' + contents.prompts.join('、') : '',
+      contents.extensions.length ? '扩展：' + contents.extensions.join('、') + '（会以你的权限运行代码）' : '',
+      themes.length ? '主题：' + themes.map(r => basename(r.path, extname(r.path))).join('、') : '',
+    ].filter(Boolean).join('；');
+    const shortName = basename(visible.replace(/^npm:/, '').replaceAll('\\', '/'));
+    return { id: 'package:' + visible, kind: 'package',
+      name: visible.startsWith('npm:') ? shortName.replace(/@.+$/, '') : shortName.replace(/\.git(?=@|$)/, ''),
+      source: visible, status, contents, ...(summary ? { summary } : {}),
+      ...(status === 'missing' ? { error: '找不到已登记的包。' } : status === 'failed'
+        ? { error: enabled.length ? '包内扩展加载失败，已跳过。' : '未发现可用的 Pi 资源。' } : {}),
+    };
+  }
+
+  async list(): Promise<ResourceInfo> {
+    const { packages } = this.manager();
+    const configured = packages.listConfiguredPackages().filter(item => item.scope === 'user');
+    const paths = await packages.resolve(async () => 'skip');
+    const items = new Map<string, ResourceItem>();
+    for (const { source, installedPath } of configured) {
+      const item = this.packageItem(source, !!installedPath, paths);
+      items.set(item.id, item);
+    }
+    for (const [source, error] of this.installs) {
+      const item = this.packageItem(source, false, paths);
+      items.set(item.id, { ...item, status: error ? 'failed' : 'installing', error });
+    }
+    const packaged = new Set(paths.skills.filter(r => r.metadata.origin === 'package')
+      .flatMap(r => this.skills(r.path).skills.map(s => realpathSync(s.filePath))));
+    for (const r of paths.skills.filter(r => r.metadata.origin !== 'package')) {
+      const { skills } = this.skills(r.path);
+      const expected = statSync(r.path, { throwIfNoEntry: false })?.isDirectory() ? join(r.path, skillFile) : r.path;
+      for (const { name, description, filePath: path } of skills.length ? skills : [{ name: basename(dirname(expected)), description: undefined, filePath: expected }]) {
+        const id = 'skill:' + path;
+        if (items.has(id) || (existsSync(path) && packaged.has(realpathSync(path)))) continue;
+        const status = !existsSync(path) ? 'missing' : !r.enabled ? 'disabled' : skills.length ? 'ok' : 'failed';
+        items.set(id, { id, kind: 'skill', name, summary: description, source: dirname(path), path,
+          editable: this.editable(path), status, ...(status === 'failed' ? { error: '无法读取 Skill 名称或描述。' } : {}) });
+      }
+    }
+    const { servers } = this.mcpSettings();
+    if (Object.keys(servers).length) {
+      const { validateMcp } = await piResourceHelpers();
+      for (const [name, config] of Object.entries(servers)) {
+        const id = 'mcp:' + name, invalid = typeof validateMcp(name, config) === 'string';
+        items.set(id, { id, kind: 'mcp', name, source: mcpSource(config),
+          status: invalid ? 'failed' : record(config) && config.enabled === false ? 'disabled' : 'ok',
+          ...(invalid ? { error: 'MCP 配置无效，请检查命令或地址。' } : {}) });
+      }
+    }
+    return { directory: this.directory, mcpConfig: this.mcpConfig,
+      packages: configured.map(item => ({ source: publicSource(item.source), installed: !!item.installedPath })), items: [...items.values()] };
+  }
+
+  async detail(id: string): Promise<ResourceDetail> {
+    const item = (await this.list()).items.find(item => item.id === id);
+    if (!item) throw new Error('找不到此资源');
+    return item.path && existsSync(item.path) ? { ...item, body: readFileSync(item.path, 'utf8') } : item;
+  }
+
+  private async addMcp(source: string) {
+    let input: unknown;
+    try { input = JSON.parse(source); } catch { throw new Error('MCP JSON 格式无效，请检查后重试。'); }
+    if (!record(input)) throw new Error('请提供 MCP JSON 对象。');
+    if (input.inputs !== undefined || /\$\{input:/i.test(JSON.stringify(input))) throw new Error('暂不支持 VS Code 的输入变量，请改用环境变量。');
+    const incoming = input.mcpServers ?? input.servers ?? input;
+    if (!record(incoming) || !Object.keys(incoming).length) throw new Error('请提供至少一个 MCP 服务。');
+    const { validateMcp, mcpNamespace } = await piResourceHelpers();
+    const { settings, servers } = this.mcpSettings();
+    const names = Object.keys(incoming), used = new Set(Object.keys(servers).map(mcpNamespace));
+    for (const [name, entry] of Object.entries(incoming)) {
+      if (record(entry) && entry.type === 'sse') throw new Error('不支持旧 SSE，请使用 stdio 或 Streamable HTTP。');
+      if (typeof validateMcp(name, entry) === 'string') throw new Error('MCP 配置无效，请检查服务名称、命令或 URL。');
+      const namespace = mcpNamespace(name);
+      if (used.has(namespace)) throw new Error('已有同名的 MCP 服务，请先移除原配置。');
+      used.add(namespace);
+    }
+    writeJson(this.mcpConfig, { ...settings, mcpServers: { ...servers, ...incoming } });
+    return '已添加 MCP「' + names.join('、') + '」';
+  }
+
+  private importSkill(path: string) {
+    const file = resolve(path, skillFile);
+    const { skills } = this.skills(file);
+    const skill = skills[0];
+    const name = skill && parseFrontmatter(readFileSync(file, 'utf8')).frontmatter.name;
+    if (typeof name !== 'string' || !skillName.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name))
+      throw new Error('SKILL.md 需要有效的 name 和 description。');
+    const root = join(this.directory, 'skills'), target = join(root, name);
+    mkdirSync(root, { recursive: true });
+    if (relative(join(realpathSync(this.directory), 'skills'), realpathSync(root))) throw new Error('共享 Skill 目录不能指向外部位置。');
+    if (lstatSync(target, { throwIfNoEntry: false })) throw new Error('已有同名 Skill，请先移除或改名。');
+    const temporary = mkdtempSync(join(this.directory, '.skill-'));
+    try {
+      cpSync(path, join(temporary, name), { recursive: true, filter: file => {
+        const info = lstatSync(file);
+        if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile())) throw new Error('Skill 包含链接或特殊文件，请移除后再导入。');
+        return true;
+      } });
+      renameSync(join(temporary, name), target);
+    } finally { rmSync(temporary, { force: true, recursive: true }); }
+    return '已添加 Skill「' + name + '」';
+  }
+
+  private async importGitHubSkill(url: URL) {
+    const [owner, repo, , encodedRef, ...parts] = url.pathname.slice(1).replace(/\/$/, '').split('/');
+    const ref = decodeURIComponent(encodedRef ?? ''), paths = parts.map(decodeURIComponent);
+    if (![owner, repo].every(value => value && /^[\w.-]+$/.test(value) && !['.', '..'].includes(value))
+      || !ref || ref.startsWith('-') || !paths.length
+      || paths.some(part => !part || ['.', '..'].includes(part) || /[\\/:*?[\]\r\n]/.test(part))) {
+      throw new Error('请提供 GitHub 单个 Skill 的目录链接。');
+    }
+    const checkout = mkdtempSync(join(tmpdir(), 'miku-skill-'));
+    const git = (...args: string[]) => exec('git', args, { cwd: checkout, windowsHide: true });
+    try {
+      try {
+        await git('init', '--quiet');
+        await git('remote', 'add', 'origin', 'https://github.com/' + owner + '/' + repo + '.git');
+        await git('sparse-checkout', 'set', '--', paths.join('/'));
+        await git('fetch', '--depth=1', '--filter=blob:none', 'origin', ref);
+        await git('checkout', '--quiet', '--detach', 'FETCH_HEAD');
+      } catch (error) { throw packageError(error); }
+      return this.importSkill(join(checkout, ...paths));
+    } finally { await rm(checkout, { recursive: true, force: true, maxRetries: 5 }); }
+  }
+
+  private async install(source: string): Promise<string> {
+    const { packages } = this.manager();
+    const alreadyInstalled = packages.getInstalledPath(source, 'user');
+    let installed = false;
+    try {
+      try { await packages.install(source); installed = true; }
+      catch (error) { throw packageError(error); }
+      const scratch = SettingsManager.inMemory({ packages: [source] }, { projectTrusted: false });
+      const paths = await this.manager(scratch).packages.resolve(async () => 'skip');
+      const path = packages.getInstalledPath(source, 'user');
+      if (path && statSync(join(path, skillFile), { throwIfNoEntry: false })?.isFile()) {
+        const message = this.importSkill(path);
+        if (!alreadyInstalled) await packages.remove(source);
+        return message;
+      }
+      // Pi treats an unknown local directory as a fallback extension path.
+      // It is only an entry when there is code at the path or a directory entry point.
+      paths.extensions = paths.extensions.filter(r => r.metadata.source !== source ||
+        (statSync(r.path, { throwIfNoEntry: false })?.isFile() ? /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(r.path)
+          : ['index.ts', 'index.js'].some(file => statSync(join(r.path, file), { throwIfNoEntry: false })?.isFile())));
+      paths.skills = paths.skills.filter(r => r.metadata.source !== source || this.skills(r.path).skills.length > 0);
+      const item = this.packageItem(source, !!path, paths);
+      if (item.status !== 'ok' && item.status !== 'disabled')
+        throw new Error('这不是 Pi 包，未发现 Skill、提示模板、扩展或主题。');
+      const latest = this.manager();
+      latest.packages.addSourceToSettings(source);
+      await latest.settings.flush();
+      this.checkSettings(latest.settings);
+      return '已安装「' + item.name + '」' + (item.summary ? '。' + item.summary : '');
+    } catch (error) {
+      if (installed && !alreadyInstalled) {
+        // A native Pi command may have registered the same source while we installed.
+        const registered = this.manager().packages.listConfiguredPackages().some(item =>
+          item.installedPath && item.installedPath === packages.getInstalledPath(source, 'user'));
+        if (!registered) await packages.remove(source).catch(() => {});
+      }
+      throw error;
+    }
+  }
+
+  async add(input: string, background: boolean): Promise<{ status: 200 | 202; message: string }> {
+    let source = input.trim();
+    if (!source) throw new Error('请提供资源来源。');
+    if (source.startsWith('[')) throw new Error('请使用 MCP JSON 对象，不支持 TOML。');
+    const helpers = await piResourceHelpers();
+    const url = URL.canParse(source) ? new URL(source) : undefined;
+    const github = url?.protocol === 'https:' && url.hostname === 'github.com' && /^\/[^/]+\/[^/]+\/tree\//.test(url.pathname);
+    const isPackage = !source.startsWith('{') && !github;
+    let localSkill: string | undefined;
+    if (isPackage && helpers.isLocalPath(source)) {
+      const path = helpers.resolvePath(source, this.directory, { trim: true, homeDir: process.env.HOME || homedir() });
+      const info = statSync(path, { throwIfNoEntry: false });
+      if (info?.isDirectory() && statSync(join(path, skillFile), { throwIfNoEntry: false })?.isFile()) localSkill = path;
+      else if (info?.isFile() && basename(path).toLowerCase() === skillFile.toLowerCase()) localSkill = dirname(path);
+      else if (info) source = path;
+      else if (/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:@[\w.*^~+<>=|-]+)?$/.test(source)) source = 'npm:' + source;
+      else throw new Error('找不到本地资源，请核对路径，或粘贴 MCP JSON。');
+    }
+    if (publicSource(source) !== source && isPackage) throw new Error('包来源请勿包含凭据、查询参数或片段。');
+    if (isPackage && !localSkill && this.installs.has(source) && this.installs.get(source) === undefined)
+      return { status: 202, message: '已在安装' };
+    if (this.changing) throw new Error('正在修改共享资源，请等操作完成。');
+    this.manager(); // Fail before accepting a background operation if settings are corrupt.
+    this.changing = true;
+    if (isPackage && !localSkill && background) {
+      this.installs.set(source, undefined);
+      this.changed();
+      void this.install(source).then(() => this.installs.delete(source), error => this.installs.set(source, error.message))
+        .finally(() => { this.changing = false; this.changed(); });
+      return { status: 202, message: '正在安装…' };
+    }
+    try {
+      const message = source.startsWith('{') ? await this.addMcp(source) : github ? await this.importGitHubSkill(url)
+        : localSkill ? this.importSkill(localSkill) : await this.install(source);
+      this.installs.delete(source);
+      this.changed();
+      return { status: 200, message };
+    } finally { this.changing = false; }
+  }
+
+  async check(id: string) {
+    if (!id.startsWith('mcp:')) throw new Error('只能检查 MCP 服务。');
+    const name = id.slice(4), { servers } = this.mcpSettings();
+    if (!Object.hasOwn(servers, name)) throw new Error('找不到此 MCP 服务。');
+    return checkPiMcp(this.directory, name);
+  }
+
+  async change(action: 'remove' | 'enable' | 'disable', id: string, busy: () => boolean = () => false, legacy = false): Promise<string> {
+    if (this.changing) throw new Error('正在修改共享资源，请等操作完成。');
     this.changing = true;
     try {
-      const { settings, packages } = this.manager();
-      if (action === 'install') await packages.installAndPersist(source);
-      else {
-        if (!await packages.removeAndPersist(source)) throw new Error('此来源未安装；请用 resources 查看原始来源。');
+      if (!legacy && id.startsWith('mcp:')) {
+        const name = id.slice(4), { settings, servers } = this.mcpSettings(), entry = servers[name];
+        if (!Object.hasOwn(servers, name)) throw new Error('找不到此 MCP 服务。');
+        if (action === 'remove') delete servers[name];
+        else {
+          if (!record(entry)) throw new Error('MCP 配置无效，请先移除后重新添加。');
+          servers[name] = { ...entry, enabled: action === 'enable' };
+        }
+        writeJson(this.mcpConfig, { ...settings, mcpServers: servers });
+      } else if (action !== 'remove') throw new Error('只能启用或停用 MCP 服务。');
+      else if (!legacy && id.startsWith('skill:')) {
+        const { path, editable } = await this.detail(id);
+        if (!path) throw new Error('找不到此 Skill。');
+        const root = join(this.directory, 'skills');
+        if (editable && this.editable(path)) {
+          const folder = dirname(path);
+          const target = basename(path) === skillFile && within(root, folder) && relative(realpathSync(folder), folder) === '' ? folder : path;
+          rmSync(target, { recursive: target === folder });
+        } else {
+          // External skills stay on disk. Pi's shared exclusion removes them from loading.
+          const pathSettings = join(this.directory, 'settings.json');
+          const settings = jsonObject(pathSettings, 'Pi 设置');
+          const skills = Array.isArray(settings.skills) ? settings.skills : [];
+          writeJson(pathSettings, { ...settings, skills: [...new Set([...skills, '-' + path, ...(basename(path) === skillFile ? ['-' + dirname(path)] : [])])] });
+        }
+      } else {
+        if (!legacy && !id.startsWith('package:')) throw new Error('找不到此资源。');
+        const visible = legacy ? id : id.slice(8);
+        const { packages } = this.manager();
+        const registered = packages.listConfiguredPackages().find(item => item.scope === 'user' &&
+          (publicSource(item.source) === visible || (legacy && isAbsolute(visible) && item.installedPath === visible)));
+        if (!registered && !this.installs.has(visible)) throw new Error('此来源未安装，请使用资源清单中的来源。');
+        if (registered) {
+          const { isLocalPath, parseGitUrl } = await piResourceHelpers();
+          const source = registered.source;
+          if ((source.startsWith('npm:') || (!isLocalPath(source) && parseGitUrl(source))) && busy())
+            throw new Error('有工作正在运行，请结束后再移除。');
+          try { await packages.remove(source); } catch (error) { throw packageError(error); }
+          const latest = this.manager();
+          latest.packages.removeSourceFromSettings(source);
+          await latest.settings.flush();
+          this.checkSettings(latest.settings);
+        }
+        this.installs.delete(visible);
       }
-      await settings.flush();
-      if (settings.drainErrors().length) throw new Error('Pi 资源配置未能保存，请检查共享目录权限。');
-      return this.list();
+      this.changed();
+      return action === 'remove' ? '已移除资源。' : action === 'enable' ? '已启用 MCP。' : '已停用 MCP。';
     } finally { this.changing = false; }
   }
 }

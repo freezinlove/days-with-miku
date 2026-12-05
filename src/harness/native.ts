@@ -1,10 +1,73 @@
-import { VERSION, type InlineExtension, type ProjectTrustContext, type ProjectTrustStore, type DefaultProjectTrust, type LoadExtensionsResult, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
+import { VERSION, type DefaultPackageManager, type InlineExtension, type ProjectTrustContext, type ProjectTrustStore, type DefaultProjectTrust, type LoadExtensionsResult, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
+import type { McpCheck } from '../protocol.js';
+import { findPackageJSON } from 'node:module';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 // Pi 1.5.2's CLI bootstrap and file preprocessing are not public SDK exports.
 // Keep this version-bound compatibility seam here; never fork those implementations.
-export async function piNative() {
+function piBase() {
   if (VERSION !== '1.5.2') throw new Error(`Pi ${VERSION} 尚未通过 CLI 对照验收；请更新 harness/native.ts 的兼容检查。`);
-  const base = import.meta.resolve('@earendil-works/pi-coding-agent');
+  return import.meta.resolve('@earendil-works/pi-coding-agent');
+}
+
+export async function piResourceHelpers() {
+  const base = piBase();
+  const mcpPackage = findPackageJSON('@earendil-works/pi-mcp', base);
+  if (!mcpPackage) throw new Error('找不到 Pi 的 MCP 组件，请检查依赖安装。');
+  const [paths, git, mcp, schema] = await Promise.all([
+    import(new URL('./utils/paths.js', base).href),
+    import(new URL('./utils/git.js', base).href),
+    import(new URL('./core/mcp-servers.js', base).href),
+    import(new URL('./dist/index.js', pathToFileURL(mcpPackage)).href),
+  ]);
+  return {
+    resolvePath: paths.resolvePath as (path: string, cwd: string, options?: { trim?: boolean; homeDir?: string }) => string,
+    isLocalPath: paths.isLocalPath as (source: string) => boolean,
+    parseGitUrl: git.parseGitUrl as (source: string) => { host: string; path: string } | null,
+    validateMcp: mcp.validateMcpServerConfig as (name: string, value: unknown) => string | Record<string, unknown>,
+    mcpNamespace: schema.mcpNamespace as (name: string) => string,
+  };
+}
+
+// Pi's install/remove use an inherited stdio runner. Use its own capturing
+// runner for these HTTP actions so raw process output never reaches logs.
+export function capturePiPackageOutput(manager: DefaultPackageManager) {
+  piBase();
+  const commands = manager as unknown as { runCommand: (...args: unknown[]) => Promise<unknown>; runCommandCapture: (...args: unknown[]) => Promise<string> };
+  commands.runCommand = (...args) => commands.runCommandCapture(...args);
+}
+
+export async function checkPiMcp(directory: string, name: string): Promise<McpCheck> {
+  const base = piBase();
+  const [{ runMcpCommand }, { McpOAuthCredentialStore }, { FileAuthStorageBackend }] = await Promise.all([
+    import(new URL('./extensions/mcp/cli.js', base).href),
+    import(new URL('./extensions/mcp/oauth.js', base).href),
+    import(new URL('./core/auth-storage.js', base).href),
+  ]);
+  let output = '';
+  try {
+    await runMcpCommand(['list', '--json'], {
+      cwd: directory, agentDir: directory, log: (line: string) => { output = line; }, error: () => {},
+      credentials: new McpOAuthCredentialStore(new FileAuthStorageBackend(join(directory, 'mcp-auth.json')), directory),
+    });
+    const report = (JSON.parse(output) as { servers: { name: string; state: string; tools: string[]; error?: string }[] })
+      .servers.find(server => server.name === name);
+    if (report?.state === 'connected') return { status: 'connected', tools: report.tools };
+    if (report?.state === 'disabled') return { status: 'disabled', tools: [] };
+    // Error bodies may echo headers, environment variables, or the command line.
+    const error = report?.state === 'needs-auth' ? '此服务需要登录，请用 /mcp 登录后再检查。'
+      : !report ? 'Pi 无法读取此服务，请检查 MCP 配置。'
+      : /timeout|timed out/i.test(report.error ?? '') ? 'MCP 连接超时，请检查服务是否可达。'
+      : 'MCP 连接失败，请检查服务地址、启动命令或凭据。';
+    return { status: 'failed', tools: [], error };
+  } catch {
+    return { status: 'failed', tools: [], error: '未能检查 MCP，请核对配置后重试。' };
+  }
+}
+
+export async function piNative() {
+  const base = piBase();
   const [http, files, shell, trust, extensions, compaction, settings, toolPaths] = await Promise.all([
     import(new URL('./core/http-dispatcher.js', base).href),
     import(new URL('./cli/file-processor.js', base).href),
