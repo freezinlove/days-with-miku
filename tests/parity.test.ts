@@ -241,7 +241,7 @@ test('work_message forwards earlier user words and the selected panel screenshot
     assert.notEqual(panels[0], panels[1]);
     panelRef = panels[0]!;
     return answer(response, { name: 'work_message', args: { sessionId: workerId, message: '更新报表',
-      references: [...marked(earlier), panelRef, panelRef, ...marked(latest)], attachments: [extra] } });
+      references: [...marked(earlier), panelRef, panelRef, ...marked(latest)], attachments: [extra, first.replaceAll('\\', '/')] } });
   });
   const first = join(f.cwd, 'first.png'), second = join(f.cwd, 'second.png'), extra = join(f.cwd, 'extra.txt');
   const png = 'iVBORw0KGgoAAAANSUhEUgAAABcAAAAQAQAAAADVVNm1AAAAKElEQVR42mN8+Ogww+F2PoZ2PhlGPj4ZJj4ZCyYZiwImi8JHjETIAQBSNRLgGTZntgAAAABJRU5ErkJggg==';
