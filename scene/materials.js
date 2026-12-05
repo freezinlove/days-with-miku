@@ -85,7 +85,7 @@ const softShadow = `
     }
   #endif
 
-  float softShadowVisibility(vec2 depthSlope, float tieContact, float collarWeight, float shoulderWeight) {
+  float softShadowVisibility(vec2 depthSlope, float tieContact, float collarWeight, float shoulderWeight, float armholeWeight) {
     #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
       if (!receiveShadow) return 1.;
       vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
@@ -158,6 +158,11 @@ const softShadow = `
           float contactLight = 1. - contactOcclusion / totalWeight;
           visible = mix(visible, min(distantLight, contactLight), shoulderWeight);
         }
+        // Tighten the armhole contact edge after filtering. Respect the
+        // pixel footprint on grazing edges and retain the distant penumbra.
+        float edgeWidth = clamp(0.55 * fwidth(visible), 0.30, 0.50);
+        float nearArmhole = armholeWeight * (1. - smoothstep(0.016, 0.054, separation));
+        visible = mix(visible, smoothstep(0.50 - edgeWidth, 0.50 + edgeWidth, visible), nearArmhole);
       #endif
       return visible;
     #else
@@ -236,7 +241,7 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
           lit = max(vec3(0.), lit + boardPower * delta * abs(delta));
         #endif
         #ifdef CHAIR_SHADOW
-           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope, 0., 0., 0.));
+           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope, 0., 0., 0., 0.));
         #else
            vec3 shaded = lit * contactVisibility(depthSlope);
         #endif
@@ -294,14 +299,20 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       band = mix(band, smoothstep(-0.16, 0.59, light), 0.42);
     #endif
     float shoulderWeight = 0.;
+    float armholeWeight = 0.;
     #ifdef SHOULDER_SHADOW
       shoulderWeight = smoothstep(0.067, 0.093, bindPosition.x) *
         (1. - smoothstep(0.155, 0.190, bindPosition.x)) *
         smoothstep(1.223, 1.246, bindPosition.y) *
         (1. - smoothstep(1.297, 1.325, bindPosition.y)) *
         smoothstep(0.008, 0.024, bindPosition.z);
+      armholeWeight = smoothstep(0.060, 0.071, bindPosition.x) *
+        (1. - smoothstep(0.099, 0.125, bindPosition.x)) *
+        smoothstep(1.217, 1.237, bindPosition.y) *
+        (1. - smoothstep(1.310, 1.323, bindPosition.y)) *
+        smoothstep(-0.024, -0.005, bindPosition.z);
     #endif
-    float visibility = softShadowVisibility(depthSlope, tieContact, collarWeight, shoulderWeight);
+    float visibility = softShadowVisibility(depthSlope, tieContact, collarWeight, shoulderWeight, armholeWeight);
     #ifdef SHIRT_FRONT
       // The rolled inner edge sits close to the neck. Attenuate grazing key
       // light entering that gap without shifting the shadow on the outer flap.
