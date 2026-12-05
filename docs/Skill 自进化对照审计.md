@@ -43,7 +43,8 @@ Hermes 假设用户在同一个 session 里干活和纠正。Miku 的用户只�
 | 前台指引「After difficult/iterative tasks, offer to save as a skill.」 | 改为「save the approach as a skill with skill_manage」 | worker 不面对用户，没有人可以问 |
 | 复盘看到的 `user` 就是用户 | 分叉复盘追加 `skillReviewDelegationNote`：`user` 角色是委托方，只有标着「用户原始输入」「引用的用户原话」「用户原话」的才是用户的话 | 否则她转述的要求会被当成用户纠正和偏好 |
 | 只按迭代计数触发（`_skill_nudge_interval`） | 计数触发保留；任务线在原委托之后又收到过消息，这次交付后直接复盘 | 用户反馈经 companion 转回原 worker，续做的请求数很少，到不了门槛；按任务线规则，继续原 worker 只因用户反馈，这是结构信号，不需要分类器 |
-| 用户在 session 里说出长期偏好，复盘直接看到 | companion 用 `skill_review` 带关注点复盘相关任务线，或在下次委托时带上原话 | worker 看不到主对话 |
+| 用户在 session 里说出长期偏好，复盘直接看到 | 偏好随转交到了 worker 的，由任务线接住；没转出去的，companion 用 `skill_review` 带关注点复盘相关任务线，或在下次委托时带上原话 | worker 看不到主对话；验收中两条路径叠加，同一规则被处理两遍，故分流 |
+| 「Do NOT capture」的常规工作一条 | 补充：等用户批准再改属于常规；后续几轮只落实小改动（标题、一个词、一个值）时，只记反馈对这类任务的启示，顺带的常规核对不保存 | 反馈触发让复盘变多，验收中改标题后的复盘写入了「单点改动、回读核对」这类通用操作 |
 
 ## 修正后复核（2026-11-18）
 
