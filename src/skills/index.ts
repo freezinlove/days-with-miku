@@ -51,12 +51,15 @@ export class SkillReview {
   private legacy = false;
   private pending = Promise.resolve();
   private currentSkills: SkillResource[] = [];
+  readonly writeApproval: boolean;
   constructor(private newSkillsDir: string, private catalog: () => SkillResource[] | Promise<SkillResource[]>, private allowed: () => boolean,
-    private store: Candidates, private source: SkillSource, private reviewId?: string, private cwd = newSkillsDir) {
+    private store: Candidates, private source: SkillSource, private reviewId?: string, private cwd = newSkillsDir, writeApproval = false) {
     const body = reviewId && store.draft(reviewId);
+    this.writeApproval = writeApproval;
     if (body) {
       const state = JSON.parse(body);
       this.legacy = Array.isArray(state);
+      if (!this.legacy) this.writeApproval = state.writeApproval ?? true; // Older checkpoints contain pending candidates.
       const entries: [string, string, SkillChange[]][] = this.legacy ? state : state.entries;
       this.ids = this.legacy ? [] : state.ids;
       for (const [name, main, changes] of entries) this.drafts.set(name, { main, changes: new Map(changes.map(c => [c.path,c])) });
@@ -185,10 +188,10 @@ export class SkillReview {
   }
   private async batch(args: Record<string, unknown>) {
     if (!Array.isArray(args.operations) || !args.operations.length || args.operations.length > 20) throw new Error('每批应包含 1—20 项操作');
+    await this.finishLegacy();
     const previous = this.drafts;
     this.drafts = structuredClone(previous);
     try {
-      await this.finishLegacy();
       const touched = new Set<string>(), deltas = new Map<string, SkillChange>();
       const names = new Set<string>(), actions: string[] = [];
       for (const op of args.operations) {
@@ -206,7 +209,8 @@ export class SkillReview {
         title: typeof metadata?.name === 'string' && metadata.name.trim() ? metadata.name : [...names].join(', '),
         summary, rationale,
       });
-      return { success: true, staged: !!id, pending_id: id, changes: actions };
+      return this.writeApproval ? { success: true, staged: !!id, pending_id: id, changes: actions }
+        : { success: true, applied: !!id, candidate_id: id, changes: actions };
     }
     catch (error) { this.drafts = previous; throw error; }
   }
@@ -265,7 +269,8 @@ export class SkillReview {
         execute: async args => this.list(args.category === undefined ? undefined : field(args, 'category')) },
       { name: 'skill_view', description: '读取现有技能或指定支持文件的当前内容，含本轮已提交的改动。', parameters: schema({ name: string, file_path: string }, ['name']),
         execute: async args => this.view(field(args,'name'), args.file_path === undefined ? '' : field(args,'file_path')) },
-      { name: 'skill_manage', description: '提交有序 operations，单项也用数组。只写 Miku 共享 Skill 目录，修改前先读取。可用 rationale 一句话说明为什么值得改。成功时整批暂存为一项候选，用户启用后写入正式文件。',
+      { name: 'skill_manage', description: '提交有序 operations，单项也用数组。只写 Miku 共享 Skill 目录，修改前先读取。可用 rationale 一句话说明为什么值得改。' + (this.writeApproval
+        ? '成功时整批暂存为一项候选，用户启用后写入正式文件。' : '成功时立即写入，用户可以在「做法」中恢复原来的。'),
         parameters: schema({ operations, rationale: string }, ['operations']),
         execute: async args => this.batch(args) },
     ];
@@ -293,7 +298,17 @@ export class SkillReview {
     return tools.map(tool => ({ ...tool, execute: args => {
       const result = this.pending.then(async () => {
         if (!this.allowed()) throw new Error('此工作记录已排除或复盘已停止');
-        this.currentSkills = await this.catalog();
+        this.currentSkills = [...await this.catalog()];
+        for (const filePath of this.store.autoCreatedFiles(this.source.sessionId)) {
+          // The loader's index may be stale, but the document must always come from disk.
+          const name = basename(dirname(filePath));
+          if (this.currentSkills.some(skill => skill.name === name || skill.filePath === filePath)) continue;
+          try {
+            const header = contents(filePath)?.replace(/^\uFEFF/, '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+            const description = header && parse(header[1]!)?.description;
+            if (typeof description === 'string') this.currentSkills.push({ name, description, filePath });
+          } catch { /* A removed or invalid manifest no longer belongs in the index. */ }
+        }
         return tool.execute(args);
       });
       this.pending = result.then(() => {}, () => {});
@@ -302,16 +317,30 @@ export class SkillReview {
   }
   private async submit(name: string, reason: string, edits: SkillChange[], metadata?: { title: string; summary?: string; rationale?: string }) {
     const changes = edits.filter(c => c.before !== c.after);
-    if (!changes.length) return;
+    if (!changes.length) {
+      if (!this.writeApproval) this.clearDrafts(edits);
+      return;
+    }
     for (const change of changes) this.owned(change.path);
     await scanChanges(changes, this.store.keyNames);
     const checks = await checkScripts(changes);
-    if (!this.allowed()) throw new Error('复盘已停止或来源会话已排除');
+    const authorize = () => { if (!this.allowed()) throw new Error('复盘已停止或来源会话已排除'); };
+    authorize();
+    if (!this.writeApproval) {
+      // This transient candidate must be distinct from any manually staged proposal.
+      const id = this.store.stage(name, reason, this.source, changes, checks, metadata, false);
+      if (!id) return;
+      try { await this.store.decide(id, 'approve', authorize, true); }
+      catch (error) { this.store.discardPending(id); throw error; }
+      this.clearDrafts(edits);
+      this.ids.push(id);
+      this.saveDraft(this.ids);
+      return id;
+    }
     const id = this.store.checkpoint(() => {
       const id = this.store.stage(name, reason, this.source, changes, checks, metadata);
       const ids = id && !this.ids.includes(id) ? [...this.ids, id] : this.ids;
-      if (this.reviewId) this.store.saveDraft(this.reviewId, JSON.stringify({ids,
-        entries: [...this.drafts].map(([n,d]) => [n,d.main,[...d.changes.values()]])}));
+      this.saveDraft(ids);
       return id;
     });
     if (id) {
@@ -319,6 +348,18 @@ export class SkillReview {
       this.store.changed();
     }
     return id;
+  }
+  private clearDrafts(edits: SkillChange[]) {
+    const paths = new Set(edits.map(edit => edit.path));
+    for (const path of paths) this.reads.delete(path);
+    for (const [name, draft] of this.drafts) {
+      for (const path of paths) draft.changes.delete(path);
+      if (!draft.changes.size) this.drafts.delete(name);
+    }
+  }
+  private saveDraft(ids: string[]) {
+    if (this.reviewId) this.store.saveDraft(this.reviewId, JSON.stringify({ ids, writeApproval: this.writeApproval,
+      entries: [...this.drafts].map(([n,d]) => [n,d.main,[...d.changes.values()]]) }));
   }
   private async finishLegacy() {
     if (this.legacy) {

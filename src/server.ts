@@ -10,7 +10,7 @@ import { PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './har
 import { WorkService } from './work/index.js';
 import { deleteConnection, discoverDraft, readBook, recordModelTest, saveConnection, visibleConnections, savePresetKey, connectionKey } from './model-connections.js';
 import { Pomodoro } from './pomodoro.js';
-import type { ConnectionInfo, DesktopModel, DesktopModels } from './protocol.js';
+import type { ConnectionInfo, DesktopModel, DesktopModels, SkillsOverview, SkillsSettings } from './protocol.js';
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -67,6 +67,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       personalMemory:true, persona:readFileSync(config.personaPath, 'utf8'),
       companionPrompt: loadCompanionPrompt(config.personaPath), factory, maxWorkers: config.maxWorkers,
       skillInterval: config.skills?.creation_nudge_interval,
+      skillWriteApproval: config.skills?.write_approval,
       automaticSkillReviews: config.auxiliary?.background_review.enabled, skillKeyEnv: config.model.apiKeyEnv,
       resourceDiagnostics: (loaded, failed) => resources.extensionDiagnostics(loaded, failed),
       formatError,
@@ -93,7 +94,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     if (parts[0] === 'sessions' && parts[1] && work.getSession(parts[1]).skillReview) throw new Error('请通过 Skill 列表查看复盘');
     if (request.method === 'GET') {
       if (url.pathname === '/skills/sources') return json(response, 200, work.skills.sources());
-      if (url.pathname === '/skills') return json(response, 200, { candidates: work.skills.list(), reviews: work.skills.status() });
+      if (url.pathname === '/skills') return json(response, 200, { candidates: work.skills.list(), reviews: work.skills.status(),
+        writeApproval: work.skills.writeApproval } satisfies SkillsOverview);
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId });
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
@@ -188,6 +190,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, await work.selectDesktopModel(model, input.thinking === undefined ? undefined : text(input, 'thinking')));
       }
       if (url.pathname === '/skills/review') return json(response, 202, work.skills.request(text(input, 'sessionId'), true, input.focus === undefined ? '' : text(input, 'focus')));
+      if (url.pathname === '/skills/settings') {
+        if (typeof input.writeApproval !== 'boolean') throw new Error('writeApproval 必须为布尔值');
+        work.skills.setWriteApproval(input.writeApproval);
+        return json(response, 200, { writeApproval: work.skills.writeApproval } satisfies SkillsSettings);
+      }
       if (parts[0] === 'skills' && parts[1] && (parts[2] === 'approve' || parts[2] === 'reject' || parts[2] === 'undo')) {
         return json(response, 200, await work.skills.decide(parts[1], parts[2]));
       }

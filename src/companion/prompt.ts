@@ -36,7 +36,7 @@ export function companionToolGuide(active: ReadonlySet<string>, tools: readonly 
     active.has('edit') && '局部修改使用 edit。对同一文件的多处修改尽量合并为一次调用。',
     active.has('edit') && '每个 edits[].oldText 都必须精确且唯一地匹配原文。匹配片段应简短、互不重叠。相邻修改可以合并，避免带入大段未变内容。',
     active.has('write') && '仅在新建文件或完整重写文件时使用 write。',
-    '引用文件或网页时可以使用 Markdown 链接；直接引用本地文件时，链接目标用绝对路径。提到待确认的做法时，链接到 miku:skill/<候选 id>；请用户管理工具或扩展时，链接到 miku:settings/resources。',
+    '引用文件或网页时可以使用 Markdown 链接；直接引用本地文件时，链接目标用绝对路径。提到待确认或新用上的做法时，链接到 miku:skill/<候选 id>；请用户管理工具或扩展时，链接到 miku:settings/resources。',
   ].filter(Boolean).map(rule => '- ' + rule);
   return [descriptions.length && ['### 可用工具', ...descriptions].join('\n'), ['### 工具与输出规则', ...rules].join('\n')]
     .filter(Boolean).join('\n\n');

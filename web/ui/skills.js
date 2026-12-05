@@ -5,7 +5,7 @@ import { header, icon, rerender } from './panel.js';
 import { linesOf, lineHtml } from './result-tabs.js';
 
 const date = iso => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? '今天' : `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`; };
-const groups = [['pending', '等你确认'], ['unfinished', '没做完'], ['applied', '已启用'], ['rejected', '先不用的'], ['reverted', '已恢复原样']];
+const groups = [['pending', '等你确认'], ['unfinished', '没做完'], ['applied', '在用的'], ['rejected', '先不用的'], ['reverted', '已恢复原样']];
 const groupOf = status => status === 'applying' || status === 'reverting' ? 'unfinished' : status;
 const live = event => event.type === 'skills' || event.type === 'snapshot';
 const firstLine = text => String(text || '').split(/\r?\n/).find(Boolean) || '';
@@ -23,20 +23,51 @@ function reviewLine(review) {
 export function skillsPanel({ api, store }) {
   return {
     render(el, _params, nav) {
-      let closed = false;
-      el.innerHTML = header({ title: '做法' }) + '<div class="wb"><div class="empty">正在读取…</div></div>';
+      let closed = false, saving = false, loadId = 0, approval;
+      el.innerHTML = header({ title: '做法' }) + `<div class="wb"><div data-review></div>
+        <div class="skill-settings" hidden><label><input type="checkbox" aria-describedby="skill-approval-note">她整理的做法先给我确认</label>
+        <div id="skill-approval-note" class="from"></div><div class="bad" role="status"></div></div>
+        <div data-skill-list><div class="empty">正在读取…</div></div></div>`;
+      const review = el.querySelector('[data-review]'), list = el.querySelector('[data-skill-list]');
+      const settings = el.querySelector('.skill-settings'), checkbox = settings.querySelector('input');
+      const note = settings.querySelector('.from'), errorLine = settings.querySelector('.bad');
+      function showApproval(value) {
+        approval = checkbox.checked = value;
+        note.textContent = value ? '打开时，她整理的做法要你确认后才生效。' : '关闭时，她整理的做法会直接生效，随时可以恢复原来的。';
+        settings.hidden = false;
+      }
       async function load() {
+        const id = ++loadId;
         try {
-          const { candidates, reviews = [] } = await api('/skills');
-          if (closed) return;
+          const { candidates, reviews = [], writeApproval } = await api('/skills');
+          if (closed || id !== loadId) return;
           const row = c => `<button class="li ${c.status === 'pending' ? '' : 'done'}" data-skill="${esc(c.id)}">${c.status === 'pending' ? '<span class="si wait"></span>' : `<span class="si">${icon('book')}</span>`}<div><div class="nm">${esc(c.title || c.name)}</div><div class="mt">${esc(c.summary || c.reason)}</div></div><span class="rt">${date(c.createdAt)}</span></button>`;
           const body = groups.map(([group, label]) => {
             const list = candidates.filter(c => groupOf(c.status) === group);
             return list.length ? `<div class="gh"><span>${label}</span><span>${list.length}</span></div>${list.map(row).join('')}` : '';
           }).join('');
-          rerender(el, () => { el.querySelector('.wb').innerHTML = reviewLine(reviews[0]) + (body || '<div class="empty">她还没有整理出新的做法</div>'); });
-        } catch (error) { if (!closed) el.querySelector('.wb').innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
+          rerender(el, () => {
+            review.innerHTML = reviewLine(reviews[0]);
+            if (!saving) showApproval(writeApproval);
+            list.innerHTML = body || '<div class="empty">她还没有整理出新的做法</div>';
+          });
+        } catch (error) { if (!closed && id === loadId) list.innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
       }
+      checkbox.onchange = async () => {
+        const previous = approval;
+        saving = checkbox.disabled = true;
+        errorLine.textContent = '';
+        try {
+          const { writeApproval } = await api('/skills/settings', { writeApproval: checkbox.checked });
+          if (closed) return;
+          showApproval(writeApproval);
+          void load();
+        } catch (error) {
+          if (closed) return;
+          showApproval(previous);
+          errorLine.textContent = error.message;
+        } finally { saving = checkbox.disabled = false; }
+      };
       el.onclick = event => { const row = event.target.closest('[data-skill]'); if (row) nav.open('skill', { id: row.dataset.skill }); };
       const unsubscribe = store.subscribe((_state, events = []) => { if (events.some(live)) void load(); });
       void load();

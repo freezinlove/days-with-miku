@@ -39,6 +39,7 @@ interface WorkOptions {
   formatError?: (error: unknown) => string;
   skillInterval?: number;
   skillKeyEnv?: string;
+  skillWriteApproval?: boolean;
   automaticSkillReviews?: boolean;
   resourceDiagnostics?: (loaded: string[], failed: string[]) => void;
   now?: () => number;
@@ -218,7 +219,7 @@ export class WorkService {
         () => !!active && this.active.get(session.id) === active && !active.abort.signal.aborted) : undefined);
     const tools = skills?.tools(false) ?? [];
     if (role === 'worker') tools.push(this.fileDeliveryTool(session));
-    const collaboration = (skills ? foregroundSkillGuidance + '\n只有用户明确要求直接编辑技能文件时才用通用文件工具修改它。\n' : '') +
+    const collaboration = (skills ? foregroundSkillGuidance(skills.writeApproval) + '\n只有用户明确要求直接编辑技能文件时才用通用文件工具修改它。\n' : '') +
       '除非用户明确要求隔离，否则直接使用指定目录，不自行建立副本或 worktree。当前工作目录可能被其他会话同时使用。修改前核对相关文件，保留非本任务的已有修改；发现外部变化时重新读取并调整，无法协调时报告具体问题。不要覆盖或撤销他人的工作。';
     return { projectContext: true, appendPrompt: collaboration + (role === 'worker' ? '\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : ''), tools };
   }
@@ -750,7 +751,8 @@ export class WorkService {
           // A fork already contains the worker's user messages before the review starts.
           const resumed = previousRef && (await this.options.factory.readEntries?.(previousRef))?.some(entry => entry.role === 'user'
             && (!reviewSource || entry.text.startsWith(skillReviewPrompt + '\n\n' + skillReviewToolNotice)));
-          const material = resumed ? '请从当前复盘记录继续，已暂存的修改可以用 skill_view 读取。'
+          const material = resumed ? (review?.writeApproval ? '请从当前复盘记录继续，已暂存的修改可以用 skill_view 读取。'
+            : '请从当前复盘记录继续，可以用 skill_view 读取当前做法。')
             : await input.text();
           active.abort.signal.throwIfAborted();
           return active.handle!.run(material);
@@ -795,7 +797,8 @@ export class WorkService {
           const ids = await review.finish();
           const error = run.notices?.findLast(notice => notice.level === 'error' && (!reviewSource || notice.text.startsWith('skill_manage：')));
           run.result = (result.reviewLimit ? '复盘达到' + result.reviewLimit + '预算。' : '') +
-            (ids.length ? '待确认：' + this.skills.candidates.summarize(ids) : error ? '未能提交改动：' + error.text.split(/\r?\n/, 1)[0] : '复盘完成，没有新候选。');
+            (ids.length ? (review.writeApproval ? '待确认：' : '') + this.skills.candidates.summarize(ids)
+              : error ? '未能提交改动：' + error.text.split(/\r?\n/, 1)[0] : '复盘完成，没有需要改的做法。');
         } else if (!review) run.result = run.source === 'review' && result.text.trim() === 'NO_REPLY' ? '' : result.text;
       }
       run.status = run.stopRequested ? 'stopped' : active.shutdown ? 'interrupted' : 'returned';
@@ -947,7 +950,7 @@ export class WorkService {
     if (this.options.personalMemory) {
       this.outreach = new OutreachTimer(() => this.now(), () => {
         try {
-          const candidates = this.skills.candidates.unmentioned().filter(item => item.sources.every(source => this.skills.allowed(source.sessionId)));
+          const candidates = this.skills.candidates.unmentioned(id => this.skills.allowed(id));
           this.submit(this.companionId, ownTimeWithSkills(candidates), 'review');
           if (candidates.length) this.skills.candidates.markMentioned(candidates.map(item => item.id));
         }

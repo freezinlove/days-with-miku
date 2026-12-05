@@ -505,6 +505,7 @@ test('TUI loads legacy records separately and preserves apply/undo without putti
 
 test('user can request review, inspect the actual skill diff, return to approve, and undo from the TUI', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), terminal = new TestTerminal();
+  config.skills!.write_approval = true;
   const path = join(tmp.dir('state/pi/skills/delivery'), 'SKILL.md');
   const original = '---\nname: delivery\ndescription: Verify deliverables.\n---\nReopen the file.\n';
   writeFileSync(path, original);
@@ -529,13 +530,13 @@ test('user can request review, inspect the actual skill diff, return to approve,
     app = await openTerminal({dataDir:config.dataDir,terminal,sessionId:user.id});
     await until(()=>app!.state.connected);
     terminal.send('/refine'); await until(()=>server.work.skills.list().length===1 && app!.state.notice.includes('已安排后台复盘'));
-    terminal.send('/skills'); await until(()=>screen(app!).includes('待审 · delivery'));
+    terminal.send('/skills'); await until(()=>screen(app!).includes('等你确认 · delivery'));
     terminal.key('\r'); await until(()=>screen(app!).includes('查看完整差异'));
     terminal.key('\r'); await until(()=>screen(app!).includes('Check the exported file.'));
     assert.equal(readFileSync(path,'utf8'),original);
     terminal.key('\x1b'); await until(()=>screen(app!).includes('查看完整差异'));
-    terminal.key('\x1b[B');terminal.key('\r');await until(()=>readFileSync(path,'utf8').includes('Check the exported file.') && app!.state.notice.includes('已启用'));
-    terminal.send('/skills');await until(()=>screen(app!).includes('已启用 · delivery'));
+    terminal.key('\x1b[B');terminal.key('\r');await until(()=>readFileSync(path,'utf8').includes('Check the exported file.') && app!.state.notice.includes('在用的'));
+    terminal.send('/skills');await until(()=>screen(app!).includes('在用的 · delivery'));
     terminal.key('\r');await until(()=>screen(app!).includes('撤回'));
     terminal.key('\x1b[B');terminal.key('\r');await until(()=>readFileSync(path,'utf8')===original);
   } finally { await app?.close(); await server.close(); tmp.cleanup(); }
