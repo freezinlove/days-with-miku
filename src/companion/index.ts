@@ -1,3 +1,4 @@
+import { sep } from 'node:path';
 import type { AppTool } from '../harness/index.js';
 import type { WorkService } from '../work/index.js';
 export { companionRole, companionToolGuide, loadCompanionPrompt } from './prompt.js';
@@ -36,7 +37,9 @@ export function companionTools(work: WorkService): AppTool[] {
     let text = input && !instruction.includes(input.prompt) ? instruction + '\n\n用户原始输入：\n' + input.prompt : instruction;
     const quotes = await work.companionQuotes(references ?? [], workerId);
     const attached = [...(input?.attachments ?? []), ...quotes.flatMap(quote => quote.attachments ?? [])];
-    const attachments = attached.length ? [...new Set([...(selected ?? []), ...attached])] : selected;
+    // On Windows the model can repeat a panel path with forward slashes. Keep the original path on a match.
+    const attachments = attached.length ? [...new Map([...(selected ?? []), ...attached]
+      .map(path => [sep === '\\' ? path.replaceAll('/', '\\') : path, path])).values()] : selected;
     const quoted = [...new Set(quotes.map(quote => quote.prompt).filter(prompt => !text.includes(prompt)))];
     if (quoted.length) text += '\n\n引用的用户原话：\n' + quoted.join('\n\n');
     return { text, attachments };
