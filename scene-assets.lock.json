@@ -1,7 +1,7 @@
 {
   "format": 2,
-  "bundle": "4f0a69dca4011b9609daf17f45e7ff7c903758f0f2a368652afa1dac41851f36",
-  "artRevision": "e3dd89a83380fcd95f1d0e8f956812de8cfbf8cd",
+  "bundle": "ecfafbfb5a5709119721417436a735fd759cd478078b74634b2da9b7d4d73227",
+  "artRevision": "8b9a149385d7863ff425262088ec4d436b45895c",
   "sources": {
     "animation/actions/camera-achievements.blend": "009dcd27e05b6d53150e12cb79020a9d6e338249ff74ae880649272105bf0c21",
     "animation/actions/camera-crt.blend": "812bbe0a90555a3671b8064c50c09f0d7990ab4602cb63813ee4a9060ed48674",
@@ -30,7 +30,7 @@
     "animation/actions/seated-idle.blend": "e96c6030fa14b5ba8487476de811aaee8657eb2b20f6a0dd3b5f6de72c9a1762",
     "animation/actions/sleep-breathing.blend": "f57e6f7814008c2d817103ee028518745eedf9bcfd8b1ceb1cdf0a53b49f28f7",
     "animation/actions/sleep-message.blend": "60e479b79cc3e1138680317c7a23f4ed676b8a9067b992a4a97e41e5401d6fcc",
-    "animation/actions/startup-greeting.blend": "6c0ea78ed1baeccce58e6852fe012b31727f58c56dbca06dfa7cdf42a9e8df1a",
+    "animation/actions/startup-greeting.blend": "49a11d518ba5c2435bdd040c3255654c70a920b9931598917c0dd6b1a35269dd",
     "animation/actions/typing-to-idle.blend": "ff871824adae95a4c9e6e040e5e36349852a3616f6befd94645401d914b9592f",
     "animation/actions/typing.blend": "0eb9a1ae64ff6999ed4e099488f3f555dec00c8a7c19dd102051315977c41bc6",
     "animation/actions/wake-to-phone.blend": "414e49a4f3f1cbc9aafea243011a5bccc4fc8409eb6406f3aa9de8207cb535ba",
@@ -73,7 +73,7 @@
     "outside-4.webp": "ef15ef36a85395ef51abeb9af16e391c4ca4f0e3f80142b4c527c807368026ed",
     "outside-5.webp": "53aed12096ee4f4148cfa1a04c3e432a2f6fd902458a9e2c41153f87624ef2d9",
     "performance.json": "dafd94639a30f44053682d467252a23b0bd0a8a77f64d43765bb3ac7b1f1744a",
-    "performer.glb": "1e45515f17395061a5cc23787f397c0c5201f166ee40f8031095710c11175fc9",
+    "performer.glb": "45e47eb677563485b6fc0f1a6d0b39ed9da7b6c73992b4b5ad12c94c1b6e2fbf",
     "phone.glb": "5acd19dc33eaea42ad36750e7d61e7906bb209c5c220fc73a3eb638cf0605fd6",
     "radio.json": "1a1d4f9c505b49e792dfacae20d291d73d46bf4438c6f7de5a44ed89e6316e8d",
     "radio.png": "2220530441e6c47b5833f62ca423f41bc049bc7af5d51c63e1773a92fe9d9563",
