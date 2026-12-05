@@ -839,6 +839,13 @@ export class WorkService {
         this.store.saveRun(run);
         const task = this.store.tasks().find(item => item.sessionId === session.id);
         if (task) this.store.saveTask({ ...task, noticePending: true });
+        if (session.role === 'companion' && run.status === 'returned' && run.result) {
+          const links = new Set(Array.from(run.result.matchAll(/\]\(<?miku:skill\/([\w-]+)>?\)/g), match => match[1]));
+          if (links.size) {
+            const ids = this.skills.candidates.unmentioned(() => true).flatMap(({ id }) => links.has(id) ? [id] : []);
+            if (ids.length) this.skills.candidates.markMentioned(ids);
+          }
+        }
       });
       const outreach = isOutreach(run);
       if (outreach) this.outreach?.turnFinished();
@@ -952,7 +959,6 @@ export class WorkService {
         try {
           const candidates = this.skills.candidates.unmentioned(id => this.skills.allowed(id));
           this.submit(this.companionId, ownTimeWithSkills(candidates), 'review');
-          if (candidates.length) this.skills.candidates.markMentioned(candidates.map(item => item.id));
         }
         catch (error) { this.failStorage(error); }
       });

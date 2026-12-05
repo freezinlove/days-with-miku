@@ -778,12 +778,52 @@ test('outreach mentions eligible pending and auto-applied skills separately and 
     assert.deepEqual(JSON.parse(ask!.split('\n')[1]!), [{ id: visiblePending, title: 'visible-pending' }]);
     assert.deepEqual(JSON.parse(learned!.split('\n')[1]!), [{ id: auto, title: 'auto-method' }]);
     for (const excluded of [pending, manual, 'hidden-method']) assert.ok(!input.includes(excluded));
+    assert.deepEqual(db.unmentioned(sourceId => work.skills.allowed(sourceId)).map(item => item.id), [visiblePending, auto]);
+    factory.finish(id, '还是聊聊别的吧。'); await work.wait(id);
+    assert.deepEqual(db.unmentioned(sourceId => work.skills.allowed(sourceId)).map(item => item.id), [visiblePending, auto]);
+    t.mock.timers.tick(120 * 60_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(factory.inputs.filter(item => item.id === id).at(-1)?.text, input);
+    factory.finish(id, `[等你确认的做法](miku:skill/${visiblePending})`); await work.wait(id);
+    assert.deepEqual(db.unmentioned(sourceId => work.skills.allowed(sourceId)).map(item => item.id), [auto]);
+    t.mock.timers.tick(120 * 60_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const third = factory.inputs.filter(item => item.id === id).at(-1)!.text;
+    assert.ok(third.includes(auto) && !third.includes(visiblePending));
+    factory.finish(id, `[已经用上的做法](miku:skill/${auto})`); await work.wait(id);
     assert.deepEqual(db.unmentioned(sourceId => work.skills.allowed(sourceId)), []);
-    factory.finish(id); await work.wait(id);
     t.mock.timers.tick(120 * 60_000);
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(factory.inputs.filter(item => item.id === id).at(-1)?.text, ownTimePrompt);
     factory.finish(id); await work.wait(id);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('ordinary companion replies mark valid skill links before completion and ignore missing or mentioned ids', async () => {
+  const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
+  const work = new WorkService({ dataDir, companionPrompt: '', factory });
+  const db = work.skills.candidates, id = work.companionId;
+  try {
+    const session = work.createSession('user', '做法来源', tmp.dir('project'));
+    const seed = (name: string) => db.stage(name, 'reason', { ...source, sessionId: session.id }, [
+      { path: join(dataDir, 'pi', 'skills', name, 'SKILL.md'), before: null, after: createSkill(name).content },
+    ])!;
+    const mentioned = seed('first-method'), other = seed('other-method');
+    const atCompletion: string[][] = [];
+    work.subscribe(event => {
+      if (event.type === 'run' && event.sessionId === id && event.run?.status === 'returned')
+        atCompletion.push(db.unmentioned(() => true).map(item => item.id));
+    });
+    const reply = async (text: string) => {
+      const run = await work.send(id, '说说工作做法');
+      await until(() => factory.pending.has(id));
+      factory.finish(id, text); await work.wait(id);
+      assert.equal(work.getRun(run.runId).status, 'returned');
+    };
+    await reply('用了某个做法，但没有链接。');
+    await reply(`[先前的做法](<miku:skill/${mentioned}>)`);
+    await reply(`[已提过](miku:skill/${mentioned}) [未知](miku:skill/not-found)`);
+    assert.deepEqual(atCompletion, [[other, mentioned], [other], [other]]);
   } finally { await work.close(); tmp.cleanup(); }
 });
 
