@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import type { AppTool, ExecutionFactory, ExecutionSession, HarnessEvent, Interaction, InteractionAnswer, ModelSelection, SessionRole, RunResult } from '../harness/index.js';
+import { matchQuoteInput, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
 import { updateRunPreview } from '../preview.js';
 import { workspacePath, WorkspaceManager } from '../workspace/index.js';
 import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
@@ -204,7 +204,7 @@ export class WorkService {
     return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model, thinking: session.thinking,
       ...(role === 'companion' ? {
         rolePrompt: companionRole + '\n- 工作目录可能由其他会话共用。修改前核对文件现状，保留他人已有改动。仅在用户明确要求时创建 worktree。',
-        speakingFirst: isOutreach(active?.record), quoteInputs: this.companionQuoteInputs(),
+        speakingFirst: isOutreach(active?.record), quoteInputs: this.companionQuoteInputs().map(({ prompt }) => prompt),
         personalContext: this.options.personalMemory ? this.personalContext(session.ref) : undefined,
         projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
       } : this.foregroundOptions(session, role, review)),
@@ -469,25 +469,41 @@ export class WorkService {
     return { prompt: index === 0 ? run.input : run.directives[index - 1]!, attachments: message?.attachments };
   }
 
-  private companionQuoteInputs(): string[] {
+  private companionQuoteInputs() {
     const runs = this.store.memoryRuns(this.companionId);
     const active = this.active.get(this.companionId)?.record;
     if (active) runs.push(active);
     return runs.flatMap(run =>
       [run.source === 'user' ? run.input : '', ...run.directives]
-        .filter((text, index) => text.trim() && !run.taskMessages?.[index]));
+        .map((prompt, index) => ({ prompt, panel: run.taskMessages?.[index] }))
+        .filter(({ prompt }) => prompt.trim()));
   }
 
-  async companionQuotes(references: readonly string[]): Promise<string[]> {
+  async companionQuotes(references: readonly string[], workerId?: string) {
     if (!references.length) return [];
-    const eligible = new Set(this.companionQuoteInputs());
+    const inputs = this.companionQuoteInputs();
+    const eligible = new Set(inputs.map(({ prompt }) => prompt));
     const entries = await this.entries(this.companionId);
-    const quotes = new Map(entries.filter(entry => entry.role === 'user' && eligible.has(entry.text))
+    const quotes = new Map(entries.filter(entry => entry.role === 'user')
       .map(entry => [`u${entry.id}`, entry.text]));
     return [...new Set(references)].map(reference => {
-      const quote = quotes.get(reference);
-      if (quote === undefined) throw new Error(`找不到可引用的用户原话：${reference}`);
-      return quote;
+      const text = quotes.get(reference);
+      const match = text === undefined ? undefined : matchQuoteInput(text, eligible);
+      if (!match) throw new Error(`找不到可引用的用户原话：${reference}`);
+      const { prompt, paths } = match;
+      const panels = inputs.flatMap(input => input.prompt === prompt && input.panel ? [input.panel] : []);
+      if (!panels.length) return { prompt };
+      if (!workerId) throw new Error(`不能在 work_delegate 中引用任务面板消息：${reference}。请用 work_message 发给原 worker。`);
+      if (!this.store.tasks().some(task => task.id === panels[0]!.taskId && task.sessionId === workerId)) {
+        throw new Error(`不能引用其他任务的面板消息：${reference}。只能发给原 worker。`);
+      }
+      // Identical panel text can accompany different screenshots. Use the paths recorded by Pi.
+      const panel = panels.length === 1 ? panels[0] : panels.find(({ attachments }) => {
+        const resolved = new Set(attachments?.map(path => resolve(path)));
+        return resolved.size === paths.size && [...resolved].every(path => paths.has(path));
+      });
+      if (!panel) throw new Error(`无法确认这条面板消息的附件：${reference}`);
+      return { prompt, attachments: panel.attachments };
     });
   }
 

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { companionToolGuide, handoffInput } from '../companion/index.js';
 import type { AppTool } from './index.js';
-import { piNative } from './native.js';
+import { matchQuoteInput, piNative } from './native.js';
 import { convertToLlm, serializeConversation, type ExtensionFactory, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 
 export function companionContext(companionPrompt: string | undefined, tools: AppTool[] | undefined, notes: () => string | undefined,
@@ -48,7 +48,7 @@ export function companionContext(companionPrompt: string | undefined, tools: App
           if (message?.role !== 'user' || !isDeepStrictEqual(message, sourceEntry.message)) return [];
           const text = typeof message.content === 'string' ? message.content
             : message.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
-          return quotable.has(text) ? [{ id: sourceEntry.id, message }] : [];
+          return matchQuoteInput(text, quotable) ? [{ id: sourceEntry.id, message }] : [];
         });
         for (const [i, message] of messages.entries()) {
           if (message.role !== 'user') continue;

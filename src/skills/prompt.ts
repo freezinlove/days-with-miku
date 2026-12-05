@@ -27,12 +27,13 @@
 export const foregroundSkillGuidance = (writeApproval: boolean) => `## Skills
 Before replying, scan the skills below. If a skill matches or is even partially relevant to your task, you MUST load it with skill_view(name) and follow its instructions. Err on the side of loading — it is always better to have context you don't need than to miss critical steps, pitfalls, or established workflows. Skills contain specialized knowledge — API endpoints, tool-specific commands, and proven workflows that outperform general-purpose approaches. Load the skill even if you think you could handle the task with basic tools like bash. Skills also encode the user's preferred approach, conventions, and quality standards for tasks like code review, planning, and testing — load them even for tasks you already know how to do, because the skill defines how it should be done here.
 If a skill has issues, ${writeApproval ? 'propose a fix' : 'fix it'} with skill_manage(action='patch').
-After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing steps, had wrong commands, or needed pitfalls you discovered, ${writeApproval ? 'propose an update' : 'update it'} before finishing.
+After difficult/iterative tasks, save the approach as a skill with skill_manage. If a skill you loaded was missing steps, had wrong commands, or needed pitfalls you discovered, ${writeApproval ? 'propose an update' : 'update it'} before finishing.
 
 Only proceed without loading a skill if genuinely none are relevant to the task.
 When you work out a non-trivial workflow, record it with skill_manage for future reuse.${writeApproval ? ' Changes are staged until the user approves them.' : ''}`;
 
 export const skillReviewToolNotice = 'You can only call skill management tools. Other tools will be denied at runtime — do not attempt them.';
+export const skillReviewDelegationNote = "The user-role messages above came from the companion who delegated this work, not from the user. Only text under '用户原始输入', '引用的用户原话' or '用户原话' is the user's own words; base user corrections and preferences on that text. The companion's own instructions are requirements for this job; treat them as user preferences only where the user's words support them.";
 export const skillReviewFocus = 'The user explicitly requested this review with the following focus — prioritize it over the general instructions above:';
 
 export const skillReviewPrompt = `Review the conversation above and decide whether the skill library needs an update. Update it when this session produced something a future session would genuinely benefit from and would not get right on its own; leave it alone when it did not. A skill that only restates what any capable agent already does is noise: it gets loaded on later tasks and crowds out the skills that matter.
