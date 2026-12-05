@@ -3,12 +3,12 @@ import * as T from 'three';
 // Reuse Three's skinning, morph and shadow chunks for the PMX material pass.
 const vertex = T.ShaderLib.shadow.vertexShader
   .replace('void main()', `varying vec2 authorUv; varying vec3 worldN; varying vec3 worldP;
-    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT)
+    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
       varying vec3 bindPosition;
     #endif
     void main()`)
   .replace('#include <project_vertex>', `authorUv = uv;
-    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT)
+    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
       bindPosition = position;
     #endif
     worldP = (modelMatrix * vec4(transformed, 1.)).xyz;
@@ -85,7 +85,7 @@ const softShadow = `
     }
   #endif
 
-  float softShadowVisibility(vec2 depthSlope, float tieContact, float collarWeight) {
+  float softShadowVisibility(vec2 depthSlope, float tieContact, float collarWeight, float shoulderWeight) {
     #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
       if (!receiveShadow) return 1.;
       vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
@@ -113,23 +113,53 @@ const softShadow = `
       float radius = mix(2.75, 5.5, smoothstep(0.008, 0.11, separation));
       radius += 2.1 * tieContact * (1. - smoothstep(0.035, 0.075, separation));
       radius += collarWeight * (1. - smoothstep(0.055, 0.12, separation));
-      int reach = int(ceil(radius));
+      vec2 filterRadius = vec2(radius);
+      #ifdef SHOULDER_SHADOW
+        // Smooth the distant silhouette mostly across the shoulder. Keep a
+        // separate compact filter for the fabric and skin contact shadow.
+        filterRadius = max(filterRadius, mix(filterRadius, vec2(11.5, 6.6), shoulderWeight));
+        float distantOcclusion = 0.;
+        float distantWeight = 0.;
+        float contactOcclusion = 0.;
+      #endif
+      ivec2 reach = ivec2(ceil(filterRadius));
       ivec2 origin = ivec2(floor(pixel));
       vec2 fraction = fract(pixel);
       float occlusion = 0.;
       float totalWeight = 0.;
       // Evaluate each texel within the tent so wider penumbras stay continuous.
-      for (int y = 1 - reach; y <= reach; ++y) {
-        for (int x = 1 - reach; x <= reach; ++x) {
+      for (int y = 1 - reach.y; y <= reach.y; ++y) {
+        for (int x = 1 - reach.x; x <= reach.x; ++x) {
           ivec2 offset = ivec2(x, y);
-          vec2 weight = max(vec2(0.), radius - abs(vec2(offset) - fraction));
+          vec2 distanceToTap = abs(vec2(offset) - fraction);
+          vec2 weight = max(vec2(0.), radius - distanceToTap);
           float tapWeight = weight.x * weight.y;
           float gap = shadowGap(origin + offset, edge, pixel, depthPerTexel, depth);
-          occlusion += tapWeight * smoothstep(0., 0.002, gap);
+          float blocked = smoothstep(0., 0.002, gap);
+          occlusion += tapWeight * blocked;
           totalWeight += tapWeight;
+          #ifdef SHOULDER_SHADOW
+            if (shoulderWeight > 0.) {
+              float distant = smoothstep(0.040, 0.095, gap);
+              float contactStrength = mix(0.40, 1., smoothstep(0.006, 0.025, gap));
+              contactOcclusion += tapWeight * blocked * (1. - distant) * contactStrength;
+              vec2 wider = max(vec2(0.), filterRadius - distanceToTap);
+              float wideTapWeight = wider.x * wider.y;
+              distantOcclusion += wideTapWeight * blocked * distant;
+              distantWeight += wideTapWeight;
+            }
+          #endif
         }
       }
-      return 1. - occlusion / totalWeight;
+      float visible = 1. - occlusion / totalWeight;
+      #ifdef SHOULDER_SHADOW
+        if (shoulderWeight > 0.) {
+          float distantLight = smoothstep(0.25, 0.75, 1. - distantOcclusion / distantWeight);
+          float contactLight = 1. - contactOcclusion / totalWeight;
+          visible = mix(visible, min(distantLight, contactLight), shoulderWeight);
+        }
+      #endif
+      return visible;
     #else
       return 1.;
     #endif
@@ -206,7 +236,7 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
           lit = max(vec3(0.), lit + boardPower * delta * abs(delta));
         #endif
         #ifdef CHAIR_SHADOW
-           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope, 0., 0.));
+           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope, 0., 0., 0.));
         #else
            vec3 shaded = lit * contactVisibility(depthSlope);
         #endif
@@ -222,7 +252,7 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   uniform vec3 keyDirection, keyColor, bouncePos, bounceColor, lampPositions[5], lampColors[5], lampAxes[5];
   uniform vec3 windowPos, windowColor;
   uniform float sphereMode, hasShade, alpha;
-  #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT)
+  #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
     varying vec3 bindPosition;
   #endif
   #ifdef CHARACTER_FACE
@@ -263,7 +293,15 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     #ifdef PMX_HAIR
       band = mix(band, smoothstep(-0.16, 0.59, light), 0.42);
     #endif
-    float visibility = softShadowVisibility(depthSlope, tieContact, collarWeight);
+    float shoulderWeight = 0.;
+    #ifdef SHOULDER_SHADOW
+      shoulderWeight = smoothstep(0.067, 0.093, bindPosition.x) *
+        (1. - smoothstep(0.155, 0.190, bindPosition.x)) *
+        smoothstep(1.223, 1.246, bindPosition.y) *
+        (1. - smoothstep(1.297, 1.325, bindPosition.y)) *
+        smoothstep(0.008, 0.024, bindPosition.z);
+    #endif
+    float visibility = softShadowVisibility(depthSlope, tieContact, collarWeight, shoulderWeight);
     #ifdef SHIRT_FRONT
       // The rolled inner edge sits close to the neck. Attenuate grazing key
       // light entering that gap without shifting the shadow on the outer flap.
@@ -340,10 +378,10 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, softenShirtShadow}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, softenShirtShadow, refineShoulderShadow}) {
   const material = new T.ShaderMaterial({
     defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
-      ...(softenShirtShadow && {SHIRT_FRONT:1})},
+      ...(softenShirtShadow && {SHIRT_FRONT:1}), ...(refineShoulderShadow && {SHOULDER_SHADOW:1})},
     lights:true, side:spec.double ? T.DoubleSide : T.FrontSide,
     transparent:spec.alpha < 0.98, depthWrite:spec.alpha >= 0.98,
     uniforms:{

@@ -145,6 +145,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     const {material, depth} = characterMaterial(spec, maps, lighting, {
       faceShadowFade: isFace ? room.faceShadowFade : null,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
+      refineShoulderShadow: spec === specs.body,
     });
     const hasCloth = mesh.geometry.attributes._greeting?.array.some(v=>v>0);
     if (hasCloth) { bindGreetingCloth(material,room.cloth); bindGreetingCloth(depth,room.cloth); }
