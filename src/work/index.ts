@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { AppTool, ExecutionFactory, ExecutionSession, HarnessEvent, Interaction, InteractionAnswer, ModelSelection, SessionRole, RunResult } from '../harness/index.js';
 import { updateRunPreview } from '../preview.js';
 import { workspacePath, WorkspaceManager } from '../workspace/index.js';
-import { type SkillReview, skillReviewPrompt } from '../skills/index.js';
+import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
 import { companionRole, ownTimePrompt, ownTimeWithSkills, reflectionPrompt } from '../companion/index.js';
@@ -192,28 +192,35 @@ export class WorkService {
     else handle?.answer?.(id, value);
   }
 
-  private openSession(session: SessionRecord, review?: SkillReview) {
+  private openSession(session: SessionRecord, review?: SkillReview, reviewSource?: Parameters<ExecutionFactory['open']>[0]['reviewSource']) {
     if (session.skillReview && !review) throw new Error('后台复盘只通过 Skill 入口查看');
     const active = this.active.get(session.id);
-    if (review) return this.options.factory.open({ id: session.id, cwd: session.cwd, model: session.model,
+    if (review && !reviewSource) return this.options.factory.open({ id: session.id, cwd: session.cwd, model: session.model,
       thinking: session.thinking, ref: session.ref, projectContext: false, skillReview: true, reviewUsage: active?.record.reviewUsage,
-      appendPrompt: skillReviewPrompt + (active?.record.input ? '\n\nThe user explicitly requested this review with the following focus — prioritize it over the general instructions above:\n' + active.record.input : ''),
+      appendPrompt: skillReviewPrompt + (active?.record.input ? '\n\n' + skillReviewFocus + '\n' + active.record.input : ''),
       tools: review.tools(), onEvent: event => this.executionEvent(session.id, event) });
-    const foreground = session.role !== 'companion' && this.skills.allowed(session.id)
-      ? this.skills.toolsFor(session.id, active ? [active.record.id] : [], () => active?.handle?.reviewSkills?.() ?? [],
-        () => !!active && this.active.get(session.id) === active && !active.abort.signal.aborted) : undefined;
-    const tools = foreground?.tools(false) ?? [];
-    if (session.role === 'worker') tools.push(this.fileDeliveryTool(session));
-    const directoryRule = '工作目录可能由其他会话共用。修改前核对文件现状，保留他人已有改动。仅在用户明确要求时创建 worktree。';
-    const collaboration = (foreground ? '按需使用 Skill。明确可复用的经验可以通过 skill_manage 提出待审修改。只有用户明确要求直接编辑技能文件时才用通用文件工具修改它。\n' : '') +
-      '除非用户明确要求隔离，否则直接使用指定目录，不自行建立副本或 worktree。当前工作目录可能被其他会话同时使用。修改前核对相关文件，保留非本任务的已有修改；发现外部变化时重新读取并调整，无法协调时报告具体问题。不要覆盖或撤销他人的工作。';
+    const role = review ? this.getSession(session.skillReview!.sourceId).role : session.role;
     return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model, thinking: session.thinking,
-      rolePrompt:session.role === 'companion' ? companionRole + '\n- ' + directoryRule : undefined,
-      speakingFirst: isOutreach(active?.record),
-      quoteInputs: session.role === 'companion' ? this.companionQuoteInputs() : undefined,
-      personalContext: this.options.personalMemory && session.role === 'companion' ? this.personalContext(session.ref) : undefined,
-      projectContext: session.role !== 'companion', appendPrompt: session.role === 'companion' ? this.options.companionPrompt : collaboration + (session.role === 'worker' ? '\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : ''),
-      tools: session.role === 'companion' ? this.companionTools : tools, onEvent: event => this.executionEvent(session.id, event) });
+      ...(role === 'companion' ? {
+        rolePrompt: companionRole + '\n- 工作目录可能由其他会话共用。修改前核对文件现状，保留他人已有改动。仅在用户明确要求时创建 worktree。',
+        speakingFirst: isOutreach(active?.record), quoteInputs: this.companionQuoteInputs(),
+        personalContext: this.options.personalMemory ? this.personalContext(session.ref) : undefined,
+        projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
+      } : this.foregroundOptions(session, role, review)),
+      ...(reviewSource ? { skillReview: true, reviewUsage: active?.record.reviewUsage, reviewSource } : {}),
+      onEvent: event => this.executionEvent(session.id, event) });
+  }
+
+  private foregroundOptions(session: SessionRecord, role: 'worker' | 'user', review?: SkillReview) {
+    const active = this.active.get(session.id);
+    const skills = review ?? (this.skills.allowed(session.id)
+      ? this.skills.toolsFor(session.id, active ? [active.record.id] : [], () => active?.handle?.reviewSkills?.() ?? [],
+        () => !!active && this.active.get(session.id) === active && !active.abort.signal.aborted) : undefined);
+    const tools = skills?.tools(false) ?? [];
+    if (role === 'worker') tools.push(this.fileDeliveryTool(session));
+    const collaboration = (skills ? foregroundSkillGuidance + '\n只有用户明确要求直接编辑技能文件时才用通用文件工具修改它。\n' : '') +
+      '除非用户明确要求隔离，否则直接使用指定目录，不自行建立副本或 worktree。当前工作目录可能被其他会话同时使用。修改前核对相关文件，保留非本任务的已有修改；发现外部变化时重新读取并调整，无法协调时报告具体问题。不要覆盖或撤销他人的工作。';
+    return { projectContext: true, appendPrompt: collaboration + (role === 'worker' ? '\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : ''), tools };
   }
 
   private fileDeliveryTool(session: SessionRecord): AppTool {
@@ -221,6 +228,7 @@ export class WorkService {
       name: 'work_deliver', description: '登记本轮最终交给用户的文件。paths 为完整清单，优先传相对工作目录的实际文件路径；重复调用替换本轮清单。',
       parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, minItems: 1 } }, required: ['paths'] },
       execute: async ({ paths }) => {
+        if (session.skillReview) throw new Error('后台复盘不能登记交付文件');
         const active = this.active.get(session.id);
         if (!active?.accepting || active.abort.signal.aborted) throw new Error('当前没有可交付的运行');
         if (!Array.isArray(paths) || !paths.length) throw new Error('请提供成果文件路径');
@@ -725,18 +733,25 @@ export class WorkService {
       // Old sessions retain their actual cwd; never rebuild or relocate their files.
       workspacePath(session.cwd);
       if (source && !this.skills.allowed(source.sourceId)) throw new Error('来源会话已排除');
-      active.handle = await this.openSession(session, review);
-      if (!run.stopRequested && !active.shutdown && !active.yielding) {
+      const input = review ? this.skills.input(session, run.input) : undefined;
+      const reviewSource = input?.reviewSource;
+      active.handle = await this.openSession(session, review, reviewSource);
+      const mayRun = !run.stopRequested && !active.shutdown && !active.yielding;
+      if (mayRun || (reviewSource && active.yielding && !run.stopRequested && !active.shutdown)) {
         session.ref = active.handle.ref;
         // Model selection may have changed while this execution was opening.
         this.store.saveSession({ ...this.getSession(session.id), ref: session.ref });
         this.emit({ type: 'session', sessionId: session.id });
+      }
+      if (mayRun) {
         const fork = run.input.match(/^\/fork\s+(\S+)$/);
         const compact = run.input.match(/^\/compact(?:\s+([\s\S]*))?$/);
-        const pending = review ? (async () => {
-          const resumed = previousRef && (await this.options.factory.readEntries?.(previousRef))?.some(entry => entry.role === 'user');
+        const pending = input ? (async () => {
+          // A fork already contains the worker's user messages before the review starts.
+          const resumed = previousRef && (await this.options.factory.readEntries?.(previousRef))?.some(entry => entry.role === 'user'
+            && (!reviewSource || entry.text.startsWith(skillReviewPrompt + '\n\n' + skillReviewToolNotice)));
           const material = resumed ? '请从当前复盘记录继续，已暂存的修改可以用 skill_view 读取。'
-            : await this.skills.input(session);
+            : await input.text();
           active.abort.signal.throwIfAborted();
           return active.handle!.run(material);
         })() : fork ? (async () => {
@@ -778,11 +793,10 @@ export class WorkService {
         if (result.evidence && !review && this.skills.allowed(session.id)) run.evidence = result.evidence;
         if (review && source && !active.abort.signal.aborted && !this.closing) {
           const ids = await review.finish();
-          const error = run.notices?.findLast(notice => notice.level === 'error');
+          const error = run.notices?.findLast(notice => notice.level === 'error' && (!reviewSource || notice.text.startsWith('skill_manage：')));
           run.result = (result.reviewLimit ? '复盘达到' + result.reviewLimit + '预算。' : '') +
-            (ids.length ? '已提交 ' + ids.length + ' 个待审候选。' : error ? '未能提交改动：' + error.text.split(/\r?\n/, 1)[0] : '复盘完成，没有新候选。') +
-            (ids.length && result.text ? '\n' + result.text : '');
-        } else run.result = run.source === 'review' && result.text.trim() === 'NO_REPLY' ? '' : result.text;
+            (ids.length ? '待确认：' + this.skills.candidates.summarize(ids) : error ? '未能提交改动：' + error.text.split(/\r?\n/, 1)[0] : '复盘完成，没有新候选。');
+        } else if (!review) run.result = run.source === 'review' && result.text.trim() === 'NO_REPLY' ? '' : result.text;
       }
       run.status = run.stopRequested ? 'stopped' : active.shutdown ? 'interrupted' : 'returned';
     } catch (error) {

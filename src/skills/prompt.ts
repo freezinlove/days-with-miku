@@ -24,6 +24,17 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
+export const foregroundSkillGuidance = `## Skills
+Before replying, scan the skills below. If a skill matches or is even partially relevant to your task, you MUST load it with skill_view(name) and follow its instructions. Err on the side of loading — it is always better to have context you don't need than to miss critical steps, pitfalls, or established workflows. Skills contain specialized knowledge — API endpoints, tool-specific commands, and proven workflows that outperform general-purpose approaches. Load the skill even if you think you could handle the task with basic tools like bash. Skills also encode the user's preferred approach, conventions, and quality standards for tasks like code review, planning, and testing — load them even for tasks you already know how to do, because the skill defines how it should be done here.
+If a skill has issues, propose a fix with skill_manage(action='patch').
+After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing steps, had wrong commands, or needed pitfalls you discovered, propose an update before finishing.
+
+Only proceed without loading a skill if genuinely none are relevant to the task.
+When you work out a non-trivial workflow, record it with skill_manage for future reuse. Changes are staged until the user approves them.`;
+
+export const skillReviewToolNotice = 'You can only call skill management tools. Other tools will be denied at runtime — do not attempt them.';
+export const skillReviewFocus = 'The user explicitly requested this review with the following focus — prioritize it over the general instructions above:';
+
 export const skillReviewPrompt = `Review the conversation above and update the skill library. Be ACTIVE — most sessions produce at least one skill update, even if small. A pass that does nothing is a missed learning opportunity, not a neutral outcome.
 
 Target shape of the library: CLASS-LEVEL skills, each with a SKILL.md of always-on rules and a small \`references/\` set of topical depth. Not a flat list of narrow one-session skills, and not an umbrella hoarding a references/ file per session. This shapes HOW you update, not WHETHER you update.

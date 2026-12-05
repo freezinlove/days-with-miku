@@ -1,21 +1,26 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { loadConfig } from '../src/config.js';
 import { request } from '../src/client.js';
 import { WorkService } from '../src/work/index.js';
 import { startServer } from '../src/server.js';
-import { Candidates, SkillReview } from '../src/skills/index.js';
+import { Candidates, foregroundSkillGuidance, SkillReview, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../src/skills/index.js';
+import { PiFactory } from '../src/harness/index.js';
 import type { SessionRecord, SkillsOverview } from '../src/protocol.js';
-import { fixture, answer } from './model-fixture.js';
+import { fixture, answer, type Packet } from './model-fixture.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
 
 const original = '---\nname: export-report\ndescription: Export reports.\n---\nWrite the report.\n';
 const source = { sessionId: 'work', title: '导出', runIds: ['one'] };
+const isForkReview = (packet: Packet) => packet.messages.some((m: Packet) => m.role === 'user' && JSON.stringify(m.content).includes(skillReviewToolNotice));
+const piEntries = (ref: string): Packet[] => readFileSync(ref, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+const messageText = (message: Packet) => typeof message.content === 'string' ? message.content
+  : message.content?.filter((part: Packet) => part.type === 'text').map((part: Packet) => part.text).join('');
 
 test('external and package skills stay read-only; candidate metadata and full diff are independent of reply text', async () => {
   const tmp = temporary(), data = tmp.dir('state'), root = tmp.dir('state/pi/skills');
@@ -101,7 +106,7 @@ test('a previously staged external candidate still cannot write outside the shar
 
 test('scan rejection is reported in review result even when the model gives a plain final reply', { timeout: 25000 }, async () => {
   const f = await fixture({}, (packet, response) => {
-    const review = packet.tools?.some((t: {function:{name:string}}) => t.function.name === 'search_files');
+    const review = isForkReview(packet);
     const hasResult = packet.messages.at(-1)?.role === 'tool';
     if (review && !hasResult) return answer(response, { name: 'skill_manage', args: { operations: [
       { name: 'export-report', action: 'create', content: original },
@@ -211,7 +216,7 @@ test('ordinary session counts model iterations including final text, Pi review t
     const lastUser = packet.messages.findLastIndex((m: {role: string}) => m.role === 'user');
     const messages = packet.messages.slice(lastUser);
     const tools = messages.filter((m: {role:string}) => m.role === 'tool');
-    if (names.includes('search_files')) {
+    if (isForkReview(packet)) {
       if (!tools.length) reviewStarted++;
       if (String(messages[0].content).includes('NO_CHANGE')) return answer(res,'Nothing to save.');
       if (!tools.length) return answer(res,{name:'skill_view',args:{name:'export-report'}});
@@ -237,9 +242,9 @@ test('ordinary session counts model iterations including final text, Pi review t
     await work.send(user.id,'Second correction'); await work.wait(user.id);
     await until(()=>work.skills.status()[0]?.status === 'returned',20000);
     assert.equal(reviewStarted,1);
-    const reviews = f.requests.filter(packet => packet.tools?.some((t: {function:{name:string}}) => t.function.name === 'search_files'));
+    const reviews = f.requests.filter(isForkReview);
     const names = reviews[0]!.tools.map((t: {function:{name:string}})=>t.function.name).sort();
-    assert.deepEqual(names,['read_file','search_files','skill_manage','skill_view','skills_list']);
+    assert.deepEqual(names,['read','skill_manage','skill_view','skills_list']);
     assert.match(JSON.stringify(reviews[0]!.messages),/TOOL_EVIDENCE/);
     assert.match(JSON.stringify(reviews[0]!.messages),/First correction/);
     assert.equal(work.skills.list().length,1);
@@ -311,10 +316,161 @@ test('a pending review yields the last worker slot and resumes its saved edits w
   } finally {release?.();await server.close();tmp.cleanup();}
 });
 
+test('forked review preserves the worker wire prefix, blocks writes, cancels dialogs and summarizes staged candidates', { timeout: 30000 }, async () => {
+  const blocked = [
+    { name: 'bash', args: { command: 'echo changed > bash-side-effect.txt' } },
+    { name: 'edit', args: { path: 'input.txt', oldText: 'ORIGINAL_FILE', newText: 'changed' } },
+    { name: 'write', args: { path: 'write-side-effect.txt', content: 'changed' } },
+    { name: 'work_deliver', args: { paths: ['input.txt'] } },
+  ];
+  const focus = '只复盘怎样核对报表';
+  const f = await fixture({ defaultTools: ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'] }, (packet, res) => {
+    if (!isForkReview(packet)) return answer(res, 'ORIGINAL_FINAL');
+    const recent = packet.messages.slice(packet.messages.findLastIndex((m: Packet) => m.role === 'user') + 1);
+    const results = recent.filter((m: Packet) => m.role === 'tool').length;
+    if (!results) return answer(res, [...blocked,
+      { name: 'read', args: { path: 'input.txt' } }, { name: 'skills_list', args: {} },
+      { name: 'skill_view', args: { name: 'export-report' } },
+    ]);
+    if (results === 7) return answer(res, { name: 'skill_manage', args: { operations: [
+      { name: 'new-method', action: 'create', content: original.replace('export-report', 'new-method') },
+    ] } });
+    if (results === 8) return answer(res, { name: 'skill_manage', args: { operations: [
+      { name: 'export-report', action: 'patch', old_string: 'Write the report.', new_string: 'Verify the report.' },
+    ] } });
+    return answer(res, 'UNTRUSTED_MODEL_SUMMARY');
+  });
+  const work = new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config), companionPrompt: '',
+    notifyCompanion: false, automaticSkillReviews: false });
+  try {
+    const input = join(f.cwd, 'input.txt'), skill = join(f.tmp.dir('state/pi/skills/export-report'), 'SKILL.md');
+    writeFileSync(input, 'ORIGINAL_FILE');
+    writeFileSync(skill, original);
+    writeFileSync(join(f.cwd, 'AGENTS.md'), 'PROJECT_CONTEXT_FOR_BOTH');
+    writeFileSync(join(f.pi, 'trust.json'), JSON.stringify({ [f.cwd]: true }));
+    writeFileSync(join(f.tmp.dir('project/.pi/extensions'), 'dialogs.js'), `export default pi => {
+      pi.on('before_agent_start', async (event, ctx) => {
+        if (!event.prompt?.startsWith('Review the conversation above')) return;
+        const values = [await ctx.ui.confirm('review confirm', 'do not accept'), await ctx.ui.select('review select', ['yes']),
+          await ctx.ui.input('review input'), await ctx.ui.editor('review editor', 'prefilled'),
+          await ctx.ui.custom(() => { throw new Error('review must not open a custom dialog'); })];
+        ctx.ui.notify('REVIEW_DIALOGS ' + JSON.stringify(values));
+      });
+    };`);
+    const task = work.delegate('报表', 'ORIGINAL_INPUT', f.cwd);
+    await work.wait(task.sessionId);
+    const { session, run } = work.taskResult(task.id);
+    assert.equal(run.status, 'returned', run.error);
+    const end = run.evidence!.end;
+    const sourceBranch = piEntries(session.ref!).slice(1);
+    assert.equal(sourceBranch.at(-1)?.id, end);
+    appendFileSync(session.ref!, JSON.stringify({ type: 'message', id: 'deadbeef', parentId: end,
+      timestamp: new Date().toISOString(), message: { role: 'user', content: 'AFTER_REVIEW_BOUNDARY', timestamp: Date.now() } }) + '\n');
+    const sourceBytes = readFileSync(session.ref!);
+    const workerWire = f.requests.at(-1)!;
+    const review = work.skills.request(session.id, true, focus)!.reviewId!;
+    await until(() => ['returned','failed'].includes(work.skills.status()[0]?.status ?? ''), 20000);
+    const status = work.skills.status()[0]!;
+    assert.equal(status.status, 'returned', status.error);
+    const reviewRef = work.getSession(review).ref!;
+    assert.equal(dirname(reviewRef), join(f.config.dataDir, 'sessions', review));
+    const reviewEntries = piEntries(reviewRef);
+    assert.deepEqual(reviewEntries.slice(1, 1 + sourceBranch.length), sourceBranch);
+    assert.ok(!reviewEntries.some(entry => entry.id === 'deadbeef'));
+    assert.deepEqual(readFileSync(session.ref!), sourceBytes);
+    const [first, afterBatch] = f.requests.filter(isForkReview);
+    assert.deepEqual(first!.tools, workerWire.tools);
+    assert.deepEqual(first!.messages.slice(0, -2), workerWire.messages);
+    assert.equal(first!.messages.at(-2).role, 'assistant');
+    assert.equal(first!.messages.at(-2).content, 'ORIGINAL_FINAL');
+    assert.equal(first!.messages.at(-1).role, 'user');
+    assert.equal(messageText(first!.messages.at(-1)), [
+      skillReviewPrompt, skillReviewToolNotice, skillReviewFocus + '\n' + focus,
+    ].join('\n\n'));
+    assert.ok(workerWire.messages[0].content.includes(foregroundSkillGuidance));
+    assert.match(workerWire.messages[0].content, /PROJECT_CONTEXT_FOR_BOTH/);
+    assert.match(workerWire.messages[0].content, /只有用户明确要求直接编辑技能文件/);
+    const toolResults = afterBatch!.messages.filter((m: Packet) => m.role === 'tool');
+    for (const [i, call] of blocked.entries()) assert.match(messageText(toolResults[i]), new RegExp('Background review denied non-whitelisted tool: ' + call.name + '\\..*Do not retry ' + call.name));
+    assert.match(messageText(toolResults[4]), /ORIGINAL_FILE/);
+    assert.match(messageText(toolResults[5]), /export-report/);
+    assert.match(messageText(toolResults[6]), /Write the report/);
+    assert.equal(existsSync(join(f.cwd, 'bash-side-effect.txt')), false);
+    assert.equal(existsSync(join(f.cwd, 'write-side-effect.txt')), false);
+    assert.equal(readFileSync(input, 'utf8'), 'ORIGINAL_FILE');
+    assert.equal(readFileSync(skill, 'utf8'), original);
+    assert.ok(status.notices?.some(notice => notice.text === 'REVIEW_DIALOGS [false,null,null,null,null]'));
+    assert.equal(work.skills.list().length, 2);
+    assert.equal(status.result, '待确认：新建做法『new-method』；修改做法『export-report』');
+    assert.match(JSON.stringify(reviewEntries.at(-1)?.message), /UNTRUSTED_MODEL_SUMMARY/);
+  } finally { await work.close(); await f.close(); }
+});
+
+test('candidate summary uses the main file before and after, including deletion and support-only edits', () => {
+  const tmp = temporary(), dir = tmp.dir('state');
+  const candidates = new Candidates(dir);
+  try {
+    const main = join(dir, 'export-report', 'SKILL.md');
+    const ids = [candidates.stage('export-report', 'delete', source, [{ main, path: main, before: original, after: null }], [], { title: '旧做法' })!,
+      candidates.stage('export-report', 'add support', source, [{ main, path: join(dirname(main), 'references', 'ref.md'), before: null, after: '# Notes' }])!];
+    assert.equal(candidates.summarize(ids), '删除做法『旧做法』；修改做法『export-report』');
+  } finally { candidates.close(); tmp.cleanup(); }
+});
+
+test('a forked review reopens the same Pi file after yielding to a worker', { timeout: 30000 }, async () => {
+  const f = await fixture({}, (packet, res) => {
+    if (!isForkReview(packet)) return answer(res, 'foreground text');
+    // Let the first request be cancelled by the real queue, not by the provider.
+    if (JSON.stringify(packet.messages.at(-1)).includes('请从当前复盘记录继续')) return answer(res, 'Nothing to save.');
+  });
+  const work = new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config), companionPrompt: '',
+    maxWorkers: 1, notifyCompanion: false, automaticSkillReviews: false });
+  try {
+    const first = work.delegate('first', 'original task', f.cwd);
+    await work.wait(first.sessionId);
+    const id = work.skills.request(first.sessionId)!.reviewId!;
+    await until(() => f.requests.some(isForkReview), 15000);
+    const ref = work.getSession(id).ref!;
+    const initial = piEntries(ref);
+    assert.equal(initial.filter(e => e.message?.role === 'user').length, 2);
+    const next = work.delegate('next', 'higher priority task', f.cwd);
+    await work.wait(next.sessionId);
+    await until(() => work.skills.status()[0]?.status === 'returned', 15000);
+    assert.equal(work.getSession(id).ref, ref);
+    assert.equal(readdirSync(dirname(ref)).filter(name => name.endsWith('.jsonl')).length, 1);
+    assert.deepEqual(piEntries(ref).slice(0, initial.length), initial);
+    assert.equal(f.requests.filter(isForkReview).length, 2);
+    assert.match(JSON.stringify(f.requests.filter(isForkReview).at(-1)!.messages.at(-1)), /请从当前复盘记录继续/);
+  } finally { await work.close(); await f.close(); }
+});
+
+test('a record without evidence.end still sends the legacy review JSON and legacy tools', { timeout: 25000 }, async () => {
+  const f = await fixture();
+  const work = new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config), companionPrompt: '',
+    notifyCompanion: false, automaticSkillReviews: false });
+  try {
+    const task = work.delegate('legacy', 'OLD_WORK', f.cwd);
+    await work.wait(task.sessionId);
+    const { session, run } = work.taskResult(task.id);
+    const db = new DatabaseSync(join(f.config.dataDir, 'work.sqlite'));
+    try { db.prepare("UPDATE runs SET body=json_remove(body,'$.evidence.end') WHERE id=?").run(run.id); }
+    finally { db.close(); }
+    const id = work.skills.request(session.id, true, 'legacy focus')!.reviewId!;
+    await work.wait(id);
+    const legacy = f.requests.at(-1)!;
+    assert.equal(legacy.messages[0].content, skillReviewPrompt + '\n\n' + skillReviewFocus + '\nlegacy focus\n\n<cwd>\n'
+      + f.cwd.replaceAll('\\','/') + '\n</cwd>');
+    assert.deepEqual(legacy.tools.map((t: Packet) => t.function.name).sort(), ['read_file','search_files','skill_manage','skill_view','skills_list']);
+    assert.deepEqual(JSON.parse(messageText(legacy.messages.at(-1))), { work: [{ input: 'OLD_WORK', corrections: [], finalReply: 'FINAL_FIXTURE' }] });
+    assert.equal(piEntries(work.getSession(id).ref!)[0]!.parentSession, undefined);
+    assert.equal(work.skills.status()[0]?.result, '复盘完成，没有新候选。');
+  } finally { await work.close(); await f.close(); }
+});
+
 test('review-only aggregate input budget ends a tool loop without limiting the foreground Pi session', {timeout:30000},async()=>{
   let reviews=0;
   const f=await fixture({},(packet,response)=>{
-    if(packet.tools?.some((t:{function:{name:string}})=>t.function.name==='search_files')){
+    if(isForkReview(packet)){
       reviews++;
       return answer(response,{name:'skills_list',args:{}},1000);
     }
@@ -328,6 +484,7 @@ test('review-only aggregate input budget ends a tool loop without limiting the f
     const review=work.skills.request(s.id);assert.ok(review?.reviewId);await work.wait(review.reviewId);
     assert.equal(reviews,1);
     assert.equal(work.skills.status()[0]?.status,'returned');
+    assert.equal(work.skills.status()[0]?.result,'复盘达到累计输入 token预算。复盘完成，没有新候选。');
     assert.equal(work.skills.list().length,0);
   }finally{await server.close();await f.close();}
 });
@@ -354,7 +511,7 @@ test('the fifteenth text-only iteration starts one review; repeat and focused re
       const result = work.skills.request(session.id,true,focus);
       assert.ok(result?.reviewId); await work.wait(result.reviewId);
     }
-    const reviews = f.requests.filter(p=>p.tools?.some((t:{function:{name:string}})=>t.function.name==='search_files'));
+    const reviews = f.requests.filter(isForkReview);
     assert.equal(reviews.length,3);
     assert.ok(reviews.every(p=>p.model==='fixture'));
     assert.match(JSON.stringify(reviews.at(-1)!.messages), /prioritize it over the general instructions above/);
@@ -443,8 +600,13 @@ test('review config preserves explicit overrides; invalid auxiliary budget falls
   }finally{t.cleanup();}
 });
 
-test('a routed model receives the 24-message digest; scheduled work skips automatic review and remains selectable manually',async()=>{
-  const f=await fixture({},(_packet,res)=>answer(res,'answer'));
+test('a routed review digests the compacted branch and extends the exact 24-message tail past tool results', { timeout: 45000 }, async()=>{
+  const f=await fixture({},(packet,res)=>{
+    if (packet.messages.at(-1)?.role === 'user' && ['Record 1', 'Record 3'].includes(messageText(packet.messages.at(-1))))
+      return answer(res, { name: 'read', args: { path: 'data.txt' } });
+    return answer(res,'answer');
+  });
+  writeFileSync(join(f.cwd,'data.txt'),'routed tool result');
   const path=join(f.pi,'models.json'), models=JSON.parse(readFileSync(path,'utf8'));
   models.providers.fixture.models.push({...models.providers.fixture.models[0],id:'reviewer'});
   writeFileSync(path,JSON.stringify(models));
@@ -453,13 +615,36 @@ test('a routed model receives the 24-message digest; scheduled work skips automa
   try {
     const work=server.work,s=work.createSession('user','异模型',f.cwd);
     for(let i=1;i<=14;i++){await work.send(s.id,'Record '+i);await work.wait(s.id);}
+    const ref = work.getSession(s.id).ref!;
+    const entries = piEntries(ref);
+    const firstUser = entries.findIndex(e => e.message?.role === 'user');
+    const user = entries[firstUser]!;
+    const timestamp = user.timestamp;
+    const compact = { type:'compaction', id:'b0010001', parentId:'b0010000', firstKeptEntryId:'b0010001',
+      timestamp, tokensBefore:100, summary:'COMPACTION_TARGET' };
+    entries.splice(firstUser, 0, { type:'message', id:'b0010000', parentId:user.parentId, timestamp,
+      message:{ role:'user', timestamp:user.message.timestamp, content:'OBSOLETE_RAW_HISTORY' } }, compact);
+    user.parentId = compact.id;
+    writeFileSync(ref, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
     const review=work.skills.request(s.id);assert.ok(review?.reviewId);await work.wait(review.reviewId);
     const p=f.requests.find(p=>p.model==='reviewer');assert.ok(p);
     const material=JSON.stringify(p.messages);
     assert.match(material,/Earlier conversation digest/);assert.match(material,/USER: Record 1/);
     assert.match(material,/Record 14/);
+    assert.match(material,/COMPACTION_TARGET/);
+    assert.match(material,/ASSISTANT\[tools: read\]/);
+    assert.doesNotMatch(material,/OBSOLETE_RAW_HISTORY/);
+    const fork = piEntries(work.getSession(review.reviewId).ref!).flatMap(e => e.type === 'message' && e.message.role !== 'system' ? [e.message] : []);
+    const sourceMessages = entries.flatMap(e => e.type === 'message' && e.message.role !== 'system' ? [e.message] : []);
+    assert.equal(sourceMessages.at(-24)?.role,'toolResult');
+    assert.equal(fork.length, 1 + 25 + 2); // digest, extended tail, review prompt and response
+    assert.match(fork[0]?.content, /^\[Earlier conversation digest/);
+    assert.equal(fork[1]?.role,'assistant');
+    assert.deepEqual(fork.slice(1,-2), sourceMessages.slice(-25));
   }finally{await server.close();await f.close();}
+});
 
+test('scheduled work skips automatic review and remains selectable manually', async()=>{
   const tmp=temporary(), factory=new ControlledFactory();
   let now=Date.now();
   const work=new WorkService({dataDir:tmp.dir('state'),companionPrompt:'',factory,skillInterval:1,now:()=>now,notifyCompanion:false});

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { ExecutionFactory, SkillResource } from '../harness/index.js';
-import { Candidates, SkillReview } from '../skills/index.js';
+import { Candidates, SkillReview, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import type { WorkStore } from './store.js';
 import type { RunRecord, SessionRecord } from './types.js';
 
@@ -157,7 +157,16 @@ export class WorkSkillReviews {
     } else if (automatic) this.request(id, false);
   }
 
-  async input(session: SessionRecord) {
+  input(session: SessionRecord, focus: string) {
+    const { sourceId, runIds } = session.skillReview!;
+    const { ref } = this.store.session(sourceId);
+    const end = this.store.run(runIds.at(-1)!).evidence?.end;
+    if (!ref || !end) return { text: () => this.legacyInput(session) };
+    return { reviewSource: { ref, end }, text: () => [skillReviewPrompt, skillReviewToolNotice,
+      focus && skillReviewFocus + '\n' + focus].filter(Boolean).join('\n\n') };
+  }
+
+  private async legacyInput(session: SessionRecord) {
     const { sourceId, runIds } = session.skillReview!;
     if (!this.allowed(sourceId)) throw new Error('来源会话已排除');
     const source = this.store.session(sourceId);

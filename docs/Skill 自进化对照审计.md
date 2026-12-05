@@ -2,6 +2,21 @@
 
 2026-11-18。审计对象是 Days with Miku 当前工作区，以及此前用于对照的 Hermes Agent 提交 `f7e2898aaefc8f967dbf7345e3999a65672fe60e`。项目需求以本次开发**之前**的设计文档第 5.3、8.1–8.7 节和 A13–A16、A23、A29 为准，并纳入用户对普通 session 和 worker 的明确要求。实现后补写的 README 和进度记录只作为待核对的陈述。[项目设计](./Days%20with%20Miku%20产品设计文档.md) · [上游复盘实现](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/agent/background_review.py)
 
+## 第一阶段前台指引（2026-12-05）
+
+对照 Hermes `f7e2898aaefc8f967dbf7345e3999a65672fe60e`，英文指引在 `src/skills/prompt.ts` 的 `foregroundSkillGuidance`，由 work 放入普通执行会话的协作说明，也随相同说明进入分叉复盘。
+
+| Hermes 出处 | 保留与替换 |
+| --- | --- |
+| `agent/prompt_builder.py:1348–1357`，以及 `:1324` 的 `_basic_tools` | 保留标题和加载 Skill 的指引。`skill_view` 不改。采用没有 `web_search` 的分支，将 `terminal` 换成 Miku 的 `bash`。 |
+| `agent/prompt_builder.py:1358–1360` | 为保持待审语义，将 `fix it` 改为 `propose a fix`，将 `update it` 改为 `propose an update`。`skill_manage` 和作为动作示意的 `action='patch'` 不改。 |
+| `agent/prompt_builder.py:1362–1366` | 不复制 `<available_skills>` 索引及动态隐藏数量说明，Skill 索引由 Pi 注入。保留仅在没有相关 Skill 时才可跳过的句子。 |
+| `agent/prompt_builder.py:261` 的 `SKILLS_GUIDANCE` | 原句不改。追加 `Changes are staged until the user approves them.`，明确此阶段不直接生效。 |
+
+保留 Miku 原有的限制，只有用户明确要求直接编辑技能文件时才用通用文件工具。前台调用 `skill_manage` 后的复盘计数逻辑未变。
+
+同阶段的复盘用户消息和运行时拒绝分别参考 `agent/background_review.py:1317–1323` 和 `:1303–1307` 的无记忆、无额外工具版本。用户消息中的 Skill 工具限制句未改，拒绝理由中的 `read_file/search_files` 换为 `read/grep/find/ls`。路由摘要参考 `:408–438`，只处理 Pi 压缩后实际可见的对话。候选摘要参考 `:753–830`，本阶段列的是已暂存而非已生效的候选。
+
 ## 修正后复核（2026-11-18）
 
 对照固定提交 `f7e2898a`。按用户选择，Miku 在未配置时采用 Hermes 配置示例的 **15**，保留已有显式设置。Hermes 本身省略该配置时回退到 10。原版 Agent 接本地受控响应连续回答 15 次纯文字问题，前 14 次没有启动复盘，第 15 次启动一次并清零。Miku 通过真实 Pi 子进程在同一边界触发一次，复盘正常完成、零候选。[上游示例](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/cli-config.yaml.example#L1220) · [上游初始化](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/agent/agent_init.py#L1219-L1222)
