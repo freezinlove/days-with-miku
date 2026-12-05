@@ -22,7 +22,7 @@ export interface AppConfig {
   defaultPersonaPath: string;
   model: ModelConfig;
   maxWorkers: number;
-  skills?: { creation_nudge_interval: number };
+  skills?: { creation_nudge_interval: number; write_approval: boolean };
   auxiliary?: { background_review: { enabled: boolean; provider?: string; model?: string; max_input_tokens?: number } };
 }
 
@@ -72,6 +72,7 @@ export function loadConfig(dataDir?: string): AppConfig {
   const integer = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) ? value
     : typeof value === 'string' && /^[+-]?\d+$/.test(value.trim()) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
   const interval = integer(input.skills?.creation_nudge_interval) ?? 15;
+  const writeApproval = input.skills?.write_approval === true;
   const review = input.auxiliary?.background_review ?? {};
   const background = ![false, 0, '0', 'false', 'no', 'off'].includes(typeof review.enabled === 'string' ? review.enabled.trim().toLowerCase() : review.enabled);
   const maxWorkers = input.maxWorkers ?? 4;
@@ -89,7 +90,7 @@ export function loadConfig(dataDir?: string): AppConfig {
       : existsSync(resolve(dataDir, 'persona.md')) ? resolve(dataDir, 'persona.md') : resolve(installationDir, 'personas/miku.md'),
     defaultPersonaPath: resolve(installationDir, 'personas/miku.md'),
     model: { provider: '', model: '', ...model },
-    maxWorkers, skills: { creation_nudge_interval: interval }, auxiliary: { background_review: { enabled: background, provider: typeof review.provider === 'string' ? review.provider.trim() : undefined, model: typeof review.model === 'string' ? review.model.trim() : undefined, max_input_tokens: integer(review.max_input_tokens) } },
+    maxWorkers, skills: { creation_nudge_interval: interval, write_approval: writeApproval }, auxiliary: { background_review: { enabled: background, provider: typeof review.provider === 'string' ? review.provider.trim() : undefined, model: typeof review.model === 'string' ? review.model.trim() : undefined, max_input_tokens: integer(review.max_input_tokens) } },
   };
 }
 
@@ -151,10 +152,22 @@ export function modelFromSettings(previous: ModelConfig, input: ModelSettings, d
   return { provider: input.kind, model: input.model.trim(), baseUrl: url.toString().replace(/\/$/, ''), api: compatible[input.kind], ...keep, ...same };
 }
 
-/** Write the model section of config.json, and the key file when a new key is given. Other settings are kept. */
-export function saveModelConfig(dataDir: string, model: ModelConfig, apiKey?: string): void {
+function updateConfigFile(dataDir: string, update: (input: Record<string, unknown>) => Record<string, unknown>): void {
   const path = resolve(dataDir, 'config.json');
   const input = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  if (apiKey) writeFileSync(resolve(dataDir, 'model-key'), apiKey.trim() + '\n', { mode: 0o600 });
-  writeFileSync(path, JSON.stringify({ ...input, model }, null, 2) + '\n');
+  writeFileSync(path, JSON.stringify(update(input), null, 2) + '\n');
+}
+
+/** Write the model section of config.json, and the key file when a new key is given. Other settings are kept. */
+export function saveModelConfig(dataDir: string, model: ModelConfig, apiKey?: string): void {
+  updateConfigFile(dataDir, input => {
+    if (apiKey) writeFileSync(resolve(dataDir, 'model-key'), apiKey.trim() + '\n', { mode: 0o600 });
+    return { ...input, model };
+  });
+}
+
+export function saveSkillWriteApproval(dataDir: string, writeApproval: boolean): void {
+  updateConfigFile(dataDir, input => ({ ...input,
+    skills: { ...(input.skills as Record<string, unknown> | undefined), write_approval: writeApproval },
+  }));
 }

@@ -2,7 +2,7 @@ import { request } from '../client.js';
 import type { CandidateDetails, RunRecord, SessionRecord, SkillsOverview } from '../protocol.js';
 import type { TerminalView } from './view.js';
 
-const labels = { pending: '待审', applied: '已启用', rejected: '已拒绝', reverted: '已撤回', applying: '启用待完成', reverting: '撤回待完成' };
+const labels = { pending: '等你确认', applied: '在用的', rejected: '已拒绝', reverted: '已撤回', applying: '启用待完成', reverting: '撤回待完成' };
 
 export async function showSkills(dataDir: string, view: TerminalView, selected: string,
   message: (text: string) => void, refine = false, focus?: string) {

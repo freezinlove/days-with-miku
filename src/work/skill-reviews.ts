@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { saveSkillWriteApproval } from '../config.js';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { ExecutionFactory, SkillResource } from '../harness/index.js';
 import { Candidates, SkillReview, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
@@ -31,9 +32,19 @@ function reviewBatch(sourceId: string, sessions: SessionRecord[], runs: RunRecor
 
 export class WorkSkillReviews {
   readonly candidates: Candidates;
-  constructor(private options: { dataDir: string; factory: ExecutionFactory; automaticSkillReviews?: boolean; skillInterval?: number; skillKeyEnv?: string },
+  private approvalRequired: boolean;
+  constructor(private options: { dataDir: string; factory: ExecutionFactory; automaticSkillReviews?: boolean; skillInterval?: number; skillKeyEnv?: string; skillWriteApproval?: boolean },
     private store: WorkStore, private queue: { ready(): boolean; busy(id: string): RunRecord | undefined; pump(): void; changed(): void }) {
     this.candidates = new Candidates(options.dataDir, [options.skillKeyEnv ?? 'MIKU_API_KEY'], queue.changed);
+    this.approvalRequired = options.skillWriteApproval ?? false;
+  }
+
+  get writeApproval() { return this.approvalRequired; }
+  setWriteApproval(value: boolean) {
+    if (value === this.approvalRequired) return;
+    saveSkillWriteApproval(this.options.dataDir, value);
+    this.approvalRequired = value;
+    this.queue.changed();
   }
 
   prepare(session: SessionRecord, catalog: () => SkillResource[] | Promise<SkillResource[]>, active: () => boolean) {
@@ -42,7 +53,7 @@ export class WorkSkillReviews {
   }
   toolsFor(id: string, runIds: string[], catalog: () => SkillResource[] | Promise<SkillResource[]>, active: () => boolean, reviewId?: string) {
     return new SkillReview(resolve(this.options.dataDir, 'pi', 'skills'), catalog,
-      () => active() && this.allowed(id), this.candidates, {sessionId: id, title: this.store.session(id).title, runIds}, reviewId, this.store.session(id).cwd);
+      () => active() && this.allowed(id), this.candidates, {sessionId: id, title: this.store.session(id).title, runIds}, reviewId, this.store.session(id).cwd, this.writeApproval);
   }
   list(forCompanion = false) {
     return this.candidates.list().filter(item => !forCompanion || item.sources.every(s => this.allowed(s.sessionId)));

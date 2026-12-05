@@ -2,20 +2,21 @@
 
 2026-11-18。审计对象是 Days with Miku 当前工作区，以及此前用于对照的 Hermes Agent 提交 `f7e2898aaefc8f967dbf7345e3999a65672fe60e`。项目需求以本次开发**之前**的设计文档第 5.3、8.1–8.7 节和 A13–A16、A23、A29 为准，并纳入用户对普通 session 和 worker 的明确要求。实现后补写的 README 和进度记录只作为待核对的陈述。[项目设计](./Days%20with%20Miku%20产品设计文档.md) · [上游复盘实现](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/agent/background_review.py)
 
-## 第一阶段前台指引（2026-12-05）
+## 前台指引与写入开关（2026-12-05，第一、二阶段）
 
 对照 Hermes `f7e2898aaefc8f967dbf7345e3999a65672fe60e`，英文指引在 `src/skills/prompt.ts` 的 `foregroundSkillGuidance`，由 work 放入普通执行会话的协作说明，也随相同说明进入分叉复盘。
 
 | Hermes 出处 | 保留与替换 |
 | --- | --- |
 | `agent/prompt_builder.py:1348–1357`，以及 `:1324` 的 `_basic_tools` | 保留标题和加载 Skill 的指引。`skill_view` 不改。采用没有 `web_search` 的分支，将 `terminal` 换成 Miku 的 `bash`。 |
-| `agent/prompt_builder.py:1358–1360` | 为保持待审语义，将 `fix it` 改为 `propose a fix`，将 `update it` 改为 `propose an update`。`skill_manage` 和作为动作示意的 `action='patch'` 不改。 |
+| `agent/prompt_builder.py:1358–1360` | 默认照用 `fix it with skill_manage(action='patch')` 和 `update it before finishing`。打开审批时沿用第一阶段的 `propose a fix` 和 `propose an update`。 |
 | `agent/prompt_builder.py:1362–1366` | 不复制 `<available_skills>` 索引及动态隐藏数量说明，Skill 索引由 Pi 注入。保留仅在没有相关 Skill 时才可跳过的句子。 |
-| `agent/prompt_builder.py:261` 的 `SKILLS_GUIDANCE` | 原句不改。追加 `Changes are staged until the user approves them.`，明确此阶段不直接生效。 |
+| `agent/prompt_builder.py:261` 的 `SKILLS_GUIDANCE` | 默认只用原句。打开审批时沿用第一阶段追加的 `Changes are staged until the user approves them.`。 |
+| `tools/write_approval.py:41–53` | 同名 `skills.write_approval`，同默认值 `false`。Miku 从 JSON 取布尔值，复用候选批准与恢复流程。审批开关只影响 `skill_manage` 的写入，不改通用文件工具。 |
 
 保留 Miku 原有的限制，只有用户明确要求直接编辑技能文件时才用通用文件工具。前台调用 `skill_manage` 后的复盘计数逻辑未变。
 
-同阶段的复盘用户消息和运行时拒绝分别参考 `agent/background_review.py:1317–1323` 和 `:1303–1307` 的无记忆、无额外工具版本。用户消息中的 Skill 工具限制句未改，拒绝理由中的 `read_file/search_files` 换为 `read/grep/find/ls`。路由摘要参考 `:408–438`，只处理 Pi 压缩后实际可见的对话。候选摘要参考 `:753–830`，本阶段列的是已暂存而非已生效的候选。
+第一阶段的复盘用户消息和运行时拒绝分别参考 `agent/background_review.py:1317–1323` 和 `:1303–1307` 的无记忆、无额外工具版本。用户消息中的 Skill 工具限制句未改，拒绝理由中的 `read_file/search_files` 换为 `read/grep/find/ls`。路由摘要参考 `:408–438`，只处理 Pi 压缩后实际可见的对话。候选摘要参考 `:753–830`。从第二阶段起，默认汇总已生效的做法，打开审批时汇总已暂存的候选并加「待确认」。
 
 ## 修正后复核（2026-11-18）
 

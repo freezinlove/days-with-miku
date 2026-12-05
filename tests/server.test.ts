@@ -11,6 +11,7 @@ import { ControlledFactory, temporary, until } from './helpers.js';
 
 test('resource and skill invalidations share SSE sequence, follow persistence, and carry no payload', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), factory = new ControlledFactory();
+  config.skills!.write_approval = true;
   const app = await startServer(config, factory), work = app.work;
   const abort = new AbortController(), received: ServerEvent[] = [];
   const listening = events(config.dataDir, event => { received.push(event); }, abort.signal);

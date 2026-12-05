@@ -13,7 +13,7 @@ interface CandidateDescription { title: string; summary?: string; rationale?: st
 export interface SkillCandidate {
   id: string; name: string; reason: string; status: CandidateStatus; sources: SkillSource[];
   changes: SkillChange[]; createdDirectories?: string[]; checks?: string[]; createdAt: string;
-  title?: string; summary?: string; rationale?: string; mentioned?: boolean;
+  title?: string; summary?: string; rationale?: string; mentioned?: boolean; auto?: true;
 }
 
 // Use the resolved file Pi discovered. Recheck the physical path on every operation,
@@ -70,9 +70,15 @@ export class Candidates {
     return this.db.prepare('SELECT body FROM candidates ORDER BY rowid DESC').all().map(row => JSON.parse(String(row.body)));
   }
   list() { return this.all().map(({ changes, createdDirectories, mentioned, ...item }) => ({ ...item, title: item.title ?? item.name, files: changes.map(change => change.path) })); }
-  unmentioned() {
-    return this.all().filter(item => item.status === 'pending' && !item.mentioned)
-      .map(({ id, name, title, summary, sources }) => ({ id, title: title ?? name, summary, sources }));
+  unmentioned(allowed: (sessionId: string) => boolean) {
+    return this.all().flatMap(({ id, name, title, summary, sources, status, auto, mentioned }) =>
+      !mentioned && (status === 'pending' || (status === 'applied' && auto)) && sources.every(s => allowed(s.sessionId))
+        ? [{ id, title: title ?? name, summary, sources, status }] : []);
+  }
+  // Pi's current loader may predate a skill created in this session. Only add manifests we wrote here.
+  autoCreatedFiles(sessionId: string) {
+    return new Set(this.all().filter(item => item.status === 'applied' && item.auto && item.sources.some(s => s.sessionId === sessionId))
+      .flatMap(item => item.changes.filter(c => c.path === c.main && c.before === null && c.after !== null).map(c => c.path)));
   }
   markMentioned(ids: string[]) {
     this.checkpoint(() => {
@@ -115,10 +121,10 @@ export class Candidates {
   private save(candidate: SkillCandidate) {
     this.db.prepare('INSERT INTO candidates VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(candidate.id, JSON.stringify(candidate));
   }
-  stage(name: string, reason: string, source: SkillSource, changes: SkillChange[], checks: string[] = [], metadata?: CandidateDescription): string | undefined {
+  stage(name: string, reason: string, source: SkillSource, changes: SkillChange[], checks: string[] = [], metadata?: CandidateDescription, deduplicate = true): string | undefined {
     changes = changes.filter(change => change.before !== change.after).sort((a,b) => a.path.localeCompare(b.path));
     if (!changes.length) return;
-    const rows = this.db.prepare("SELECT body FROM candidates WHERE json_extract(body,'$.status')='pending' AND json_extract(body,'$.changes[0].path')=?").all(changes[0]!.path);
+    const rows = deduplicate ? this.db.prepare("SELECT body FROM candidates WHERE json_extract(body,'$.status')='pending' AND json_extract(body,'$.changes[0].path')=?").all(changes[0]!.path) : [];
     const existing = rows.map(row => JSON.parse(String(row.body)) as SkillCandidate).find(item =>
       item.changes.length === changes.length && item.changes.every((c,i) =>
         c.path === changes[i]!.path && c.before === changes[i]!.before && c.after === changes[i]!.after));
@@ -133,12 +139,15 @@ export class Candidates {
     this.save(candidate);
     return candidate.id;
   }
+  discardPending(id: string) {
+    this.db.prepare("DELETE FROM candidates WHERE id=? AND json_extract(body,'$.status')='pending'").run(id);
+  }
   checkpoint<T>(operation: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try { const value = operation(); this.db.exec('COMMIT'); return value; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
-  async decide(id: string, action: 'approve' | 'reject' | 'undo', authorize: () => void = () => {}) {
+  async decide(id: string, action: 'approve' | 'reject' | 'undo', authorize: () => void = () => {}, auto = false) {
     authorize();
     let item = this.find(id);
     if (action === 'approve' && (item.status === 'pending' || item.status === 'applying')) {
@@ -195,6 +204,7 @@ export class Candidates {
         if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir);
       }
     }
+    if (final === 'applied' && auto) item.auto = true;
     item.status = final; this.save(item); this.changed();
     return this.details(id);
   }

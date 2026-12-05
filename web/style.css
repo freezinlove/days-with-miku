@@ -616,6 +616,8 @@ body:has(#ws:not([hidden])) .focus-dial{font-size:max(12px,1.02rem)}
 .wf small{font-size:.85rem;color:var(--paper-faint);min-width:0}
 .wf small.bad{color:#a33f42}
 .review-line{padding:.8rem 1.6rem 0;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.skill-settings{padding:.65rem 1.6rem .35rem}
+.skill-settings input{margin:0 .45em 0 0;accent-color:var(--teal-ink);color-scheme:light}
 .why small,.checks small{display:block;font-size:.82rem;color:var(--paper-faint);margin-bottom:.15rem}
 .checks p{margin:.1rem 0}
 .sk-file strong{display:block;font-weight:500;font-size:.92rem;color:var(--paper-ink);margin-bottom:.3rem;overflow-wrap:anywhere}
