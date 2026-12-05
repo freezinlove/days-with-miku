@@ -43,9 +43,10 @@ export type HarnessEvent =
   | { type: 'status'; text: string }
   | { type: 'interaction'; interaction: Interaction }
   | { type: 'interaction-end'; id: string }
-  | { type: 'notice'; text: string; level: 'info' | 'warning' | 'error' };
+  | { type: 'notice'; text: string; level: 'info' | 'warning' | 'error'; link?: string }
+  | { type: 'resource-diagnostics'; loaded: string[]; failed: string[] };
 
-export interface SkillResource { name: string; description: string; filePath: string; }
+export interface SkillResource { name: string; description: string; filePath: string; packaged?: boolean; }
 export interface TurnEvidence { start?: string; end: string; toolIterations: number; modelIterations?: number; skillManaged?: boolean; model?: ModelSelection; }
 export type EvidenceRange = TurnEvidence | { startedAt: string; endedAt: string };
 export interface RunResult {
@@ -56,7 +57,7 @@ export interface RunResult {
 
 export interface ExecutionSession {
   readonly ref: string;
-  readonly reviewSkills?: SkillResource[];
+  reviewSkills?(): SkillResource[] | Promise<SkillResource[]>;
   generateTitle?(firstMessage: string): Promise<string | undefined>;
   tidy?(prompt: string): Promise<boolean>;
   cancelMaintenance?(): void;
@@ -113,5 +114,5 @@ export interface ExecutionFactory {
 }
 
 export { PiFactory } from './process.js';
-export { PiResources, type ResourceInfo } from './resources.js';
+export { PiResources } from './resources.js';
 export { PiAccounts, type LoginState } from './accounts.js';

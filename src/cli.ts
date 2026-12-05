@@ -82,7 +82,7 @@ async function chat(id?: string): Promise<void> {
       const value = line.trim();
       try {
         if (value === '/quit') break;
-        if (value === '/help') console.log('主对话可直接插话，工作会话忙时默认排队。/sessions  /tasks  /rename 新名称  /use ID  /main  /stop [ID]  /steer 新要求  /queue [下一轮要求]  /guide 排队消息ID  /cancel 排队消息ID  /resume [ID]  /result 任务ID  /skills  /refine  /resources  /quit；其他命令交给 Pi。');
+        if (value === '/help') console.log('主对话可直接插话，工作会话忙时默认排队。/sessions  /tasks  /rename 新名称  /use ID  /main  /stop [ID]  /steer 新要求  /queue [下一轮要求]  /guide 排队消息ID  /cancel 排队消息ID  /resume [ID]  /result 任务ID  /skills  /refine  /resources  /mcp  /quit；其他命令交给 Pi。');
         else if (value === '/sessions' || value === '/tasks') {
           const state = await request<Snapshot>(config.dataDir, '/snapshot');
           console.log(JSON.stringify(value === '/sessions' ? state.sessions : state.tasks.map(task => ({ ...task, status: state.runs.find(run => run.id === task.runId)?.status })), null, 2));
@@ -193,7 +193,7 @@ try {
     default:
       console.log('技能：skills | skills diff|approve|reject|undo <候选ID> | refine <sessionId> [关注点]');
       console.log('定时：schedules | schedule <名称> <工作目录> <when> <目标> [时区] | schedule-control <ID> pause|resume|remove');
-      console.log('资源：resources | install <Pi来源> | uninstall <资源列表中的来源>\n待发送：queue <sessionId> 查看；guide <sessionId> <消息ID> 立即引导；cancel <sessionId> <消息ID> 取消。主对话可直接插话，工作会话忙时默认排队。');
+      console.log('资源：resources | install <Skill、MCP JSON 或 Pi 包来源> | uninstall <资源列表中的包来源>\n待发送：queue <sessionId> 查看；guide <sessionId> <消息ID> 立即引导；cancel <sessionId> <消息ID> 取消。主对话可直接插话，工作会话忙时默认排队。');
       console.log('Days with Miku\n先 npm run build，然后 npm run cli -- <命令>\ninit | doctor | start | chat [sessionId] [--plain] | tui [sessionId] | status | shutdown\nsend <主对话输入> | rename <sessionId> <新名称> | message <sessionId> <输入>\nsteer <sessionId> <要求> | queue <sessionId> <下一轮要求> | stop <sessionId> | resume <sessionId>\nrun <runId> | task <taskId> | history <sessionId> [offset]\ndeliveries | checkpoint <sessionId> | diff <revisionId> | apply <revisionId>\nundo <operationId> | recover <operationId> finish|rollback');
   }
 } catch (error) { console.error(redactError(error, config)); process.exitCode = 1; }

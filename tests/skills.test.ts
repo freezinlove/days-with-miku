@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -15,9 +17,115 @@ import { ControlledFactory, temporary, until } from './helpers.js';
 const original = '---\nname: export-report\ndescription: Export reports.\n---\nWrite the report.\n';
 const source = { sessionId: 'work', title: '导出', runIds: ['one'] };
 
+test('external and package skills stay read-only; candidate metadata and full diff are independent of reply text', async () => {
+  const tmp = temporary(), data = tmp.dir('state'), root = tmp.dir('state/pi/skills');
+  const first = join(tmp.dir('state/pi/skills/export-report'), 'SKILL.md');
+  const pkg = join(tmp.dir('state/pi/skills/a-local-package/skills/pkg-method'), 'SKILL.md');
+  const external = join(tmp.dir('external/skill/other-method'), 'SKILL.md');
+  const body = original + Array.from({length: 70}, (_, i) => 'unchanged-' + i).join('\n') + '\n';
+  for (const [path, name] of [[first, 'export-report'], [pkg, 'pkg-method'], [external, 'other-method']] as const)
+    writeFileSync(path, body.replace('export-report', name));
+  const db = new Candidates(data);
+  try {
+    const review = new SkillReview(root, () => [
+      { name: 'export-report', description: 'fixture', filePath: first },
+      { name: 'pkg-method', description: 'fixture', filePath: pkg, packaged: true },
+      { name: 'other-method', description: 'fixture', filePath: external },
+    ], () => true, db, source);
+    const [, view, manage] = review.tools();
+    const edit = (name: string) => ({ name, action: 'patch', old_string: 'Write the report.', new_string: 'Verify the final report.' });
+    for (const name of ['pkg-method', 'other-method']) {
+      assert.match(JSON.stringify(await view!.execute({ name })), /Write the report/);
+      await assert.rejects(manage!.execute({ operations: [edit(name)] }), /只读，请新建/);
+    }
+    await assert.rejects(manage!.execute({ operations: [{ name: 'not-export-report', action: 'create', content: original }] }), /目录名.*一致/);
+    await view!.execute({ name: 'export-report' });
+    for (const name of ['', 'invalid/name']) {
+      await assert.rejects(manage!.execute({ operations: [{ ...edit('export-report'), old_string: 'name: export-report', new_string: 'name: "' + name + '"' }] }), /name 无效/);
+    }
+    assert.equal(db.list().length, 0);
+    const staged = await manage!.execute({ operations: [edit('export-report')], rationale: '避免漏验最终导出的内容。' }) as { pending_id: string };
+    assert.deepEqual(db.list().map(({ title, summary, rationale }) => ({ title, summary, rationale })),
+      [{ title: 'export-report', summary: 'Export reports.', rationale: '避免漏验最终导出的内容。' }]);
+    const diff = db.details(staged.pending_id).diff;
+    assert.match(diff, /-Write the report\./); assert.match(diff, /\+Verify the final report\./);
+    assert.match(diff, / unchanged-69/);
+    assert.equal(readFileSync(first, 'utf8'), body);
+  } finally { db.close(); tmp.cleanup(); }
+});
+
+test('a hung Hermes scanner times out before a candidate or file is written', async t => {
+  const tmp = temporary(), data = tmp.dir('state'), root = tmp.dir('state/pi/skills');
+  const db = new Candidates(data);
+  const spawn = childProcess.spawn;
+  let exited = Promise.resolve();
+  let launch!: () => void;
+  const launched = new Promise<void>(resolve => { launch = resolve; });
+  const mock = t.mock.method(childProcess, 'spawn', (..._args: Parameters<typeof spawn>) => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    exited = new Promise<void>(resolve => child.once('close', () => resolve()));
+    launch();
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const review = new SkillReview(root, () => [], () => true, db, source);
+    const pending = review.tools()[2]!.execute({ operations: [{ name: 'export-report', action: 'create', content: original }] });
+    const rejected = assert.rejects(pending, /超时.*未暂存/);
+    await launched;
+    t.mock.timers.tick(15000);
+    await rejected; await exited;
+    assert.deepEqual(db.list(), []);
+    assert.equal(existsSync(join(root, 'export-report')), false);
+  } finally {
+    t.mock.timers.reset();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    db.close(); tmp.cleanup();
+  }
+});
+
+test('a previously staged external candidate still cannot write outside the shared Skill library', async () => {
+  const tmp = temporary(), work = new WorkService({ dataDir: tmp.dir('state'), factory: new ControlledFactory(), companionPrompt: '' });
+  const path = join(tmp.dir('external/export-report'), 'SKILL.md');
+  writeFileSync(path, original);
+  try {
+    const id = work.skills.candidates.stage('export-report', 'old fixture', source,
+      [{ main: path, path, before: original, after: original + 'new paragraph' }])!;
+    await assert.rejects(work.skills.decide(id, 'approve'), /涉及外部 Skill/);
+    assert.equal(readFileSync(path, 'utf8'), original);
+    assert.equal((await work.skills.decide(id, 'reject')).status, 'rejected');
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('scan rejection is reported in review result even when the model gives a plain final reply', { timeout: 25000 }, async () => {
+  const f = await fixture({}, (packet, response) => {
+    const review = packet.tools?.some((t: {function:{name:string}}) => t.function.name === 'search_files');
+    const hasResult = packet.messages.at(-1)?.role === 'tool';
+    if (review && !hasResult) return answer(response, { name: 'skill_manage', args: { operations: [
+      { name: 'export-report', action: 'create', content: original },
+      { name: 'export-report', action: 'write_file', file_path: 'assets/blocked.exe', file_content: 'plain blocker fixture' },
+    ] } });
+    return answer(response, '没有新做法');
+  });
+  const app = await startServer(f.config);
+  try {
+    const work = app.work, s = work.createSession('user', '扫描回归', f.cwd);
+    await work.send(s.id, '交付测试材料'); await work.wait(s.id);
+    const review = work.skills.request(s.id)!; await work.wait(review.reviewId!);
+    const { candidates, reviews } = await request<SkillsOverview>(f.config.dataDir, '/skills');
+    assert.equal(candidates.length, 0);
+    assert.equal(reviews[0]?.status, 'returned');
+    assert.match(reviews[0]!.result!, /^未能提交改动：.*binary_file/);
+    assert.doesNotMatch(reviews[0]!.result!, /没有新候选/);
+    assert.equal(existsSync(join(f.pi, 'skills/export-report')), false);
+  } finally { await app.close(); await f.close(); }
+});
+
 test('Hermes ordered operations, fresh reads, persistent diff/approval/undo, script checks and file conflicts', async () => {
-  const tmp = temporary(), data = tmp.dir('state'), base = tmp.dir('project/skills/export-report'), path = join(base, 'SKILL.md');
-  const scripts = tmp.dir('project/skills/export-report/scripts'), elsewhere = tmp.dir('elsewhere');
+  const tmp = temporary(), data = tmp.dir('state'), base = tmp.dir('state/pi/skills/export-report'), path = join(base, 'SKILL.md');
+  const scripts = tmp.dir('state/pi/skills/export-report/scripts'), elsewhere = tmp.dir('elsewhere');
   writeFileSync(path, original);
   let db = new Candidates(data);
   try {
@@ -36,6 +144,8 @@ test('Hermes ordered operations, fresh reads, persistent diff/approval/undo, scr
     assert.deepEqual(staged.linked_files.scripts, ['scripts/check.mjs']);
     const [id] = await review.finish();
     assert.ok(id); assert.equal(readFileSync(path,'utf8'), original);
+    assert.equal(db.details(id).reason, 'Export reports.');
+    assert.equal(db.details(id).rationale, undefined);
     assert.ok(!existsSync(join(scripts,'check.mjs')));
     assert.match(db.details(id).diff, /\+Write and reopen/);
     assert.match(db.details(id).checks!.join(' '), /语法通过/);

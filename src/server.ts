@@ -60,6 +60,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   acquireLock(lockPath);
   let work: WorkService;
   let pomodoro: Pomodoro;
+  const resources = new PiResources(config, () => work.resourcesChanged());
   try {
     work = new WorkService({
       dataDir: config.dataDir,
@@ -67,13 +68,13 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       companionPrompt: loadCompanionPrompt(config.personaPath), factory, maxWorkers: config.maxWorkers,
       skillInterval: config.skills?.creation_nudge_interval,
       automaticSkillReviews: config.auxiliary?.background_review.enabled, skillKeyEnv: config.model.apiKeyEnv,
+      resourceDiagnostics: (loaded, failed) => resources.extensionDiagnostics(loaded, failed),
       formatError,
     });
     work.setCompanionTools(companionTools(work));
     pomodoro = new Pomodoro(config.dataDir);
   } catch (error) { unlinkSync(lockPath); throw error; }
   const token = randomBytes(32).toString('hex');
-  const resources = new PiResources(config);
   const streams = new Set<ServerResponse>();
   let closed = false;
   let modelSave = Promise.resolve();
@@ -97,7 +98,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId });
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
-      if (url.pathname === '/resources') return json(response, 200, resources.list());
+      if (url.pathname === '/resources') return json(response, 200, await resources.list());
+      if (parts[0] === 'resources' && parts.length === 2) return json(response, 200, await resources.detail(parts[1]!));
       if (url.pathname === '/schedules') return json(response, 200, work.listSchedules());
       if (url.pathname === '/auth/providers') return json(response, 200, await accounts.providers());
       if (url.pathname === '/auth') return json(response, 200, accounts.snapshot());
@@ -217,8 +219,17 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, await work.selectModel(parts[1], { provider: text(input, 'provider'), id: text(input, 'id') }));
       }
       if (url.pathname === '/resources') {
-        if (input.action !== 'install' && input.action !== 'remove') throw new Error('action 必须为 install 或 remove');
-        return json(response, 200, await resources.change(input.action, text(input, 'source')));
+        if (input.action === 'add' || input.action === 'install') {
+          const { status, message } = await resources.add(text(input, 'source'), input.action === 'add');
+          return json(response, status, input.action === 'install' ? { ...await resources.list(), message } : { message });
+        }
+        if (input.action === 'check') return json(response, 200, await resources.check(text(input, 'id')));
+        if (input.action === 'remove' || input.action === 'enable' || input.action === 'disable') {
+          const legacy = input.action === 'remove' && input.id === undefined;
+          const message = await resources.change(input.action, text(input, legacy ? 'source' : 'id'), () => work.hasRunningWork(), legacy);
+          return json(response, 200, legacy ? { ...await resources.list(), message } : { message });
+        }
+        throw new Error('未知资源操作。');
       }
       const workspaceId = input.workspaceId === undefined ? undefined : text(input, 'workspaceId');
       if (url.pathname === '/tasks') return json(response, 202, work.delegate(text(input, 'title'), text(input, 'goal'), workspaceId ? undefined : text(input, 'cwd'),

@@ -1,70 +1,132 @@
-// Ways of working (Skill improvements): list first, then one change with her reason and the new lines.
+// Ways of working (Skill improvements): the list of her proposed changes, then one change with
+// her reason, where it came from and the whole file with the changed lines marked.
 import { escapeHtml as esc } from './markdown.js';
-import { header, icon } from './panel.js';
+import { header, icon, rerender } from './panel.js';
+import { linesOf, lineHtml } from './result-tabs.js';
 
 const date = iso => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? '今天' : `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`; };
-const groups = [['pending', '等你确认'], ['applied', '已启用'], ['rejected', '没用的'], ['reverted', '已恢复原样']];
+const groups = [['pending', '等你确认'], ['unfinished', '没做完'], ['applied', '已启用'], ['rejected', '先不用的'], ['reverted', '已恢复原样']];
+const groupOf = status => status === 'applying' || status === 'reverting' ? 'unfinished' : status;
+const live = event => event.type === 'skills' || event.type === 'snapshot';
+const firstLine = text => String(text || '').split(/\r?\n/).find(Boolean) || '';
 
-export function skillsPanel({ api, onChanged }) {
+// One line about her latest review, so a review that found nothing or failed is not silent.
+function reviewLine(review) {
+  if (!review) return '';
+  const title = `「${review.title || '一项任务'}」`;
+  const text = review.status === 'queued' || review.status === 'running' || review.status === 'steered' ? `她正在复盘${title}…`
+    : review.status === 'returned' ? `最近一次复盘${title}：${firstLine(review.result) || '没有需要改的做法'}`
+    : `最近一次复盘${title}没有完成${review.error ? '：' + firstLine(review.error) : ''}`;
+  return `<p class="from review-line" title="${esc([review.result, review.error].filter(Boolean).join('\n'))}">${esc(text)}</p>`;
+}
+
+export function skillsPanel({ api, store }) {
   return {
     render(el, _params, nav) {
+      let closed = false;
       el.innerHTML = header({ title: '做法' }) + '<div class="wb"><div class="empty">正在读取…</div></div>';
-      api('/skills').then(({ candidates }) => {
-        const row = c => `<button class="li ${c.status === 'pending' ? '' : 'done'}" data-skill="${esc(c.id)}">${c.status === 'pending' ? '<span class="si wait"></span>' : `<span class="si">${icon('book')}</span>`}<div><div class="nm">${esc(c.name)}</div><div class="mt">${esc(c.reason)}</div></div><span class="rt">${date(c.createdAt)}</span></button>`;
-        const body = groups.map(([status, label]) => {
-          const list = candidates.filter(c => c.status === status);
-          return list.length ? `<div class="gh"><span>${label}</span></div>${list.map(row).join('')}` : '';
-        }).join('');
-        el.querySelector('.wb').innerHTML = body || '<div class="empty">她还没有整理出新的做法</div>';
-      }, error => { el.querySelector('.wb').innerHTML = `<div class="empty">${esc(error.message)}</div>`; });
+      async function load() {
+        try {
+          const { candidates, reviews = [] } = await api('/skills');
+          if (closed) return;
+          const row = c => `<button class="li ${c.status === 'pending' ? '' : 'done'}" data-skill="${esc(c.id)}">${c.status === 'pending' ? '<span class="si wait"></span>' : `<span class="si">${icon('book')}</span>`}<div><div class="nm">${esc(c.title || c.name)}</div><div class="mt">${esc(c.summary || c.reason)}</div></div><span class="rt">${date(c.createdAt)}</span></button>`;
+          const body = groups.map(([group, label]) => {
+            const list = candidates.filter(c => groupOf(c.status) === group);
+            return list.length ? `<div class="gh"><span>${label}</span><span>${list.length}</span></div>${list.map(row).join('')}` : '';
+          }).join('');
+          rerender(el, () => { el.querySelector('.wb').innerHTML = reviewLine(reviews[0]) + (body || '<div class="empty">她还没有整理出新的做法</div>'); });
+        } catch (error) { if (!closed) el.querySelector('.wb').innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
+      }
       el.onclick = event => { const row = event.target.closest('[data-skill]'); if (row) nav.open('skill', { id: row.dataset.skill }); };
-      return () => { el.onclick = null; };
+      const unsubscribe = store.subscribe((_state, events = []) => { if (events.some(live)) void load(); });
+      void load();
+      return () => { closed = true; unsubscribe(); el.onclick = null; };
     },
   };
 }
 
-// Display each file and its changes from the candidate's unified diff.
-function changeHtml(diff) {
-  const lines = [];
-  let inHunk = false, oldFile = '';
-  for (const line of diff.split('\n')) {
+// A unified diff with full context becomes each file in full, changed lines marked.
+function parseDiff(diff) {
+  const files = [];
+  let file, oldFile = '', inHunk = false, oldLine = 0, newLine = 0;
+  for (const line of linesOf(diff)) {
     if (line.startsWith('Index:') || /^={3,}$/.test(line)) { inHunk = false; continue; }
     if (!inHunk && line.startsWith('--- ')) { oldFile = line.slice(4).split('\t')[0]; continue; }
     if (!inHunk && line.startsWith('+++ ')) {
-      const file = line.slice(4).split('\t')[0];
-      lines.push('<strong>' + esc(file === '/dev/null' ? oldFile : file) + '</strong>');
+      const name = line.slice(4).split('\t')[0];
+      file = { name: name === '/dev/null' ? oldFile : name, gone: name === '/dev/null', added: oldFile === '/dev/null', lines: [] };
+      files.push(file);
       continue;
     }
-    if (line.startsWith('@@')) { inHunk = true; continue; }
-    if (!inHunk) continue;
-    if (line.startsWith('+')) lines.push('<span class="nw"><em>新增</em>' + esc(line.slice(1)) + '</span>');
-    else if (line.startsWith('-')) lines.push('<span class="removed"><em>删除</em>' + esc(line.slice(1)) + '</span>');
-    else if (line.startsWith(' ')) lines.push('<span>' + esc(line.slice(1)) + '</span>');
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk) { inHunk = true; oldLine = +hunk[1]; newLine = +hunk[2]; continue; }
+    if (!inHunk || !file || line.startsWith('\\')) continue;
+    if (line.startsWith('+')) file.lines.push(['ad', '+ ' + line.slice(1), newLine++]);
+    else if (line.startsWith('-')) file.lines.push(['rm', '− ' + line.slice(1), oldLine++]);
+    else { file.lines.push(['ct', '  ' + line.slice(1), newLine++]); oldLine++; }
   }
-  return lines.join('');
+  return files;
+}
+// Candidates only change files under pi/skills; show the part after it, keep the full path as a tooltip.
+const shortPath = name => name.replace(/^.*?[\\/]pi[\\/]skills[\\/]/, '');
+const fileLabel = ({ name, gone, added }) => shortPath(name) + (added ? ' · 新文件' : gone ? ' · 删除' : '');
+function filesHtml(files) {
+  return files.map(file => `<div class="sk-file"><strong title="${esc(file.name)}"><bdi>${esc(fileLabel(file))}</bdi></strong>
+    <pre class="wrap">${file.lines.map(lineHtml).join('')}</pre></div>`).join('');
 }
 
-export function skillPanel({ api, onChanged }) {
+const footFor = {
+  pending: ['<button class="b1" data-do="approve">用这个</button><button class="b2" data-do="reject">先不用</button>', '先不用：不改文件，记在「先不用的」里。'],
+  applied: ['<button class="b2" data-do="undo">恢复原来的</button>', '恢复原来的：把文件改回这次修改之前。'],
+  applying: ['<button class="b1" data-do="approve">继续启用</button>', '上次启用没有做完，继续会把剩下的文件改好。'],
+  reverting: ['<button class="b1" data-do="undo">继续恢复</button>', '上次恢复没有做完，继续会把剩下的文件改回去。'],
+};
+
+export function skillPanel({ api, store, onChanged, onOpenTask }) {
   return {
     child: true,
     render(el, { id }, nav) {
+      let closed = false, busy = false;
       el.innerHTML = header({ title: '做法', back: true }) + '<div class="wb"><div class="empty">正在读取…</div></div>';
-      api(`/skills/${encodeURIComponent(id)}/diff`).then(c => {
-        const foot = c.status === 'pending' ? '<button class="b1" data-do="approve">用这个</button><button class="b2" data-do="reject">先不用</button>'
-          : c.status === 'applied' ? '<button class="b2" data-do="undo">恢复原来的</button>' : '';
-        el.innerHTML = header({ title: c.name, back: true }) + `<div class="wb"><div class="pad" style="display:flex;flex-direction:column;gap:.5rem">
-          <p class="note-her">${esc(c.reason)}</p>
-          ${c.conflicts?.length ? '<p class="from">文件在这之后被改过，确认前请先看看当前内容。</p>' : ''}
-          <div class="sk">${changeHtml(c.diff || '')}</div></div></div>${foot ? `<div class="wf">${foot}</div>` : ''}`;
-      }, error => { el.querySelector('.wb').innerHTML = `<div class="empty">${esc(error.message)}</div>`; });
+      async function load() {
+        try {
+          const c = await api(`/skills/${encodeURIComponent(id)}/diff`);
+          if (closed || busy) return;
+          const [buttons, explain] = footFor[c.status] || [];
+          const files = parseDiff(c.diff || '');
+          const sources = (c.sources || []).map(s => `<button class="link" data-source-task="${esc(s.sessionId)}">「${esc(s.title || '一项任务')}」</button>`).join('、');
+          rerender(el, () => { el.innerHTML = header({ title: c.title || c.name, back: true, sub: c.title && c.title !== c.name ? esc(c.name) : '' }) + `<div class="wb"><div class="pad skill-detail">
+            <div class="why"><small>她的理由</small><p class="note-her">${esc(c.rationale || c.reason)}</p></div>
+            ${sources ? `<p class="from">来自 ${sources}</p>` : ''}
+            ${files.length > 1 ? `<p class="from">改动 ${files.length} 个文件：${esc(files.map(fileLabel).join('、'))}</p>` : ''}
+            ${c.checks?.length ? `<div class="checks"><small>检查</small>${c.checks.map(text => `<p class="from">${esc(shortPath(text))}</p>`).join('')}</div>` : ''}
+            ${c.conflicts?.length ? `<p class="bad">文件在这之后被改过。下面先是当前内容与候选依据的差别，确认前请先看看。</p>${filesHtml(parseDiff(c.conflicts.join('\n')))}` : ''}
+            ${filesHtml(files)}
+            </div></div>${buttons ? `<div class="wf">${buttons}<small data-note role="status">${esc(explain)}</small></div>` : ''}`; });
+        } catch (error) { if (!closed) el.querySelector('.wb').innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
+      }
       el.onclick = async event => {
+        const source = event.target.closest('[data-source-task]');
+        if (source) return onOpenTask(source.dataset.sourceTask);
         const action = event.target.closest('[data-do]')?.dataset.do;
-        if (!action) return;
-        event.target.disabled = true;
-        try { await api(`/skills/${encodeURIComponent(id)}/${action}`, {}); onChanged(); nav.back(); }
-        catch (error) { event.target.disabled = false; el.querySelector('.note-her')?.insertAdjacentHTML('afterend', `<p class="bad">${esc(error.message)}</p>`); }
+        if (!action || busy) return;
+        busy = true;
+        el.querySelectorAll('[data-do]').forEach(button => { button.disabled = true; });
+        try {
+          await api(`/skills/${encodeURIComponent(id)}/${action}`, {});
+          if (closed) return;
+          onChanged(); nav.back();
+        } catch (error) {
+          if (closed) return;
+          busy = false;
+          el.querySelectorAll('[data-do]').forEach(button => { button.disabled = false; });
+          const note = el.querySelector('[data-note]');
+          note.textContent = error.message; note.classList.add('bad');
+        }
       };
-      return () => { el.onclick = null; };
+      const unsubscribe = store.subscribe((_state, events = []) => { if (events.some(live)) void load(); });
+      void load();
+      return () => { closed = true; unsubscribe(); el.onclick = null; };
     },
   };
 }

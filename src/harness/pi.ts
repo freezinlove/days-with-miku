@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { access, readFile, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import {
-  createAgentSessionFromServices, createAgentSessionServices, hasTrustRequiringProjectResources, ProjectTrustStore,
+  createAgentSessionFromServices, createAgentSessionServices, DefaultPackageManager, hasTrustRequiringProjectResources, ProjectTrustStore,
   loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import type { TSchema } from 'typebox';
@@ -192,7 +192,16 @@ export class PiSessionFactory implements ExecutionFactory {
     let current = options;
     let outreachPrompt: string | undefined;
     const emit = (event: Parameters<OpenOptions['onEvent']>[0]) => current.onEvent(event);
-    const notice = (text: string, level: 'info' | 'warning' | 'error' = 'info') => emit({ type: 'notice', text: redactError(text, this.config, this.apiKey), level });
+    const notice = (text: string, level: 'info' | 'warning' | 'error' = 'info', link?: string) => {
+      // The native MCP extension can append raw HTTP bodies or stdio stderr.
+      // Keep the state / recovery path, not those diagnostics.
+      if (/^(MCP servers need attention:|MCP failed to load:|Sign-in failed:|Signed in, but)/.test(text))
+        text = '部分 MCP 配置、连接或登录有问题，请检查 MCP 设置。';
+      else if (/^(?:[\w-]+: (?:needs sign-in|disabled|failed|connected|disconnected|starting|connecting)|config error:)/.test(text))
+        text = text.split(/\r?\n/).filter(line => !/^\s/.test(line)).map(line =>
+          line.startsWith('config error:') ? 'MCP 有无效配置，请检查 mcp.json。' : line).join('\n');
+      emit({ type: 'notice', text: redactError(text, this.config, this.apiKey), level, ...(link ? { link } : {}) });
+    };
     const interactions = this.interactions;
     const ask = (kind: 'input' | 'editor' | 'confirm' | 'select', title: string, extra: Record<string, unknown> = {}, signal?: AbortSignal, timeout?: number): Promise<InteractionAnswer> => {
       if (signal?.aborted) return Promise.resolve(undefined);
@@ -234,7 +243,8 @@ export class PiSessionFactory implements ExecutionFactory {
     const projectFiles = () => options.projectContext === false ? [] : loadProjectContextFiles({ cwd: options.cwd, agentDir })
       .filter(file => resolve(dirname(file.path)) !== agentDir);
     const stamp = JSON.stringify([routedReview, options.personalContext !== undefined, options.tools?.map(t => t.name), options.skillReview, options.rolePrompt, options.cwd, options.appendPrompt, projectFiles(),
-      ...['settings.json', 'mcp.json', 'models.json', 'trust.json'].map(name => fileContent(resolve(agentDir, name))), fileContent(resolve(options.cwd, '.pi/settings.json'))]);
+      ...['settings.json', 'mcp.json', 'models.json', 'trust.json'].map(name => fileContent(resolve(agentDir, name))),
+      ...['settings.json', 'mcp.json'].map(name => fileContent(resolve(options.cwd, '.pi', name)))]);
     const cached = this.sessions.get(options.id);
     if (cached?.stamp === stamp && cached.runtime === runtime && (!options.ref || options.ref === cached.handle.ref)) {
       const model = selected && runtime.getModel(selected.provider, selected.id);
@@ -271,19 +281,38 @@ export class PiSessionFactory implements ExecutionFactory {
       },
     });
     const resources = services.resourceLoader;
-    const diagnostics = (strict = false) => {
-      for (const error of settings.drainErrors()) notice(`Invalid settings file ${error.path ?? error.scope}: ${error.error.message}`, 'warning');
-      for (const item of resources.getExtensions().errors) notice(`Failed to load extension "${item.path}": ${item.error}`, 'error');
-      for (const item of resources.getExtensions().warnings ?? []) notice(`Extension package "${item.path}": ${item.warning}`, 'warning');
+    const diagnostics = async (strict = false) => {
+      const { extensions, errors, warnings } = resources.getExtensions();
+      const shared = new Set(errors.length ? (await new DefaultPackageManager({ cwd: options.cwd, agentDir, settingsManager: settings })
+        .resolve(async () => 'skip')).extensions.filter(item => item.metadata.scope === 'user').map(item => item.path) : []);
+      const failed: string[] = [], failures: string[] = [], hardErrors: string[] = [];
+      for (const error of settings.drainErrors()) notice(`Pi 设置无效，已回退：${error.path ?? error.scope}`, 'warning');
+      for (const { path, error: detail } of errors) {
+        const rel = relative(agentDir, path);
+        const isolated = isAbsolute(path) && ((rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)) || shared.has(path));
+        const name = basename(path);
+        failures.push(name);
+        if (isolated) {
+          failed.push(path);
+          notice(`扩展「${name}」加载失败，已跳过`, 'warning', isCompanion ? 'miku:settings/resources' : undefined);
+        } else {
+          const reason = detail.replace(/^Failed to load extension:\s*/, '').split(/\r?\n/, 1)[0]!;
+          const error = `扩展「${name}」加载失败：${reason}`;
+          hardErrors.push(error); notice(error, 'error');
+        }
+      }
+      const loaded = extensions.filter(item => item.sourceInfo.scope === 'user' && !failed.includes(item.path)).map(item => item.path);
+      if (loaded.length || failed.length) emit({ type: 'resource-diagnostics', loaded, failed });
+      for (const item of warnings ?? []) notice(`扩展包「${basename(item.path)}」需要检查，请核对共享资源与依赖。`, 'warning');
       for (const item of [...resources.getSkills().diagnostics, ...resources.getPrompts().diagnostics]) notice(item.message, 'warning');
       if (strict) {
-        const errors = [...services.diagnostics.filter(item => item.type === 'error').map(item => item.message),
-          ...resources.getExtensions().errors.map(item => `Failed to load extension "${item.path}": ${item.error}`)];
-        if (errors.length) throw new Error(errors.join('\n'));
+        if (services.diagnostics.some(item => item.type === 'error')) hardErrors.push('Pi 服务初始化失败，请检查扩展与模型注册配置。');
+        if (hardErrors.length) throw new Error(hardErrors.join('\n'));
       }
+      return [...new Set(failures)];
     };
-    for (const item of services.diagnostics) notice(item.message, item.type);
-    diagnostics(true);
+    for (const item of services.diagnostics) if (item.type !== 'error') notice(item.message, item.type);
+    await diagnostics(true);
     native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
     const model = selected && runtime.getModel(selected.provider, selected.id);
     if (selected && !model) throw new Error('找不到所选模型，请使用 /model 重新选择，或核对 Pi models.json 和提供此模型的扩展。');
@@ -416,7 +445,8 @@ export class PiSessionFactory implements ExecutionFactory {
     const handle: ExecutionSession = {
       ref,
       ...maintenance,
-      reviewSkills: options.tools?.some(t => t.name === 'skill_manage') ? resources.getSkills().skills.map(({ name, description, filePath }) => ({ name, description, filePath: realpathSync(filePath) })) : undefined,
+      reviewSkills: () => resources.getSkills().skills.filter(skill => existsSync(skill.filePath))
+        .map(({ name, description, filePath, sourceInfo }) => ({ name, description, filePath: realpathSync(filePath), packaged: sourceInfo.origin === 'package' })),
       run: async (text, attachments) => {
         maintenance?.cancelMaintenance();
         running = true;
@@ -429,9 +459,10 @@ export class PiSessionFactory implements ExecutionFactory {
             return { text: '', reviewLimit: iterations >= 16 ? '16 次迭代' : '累计输入 token' };
           }
           if (text.trim() === '/reload') {
-            await settings.reload(); await session.reload(); diagnostics();
+            await settings.reload(); await session.reload();
+            const failed = await diagnostics();
             native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
-            return { text: '已重新加载 Pi 资源；原工作记录保留，工具连接已重新建立。' };
+            return { text: failed.length ? `已重新加载 Pi 资源，原工作记录保留。加载失败：${failed.join('、')}。` : '已重新加载 Pi 资源，原工作记录保留。' };
           }
           if (routedReview) text = digestReviewInput(text);
           const files = await filesFor(attachments);

@@ -95,7 +95,7 @@ test('MCP diagnostics and explicit extension confirmation are visible, durable a
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), piDir = tmp.dir('state/pi');
   writeFileSync(join(piDir, 'models.json'), JSON.stringify({ providers: { fixture: { baseUrl: 'http://127.0.0.1:1/v1', api: 'openai-completions', apiKey: 'fixture-key', models: [{ id: 'fixture' }] } } }));
   config.model = { provider: 'fixture', model: 'fixture' };
-  writeFileSync(join(piDir, 'mcp.json'), '{invalid MCP configuration');
+  writeFileSync(join(piDir, 'mcp.json'), '{MCP_CONFIG_FIXTURE_SECRET');
   const extensions = tmp.dir('state/pi/extensions');
   writeFileSync(join(extensions, 'diagnostic.ts'), `export default pi => {
     pi.registerCommand('needs-input', {description:'Needs input', handler:async (_args,ctx) => {
@@ -108,7 +108,8 @@ test('MCP diagnostics and explicit extension confirmation are visible, durable a
     const id = work.companionId;
     const first = await work.send(id, '/mcp'); await work.wait(id);
     assert.equal(work.getRun(first.runId).status, 'returned', work.getRun(first.runId).error);
-    assert.match(JSON.stringify(work.getRun(first.runId).notices), /MCP servers need attention/);
+    assert.match(JSON.stringify(work.getRun(first.runId).notices), /部分 MCP 配置、连接或登录有问题/);
+    assert.doesNotMatch(JSON.stringify(work.getRun(first.runId).notices), /MCP_CONFIG_FIXTURE_SECRET/);
     const ref = work.getSession(id).ref; assert.ok(ref); assert.ok(readFileSync(ref, 'utf8'));
     const input = await work.send(id, '/needs-input');
     await until(() => Boolean(work.snapshot().interactions.length), 15000);
@@ -123,6 +124,6 @@ test('MCP diagnostics and explicit extension confirmation are visible, durable a
     assert.equal(work.getSession(id).ref, ref);
     await work.close();
     work = new WorkService({ dataDir: config.dataDir, companionPrompt: 'PERSONA', factory: new PiFactory(config), notifyCompanion: false });
-    assert.match(JSON.stringify(work.getRun(first.runId).notices), /MCP servers need attention/);
+    assert.match(JSON.stringify(work.getRun(first.runId).notices), /部分 MCP 配置、连接或登录有问题/);
   } finally { await work.close(); tmp.cleanup(); }
 });

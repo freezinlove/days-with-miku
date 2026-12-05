@@ -9,11 +9,13 @@ function call<T>(input: object): Promise<T> {
   return new Promise((resolve, reject) => {
     const python = process.platform === 'win32' ? 'python' : 'python3';
     const child = spawn(python, ['-I', '-S', '-B', bridge], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const timer = setTimeout(() => { reject(new Error('Hermes 技能扫描或编辑超时，本次改动未暂存。')); child.kill(); }, 15000);
     const output: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => output.push(chunk));
     child.stderr.resume();
-    child.on('error', () => reject(new Error('Hermes 技能工具需要 Python 3.11 或更高版本')));
+    child.on('error', () => { clearTimeout(timer); reject(new Error('Hermes 技能工具需要 Python 3.11 或更高版本')); });
     child.on('close', code => {
+      clearTimeout(timer);
       try {
         if (code !== 0) throw new Error('Hermes 技能工具未完成，请检查 Python 3.11+ 与安装文件');
         const reply = JSON.parse(Buffer.concat(output).toString('utf8'));

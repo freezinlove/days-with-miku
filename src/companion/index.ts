@@ -1,7 +1,7 @@
 import type { AppTool } from '../harness/index.js';
 import type { WorkService } from '../work/index.js';
 export { companionRole, companionToolGuide, loadCompanionPrompt } from './prompt.js';
-export { PersonalNotes, reflectionPrompt, handoffPrompt, handoffInput, ownTimePrompt } from './memory.js';
+export { PersonalNotes, reflectionPrompt, handoffPrompt, handoffInput, ownTimePrompt, ownTimeWithSkills } from './memory.js';
 
 /** What the desktop attaches when the user speaks about an open task: a quoted step and inline annotations. */
 export interface MessageContext { taskId: string; file?: string; step?: number; notes?: string[]; }

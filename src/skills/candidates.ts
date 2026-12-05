@@ -9,9 +9,11 @@ import { createTwoFilesPatch } from 'diff';
 export type CandidateStatus = 'pending' | 'applying' | 'applied' | 'rejected' | 'reverting' | 'reverted';
 export interface SkillChange { main?: string; path: string; before: string | null; after: string | null; }
 export interface SkillSource { sessionId: string; title: string; runIds: string[]; }
+interface CandidateDescription { title: string; summary?: string; rationale?: string; }
 export interface SkillCandidate {
   id: string; name: string; reason: string; status: CandidateStatus; sources: SkillSource[];
   changes: SkillChange[]; createdDirectories?: string[]; checks?: string[]; createdAt: string;
+  title?: string; summary?: string; rationale?: string; mentioned?: boolean;
 }
 
 // Use the resolved file Pi discovered. Recheck the physical path on every operation,
@@ -50,7 +52,7 @@ function replaceFile(path: string, content: string | null) {
 
 export class Candidates {
   private readonly db: DatabaseSync;
-  constructor(dataDir: string, readonly keyNames: string[] = []) {
+  constructor(dataDir: string, readonly keyNames: string[] = [], readonly changed = () => {}) {
     this.db = new DatabaseSync(join(dataDir, 'skill-candidates.sqlite'));
     this.db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS candidates (id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS review_drafts (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   }
@@ -67,14 +69,23 @@ export class Candidates {
   private all(): SkillCandidate[] {
     return this.db.prepare('SELECT body FROM candidates ORDER BY rowid DESC').all().map(row => JSON.parse(String(row.body)));
   }
-  list() { return this.all().map(({ changes, createdDirectories, ...item }) => ({ ...item, files: changes.map(change => change.path) })); }
+  list() { return this.all().map(({ changes, createdDirectories, mentioned, ...item }) => ({ ...item, title: item.title ?? item.name, files: changes.map(change => change.path) })); }
+  unmentioned() {
+    return this.all().filter(item => item.status === 'pending' && !item.mentioned)
+      .map(({ id, name, title, summary, sources }) => ({ id, title: title ?? name, summary, sources }));
+  }
+  markMentioned(ids: string[]) {
+    this.checkpoint(() => {
+      for (const id of ids) this.save({ ...this.find(id), mentioned: true });
+    });
+  }
   private find(id: string): SkillCandidate {
     const row = this.db.prepare('SELECT body FROM candidates WHERE id=?').get(id);
     if (!row) throw new Error('找不到 Skill 候选');
     return JSON.parse(String(row.body));
   }
   details(id: string) {
-    const { changes, createdDirectories, ...item } = this.find(id);
+    const { changes, createdDirectories, mentioned, ...item } = this.find(id);
     const conflicts: string[] = [];
     if (['pending', 'applied', 'applying', 'reverting'].includes(item.status)) {
       for (const change of changes) {
@@ -87,14 +98,14 @@ export class Candidates {
         } catch (error) { conflicts.push(String(error)); }
       }
     }
-    return { ...item, conflicts, diff: changes.map(change => createTwoFilesPatch(
+    return { ...item, title: item.title ?? item.name, conflicts, diff: changes.map(change => createTwoFilesPatch(
       change.before === null ? '/dev/null' : change.path, change.after === null ? '/dev/null' : change.path,
-      change.before ?? '', change.after ?? '')).join('\n') };
+      change.before ?? '', change.after ?? '', undefined, undefined, { context: Infinity })).join('\n') };
   }
   private save(candidate: SkillCandidate) {
     this.db.prepare('INSERT INTO candidates VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(candidate.id, JSON.stringify(candidate));
   }
-  stage(name: string, reason: string, source: SkillSource, changes: SkillChange[], checks: string[] = []): string | undefined {
+  stage(name: string, reason: string, source: SkillSource, changes: SkillChange[], checks: string[] = [], metadata?: CandidateDescription): string | undefined {
     changes = changes.filter(change => change.before !== change.after).sort((a,b) => a.path.localeCompare(b.path));
     if (!changes.length) return;
     const rows = this.db.prepare("SELECT body FROM candidates WHERE json_extract(body,'$.status')='pending' AND json_extract(body,'$.changes[0].path')=?").all(changes[0]!.path);
@@ -103,9 +114,12 @@ export class Candidates {
         c.path === changes[i]!.path && c.before === changes[i]!.before && c.after === changes[i]!.after));
     if (existing) {
       if (!existing.sources.some(item => JSON.stringify(item) === JSON.stringify(source))) existing.sources.push(source);
+      existing.title ??= metadata?.title;
+      existing.summary ??= metadata?.summary;
+      existing.rationale ??= metadata?.rationale;
       this.save(existing); return existing.id;
     }
-    const candidate: SkillCandidate = { id: randomUUID(), name, reason, status: 'pending', changes, checks, sources: [source], createdAt: new Date().toISOString() };
+    const candidate: SkillCandidate = { id: randomUUID(), name, reason, ...metadata, status: 'pending', changes, checks, sources: [source], createdAt: new Date().toISOString() };
     this.save(candidate);
     return candidate.id;
   }
@@ -164,14 +178,14 @@ export class Candidates {
           && other.changes.some(c => item.changes.some(base => base.path === base.main && base.before === null && base.path === c.main)));
         if (depends) throw new Error('请先撤回此技能后续启用的候选。');
       }
-      item.status = progress; this.save(item);
+      if (item.status !== progress) { item.status = progress; this.save(item); this.changed(); }
       for (const file of files) if (check(file)) replaceFile(file.path, file.after);
       if (undo) for (const dir of item.createdDirectories ?? []) {
         checkedFile(dir);
         if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir);
       }
     }
-    item.status = final; this.save(item);
+    item.status = final; this.save(item); this.changed();
     return this.details(id);
   }
 }

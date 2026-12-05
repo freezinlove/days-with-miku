@@ -59,8 +59,8 @@ export function resultHeader({tabs, active, files, changes, viewingChanges, task
       ${button('data-file-open="folder"','在资源管理器中显示','folder')}</div>` : '');
 }
 
-const linesOf = text => text ? text.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n') : [];
-const lineHtml = ([type,text,n]) => '<span class="diff-line '+type+'">'+
+export const linesOf = text => text ? text.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n') : [];
+export const lineHtml = ([type,text,n]) => '<span class="diff-line '+type+'">'+
   (n ? '<i aria-hidden="true">'+n+'</i>' : '')+esc(text || ' ')+'</span>';
 const firstWrittenLines = 400;
 

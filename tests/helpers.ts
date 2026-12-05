@@ -8,6 +8,9 @@ import type { ExecutionFactory, ExecutionSession, RunResult } from '../src/harne
 import { Snapshots } from '../src/workspace/snapshots.js';
 import { WorkspaceStore, type WorkspaceRecord } from '../src/workspace/store.js';
 
+// Pi also discovers user-level resources such as ~/.agents/skills. Tests never see the real home.
+process.env.HOME = mkdtempSync(join(tmpdir(), 'miku-test-home-'));
+
 // Seed the old on-disk format directly. Production no longer creates copies.
 export async function legacyWorkspace(dataDir: string, source: string, title = 'legacy'): Promise<WorkspaceRecord> {
   const id = randomUUID(), baselineId = randomUUID(), createdAt = new Date().toISOString();

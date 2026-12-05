@@ -8,6 +8,61 @@ import { companionTools } from '../src/companion/index.js';
 import { WorkStore } from '../src/work/store.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
 
+test('a focus registered during a failed review queues the next review without rerunning the source', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, notifyCompanion: false, automaticSkillReviews: false });
+  try {
+    const s = work.createSession('user', '复盘关注点', tmp.dir('project'));
+    await work.send(s.id, '原工作'); await until(() => factory.pending.has(s.id));
+    factory.finish(s.id); await work.wait(s.id);
+    const first = work.skills.request(s.id, true, '看第一点')!.reviewId!;
+    await until(() => factory.pending.has(first));
+    assert.equal(work.skills.request(s.id, true, '再核对第二点')?.status, 'after-turn');
+    factory.pending.get(first)!.reject(new Error('假模型连接失败'));
+    await work.wait(first);
+    const next = work.skills.status().find(r => r.id !== first)!;
+    assert.ok(next);
+    await until(() => factory.pending.has(next.id));
+    assert.match(factory.opened.find(o => o.id === next.id)!.appendPrompt!, /再核对第二点/);
+    assert.match(work.skills.status().find(r => r.id === first)!.result!, /未能提交改动：假模型连接失败/);
+    factory.finish(next.id); await work.wait(next.id);
+    assert.equal(work.skills.status().length, 2);
+    assert.equal(factory.inputs.filter(i => i.id === s.id).length, 1);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('idle outreach offers a candidate once across turns and backend restarts', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  t.mock.method(Math, 'random', () => 0.5);
+  const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
+  const options = { dataDir, factory, personalMemory: true, companionPrompt: '', notifyCompanion: false };
+  let work = new WorkService(options);
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  try {
+    const s = work.createSession('user', '方法来源', tmp.dir('project'));
+    const main = work.companionId;
+    const candidate = work.skills.candidates.stage('new-method', 'fixture', { sessionId: s.id, title: s.title, runIds: [] },
+      [{ path: join(dataDir, 'pi', 'skills', 'new-method', 'SKILL.md'), before: null, after: 'fixture' }],
+      [], { title: 'new-method', summary: '新的核对方法。' })!;
+    work.startBackground();
+    t.mock.timers.tick(30 * 60_000); await flush();
+    const first = factory.inputs.filter(item => item.id === main).at(-1)!;
+    assert.match(first.text, new RegExp(candidate));
+    assert.match(first.text, /新的核对方法/);
+    assert.ok(factory.opened.findLast(o => o.id === main)?.speakingFirst);
+    factory.finish(main, 'NO_REPLY'); await work.wait(main);
+    t.mock.timers.tick(120 * 60_000); await flush();
+    assert.doesNotMatch(factory.inputs.filter(i => i.id === main).at(-1)!.text, new RegExp(candidate));
+    factory.finish(main, '聊聊别的'); await work.wait(main);
+    await work.close();
+    work = new WorkService(options); work.startBackground();
+    t.mock.timers.tick(30 * 60_000); await flush();
+    assert.equal(factory.inputs.filter(i => i.id === main).length, 3);
+    assert.equal(factory.inputs.filter(i => i.text.includes(candidate)).length, 1);
+    factory.finish(main, '继续聊天'); await work.wait(main);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
 test('storage failure releases execution bookkeeping, blocks new work and preserves interruption on restart', async () => {
   const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
   let work = new WorkService({ dataDir, companionPrompt: 'main', factory, notifyCompanion: false });

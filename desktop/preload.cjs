@@ -8,7 +8,9 @@ const listen = (channel, callback) => {
 };
 
 if (process.isMainFrame && location.href === 'miku://app/web/index.html') contextBridge.exposeInMainWorld('miku', {
-  request: (path, body) => ipcRenderer.invoke('api:request', path, body),
+  request: (path, body) => ipcRenderer.invoke('api:request', path, body).catch(error => {
+    throw new Error(error.message.replace(/^Error invoking remote method 'api:request': Error:\s*/, ''));
+  }),
   onEvent: callback => listen('api:event', callback),
   onConnection: callback => listen('api:connection', callback),
   music: { list: () => ipcRenderer.invoke('music:list'), choose: () => ipcRenderer.invoke('music:choose') },
