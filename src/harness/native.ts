@@ -101,6 +101,7 @@ export async function piNative() {
       text: string; images: { type: 'image'; data: string; mimeType: string }[];
     }> },
     resolveToolPath: toolPaths.resolveToCwd as (path: string, cwd: string) => string,
+    resolveReadPath: toolPaths.resolveReadPath as (path: string, cwd: string) => string,
     shell: shell as { killTrackedDetachedChildren(): void },
     extensions: extensions.builtInExtensions as InlineExtension[],
     trust: trust as { resolveProjectTrusted(options: { cwd: string; trustStore: ProjectTrustStore; defaultProjectTrust?: DefaultProjectTrust;

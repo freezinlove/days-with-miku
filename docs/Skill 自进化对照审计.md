@@ -2,6 +2,21 @@
 
 2026-11-18。审计对象是 Days with Miku 当前工作区，以及此前用于对照的 Hermes Agent 提交 `f7e2898aaefc8f967dbf7345e3999a65672fe60e`。项目需求以本次开发**之前**的设计文档第 5.3、8.1–8.7 节和 A13–A16、A23、A29 为准，并纳入用户对普通 session 和 worker 的明确要求。实现后补写的 README 和进度记录只作为待核对的陈述。[项目设计](./Days%20with%20Miku%20产品设计文档.md) · [上游复盘实现](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/agent/background_review.py)
 
+## Curator 精简版（2026-12-06，第三阶段）
+
+对照 Hermes 固定版本的 `agent/curator.py`、`tools/skill_usage.py`。数值全部沿用 Hermes 默认值：闲置 2 小时、间隔 7 天、30 天归档，第一次只记时间。设计见[对齐方案](Skill%20自进化核心对齐方案.md)第 6 节。
+
+| Hermes | Miku | 理由 |
+| --- | --- | --- |
+| 14 天标为 `stale` 并存为状态 | 不存过时状态 | 默认配置下它只供模型合并使用，而模型合并默认关闭；行为等价 |
+| 查看、使用、修改各记一个时间 | 记最后使用和最后修改两个时间，归档按两者与创建时间中最新的判断 | Hermes 判断时也只取最新的那个；面板只需要显示最后使用 |
+| 恢复不重置时间 | 恢复记一次修改 | 避免刚恢复、下次整理又被归档 |
+| `bump_use` 来自 `/skill` 命令和定时任务加载 | 加上 Pi `read` 读取 SKILL.md；`/skill:名称` 输入照记 | Pi 由模型用 `read` 加载 Skill，这就是实际使用 |
+| 被定时任务引用的 Skill 不动 | 没有这条，用固定代替 | Miku 的定时任务不登记引用了哪些 Skill；每次运行读取 Skill 本身就计入使用 |
+| `created_by: agent` 来自后台复盘的 `skill_manage` | 后台复盘新建并已生效的才归管；上线前已有的不管 | 旧记录没有来源，按 Hermes「来源不明就不管」处理 |
+| 归档平铺到 `.archive/`，恢复也平铺 | 归档平铺，恢复回到记录的原目录 | 保留分类目录，用户看到的位置不变 |
+| 模型合并、运行报告、`curator` 命令、跨进程锁 | 不做 | 默认关闭或只服务命令行；Miku 只有一个后台 |
+
 ## 前台指引与写入开关（2026-12-05，第一、二阶段）
 
 对照 Hermes `f7e2898aaefc8f967dbf7345e3999a65672fe60e`，英文指引在 `src/skills/prompt.ts` 的 `foregroundSkillGuidance`，由 work 放入普通执行会话的协作说明，也随相同说明进入分叉复盘。

@@ -15,7 +15,7 @@ export function header({ title, back, sub, right = '', spin }) {
 // The attribute that identifies the row a child was opened from, so back can find it again
 // after the list re-renders.
 const rowKeys = ['data-skill', 'data-res', 'data-task', 'data-page'];
-const refreshKeys = [...rowKeys, 'data-nav', 'data-source-task', 'data-do', 'data-edit', 'data-check-now', 'data-act', 'data-remove'];
+const refreshKeys = [...rowKeys, 'data-nav', 'data-source-task', 'data-do', 'data-edit', 'data-check-now', 'data-act', 'data-remove', 'data-fold', 'data-restore', 'data-pin'];
 function rowSelector(element, keys = rowKeys) {
   const row = element?.closest?.(keys.map(key => `[${key}]`).join(','));
   const key = row && keys.find(name => row.hasAttribute(name));

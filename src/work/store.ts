@@ -67,6 +67,14 @@ export class WorkStore {
   saveTask(value: TaskRecord): void { this.save('tasks', value); }
   sessions(): SessionRecord[] { return this.list('sessions'); }
   runs(): RunRecord[] { return this.list('runs'); }
+  skillCuratorIdle(cutoff: string): boolean {
+    // Across every session, including companion, scheduled workers and reviews.
+    // Cancelling a message that never started is not a completed execution.
+    return !this.db.prepare(`SELECT 1 FROM runs
+      WHERE json_extract(body,'$.status') IN ('queued','running')
+        OR (json_extract(body,'$.startedAt')<>'' AND json_extract(body,'$.endedAt')>?)
+      ORDER BY rowid DESC LIMIT 1`).get(cutoff);
+  }
   reviewRecords(sourceId: string) {
     const sessions = this.db.prepare("SELECT body FROM sessions WHERE json_extract(body,'$.skillReview.sourceId')=? ORDER BY rowid")
       .all(sourceId).map(row => JSON.parse(String(row.body)) as SessionRecord);

@@ -437,6 +437,18 @@ export class PiSessionFactory implements ExecutionFactory {
     let customOutput: string[] = [];
     let exhaustedReview = '';
     let reviewInputTokens = 0, iterations = 0, skillManaged = false;
+    const skillReads = new Map<string, string>();
+    const sharedSkills = resolve(this.config.dataDir, 'pi', 'skills');
+    const trackSkillCommand = (input: string) => {
+      if (!input.startsWith('/skill:')) return;
+      // Pi splits at the first literal space, not at arbitrary whitespace.
+      const name = input.slice(7).split(' ', 1)[0]!;
+      const skill = resources.getSkills().skills.find(item => item.name === name);
+      if (!skill || skill.sourceInfo.origin === 'package' || !existsSync(skill.filePath)) return;
+      const rel = relative(sharedSkills, skill.filePath);
+      // A project skill may shadow a shared skill of the same name.
+      if (rel && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)) emit({ type: 'skill-used', name });
+    };
     function usage() {
       if (options.skillReview) emit({ type: 'review-usage', iterations, inputTokens: reviewInputTokens });
     }
@@ -478,8 +490,20 @@ export class PiSessionFactory implements ExecutionFactory {
       if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
         emit({ type: 'text', text: event.assistantMessageEvent.delta });
       } else if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
-        if (event.type === 'tool_execution_start') emit({ type: 'tool-start', name: event.toolName, detail: toolDetail(event.args) });
+        if (event.type === 'tool_execution_start') {
+          if (event.toolName === 'read' && typeof event.args?.path === 'string'
+            && basename(native.resolveToolPath(event.args.path, options.cwd)) === 'SKILL.md') {
+            const path = native.resolveReadPath(event.args.path, options.cwd);
+            if (!resources.getSkills().skills.some(skill => skill.sourceInfo.origin === 'package' && !relative(skill.filePath, path))) {
+              skillReads.set(event.toolCallId, path);
+            }
+          }
+          emit({ type: 'tool-start', name: event.toolName, detail: toolDetail(event.args) });
+        }
         else {
+          const skillPath = skillReads.get(event.toolCallId);
+          skillReads.delete(event.toolCallId);
+          if (skillPath && !event.isError && event.durationMs !== undefined) emit({ type: 'skill-used', path: skillPath });
           const text = toolText(event.result);
           emit({ type: 'tool-end', name: event.toolName, text, isError: event.isError });
           if (event.isError) notice(`${event.toolName}：${text}`, 'error');
@@ -545,7 +569,10 @@ export class PiSessionFactory implements ExecutionFactory {
             }, { triggerTurn:true });
           } else if (isMain && current.workUpdate) {
             await session.sendCustomMessage({ customType: workUpdateType, content: text, display: false }, { triggerTurn: true });
-          } else await session.prompt((files?.text ?? '') + text, { images: files?.images });
+          } else {
+            trackSkillCommand(text);
+            await session.prompt((files?.text ?? '') + text, { images: files?.images });
+          }
           const last = lastAssistant as Extract<(typeof session.messages)[number], { role: 'assistant' }> | undefined;
           if (exhaustedReview) return { reviewLimit: exhaustedReview, text: '复盘达到 Hermes 的' + exhaustedReview + '预算，保留已完成的候选。' };
           if (last?.stopReason === 'error' || last?.stopReason === 'aborted') throw new Error(last.errorMessage ?? `模型运行 ${last.stopReason}`);
@@ -567,10 +594,13 @@ export class PiSessionFactory implements ExecutionFactory {
         if (!running) return false;
         const files = await filesFor(attachments);
         if (!running || speakingFirst || !session.isStreaming) return false;
-        const disposition = await session.steer((files?.text ?? '') + text, files?.images);
+        const input = (files?.text ?? '') + text;
+        const disposition = await session.steer(input, files?.images);
         // Input preprocessing may finish after prompt(). A message still in Pi's
         // queue at that point was not consumed; work persists it for the next turn.
-        return disposition === 'handled' || session.isStreaming || session.getSteeringMessages().length === 0;
+        const delivered = disposition === 'handled' || session.isStreaming || session.getSteeringMessages().length === 0;
+        if (delivered && disposition === 'queued') trackSkillCommand(text);
+        return delivered;
       },
       abort: async () => { maintenance?.cancelMaintenance(); for (const finish of [...interactions.values()]) finish(undefined); await session.abort(); },
       dispose: async () => { maintenance?.cancelMaintenance(); unsubscribe(); await dispose(); },

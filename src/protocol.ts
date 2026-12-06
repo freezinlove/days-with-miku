@@ -55,7 +55,8 @@ export interface McpCheck {
 export type { CandidateList, CandidateDetails } from './skills/index.js';
 export interface SkillReviewSummary { id: string; sourceId: string; title: string; status?: string; result?: string; error?: string; notices?: import('./work/index.js').RunRecord['notices']; usage?: import('./work/index.js').RunRecord['reviewUsage']; }
 export interface SkillsSettings { writeApproval: boolean; }
-export interface SkillsOverview extends SkillsSettings { candidates: import('./skills/index.js').CandidateList; reviews: SkillReviewSummary[]; }
+export interface SkillEntry { name: string; description?: string; usedAt?: string; managed: boolean; pinned: boolean; archivedAt?: string; }
+export interface SkillsOverview extends SkillsSettings { candidates: import('./skills/index.js').CandidateList; reviews: SkillReviewSummary[]; skills: SkillEntry[]; }
 
 // Local transport connection data. It never contains a model API key.
 export interface ConnectionInfo { port: number; token: string; pid: number; }

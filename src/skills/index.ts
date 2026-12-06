@@ -4,7 +4,8 @@ import { checkScripts } from './checks.js';
 import { parse } from 'yaml';
 import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import type { AppTool, SkillResource } from '../harness/index.js';
-import { Candidates, checkedFile, contents, type SkillChange, type SkillSource } from './candidates.js';
+import { Candidates, type SkillChange, type SkillSource } from './candidates.js';
+import { checkedFile, contents, safeSegment, skillIdentifier } from './curator.js';
 
 export { Candidates };
 export type CandidateList = ReturnType<Candidates['list']>;
@@ -31,11 +32,6 @@ function field(args: Record<string, unknown>, key: string): string {
   return args[key] as string;
 }
 const identifier = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const skillIdentifier = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
-function safeSegment(name: string) {
-  return !!name && name !== '.' && name !== '..' && !/[<>:"|?*\\/\x00-\x1f]/.test(name)
-    && !/[. ]$/.test(name) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
-}
 function supportPath(main: string, path: string) {
   if (!path || path === 'SKILL.md') return checkedFile(main);
   const parts = path.split('/');
@@ -268,7 +264,12 @@ export class SkillReview {
       { name: 'skills_list', description: '列出来源会话可用的 Pi 技能名称和描述。', parameters: schema({ category: string }, []),
         execute: async args => this.list(args.category === undefined ? undefined : field(args, 'category')) },
       { name: 'skill_view', description: '读取现有技能或指定支持文件的当前内容，含本轮已提交的改动。', parameters: schema({ name: string, file_path: string }, ['name']),
-        execute: async args => this.view(field(args,'name'), args.file_path === undefined ? '' : field(args,'file_path')) },
+        execute: async args => {
+          const name = field(args, 'name'), doc = this.view(name, args.file_path === undefined ? '' : field(args, 'file_path'));
+          const main = this.main(name);
+          if (!this.currentSkills.some(skill => skill.filePath === main && skill.packaged)) this.store.library.use({ path: main });
+          return doc;
+        } },
       { name: 'skill_manage', description: '提交有序 operations，单项也用数组。只写 Miku 共享 Skill 目录，修改前先读取。可用 rationale 一句话说明为什么值得改。' + (this.writeApproval
         ? '成功时整批暂存为一项候选，用户启用后写入正式文件。' : '成功时立即写入，用户可以在「做法」中恢复原来的。'),
         parameters: schema({ operations, rationale: string }, ['operations']),
@@ -328,7 +329,7 @@ export class SkillReview {
     authorize();
     if (!this.writeApproval) {
       // This transient candidate must be distinct from any manually staged proposal.
-      const id = this.store.stage(name, reason, this.source, changes, checks, metadata, false);
+      const id = this.store.stage(name, reason, this.source, changes, checks, metadata, false, !!this.reviewId && !this.legacy);
       if (!id) return;
       try { await this.store.decide(id, 'approve', authorize, true); }
       catch (error) { this.store.discardPending(id); throw error; }
@@ -338,7 +339,7 @@ export class SkillReview {
       return id;
     }
     const id = this.store.checkpoint(() => {
-      const id = this.store.stage(name, reason, this.source, changes, checks, metadata);
+      const id = this.store.stage(name, reason, this.source, changes, checks, metadata, true, !!this.reviewId && !this.legacy);
       const ids = id && !this.ids.includes(id) ? [...this.ids, id] : this.ids;
       this.saveDraft(ids);
       return id;
