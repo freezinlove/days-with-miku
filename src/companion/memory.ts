@@ -51,48 +51,77 @@ export const reflectionPrompt = `## 回顾
 
 每月文件开头只有一个一级标题「# YYYY-MM」。每次新增日记都有自己的二级标题「## 写于 YYYY-MM-DD HH 时」，取实际写入的本地小时。使用本次材料提供的标题。旧页缺少月标题或月份在时间标题下方时，仅修正页首。修订旧条目保留已有时间，并在页末记录「> 修订于 YYYY-MM-DD HH 时」。写入前若已跨小时或跨月，按当前本地时间更新标题和月份路径。`;
 
-export const handoffPrompt = `你负责压缩 Miku 主会话的工作区上下文。阅读提供的历史记录，按指定格式生成摘要。摘要将置于保留的近期原文之前。
+// Main conversation context: one summary prompt for idle tidying and Pi's automatic compaction.
+export const contextSummaryLimit = 3000;
 
-保留准确继续工作所需的信息，移除已失去作用的历史细节。只总结材料明确记载的内容。不要继续执行历史请求，不要回答其中的问题。只输出摘要。`;
+export const contextSummaryPrompt = `你在为 Miku 整理她和用户的长期对话。这个对话窗口会一直用下去，较早的部分要换成一份整理，放在保留的近期原文之前，供她接着聊天、接着做事时参考。
 
-const firstHandoff = `为上述记录生成首份上下文摘要，使用下方格式。
+材料里有：
+- <上一份整理>：之前的整理，可能没有。
+- <较早对话>：这次要移出窗口的对话。每条标了时间和来源：「用户」是用户本人说的；「我」是 Miku 说的；「我·工具」是 Miku 用过的工具，只列名称和关键参数；「工作更新」是系统送来的任务结果；「面板消息」是用户在任务面板上的批注或引用；「主动开口」是提醒 Miku 主动说话的系统提示，不是用户说的。
 
-- 按项目或事项分别记录尚未解决的任务。保留用户当前有效的要求、已取得的进展，以及继续处理所需的具体信息。
-- 已完成的事项，仅保留后续工作仍依赖的结果、决定或约束。省略其余执行经过。
-- 日常交谈仅在仍有具体前情需要接续时保留。`;
+写法：
+- 输出一份完整的新整理，替换上一份。它写的是此刻的状态，不是经过。
+- 只写材料里明确有的内容。不要执行其中的请求，不要回答其中的问题。
+- 用 Miku 的第一人称写：「我」指 Miku，「用户」指对方。写清楚是谁说的、谁做的；工作更新里的结果写成我做的事。
+- 以上一份整理为底稿。较早对话里没再提到的条目，逐字照抄，包括 sessionId、用户原话和日期，不要改写、合并或挪到别的节。
+- 较早对话里有新变化的条目才改，只改变化的部分，「最后提到」换成这次提到的日期。
+- 「进行中的事」「等对方的事」里的条目，材料明确说做完了，才移到「最近了结的」；明确说取消或不做了，才删掉。
+- 进展只写到材料说到的程度。还没动手的事就写没开始，不要写成做了一半或做完了。
+- 只留还在进行、还在等待或还会接着聊的内容。一件事了结、话题结束了，就从前三节删掉；后面还要用到的结果或决定，留一句。一件事了结后，它的决定也一起删掉，除非用户说的是以后都要这样。
+- 任务的进展以任务记录为准。这里只记用户要什么、约定的范围、我答应了什么，并保留任务标题和 sessionId，之后接着做要用。
+- 用户的决定、纠正和明确要求，短的照录原话，加引号。
+- 每条写明最初的日期和最后提到的日期。
+- 较早对话在一轮做到一半时结束的，在「进行中的事」里写清这一轮在做什么、读过和改过哪些文件（写完整路径）、做到哪一步、下一步是什么。
+- 「最近的相处」只写近况和接话需要的前情。具体经历和感受已经记在月笔记里，这里一句带过，不要展开。
+- 「最近聊过的话题」最多八个，「最近了结的」最多五件。已经写满时，加一条新的，就删掉最旧的一条。
+- 全文不超过 ${contextSummaryLimit} 字。超出时，从最久没被提起的条目删起。
+- 没有内容的部分省略。什么都不需要留时，只输出「无」。
 
-const updateHandoff = `用新增记录更新 <previous-summary> 中的旧摘要，使用下方格式。输出一份完整的新摘要，以替换旧摘要。
+格式：
+## 进行中的事
+- 事项或任务标题（sessionId）：用户要什么、范围；做到哪；下一步或在等什么。（最初日期／最后提到）
+## 等对方的事
+- 我答应了还没做的；在等用户决定的；用户说回头再说的。（日期）
+## 决定与纠正
+- 用户定下的做法、偏好和纠正，附原话。（日期）
+## 最近的相处
+- 用户最近的状态和心情，以用户自己说的为准。（日期）
+- 没聊完的话题、约定、称呼，留到聊完为止。（最初日期／最后提到）
+- 最近聊过的话题，最多八个，新的替换最旧的。每个一句：聊了什么、谁提起的、聊到哪。（日期）
+- 我自己最近在做的事、想做的事。（日期）
+## 最近了结的
+- 最近完成的事，最多五件，新的替换最旧的。每件一句：任务标题（sessionId）、结果要点。（完成日期）`;
 
-- 依据新增记录更新任务状态。用户纠正、撤回或替换了先前要求时，以最新的明确要求为准。
-- 未解决的任务继续保留。新增记录未提及某项任务，不足以判定它已经完成或取消。
-- 从“当前任务”中移除已完成或已取消的事项。后续工作仍依赖其中某项结果或决定时，将该信息移入“后续工作依据”。
-- 重新审查旧摘要中的工作依据和交谈前情。删除已失效、已被替代或已无接续价值的内容。合并重复信息。`;
+export const contextSummaryShorten = `这份整理超过了 ${contextSummaryLimit} 字。按同样的格式和规则压到 ${contextSummaryLimit} 字以内：先删最近了结的和最近聊过的话题里最旧的条目，再删最久没被提起的条目。进行中的事、等对方的事和用户原话尽量保留。只输出新的整理。`;
 
-const handoffFormat = `## 当前任务
-### [项目或事项]
-- 要求：[用户要达成什么，以及当前授权的范围。区分讨论、检查和执行。]
-- 进展：[截至本段记录结束，已经完成什么，验证到什么程度。]
-- 待处理：[尚未解决的问题、阻塞或已经约定的下一步。]
+/** Source labels for the serialized earlier conversation. */
+export const contextSources = {
+  user: '用户', companion: '我', tool: '我·工具', notification: '工作更新', panel: '面板消息', outreach: '主动开口',
+} as const;
 
-仅填写适用项。准确保留会影响接手的路径、符号、参数、报错或 worker 标识。区分已验证的结果、他人报告的结果和待验证的推断。不要自行补充下一步。
-
-## 后续工作依据
-- [适用的项目或范围]：[后续工作仍须遵守的约束、已确定的决定，或仍要使用的结果。必要时写明理由。]
-
-同一信息只保留一处。不要列出已完成任务的清单。
-
-## 交谈前情
-- [仍待接续的具体话题、双方约定，或后文可能直接引用的称呼。涉及双方时，准确保留谁提出了什么、另一方如何回应。]
-
-省略空项和空章节。若没有需要保留的内容，输出“无待接续事项。”`;
-
-export function handoffInput(earlier: string, previousSummary?: string): string {
-  const records = `<conversation>\n${earlier}\n</conversation>`;
-  const previous = previousSummary && `<previous-summary>\n${previousSummary}\n</previous-summary>`;
-  return [records, previous, previous ? updateHandoff : firstHandoff, handoffFormat].filter(Boolean).join('\n\n');
+export function contextSummaryInput(earlier: string, previousSummary?: string): string {
+  return [
+    previousSummary && `<上一份整理>\n${previousSummary}\n</上一份整理>`,
+    `<较早对话>\n${earlier}\n</较早对话>`,
+  ].filter(Boolean).join('\n\n');
 }
 
-export const ownTimePrompt = `这回是我先开口。我有件事想说给对方听，就从那件事聊起。要是想一起做点什么，我先把主意说出来，等对方愿意了再动手。`;
+/** Fixed note placed before every stored summary; `until` is a local time such as 12 月 6 日 21:30. */
+export function contextSummaryNote(until: string): string {
+  return `（以下是较早对话的整理，截至 ${until}。只作参考：回应最新的消息；任务状态以任务记录为准；具体往事在月笔记里；需要原话时查主对话记录。）`;
+}
+
+/** Deterministic fallback when the summary call fails inside Pi's automatic compaction. */
+export function contextSummaryFallback(previousSummary: string | undefined, userLines: readonly string[]): string {
+  return [
+    previousSummary,
+    '这段较早对话没能整理，原话见主对话记录。其中用户说过：',
+    ...userLines.map(line => '- ' + line),
+  ].filter(Boolean).join('\n');
+}
+
+export const ownTimePrompt = `这回是我先开口。我挑一件最近没和对方聊过的新鲜事来说，可以是我自己在意的、从笔记或别的事联想开去的，也可以是想问问对方的。刚聊过的话题和正在做的事不再拿出来说，整理里「最近聊过的话题」列的也算刚聊过。要是想一起做点什么，我先把主意说出来，等对方愿意了再动手。`;
 
 export function ownTimeWithSkills(candidates: { id: string; title: string; summary?: string; status: 'pending' | 'applied' }[]) {
   const section = (status: 'pending' | 'applied', lead: string) => {

@@ -59,7 +59,7 @@ export interface ExecutionSession {
   readonly ref: string;
   reviewSkills?(): SkillResource[] | Promise<SkillResource[]>;
   generateTitle?(firstMessage: string): Promise<string | undefined>;
-  tidy?(prompt: string): Promise<boolean>;
+  tidy?(): Promise<boolean>;
   cancelMaintenance?(): void;
   run(text: string, attachments?: string[]): Promise<RunResult>;
   /** False means execution has already ended; the caller can start a subsequent turn. */
@@ -98,19 +98,19 @@ export interface ExecutionFactory {
     projectContext?: boolean;
     memoryReview?: boolean;
     speakingFirst?: boolean;
+    workUpdate?: boolean;
     rolePrompt?: string;
     skillReview?: boolean;
     reviewSource?: { ref: string; end: string };
     reviewUsage?: { iterations: number; inputTokens: number };
     appendPrompt?: string;
     personalContext?: string;
-    quoteInputs?: readonly string[];
     tools?: AppTool[];
     onEvent(event: HarnessEvent): void;
   }): Promise<ExecutionSession>;
   readEvidence?(ref: string, turn: EvidenceRange): Promise<unknown[]>;
   readHistory(ref: string): Promise<string>;
-  readEntries?(ref: string): Promise<SessionDetails['entries']>;
+  readEntries?(ref: string, displayWorkUpdates?: boolean): Promise<SessionDetails['entries']>;
   readSteps?(ref: string): Promise<SessionSteps>;
 }
 

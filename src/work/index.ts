@@ -173,9 +173,9 @@ export class WorkService {
     return handle.inspect();
   }
 
-  async entries(sessionId: string) {
+  async entries(sessionId: string, displayWorkUpdates = true) {
     const ref = this.getSession(sessionId).ref;
-    return ref && this.options.factory.readEntries ? this.options.factory.readEntries(ref) : [];
+    return ref && this.options.factory.readEntries ? this.options.factory.readEntries(ref, displayWorkUpdates) : [];
   }
 
   async selectThinking(sessionId: string, thinking: string) {
@@ -204,7 +204,7 @@ export class WorkService {
     return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model, thinking: session.thinking,
       ...(role === 'companion' ? {
         rolePrompt: companionRole,
-        speakingFirst: isOutreach(active?.record), quoteInputs: this.companionQuoteInputs().map(({ prompt }) => prompt),
+        speakingFirst: isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
         personalContext: this.options.personalMemory ? this.personalContext(session.ref) : undefined,
         projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
       } : this.foregroundOptions(session, role, review)),
@@ -483,7 +483,7 @@ export class WorkService {
     if (!references.length) return [];
     const inputs = this.companionQuoteInputs();
     const eligible = new Set(inputs.map(({ prompt }) => prompt));
-    const entries = await this.entries(this.companionId);
+    const entries = await this.entries(this.companionId, false);
     const quotes = new Map(entries.filter(entry => entry.role === 'user')
       .map(entry => [`u${entry.id}`, entry.text]));
     return [...new Set(references)].map(reference => {

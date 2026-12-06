@@ -5,7 +5,7 @@ import { WorkStore } from '../src/work/store.js';
 import { WorkMemory } from '../src/work/personal-memory.js';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { PersonalNotes, handoffPrompt, ownTimePrompt, reflectionPrompt } from '../src/companion/index.js';
+import { PersonalNotes, contextSummaryNote, contextSummaryPrompt, ownTimePrompt, reflectionPrompt } from '../src/companion/index.js';
 import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
 import { answer, fixture } from './model-fixture.js';
@@ -62,10 +62,11 @@ test('background review reads the complete interval and finishes alongside new i
 test('Pi compacts only the old prefix, updates the previous summary and protects an incoming turn', async () => {
   let held:ServerResponse|undefined, hold=false, usage=45000;
   let reply = '收到。';
+  const long = '留'.repeat(40_000);
   const f=await fixture({compaction:{keepRecentTokens:3}},(input,response)=>{
-    if(JSON.stringify(input.messages).includes(handoffPrompt.slice(0,15))) {
+    if(input.messages[0]?.content === contextSummaryPrompt) {
       if(hold) { held=response; return; }
-      return answer(response,JSON.stringify(input.messages).includes('<previous-summary>') ? '无待接续事项。' : '等用户试听蓝牙。');
+      return answer(response,JSON.stringify(input.messages.at(-1)).includes('<上一份整理>') ? '无待接续事项。' : '等用户试听蓝牙。');
     }
     answer(response,reply,usage);
   });
@@ -74,46 +75,54 @@ test('Pi compacts only the old prefix, updates the previous summary and protects
     const options={id:'main',cwd:f.cwd,onEvent:()=>{},personalContext:'SELF_MARKER_ONE'};
     const main=await factory.open(options);
     for(const msg of ['OLD_DONE','second','third']) await main.run(msg);
-    assert.equal(await main.tidy!(handoffPrompt),false);
-    usage=47000; await main.run('fourth');
+    assert.equal(await main.tidy!(),false);
+    usage=47000; reply = '第四轮保留' + long; await main.run('fourth');
     assert.match(JSON.stringify(f.requests.at(-1)?.messages),/SELF_MARKER_ONE/);
-    assert.ok(await main.tidy!(handoffPrompt));
+    assert.ok(await main.tidy!());
     const first = JSON.stringify(f.requests.at(-1)?.messages);
-    assert.match(first,/为上述记录生成首份上下文摘要/);
-    assert.match(first,/OLD_DONE.*third/s);
-    assert.doesNotMatch(first,/fourth|<previous-summary>|SELF_MARKER/);
+    assert.match(first,/OLD_DONE.*third.*fourth/s);
+    assert.doesNotMatch(first,/第四轮保留|SELF_MARKER/);
+    assert.doesNotMatch(f.requests.at(-1)?.messages.at(-1)?.content,/上一份整理/);
     const next=await factory.open({...options,ref:main.ref,personalContext:'SELF_MARKER_TWO'});
+    reply = '收到。';
     await next.run('第五轮');
     const actual=JSON.stringify(f.requests.at(-1)?.messages);
-    assert.match(actual,/等用户试听蓝牙/); assert.match(actual,/fourth/);
+    assert.match(actual,/等用户试听蓝牙/); assert.match(actual,/第四轮保留/);
     assert.doesNotMatch(actual,/OLD_DONE|SELF_MARKER_ONE/);
     assert.equal(actual.match(/SELF_MARKER_TWO/g)?.length,1);
     assert.match(await factory.readHistory(main.ref),/OLD_DONE/);
     assert.doesNotMatch(await factory.readHistory(main.ref),/SELF_MARKER/);
     // The last assistant reply alone exceeds keepRecentTokens. Its user message is the split-turn prefix.
-    reply = '验收已通过，后续不再需要试听蓝牙。';
+    reply = '验收已通过，后续不再需要试听蓝牙。' + long;
     await next.run('长回合开头');
-    assert.ok(await next.tidy!(handoffPrompt));
+    assert.ok(await next.tidy!());
     const update = JSON.stringify(f.requests.at(-1)?.messages);
-    assert.match(update,/用新增记录更新 <previous-summary>/);
+    assert.match(update,/<上一份整理>/);
     assert.equal(update.match(/等用户试听蓝牙。/g)?.length,1);
-    assert.match(update,/fourth.*第五轮.*长回合开头/s);
+    assert.match(update,/第四轮保留.*第五轮.*长回合开头/s);
+    assert.doesNotMatch(update,/以下是较早对话的整理/);
     assert.doesNotMatch(update,/OLD_DONE|SELF_MARKER|验收已通过/);
     reply = '收到。';
     await next.run('另外聊件事');
     const afterUpdate = JSON.stringify(f.requests.at(-1)?.messages);
     assert.match(afterUpdate,/无待接续事项。/);
     assert.equal(afterUpdate.match(/验收已通过/g)?.length,1);
+    assert.equal(afterUpdate.match(/以下是较早对话的整理/g)?.length,1);
     assert.doesNotMatch(afterUpdate,/等用户试听蓝牙|长回合开头/);
     hold=true;
-    const pending=next.tidy!(handoffPrompt); const rejected=assert.rejects(pending);
+    reply = '另一轮原文' + long;
+    await next.run('取消前的材料');
+    const pending=next.tidy!(); const rejected=assert.rejects(pending);
     await until(()=>!!held);
+    reply = '收到。';
     await next.run('已经试听通过');
     await rejected;
     const simple=await factory.open({id:'worker',cwd:f.cwd,onEvent:()=>{}});
     await simple.run('new work');
     assert.doesNotMatch(JSON.stringify(f.requests.at(-1)?.messages),/SELF_MARKER|试听/);
-    assert.equal((await factory.readEntries(main.ref)).filter(e=>e.role==='compaction').length,2);
+    const saved = (await factory.readEntries(main.ref)).filter(e=>e.role==='compaction');
+    assert.equal(saved.length,2);
+    assert.ok(saved.every(e => e.text.startsWith(contextSummaryNote('').split('截至')[0]!)));
   } finally { held?.destroy(); await factory.close(); await f.close(); }
 });
 

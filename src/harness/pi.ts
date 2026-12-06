@@ -10,14 +10,14 @@ import {
 import type { TSchema } from 'typebox';
 import type { AppConfig } from '../config.js';
 import { readApiKey, redactError } from '../config.js';
-import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, EvidenceRange, RelayModelMatch, ModelPreset } from './index.js';
+import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, RelayModelMatch, ModelPreset } from './index.js';
 import { piNative } from './native.js';
 import { configurePiDirectory } from './resources.js';
 import { configureModel, draftMatches, registerConnections } from './models.js';
 import { bookPath, readBook } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
-import { companionContext, companionMaintenance, promptReview, restoreLegacyOutreachTools } from './companion-context.js';
+import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, promptReview, restoreLegacyOutreachTools, workUpdateType } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 const skillReviewTools = new Set(['skills_list', 'skill_view', 'skill_manage', 'read', 'grep', 'find', 'ls']);
@@ -59,12 +59,22 @@ function forkSkillReview(source: NonNullable<OpenOptions['reviewSource']>, sessi
 }
 
 const fileContent = (path: string) => existsSync(path) ? readFileSync(path, 'utf8') : '';
-const historyEntries = (manager: SessionManager) => manager.getEntries().map(entry => ({ id: entry.id, parentId: entry.parentId,
-  role: entry.type === 'message' ? entry.message.role : entry.type,
-  text: entry.type === 'message' ? 'content' in entry.message && typeof entry.message.content === 'string' ? entry.message.content
-    : 'content' in entry.message && Array.isArray(entry.message.content) ? entry.message.content.filter(item => item.type === 'text').map(item => item.text).join('\n') : ''
-    : entry.type === 'compaction' ? entry.summary : '',
-}));
+function historyEntries(manager: SessionManager, displayWorkUpdates = true): SessionDetails['entries'] {
+  return manager.getEntries().map(entry => {
+    const { id, parentId } = entry;
+    // /history has always displayed completion inputs. Only its display view
+    // presents them as before; the transcript and quote lookup retain their type.
+    if (displayWorkUpdates && entry.type === 'custom_message' && entry.customType === workUpdateType) {
+      return { id, parentId, role: 'user', text: typeof entry.content === 'string' ? entry.content
+        : entry.content.filter(item => item.type === 'text').map(item => item.text).join('\n') };
+    }
+    return { id, parentId, role: entry.type === 'message' ? entry.message.role : entry.type,
+      text: entry.type === 'message' ? 'content' in entry.message && typeof entry.message.content === 'string' ? entry.message.content
+        : 'content' in entry.message && Array.isArray(entry.message.content) ? entry.message.content.filter(item => item.type === 'text').map(item => item.text).join('\n') : ''
+        : entry.type === 'compaction' ? entry.summary : '',
+    };
+  });
+}
 
 // Hermes _digest_history, applied only to a cold, differently routed review.
 // Preserve Pi's original messages in the tail, including the tool call for its first result.
@@ -282,7 +292,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const agentDir = resolve(this.config.dataDir, 'pi');
     const projectFiles = () => options.projectContext === false ? [] : loadProjectContextFiles({ cwd: options.cwd, agentDir })
       .filter(file => resolve(dirname(file.path)) !== agentDir);
-    const stamp = JSON.stringify([routedReview, reviewSource, options.personalContext !== undefined, options.tools?.map(t => t.name), options.skillReview, options.rolePrompt, options.cwd, options.appendPrompt, projectFiles(),
+    const stamp = JSON.stringify([routedReview, reviewSource, options.memoryReview, options.personalContext !== undefined, options.tools?.map(t => t.name), options.skillReview, options.rolePrompt, options.cwd, options.appendPrompt, projectFiles(),
       ...['settings.json', 'mcp.json', 'models.json', 'trust.json'].map(name => fileContent(resolve(agentDir, name))),
       ...['settings.json', 'mcp.json'].map(name => fileContent(resolve(options.cwd, '.pi', name)))]);
     const cached = this.sessions.get(options.id);
@@ -295,6 +305,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const privateReview = options.memoryReview || options.skillReview;
     const isolatedResources = privateReview && !reviewSource;
     const isCompanion = !!options.rolePrompt || options.personalContext !== undefined;
+    const isMain = isCompanion && !privateReview;
     const sessionDir = resolve(this.config.dataDir, 'sessions', options.id);
     if (!options.memoryReview) mkdirSync(sessionDir, { recursive: true });
     if (options.ref && !existsSync(options.ref)) throw new Error('原 Pi 会话文件不存在，不能静默创建新会话冒充恢复');
@@ -305,6 +316,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const trustStore = new ProjectTrustStore(agentDir), resolveTrust = hasTrustRequiringProjectResources(options.cwd);
     const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
     const native = await piNative();
+    const summarize = companionSummarizer(runtime);
     native.http.applyHttpProxySettings(settings.getGlobalSettings().httpProxy);
     native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
     const services = await createAgentSessionServices({
@@ -319,8 +331,9 @@ export class PiSessionFactory implements ExecutionFactory {
             if (!skillReviewTools.has(toolName)) return { block: true, reason:
               `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
           });
-        }] : isCompanion
-          ? [...native.extensions, companionContext(options.appendPrompt, options.tools, () => current.personalContext, () => outreachPrompt, () => current.quoteInputs)] : native.extensions,
+        }] : isMain
+          ? [...native.extensions, companionContext(options.appendPrompt, options.tools, () => current.personalContext, () => outreachPrompt,
+            async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings)] : native.extensions,
         ...(options.rolePrompt ? { systemPromptOverride:(base: string | undefined) => [options.rolePrompt,base].filter(Boolean).join('\n\n') } : {}),
         ...(isolatedResources ? { noExtensions: true, noPromptTemplates: true,
           systemPromptOverride: () => options.appendPrompt, appendSystemPrompt: [] } : {}),
@@ -385,6 +398,7 @@ export class PiSessionFactory implements ExecutionFactory {
       services, model, sessionManager: manager, customTools,
       tools: options.memoryReview ? ['read','bash','edit','write'] : options.skillReview && !reviewSource ? customTools.map(tool => tool.name) : undefined,
     });
+    if (isMain) applyCompanionContextWindow(settings, session.model);
     if (modelFallbackMessage) notice(modelFallbackMessage, 'warning');
     let disposed = false;
     const titleAbort = new AbortController();
@@ -455,7 +469,7 @@ export class PiSessionFactory implements ExecutionFactory {
           }
           if (event.message.content.some(part => part.type === 'toolCall')) toolIterations++;
         }
-        if (event.message.role === 'custom') customOutput.push(typeof event.message.content === 'string' ? event.message.content
+        if (event.message.role === 'custom' && event.message.customType !== workUpdateType) customOutput.push(typeof event.message.content === 'string' ? event.message.content
           : event.message.content.filter(item => item.type === 'text').map(item => item.text).join('\n'));
       }
       if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
@@ -492,16 +506,17 @@ export class PiSessionFactory implements ExecutionFactory {
       // As in CLI @file input, AgentSession applies the selected model's image limits.
       return native.files.processFileArguments(attachments, { autoResizeImages: false });
     };
-    const maintenance = options.personalContext !== undefined ? companionMaintenance(session, runtime) : undefined;
+    const maintenance = isMain ? companionMaintenance(session, native.prepareCompaction, summarize, () => running) : undefined;
     const handle: ExecutionSession = {
       ref,
-      ...maintenance,
+      tidy: maintenance?.tidy,
+      cancelMaintenance: maintenance?.cancelMaintenance,
       reviewSkills: () => resources.getSkills().skills.filter(skill => existsSync(skill.filePath))
         .map(({ name, description, filePath, sourceInfo }) => ({ name, description, filePath: realpathSync(filePath), packaged: sourceInfo.origin === 'package' })),
       run: async (text, attachments) => {
         maintenance?.cancelMaintenance();
         running = true;
-        const start = manager.getLeafId() ?? undefined;
+        const start = manager.getLeafId();
         toolIterations = 0; skillManaged = false; iterations = current.reviewUsage?.iterations ?? 0;
         reviewInputTokens = current.reviewUsage?.inputTokens ?? 0; exhaustedReview = '';
         lastAssistant = undefined; customOutput = [];
@@ -517,36 +532,43 @@ export class PiSessionFactory implements ExecutionFactory {
           }
           if (routedReview && !reviewSource) text = digestReviewInput(text);
           const files = await filesFor(attachments);
+          if (isMain) applyCompanionContextWindow(settings, session.model);
           if (options.memoryReview) await promptReview(session,text);
           else if (current.speakingFirst) {
             outreachPrompt = text;
             await session.sendCustomMessage({
               customType:'miku-outreach-message', content:'[Miku 主动发言]', display:false,
             }, { triggerTurn:true });
+          } else if (isMain && current.workUpdate) {
+            await session.sendCustomMessage({ customType: workUpdateType, content: text, display: false }, { triggerTurn: true });
           } else await session.prompt((files?.text ?? '') + text, { images: files?.images });
           const last = lastAssistant as Extract<(typeof session.messages)[number], { role: 'assistant' }> | undefined;
           if (exhaustedReview) return { reviewLimit: exhaustedReview, text: '复盘达到 Hermes 的' + exhaustedReview + '预算，保留已完成的候选。' };
           if (last?.stopReason === 'error' || last?.stopReason === 'aborted') throw new Error(last.errorMessage ?? `模型运行 ${last.stopReason}`);
           const output = last ? last.content.filter(item => item.type === 'text').map(item => item.text).join('\n') : customOutput.join('\n');
-          if (last && !output) notice('模型本轮未返回可显示文字，请查看工具结果与运行记录。', 'warning');
+          if (last && !output) {
+            const message = '模型本轮未返回可显示文字，请查看工具结果与运行记录。';
+            if (isMain && last.stopReason === 'length') throw new Error(message);
+            notice(message, 'warning');
+          }
           const end = manager.getLeafId();
-          return { text: output, evidence: end && !options.skillReview && end !== start ? { start, end, toolIterations, modelIterations: iterations, skillManaged,
+          return { text: output, evidence: end && !options.skillReview && end !== start ? { start: start ?? undefined, end, toolIterations, modelIterations: iterations, skillManaged,
             model: session.model ? { provider: session.model.provider, id: session.model.id } : undefined } : undefined };
-        } finally { outreachPrompt = undefined; running = false; }
+        } finally {
+          outreachPrompt = undefined;
+          running = false;
+        }
       },
       steer: async (text, attachments) => {
         if (!running) return false;
         const files = await filesFor(attachments);
         if (!running || outreachPrompt !== undefined || !session.isStreaming) return false;
-        // Work persists steering before delivery, after this turn's quote list was opened.
-        if (current.quoteInputs) current = { ...current, quoteInputs: [...current.quoteInputs, text] };
-        text = (files?.text ?? '') + text;
-        const disposition = await session.steer(text, files?.images);
+        const disposition = await session.steer((files?.text ?? '') + text, files?.images);
         // Input preprocessing may finish after prompt(). A message still in Pi's
         // queue at that point was not consumed; work persists it for the next turn.
         return disposition === 'handled' || session.isStreaming || session.getSteeringMessages().length === 0;
       },
-      abort: async () => { for (const finish of [...interactions.values()]) finish(undefined); await session.abort(); },
+      abort: async () => { maintenance?.cancelMaintenance(); for (const finish of [...interactions.values()]) finish(undefined); await session.abort(); },
       dispose: async () => { maintenance?.cancelMaintenance(); unsubscribe(); await dispose(); },
       generateTitle: async text => {
         if (!session.model) return;
@@ -620,9 +642,9 @@ export class PiSessionFactory implements ExecutionFactory {
           .map(part => part.type === 'text' ? part.text : part) : 'content' in message ? message.content : undefined,
     }));
   }
-  async readEntries(ref: string) {
+  async readEntries(ref: string, displayWorkUpdates?: boolean) {
     if (!existsSync(ref)) throw new Error('原 Pi 会话文件不存在，无法读取历史');
-    return historyEntries(SessionManager.open(ref));
+    return historyEntries(SessionManager.open(ref), displayWorkUpdates);
   }
   async readSteps(ref: string) {
     if (!existsSync(ref)) return { steps: [], changes: [] };

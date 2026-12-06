@@ -11,7 +11,7 @@ import { request } from '../src/client.js';
 import type { ResourceInfo, SessionModels } from '../src/protocol.js';
 import { WorkService } from '../src/work/index.js';
 import { temporary, until } from './helpers.js';
-import { answer, fixture } from './model-fixture.js';
+import { answer, fixture, type Packet } from './model-fixture.js';
 
 test('shared bad factories are isolated for companion and old/new workers, with a truthful reload and linked notice', { timeout: 30000 }, async () => {
   const f = await fixture({ defaultProjectTrust: 'always' });
@@ -298,9 +298,42 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
       return latestUser.includes('工作有更新：') && latestUser.includes(scheduled.task.id);
     })!;
     assert.ok(completion);
-    assert.match(JSON.stringify(completion.messages.findLast(message => message.role === 'user')?.content), /Wrote result.txt through the real Pi tool\./);
+    const mainId = work.companionId;
     const delivery = work.snapshot().runs.findLast(run => run.source === 'notification')!;
-    assert.equal(delivery.result, 'Worker delivery received.');
+    const scheduledRun = work.taskResult(scheduled.task.id).run;
+    const expected = '工作有更新：' + JSON.stringify([{ id: scheduled.task.id, title: scheduled.task.title,
+      status: 'returned', result: 'Wrote result.txt through the real Pi tool.' }]) + '。';
+    assert.deepEqual(completion.messages.findLast(message => message.role === 'user')?.content, [{ type: 'text', text: expected }]);
+    assert.deepEqual([delivery.source, delivery.status, delivery.input, delivery.result, delivery.reportedRuns],
+      ['notification', 'returned', expected, 'Worker delivery received.', { [scheduled.task.id]: scheduledRun.id }]);
+
+    const mainHistory = await work.history(mainId);
+    const mainRecords = mainHistory.trim().split('\n').map(line => JSON.parse(line) as Packet);
+    const marker = mainRecords.find(entry => entry.type === 'custom_message' && entry.content === expected)!;
+    assert.deepEqual([marker.customType, marker.display], ['miku-work-update', false]);
+    assert.ok(!mainRecords.some(entry => entry.message?.role === 'user' && JSON.stringify(entry.message.content).includes('工作有更新：')));
+
+    // The desktop's run input still has source=notification, while the terminal's
+    // /history keeps the formerly visible input and reply in its display view.
+    const display = (await work.entries(mainId)).filter(entry => entry.role === 'user' || entry.role === 'assistant');
+    assert.equal(display.find(entry => entry.id === marker.id)?.text, expected);
+    assert.ok(display.some(entry => entry.role === 'assistant' && entry.text === delivery.result));
+    await assert.rejects(work.companionQuotes(['u' + marker.id]), /找不到可引用的用户原话/);
+
+    const history = companionTools(work).find(tool => tool.name === 'session_history')!;
+    assert.deepEqual(await history.execute({ sessionId: mainId, view: 'trace', limit: 32_000 }),
+      { text: mainHistory, nextOffset: mainHistory.length, total: mainHistory.length });
+    const conversationHistory = await history.execute({ sessionId: mainId, view: 'conversation' }) as ReturnType<typeof work.conversation>;
+    assert.deepEqual(conversationHistory.turns.find(turn => turn.id === delivery.id),
+      { id: delivery.id, status: 'returned', source: 'notification', input: expected, attachments: undefined, interruptions: [], reply: delivery.result });
+    assert.equal(work.skills.allowed(mainId), false);
+    assert.equal(delivery.evidence, undefined);
+    const workerHistory = await work.history(scheduled.session.id);
+    assert.deepEqual(await history.execute({ sessionId: scheduled.session.id, view: 'trace', limit: 32_000 }),
+      { text: workerHistory, nextOffset: workerHistory.length, total: workerHistory.length });
+    const evidence = await factory.readEvidence(work.getSession(scheduled.session.id).ref!, scheduledRun.evidence!);
+    assert.ok(JSON.stringify(evidence).includes('Wrote result.txt through the real Pi tool.'));
+    assert.ok(!JSON.stringify(evidence).includes('miku-work-update'));
     assert.match(workPrompt!, /完成通知会带回最后的答复[\s\S]*已经告诉过用户的不再重复/);
     const user = work.createSession('user', 'cancellation', tmp.dir('independent'));
     const cancelled = work.submit(user.id, 'BLOCK_FIXTURE');

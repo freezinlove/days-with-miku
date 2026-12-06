@@ -106,8 +106,11 @@ test('desktop routes: task steps, message context, notification task ids and the
     await until(() => factory.pending.has(task.sessionId));
     factory.finish(task.sessionId, 'done');
     await until(() => app.work.snapshot().runs.some(run => run.source === 'notification' && run.status === 'returned'));
-    const notice = app.work.snapshot().runs.findLast(run => run.source === 'notification') as RunRecord;
+    const snapshot = await request<ReturnType<typeof app.work.snapshot>>(config.dataDir, '/snapshot');
+    const notice = snapshot.runs.findLast(run => run.source === 'notification') as RunRecord;
     assert.deepEqual(notice.taskIds, [task.id]);
+    assert.equal(notice.result, '收到更新');
+    assert.ok(!snapshot.runs.some(run => run.source === 'user' && run.input === notice.input));
 
     await assert.rejects(request(config.dataDir, '/messages', { text: 'x', context: { taskId: task.id, step: 4 } }), /步骤不存在/);
     await request(config.dataDir, '/messages', { text: '文件名用两位月份', context: { taskId: task.id, file:'月报.csv', step: 0, notes: ['蓝色', ''] } });

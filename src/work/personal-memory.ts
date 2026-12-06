@@ -1,4 +1,4 @@
-import { PersonalNotes, handoffPrompt } from '../companion/index.js';
+import { PersonalNotes } from '../companion/index.js';
 import type { ExecutionSession } from '../harness/index.js';
 import type { WorkStore } from './store.js';
 import type { RunRecord, SessionRecord } from './types.js';
@@ -70,7 +70,7 @@ export class WorkMemory {
     if (this.tidyCancelled || this.closing || this.options.busy()) return;
     this.tidyHandle = handle;
     try {
-      const done = await handle.tidy?.(handoffPrompt);
+      const done = await handle.tidy?.();
       if (!this.tidyCancelled) {
         if (done) this.save({ compactedThrough:last.id });
         else this.checkedContext = context;

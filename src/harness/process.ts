@@ -88,7 +88,7 @@ class SessionProcess {
     return {
       ref, reviewSkills: () => this.request<SkillResource[]>('reviewSkills'), run: (text, attachments) => this.execute('run', text, attachments),
       generateTitle: text => this.request<string | undefined>('title', text),
-      tidy: prompt => this.request<boolean>('tidy',prompt),
+      tidy: () => this.request<boolean>('tidy'),
       cancelMaintenance: () => { void this.request('cancelMaintenance').catch(() => {}); },
       steer: (text, attachments) => this.request('steer', text, attachments),
       abort: () => this.abort(), dispose: () => this.close(),
@@ -172,7 +172,7 @@ export class PiFactory implements ExecutionFactory {
   }
   readHistory(ref: string) { return readFile(ref, 'utf8'); }
   readEvidence(...args: Parameters<PiSessionFactory['readEvidence']>) { return this.catalog.readEvidence(...args); }
-  readEntries(ref: string) { return this.catalog.readEntries(ref); }
+  readEntries(ref: string, displayWorkUpdates?: boolean) { return this.catalog.readEntries(ref, displayWorkUpdates); }
   readSteps(ref: string) { return this.catalog.readSteps(ref); }
   getModelPresets() { return this.catalog.getModelPresets(); }
   checkModel(model: AppConfig['model']) { return this.catalog.checkModel(model); }

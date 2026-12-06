@@ -47,7 +47,7 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
   if (!session) throw new Error('Pi 会话尚未初始化');
   switch (input.method) {
     case 'reviewSkills': return session.reviewSkills?.() ?? [];
-    case 'tidy': return session.tidy?.(first as string);
+    case 'tidy': return session.tidy?.();
     case 'cancelMaintenance': return session.cancelMaintenance?.();
     case 'title': return session.generateTitle?.(first as string);
     case 'run': return session.run(first as string, second as string[] | undefined);

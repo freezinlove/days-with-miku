@@ -196,8 +196,12 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     assert.match(notice.input, /PRIVATE_RESULT/);
     assert.equal(notice.status, 'returned');
     await app.close();
-    app = await openTerminal({ dataDir: f.config.dataDir, terminal: new TestTerminal() });
+    const reopened = new TestTerminal();
+    app = await openTerminal({ dataDir: f.config.dataDir, terminal: reopened });
     check(screen(app));
+    await until(() => app!.state.connected);
+    reopened.send('/history');
+    await until(() => screen(app!).includes('会话历史') && screen(app!).includes('工作有更新：'));
   } finally { main?.destroy(); worker?.destroy(); await app?.close(); await backend.close(); await f.close(); }
 });
 
