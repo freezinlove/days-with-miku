@@ -196,7 +196,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
       const userIndex = input.messages.findLastIndex(message => message.role === 'user');
       const message = JSON.stringify(input.messages[userIndex]?.content);
       const toolAnswered = input.messages.slice(userIndex + 1).some(value => value.role === 'tool');
-      if (message.includes('后台工作有更新：')) {
+      if (message.includes('工作有更新：')) {
         reply(response, 'Worker delivery received.');
       } else if (message.includes('SCHEDULE_FIXTURE')) {
         reply(response, toolAnswered ? 'Scheduled.' : { name: 'work_schedule', args: { action: 'create', title: 'scheduled fixture', goal: 'WRITE_FIXTURE', cwd: workspace, when: 'in 1s' } });
@@ -240,8 +240,9 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.ok(JSON.stringify(mainRequest.messages).includes('MAIN_ONLY_PERSONA_MARKER'));
     const system = String(mainRequest.messages.find(m => m.role === 'system' || m.role === 'developer')?.content);
     const [workPrompt, personal] = system.split('## 陪伴');
-    assert.match(workPrompt!, /## 工作[\s\S]*第一步调用 work_delegate[\s\S]*已给出确切文件路径/);
-    assert.match(workPrompt!, /用户从任务面板引用或批注成果、要求检查或修改时.*先用 work_message.*再回复用户/);
+    assert.match(workPrompt!, /## 工作[\s\S]*### 分工[\s\S]*私人目录[\s\S]*### 开始与继续[\s\S]*### 交付/);
+    assert.match(workPrompt!, /用户追加、纠正、返工或批注时，当轮就用 work_message 在原任务上接着做/);
+    assert.doesNotMatch(workPrompt!, /工作目录可能由其他会话共用/);
     assert.ok(personal?.includes('MAIN_ONLY_PERSONA_MARKER'));
     assert.match(personal!, /## 我的记忆[\s\S]*月笔记/);
     assert.doesNotMatch(workPrompt!, /MAIN_ONLY_PERSONA_MARKER|## 我的记忆/);
@@ -294,13 +295,13 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     await until(() => work.snapshot().tasks.every(item => !item.noticePending), 15000);
     const completion = requests.find(input => {
       const latestUser = JSON.stringify(input.messages.findLast(message => message.role === 'user')?.content);
-      return latestUser.includes('后台工作有更新：') && latestUser.includes(scheduled.task.id);
+      return latestUser.includes('工作有更新：') && latestUser.includes(scheduled.task.id);
     })!;
     assert.ok(completion);
     assert.match(JSON.stringify(completion.messages.findLast(message => message.role === 'user')?.content), /Wrote result.txt through the real Pi tool\./);
     const delivery = work.snapshot().runs.findLast(run => run.source === 'notification')!;
     assert.equal(delivery.result, 'Worker delivery received.');
-    assert.match(workPrompt!, /完成通知已带回 worker 的最后答复/);
+    assert.match(workPrompt!, /完成通知会带回最后的答复[\s\S]*已经告诉过用户的不再重复/);
     const user = work.createSession('user', 'cancellation', tmp.dir('independent'));
     const cancelled = work.submit(user.id, 'BLOCK_FIXTURE');
     await until(() => blocking, 10000);

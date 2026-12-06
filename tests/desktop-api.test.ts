@@ -87,7 +87,8 @@ test('a message about a task carries the reference, quoted step, annotations and
   const text = contextMessage({ id: 'task-1', title: '报表按月筛选', sessionId: 'worker-1' }, { taskId: 'task-1', step: 1, notes: ['按钮换蓝色', ''] },
     '文件名用两位月份', { tool: 'bash', detail: 'npm test' });
   assert.match(text, /报表按月筛选.*task-1/);
-  assert.match(text, /work_message.*sessionId：worker-1/);
+  assert.match(text, /原 worker 的 sessionId：worker-1/);
+  assert.doesNotMatch(text, /work_message/);
   assert.match(text, /引用第 2 步：bash npm test/);
   assert.match(text, /1\. 按钮换蓝色\n2\. （没写说明，见截图）/);
   assert.match(text, /用户原话：文件名用两位月份$/);

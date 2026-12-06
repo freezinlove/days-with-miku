@@ -143,7 +143,7 @@ test('each scheduled occurrence uses a fresh ordinary worker, queues normally, r
     assert.deepEqual(options.tools?.map(t => t.name), ['skills_list','skill_view','skill_manage','work_deliver']);
     assert.ok(!options.appendPrompt?.includes('main identity'));
     factory.finish(first.session.id, 'scheduled result'); await work.wait(first.session.id);
-    await until(() => factory.inputs.some(item => item.text.startsWith('后台工作有更新') && item.text.includes(first.task.id)));
+    await until(() => factory.inputs.some(item => item.text.startsWith('工作有更新') && item.text.includes(first.task.id)));
     work.backgroundTick();
     const second = work.taskResult(work.listSchedules()[0]!.lastTaskId!);
     assert.notEqual(second.session.id, first.session.id);
