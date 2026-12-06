@@ -240,7 +240,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.ok(JSON.stringify(mainRequest.messages).includes('MAIN_ONLY_PERSONA_MARKER'));
     const system = String(mainRequest.messages.find(m => m.role === 'system' || m.role === 'developer')?.content);
     const [workPrompt, personal] = system.split('## 陪伴');
-    assert.match(workPrompt!, /## 工作[\s\S]*### 分工[\s\S]*私人目录[\s\S]*### 开始与继续[\s\S]*### 交付/);
+    assert.match(workPrompt!, /## 工作[\s\S]*### 说话[\s\S]*第一人称[\s\S]*### 分工[\s\S]*私人目录[\s\S]*### 开始与继续[\s\S]*### 交付/);
     assert.match(workPrompt!, /用户追加、纠正、返工或批注时，当轮就用 work_message 在原任务上接着做/);
     assert.doesNotMatch(workPrompt!, /工作目录可能由其他会话共用/);
     assert.ok(personal?.includes('MAIN_ONLY_PERSONA_MARKER'));
