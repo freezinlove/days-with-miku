@@ -618,6 +618,18 @@ body:has(#ws:not([hidden])) .focus-dial{font-size:max(12px,1.02rem)}
 .review-line{padding:.8rem 1.6rem 0;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .skill-settings{padding:.65rem 1.6rem .35rem}
 .skill-settings input{margin:0 .45em 0 0;accent-color:var(--teal-ink);color-scheme:light}
+.skill-pin{color:var(--paper-mid)}
+.skill-pin input{margin:0 .45em 0 0;accent-color:var(--teal-ink);color-scheme:light}
+.gh.fold{width:100%;margin-top:.4rem;cursor:pointer;text-align:left}
+.gh.fold:hover{color:var(--paper-mid)}
+.gh.fold .i{width:.8rem;height:.8rem;margin-right:.35rem;vertical-align:-.05rem;transform:rotate(180deg);transition:transform .15s}
+.gh.fold[aria-expanded=true] .i{transform:rotate(-90deg)}
+.li.arch{cursor:default}
+.li.arch:hover{background:none}
+.skill-detail [data-pin-error]:empty{display:none}
+.li.arch .rt .b2{font-size:.88rem}
+#skill-archive .bad:empty{display:none}
+#skill-archive .bad{padding:.3rem 1.6rem}
 .why small,.checks small{display:block;font-size:.82rem;color:var(--paper-faint);margin-bottom:.15rem}
 .checks p{margin:.1rem 0}
 .sk-file strong{display:block;font-weight:500;font-size:.92rem;color:var(--paper-ink);margin-bottom:.3rem;overflow-wrap:anywhere}

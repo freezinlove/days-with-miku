@@ -37,13 +37,14 @@ function reviewBatch(session: SessionRecord, sessions: SessionRecord[], runs: Ru
 export class WorkSkillReviews {
   readonly candidates: Candidates;
   private approvalRequired: boolean;
-  constructor(private options: { dataDir: string; factory: ExecutionFactory; automaticSkillReviews?: boolean; skillInterval?: number; skillKeyEnv?: string; skillWriteApproval?: boolean },
+  constructor(private options: { dataDir: string; factory: ExecutionFactory; automaticSkillReviews?: boolean; skillInterval?: number; skillKeyEnv?: string; skillWriteApproval?: boolean; now?: () => number },
     private store: WorkStore, private queue: { ready(): boolean; busy(id: string): RunRecord | undefined; pump(): void; changed(): void }) {
-    this.candidates = new Candidates(options.dataDir, [options.skillKeyEnv ?? 'MIKU_API_KEY'], queue.changed);
+    this.candidates = new Candidates(options.dataDir, [options.skillKeyEnv ?? 'MIKU_API_KEY'], queue.changed, options.now);
     this.approvalRequired = options.skillWriteApproval ?? false;
   }
 
   get writeApproval() { return this.approvalRequired; }
+  get library() { return this.candidates.library; }
   setWriteApproval(value: boolean) {
     if (value === this.approvalRequired) return;
     saveSkillWriteApproval(this.options.dataDir, value);

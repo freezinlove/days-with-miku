@@ -9,6 +9,9 @@ const groups = [['pending', '等你确认'], ['unfinished', '没做完'], ['appl
 const groupOf = status => status === 'applying' || status === 'reverting' ? 'unfinished' : status;
 const live = event => event.type === 'skills' || event.type === 'snapshot';
 const firstLine = text => String(text || '').split(/\r?\n/).find(Boolean) || '';
+// A candidate names one skill, or several joined by ", ".
+const namesOf = candidate => String(candidate.name || '').split(', ').filter(Boolean);
+const byName = skills => new Map((skills || []).map(skill => [skill.name, skill]));
 
 // One line about her latest review, so a review that found nothing or failed is not silent.
 function reviewLine(review) {
@@ -23,11 +26,12 @@ function reviewLine(review) {
 export function skillsPanel({ api, store }) {
   return {
     render(el, _params, nav) {
-      let closed = false, saving = false, loadId = 0, approval;
+      let closed = false, saving = false, loadId = 0, approval, archiveOpen = false;
       el.innerHTML = header({ title: '做法' }) + `<div class="wb"><div data-review></div>
         <div class="skill-settings" hidden><label><input type="checkbox" aria-describedby="skill-approval-note">她整理的做法先给我确认</label>
         <div id="skill-approval-note" class="from"></div><div class="bad" role="status"></div></div>
-        <div data-skill-list><div class="empty">正在读取…</div></div></div>`;
+        <div data-skill-list><div class="empty">正在读取…</div></div><div data-archived></div></div>`;
+      const archivedList = el.querySelector('[data-archived]');
       const review = el.querySelector('[data-review]'), list = el.querySelector('[data-skill-list]');
       const settings = el.querySelector('.skill-settings'), checkbox = settings.querySelector('input');
       const note = settings.querySelector('.from'), errorLine = settings.querySelector('.bad');
@@ -39,17 +43,32 @@ export function skillsPanel({ api, store }) {
       async function load() {
         const id = ++loadId;
         try {
-          const { candidates, reviews = [], writeApproval } = await api('/skills');
+          const { candidates, reviews = [], writeApproval, skills = [] } = await api('/skills');
           if (closed || id !== loadId) return;
-          const row = c => `<button class="li ${c.status === 'pending' ? '' : 'done'}" data-skill="${esc(c.id)}">${c.status === 'pending' ? '<span class="si wait"></span>' : `<span class="si">${icon('book')}</span>`}<div><div class="nm">${esc(c.title || c.name)}</div><div class="mt">${esc(c.summary || c.reason)}</div></div><span class="rt">${date(c.createdAt)}</span></button>`;
+          const library = byName(skills), archived = skills.filter(skill => skill.archivedAt);
+          // In use, the right side says when the skill was last used rather than when it was written.
+          const when = c => {
+            const known = c.status === 'applied' && namesOf(c).map(name => library.get(name)).filter(Boolean);
+            if (!known?.length) return date(c.createdAt);
+            const used = known.map(skill => skill.usedAt).filter(Boolean).sort().at(-1);
+            return used ? (date(used) === '今天' ? '今天用过' : `${date(used)} 用过`) : '还没用过';
+          };
+          const row = c => `<button class="li ${c.status === 'pending' ? '' : 'done'}" data-skill="${esc(c.id)}">${c.status === 'pending' ? '<span class="si wait"></span>' : `<span class="si">${icon('book')}</span>`}<div><div class="nm">${esc(c.title || c.name)}</div><div class="mt">${esc(c.summary || c.reason)}</div></div><span class="rt">${when(c)}</span></button>`;
+          // An archived skill is listed once, under 已归档, not as an in-use change.
+          const shelved = c => namesOf(c).length > 0 && namesOf(c).every(name => library.get(name)?.archivedAt);
           const body = groups.map(([group, label]) => {
-            const list = candidates.filter(c => groupOf(c.status) === group);
+            const list = candidates.filter(c => groupOf(c.status) === group && !(group === 'applied' && shelved(c)));
             return list.length ? `<div class="gh"><span>${label}</span><span>${list.length}</span></div>${list.map(row).join('')}` : '';
           }).join('');
           rerender(el, () => {
             review.innerHTML = reviewLine(reviews[0]);
             if (!saving) showApproval(writeApproval);
-            list.innerHTML = body || '<div class="empty">她还没有整理出新的做法</div>';
+            list.innerHTML = body || (archived.length ? '' : '<div class="empty">她还没有整理出新的做法</div>');
+            archivedList.innerHTML = archived.length ? `<button class="gh fold" data-fold aria-expanded="${archiveOpen}" aria-controls="skill-archive"><span>${icon('back')}已归档</span><span>${archived.length}</span></button>
+              <div id="skill-archive" ${archiveOpen ? '' : 'hidden'}>${archived.map(skill => `<div class="li done arch"><span class="si">${icon('book')}</span>
+                <div><div class="nm">${esc(skill.name)}</div><div class="mt">${esc(skill.description || '')}</div></div>
+                <span class="rt"><button class="b2" data-restore="${esc(skill.name)}" title="${esc(`${date(skill.archivedAt)} 归档${skill.usedAt ? '，' + date(skill.usedAt) + ' 最后用过' : ''}`)}">恢复</button></span></div>`).join('')}
+                <p class="bad" data-archive-error role="status"></p></div>` : '';
           });
         } catch (error) { if (!closed && id === loadId) list.innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
       }
@@ -68,7 +87,29 @@ export function skillsPanel({ api, store }) {
           errorLine.textContent = error.message;
         } finally { saving = checkbox.disabled = false; }
       };
-      el.onclick = event => { const row = event.target.closest('[data-skill]'); if (row) nav.open('skill', { id: row.dataset.skill }); };
+      async function restore(button) {
+        const error = archivedList.querySelector('[data-archive-error]');
+        button.disabled = true; error.textContent = '';
+        try {
+          await api(`/skills/library/${encodeURIComponent(button.dataset.restore)}/restore`, {});
+          if (!closed) void load();
+        } catch (failure) {
+          if (closed) return;
+          button.disabled = false; error.textContent = failure.message;
+        }
+      }
+      el.onclick = event => {
+        const fold = event.target.closest('[data-fold]');
+        if (fold) {
+          archiveOpen = !archiveOpen;
+          fold.setAttribute('aria-expanded', String(archiveOpen));
+          archivedList.querySelector('#skill-archive').hidden = !archiveOpen;
+          return;
+        }
+        const restoring = event.target.closest('[data-restore]');
+        if (restoring) return void restore(restoring);
+        const row = event.target.closest('[data-skill]'); if (row) nav.open('skill', { id: row.dataset.skill });
+      };
       const unsubscribe = store.subscribe((_state, events = []) => { if (events.some(live)) void load(); });
       void load();
       return () => { closed = true; unsubscribe(); el.onclick = null; };
@@ -117,18 +158,24 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
   return {
     child: true,
     render(el, { id }, nav) {
-      let closed = false, busy = false;
+      let closed = false, busy = false, pinning = false;
       el.innerHTML = header({ title: '做法', back: true }) + '<div class="wb"><div class="empty">正在读取…</div></div>';
       async function load() {
         try {
-          const c = await api(`/skills/${encodeURIComponent(id)}/diff`);
-          if (closed || busy) return;
+          const [c, { skills = [] }] = await Promise.all([api(`/skills/${encodeURIComponent(id)}/diff`), api('/skills')]);
+          if (closed || busy || pinning) return;
+          // Only skills she may archive on her own get a pin; the rest are never archived.
+          const library = byName(skills);
+          const pins = c.status === 'applied' ? namesOf(c).map(name => library.get(name)).filter(skill => skill?.managed && !skill.archivedAt) : [];
+          const pinHtml = pins.map(skill => `<label class="skill-pin"><input type="checkbox" data-pin="${esc(skill.name)}" ${skill.pinned ? 'checked' : ''}>固定${pins.length > 1 ? `「${esc(skill.name)}」` : ''}，不自动归档</label>`).join('')
+            + (pins.length ? '<p class="bad" data-pin-error role="status"></p>' : '');
           const [buttons, explain] = footFor[c.status] || [];
           const files = parseDiff(c.diff || '');
           const sources = (c.sources || []).map(s => `<button class="link" data-source-task="${esc(s.sessionId)}">「${esc(s.title || '一项任务')}」</button>`).join('、');
           rerender(el, () => { el.innerHTML = header({ title: c.title || c.name, back: true, sub: c.title && c.title !== c.name ? esc(c.name) : '' }) + `<div class="wb"><div class="pad skill-detail">
             <div class="why"><small>她的理由</small><p class="note-her">${esc(c.rationale || c.reason)}</p></div>
             ${sources ? `<p class="from">来自 ${sources}</p>` : ''}
+            ${pinHtml}
             ${files.length > 1 ? `<p class="from">改动 ${files.length} 个文件：${esc(files.map(fileLabel).join('、'))}</p>` : ''}
             ${c.checks?.length ? `<div class="checks"><small>检查</small>${c.checks.map(text => `<p class="from">${esc(shortPath(text))}</p>`).join('')}</div>` : ''}
             ${c.conflicts?.length ? `<p class="bad">文件在这之后被改过。下面先是当前内容与候选依据的差别，确认前请先看看。</p>${filesHtml(parseDiff(c.conflicts.join('\n')))}` : ''}
@@ -136,6 +183,15 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
             </div></div>${buttons ? `<div class="wf">${buttons}<small data-note role="status">${esc(explain)}</small></div>` : ''}`; });
         } catch (error) { if (!closed) el.querySelector('.wb').innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
       }
+      el.onchange = async event => {
+        const box = event.target.closest('[data-pin]');
+        if (!box) return;
+        const error = el.querySelector('[data-pin-error]');
+        pinning = box.disabled = true; error.textContent = '';
+        try { await api(`/skills/library/${encodeURIComponent(box.dataset.pin)}/pin`, { pinned: box.checked }); }
+        catch (failure) { if (!closed) { box.checked = !box.checked; error.textContent = failure.message; } }
+        finally { pinning = box.disabled = false; }
+      };
       el.onclick = async event => {
         const source = event.target.closest('[data-source-task]');
         if (source) return onOpenTask(source.dataset.sourceTask);
@@ -157,7 +213,7 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
       };
       const unsubscribe = store.subscribe((_state, events = []) => { if (events.some(live)) void load(); });
       void load();
-      return () => { closed = true; unsubscribe(); el.onclick = null; };
+      return () => { closed = true; unsubscribe(); el.onclick = null; el.onchange = null; };
     },
   };
 }

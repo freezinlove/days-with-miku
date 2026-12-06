@@ -51,7 +51,7 @@ function acquireLock(path: string): void {
   try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
 }
 
-export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config)) {
+export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number) {
   let activeKey = readApiKey(config);
   const formatError = (error: unknown) => redactError(error, config, activeKey);
   const accounts = new PiAccounts(factory, formatError);
@@ -70,7 +70,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       skillWriteApproval: config.skills?.write_approval,
       automaticSkillReviews: config.auxiliary?.background_review.enabled, skillKeyEnv: config.model.apiKeyEnv,
       resourceDiagnostics: (loaded, failed) => resources.extensionDiagnostics(loaded, failed),
-      formatError,
+      formatError, now,
     });
     work.setCompanionTools(companionTools(work));
     pomodoro = new Pomodoro(config.dataDir);
@@ -95,7 +95,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     if (request.method === 'GET') {
       if (url.pathname === '/skills/sources') return json(response, 200, work.skills.sources());
       if (url.pathname === '/skills') return json(response, 200, { candidates: work.skills.list(), reviews: work.skills.status(),
-        writeApproval: work.skills.writeApproval } satisfies SkillsOverview);
+        writeApproval: work.skills.writeApproval, skills: work.skills.library.list() } satisfies SkillsOverview);
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId });
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
@@ -194,6 +194,13 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         if (typeof input.writeApproval !== 'boolean') throw new Error('writeApproval 必须为布尔值');
         work.skills.setWriteApproval(input.writeApproval);
         return json(response, 200, { writeApproval: work.skills.writeApproval } satisfies SkillsSettings);
+      }
+      if (parts[0] === 'skills' && parts[1] === 'library' && parts.length === 4) {
+        if (parts[3] === 'restore') return json(response, 200, work.skills.library.restore(parts[2]!));
+        if (parts[3] === 'pin') {
+          if (typeof input.pinned !== 'boolean') throw new Error('pinned 必须为布尔值');
+          return json(response, 200, work.skills.library.pin(parts[2]!, input.pinned));
+        }
       }
       if (parts[0] === 'skills' && parts[1] && (parts[2] === 'approve' || parts[2] === 'reject' || parts[2] === 'undo')) {
         return json(response, 200, await work.skills.decide(parts[1], parts[2]));

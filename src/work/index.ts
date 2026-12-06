@@ -708,6 +708,11 @@ export class WorkService {
       return;
     }
     if (this.closing) return;
+    if (event.type === 'skill-used') {
+      try { this.skills.library.use(event); }
+      catch (error) { this.skillLibraryWarning(error); }
+      return;
+    }
     if (this.getSession(sessionId).skillReview && event.type !== 'notice') return;
     if (event.type === 'interaction' || event.type === 'interaction-end') {
       if (event.type === 'interaction') this.interactions.set(event.interaction.id, { sessionId, request: event.interaction });
@@ -1007,7 +1012,15 @@ export class WorkService {
       }
     }
     this.drainNotifications();
+    try {
+      this.skills.library.tick(now, cutoff => !this.active.size && this.store.skillCuratorIdle(cutoff), error => this.skillLibraryWarning(error));
+    } catch (error) { this.skillLibraryWarning(error); }
     if (this.options.personalMemory) this.memory.tick();
+  }
+
+  private skillLibraryWarning(error: unknown) {
+    this.emit({ type: 'notice', sessionId: this.companionId, level: 'warning',
+      text: 'Skill 库维护失败：' + (this.options.formatError?.(error) ?? String(error)) });
   }
 
   private getFiles(): WorkspaceManager { return this.files ??= new WorkspaceManager(this.options.dataDir); }

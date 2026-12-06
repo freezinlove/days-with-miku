@@ -36,6 +36,7 @@ export interface AppTool {
 
 export type HarnessEvent =
   | { type: 'review-usage'; iterations: number; inputTokens: number }
+  | ({ type: 'skill-used' } & ({ path: string } | { name: string }))
   | { type: 'text'; text: string }
   | { type: 'next-reply'; text?: string }
   | { type: 'tool-start'; name: string; detail?: string }
