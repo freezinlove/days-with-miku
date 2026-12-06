@@ -18,7 +18,7 @@ type Summarize = (event: SessionBeforeCompactEvent, model: Model | undefined) =>
 }>;
 
 export function companionContext(companionPrompt: string | undefined, tools: AppTool[] | undefined, notes: () => string | undefined,
-  outreach: () => string | undefined, summarize: Summarize, settings: SettingsManager): ExtensionFactory {
+  isOutreach: () => boolean, summarize: Summarize, settings: SettingsManager): ExtensionFactory {
   const companion = ['## 陪伴', companionPrompt].filter(Boolean).join('\n\n');
   return pi => {
     pi.on('session_before_compact', async (event, ctx) => ({ compaction: await summarize(event, ctx.model) }));
@@ -28,20 +28,14 @@ export function companionContext(companionPrompt: string | undefined, tools: App
       systemPromptOptions.sections.companion = companion;
     });
     pi.on('tool_call', ({toolName}) => {
-      if (outreach() !== undefined && toolName !== 'read') return { block: true, reason: '这次只主动说一句，可以读取资料。' };
+      if (isOutreach() && toolName !== 'read') return { block: true, reason: '这次只主动说一句，可以读取资料。' };
     });
     pi.on('context_with_system', (event, ctx) => {
-      const intention = outreach();
-      const readOnly = intention !== undefined;
-      const active = new Set(pi.getActiveTools().filter(name => !readOnly || name === 'read'));
+      const active = new Set(pi.getActiveTools());
       for (const tool of pi.getAllTools()) if (tool.exposure === 'hidden') active.delete(tool.name);
       // Pi can update a named section later in a resumed conversation. Enrich the
-      // current section only, keeping transient notebook text out of the transcript.
-      // Pi sends tools declared in the projected transcript. Keep this filter out of the saved branch.
-      const messages = readOnly ? event.messages.map(message => message.role === 'system' ? {
-        ...message, toolsAdded: message.toolsAdded?.filter(tool => tool.name === 'read'),
-        toolsRemoved: message.toolsRemoved?.filter(tool => tool.name === 'read'),
-      } : message) : event.messages.slice();
+      // current section only, keeping the notebook snapshot out of the transcript.
+      const messages = event.messages.slice();
       labelUserMessages(messages, ctx.sessionManager);
       const index = messages.findLastIndex(m => m.role === 'system' && !!m.sections?.companion);
       const first = messages[0];
@@ -49,7 +43,7 @@ export function companionContext(companionPrompt: string | undefined, tools: App
       const { preamble, ...rest } = first.sections ?? {};
       const guide = companionToolGuide(active, tools ?? []);
       messages[0] = { ...first, sections: { ...(preamble !== undefined && { preamble }), worktools: guide, ...rest } };
-      const body = [companion, notes(), intention].filter(Boolean).join('\n\n');
+      const body = [companion, notes()].filter(Boolean).join('\n\n');
       const last = messages[index];
       if (last?.role === 'system') messages[index] = { ...last, sections: { ...last.sections, companion: '<companion>\n' + body + '\n</companion>' } };
       return { messages };
@@ -144,6 +138,7 @@ function toolTarget(args: Record<string, unknown>) {
 }
 
 export const workUpdateType = 'miku-work-update';
+export const outreachType = 'miku-outreach-message';
 
 function legacyWorkUpdate(text: string) {
   return text.startsWith('工作有更新：') || text.startsWith('后台工作有更新：');
@@ -192,8 +187,10 @@ function summaryMaterial(messages: Message[]) {
       if (source === 'user' && text.trim()) userLines.push(clip(text, 100));
     } else if (message.role === 'custom') {
       const source = message.customType === workUpdateType ? 'notification'
-        : message.customType === 'miku-outreach-message' || message.customType === 'miku-outreach' ? 'outreach' : 'tool';
-      line(source, contentText(message.content));
+        : message.customType === outreachType || message.customType === 'miku-outreach' ? 'outreach' : 'tool';
+      const text = contentText(message.content);
+      // Keep the trigger, but leave its attached Skill suggestions out of the summary material.
+      line(source, source === 'outreach' ? text.split(/\r?\n/, 1)[0]! : text);
     } else if (message.role === 'assistant') {
       const start = lines.length;
       for (const part of message.content) {
@@ -255,7 +252,7 @@ export function companionSummarizer(runtime: ModelRuntime) {
 }
 
 export function companionMaintenance(session: AgentSession, prepare: Awaited<ReturnType<typeof piNative>>['prepareCompaction'],
-  summarize: ReturnType<typeof companionSummarizer>, running: () => boolean) {
+  summarize: ReturnType<typeof companionSummarizer>, running: () => boolean, onCompacted: () => void) {
   const manager = session.sessionManager;
   let pending: AbortController | undefined;
   function cancelMaintenance() { pending?.abort(); }
@@ -273,6 +270,7 @@ export function companionMaintenance(session: AgentSession, prepare: Awaited<Ret
       if (!result || leaf !== manager.getLeafId() || running() || !session.isIdle || session.model !== model) return false;
       manager.appendCompaction(result.summary, result.firstKeptEntryId, result.tokensBefore, undefined, true);
       session.refreshContext();
+      onCompacted();
       return true;
     } finally { pending = undefined; }
   }

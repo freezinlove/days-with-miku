@@ -17,7 +17,7 @@ import { configureModel, draftMatches, registerConnections } from './models.js';
 import { bookPath, readBook } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
-import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, promptReview, restoreLegacyOutreachTools, workUpdateType } from './companion-context.js';
+import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, outreachType, promptReview, restoreLegacyOutreachTools, workUpdateType } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 const skillReviewTools = new Set(['skills_list', 'skill_view', 'skill_manage', 'read', 'grep', 'find', 'ls']);
@@ -239,7 +239,7 @@ export class PiSessionFactory implements ExecutionFactory {
   async open(options: OpenOptions): Promise<ExecutionSession> {
     let current = options;
     const reviewSource = options.skillReview ? options.reviewSource : undefined;
-    let outreachPrompt: string | undefined;
+    let speakingFirst = false;
     const emit = (event: Parameters<OpenOptions['onEvent']>[0]) => current.onEvent(event);
     const notice = (text: string, level: 'info' | 'warning' | 'error' = 'info', link?: string) => {
       // The native MCP extension can append raw HTTP bodies or stdio stderr.
@@ -306,6 +306,9 @@ export class PiSessionFactory implements ExecutionFactory {
     const isolatedResources = privateReview && !reviewSource;
     const isCompanion = !!options.rolePrompt || options.personalContext !== undefined;
     const isMain = isCompanion && !privateReview;
+    // Work supplies fresh notes on activation, but only a context boundary changes the request prefix.
+    let notesSnapshot = options.personalContext;
+    const refreshNotes = () => { notesSnapshot = current.personalContext; };
     const sessionDir = resolve(this.config.dataDir, 'sessions', options.id);
     if (!options.memoryReview) mkdirSync(sessionDir, { recursive: true });
     if (options.ref && !existsSync(options.ref)) throw new Error('原 Pi 会话文件不存在，不能静默创建新会话冒充恢复');
@@ -332,7 +335,7 @@ export class PiSessionFactory implements ExecutionFactory {
               `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
           });
         }] : isMain
-          ? [...native.extensions, companionContext(options.appendPrompt, options.tools, () => current.personalContext, () => outreachPrompt,
+          ? [...native.extensions, companionContext(options.appendPrompt, options.tools, () => notesSnapshot, () => speakingFirst,
             async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings)] : native.extensions,
         ...(options.rolePrompt ? { systemPromptOverride:(base: string | undefined) => [options.rolePrompt,base].filter(Boolean).join('\n\n') } : {}),
         ...(isolatedResources ? { noExtensions: true, noPromptTemplates: true,
@@ -489,6 +492,7 @@ export class PiSessionFactory implements ExecutionFactory {
       } else if (event.type === 'compaction_start') {
         emit({ type: 'status', text: '正在整理上下文' });
       } else if (event.type === 'auto_retry_end' || event.type === 'compaction_end') {
+        if (isMain && event.type === 'compaction_end' && event.result) refreshNotes();
         emit({ type: 'status', text: '' });
         if (event.type === 'compaction_end' && event.errorMessage) notice(event.errorMessage, 'error');
       }
@@ -506,7 +510,7 @@ export class PiSessionFactory implements ExecutionFactory {
       // As in CLI @file input, AgentSession applies the selected model's image limits.
       return native.files.processFileArguments(attachments, { autoResizeImages: false });
     };
-    const maintenance = isMain ? companionMaintenance(session, native.prepareCompaction, summarize, () => running) : undefined;
+    const maintenance = isMain ? companionMaintenance(session, native.prepareCompaction, summarize, () => running, refreshNotes) : undefined;
     const handle: ExecutionSession = {
       ref,
       tidy: maintenance?.tidy,
@@ -525,7 +529,7 @@ export class PiSessionFactory implements ExecutionFactory {
             return { text: '', reviewLimit: iterations >= 16 ? '16 次迭代' : '累计输入 token' };
           }
           if (text.trim() === '/reload') {
-            await settings.reload(); await session.reload();
+            await settings.reload(); await session.reload(isMain ? { beforeSessionStart: async () => refreshNotes() } : undefined);
             const failed = await diagnostics();
             native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
             return { text: failed.length ? `已重新加载 Pi 资源，原工作记录保留。加载失败：${failed.join('、')}。` : '已重新加载 Pi 资源，原工作记录保留。' };
@@ -535,9 +539,9 @@ export class PiSessionFactory implements ExecutionFactory {
           if (isMain) applyCompanionContextWindow(settings, session.model);
           if (options.memoryReview) await promptReview(session,text);
           else if (current.speakingFirst) {
-            outreachPrompt = text;
+            speakingFirst = true;
             await session.sendCustomMessage({
-              customType:'miku-outreach-message', content:'[Miku 主动发言]', display:false,
+              customType: outreachType, content: text, display: false,
             }, { triggerTurn:true });
           } else if (isMain && current.workUpdate) {
             await session.sendCustomMessage({ customType: workUpdateType, content: text, display: false }, { triggerTurn: true });
@@ -555,14 +559,14 @@ export class PiSessionFactory implements ExecutionFactory {
           return { text: output, evidence: end && !options.skillReview && end !== start ? { start: start ?? undefined, end, toolIterations, modelIterations: iterations, skillManaged,
             model: session.model ? { provider: session.model.provider, id: session.model.id } : undefined } : undefined };
         } finally {
-          outreachPrompt = undefined;
+          speakingFirst = false;
           running = false;
         }
       },
       steer: async (text, attachments) => {
         if (!running) return false;
         const files = await filesFor(attachments);
-        if (!running || outreachPrompt !== undefined || !session.isStreaming) return false;
+        if (!running || speakingFirst || !session.isStreaming) return false;
         const disposition = await session.steer((files?.text ?? '') + text, files?.images);
         // Input preprocessing may finish after prompt(). A message still in Pi's
         // queue at that point was not consumed; work persists it for the next turn.

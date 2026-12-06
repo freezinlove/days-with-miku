@@ -83,13 +83,13 @@ test('Pi compacts only the old prefix, updates the previous summary and protects
     assert.match(first,/OLD_DONE.*third.*fourth/s);
     assert.doesNotMatch(first,/第四轮保留|SELF_MARKER/);
     assert.doesNotMatch(f.requests.at(-1)?.messages.at(-1)?.content,/上一份整理/);
-    const next=await factory.open({...options,ref:main.ref,personalContext:'SELF_MARKER_TWO'});
+    const next=await factory.open({...options,ref:main.ref});
     reply = '收到。';
     await next.run('第五轮');
     const actual=JSON.stringify(f.requests.at(-1)?.messages);
     assert.match(actual,/等用户试听蓝牙/); assert.match(actual,/第四轮保留/);
-    assert.doesNotMatch(actual,/OLD_DONE|SELF_MARKER_ONE/);
-    assert.equal(actual.match(/SELF_MARKER_TWO/g)?.length,1);
+    assert.doesNotMatch(actual,/OLD_DONE/);
+    assert.equal(actual.match(/SELF_MARKER_ONE/g)?.length,1);
     assert.match(await factory.readHistory(main.ref),/OLD_DONE/);
     assert.doesNotMatch(await factory.readHistory(main.ref),/SELF_MARKER/);
     // The last assistant reply alone exceeds keepRecentTokens. Its user message is the split-turn prefix.
@@ -308,41 +308,44 @@ test('the idle buffer starts after both a worker delivery and a pending main int
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('a proactive reply can read, blocks a requested write, and leaves normal tools available after reopening', async () => {
+test('ordinary and proactive requests share a byte-identical system and tools while outreach is read-only', async () => {
   let call = 0;
   const f = await fixture({}, (_input, response) => {
-    if (++call === 1) return answer(response, { name:'read', args:{ path:source } });
-    if (call === 2 || call === 4) return answer(response, { name:'write', args:{ path:target, content:'allowed on ordinary input' } });
+    if (++call === 2) return answer(response, { name:'read', args:{ path:source } });
+    if (call === 3 || call === 5) return answer(response, { name:'write', args:{ path:target, content:'allowed on ordinary input' } });
     answer(response, '收到。');
   });
   const source = join(f.cwd, 'source.txt'), target = join(f.cwd, 'target.txt');
   writeFileSync(source, 'READ_FIXTURE');
-  let factory = new PiFactory(f.config);
+  const factory = new PiFactory(f.config);
   const options={id:'main',cwd:f.cwd,rolePrompt:'## 工作\n工作职责',appendPrompt:'人格原文',personalContext:'我.md\n自述原文',onEvent:()=>{}};
   try {
-    const main=await factory.open({...options,speakingFirst:true});
-    await main.run(ownTimePrompt);
-    const [outreach, afterRead, afterBlockedWrite] = f.requests;
-    assert.ok(outreach && afterRead && afterBlockedWrite);
+    const main = await factory.open(options);
+    await main.run('先聊两句');
+    const outreachText = ownTimePrompt + '\n\n待确认的做法：CACHE_SKILL';
+    await (await factory.open({...options,ref:main.ref,speakingFirst:true})).run(outreachText);
+    const [before, outreach, afterRead, afterBlockedWrite] = f.requests;
+    assert.ok(before && outreach && afterRead && afterBlockedWrite);
+    const outreachMessage = { role: 'user', content: [{ type: 'text', text: outreachText }] };
+    assert.deepEqual(outreach.messages.at(-1), outreachMessage);
+    const saved = readFileSync(main.ref, 'utf8').trimEnd().split(/\r?\n/).map(line => JSON.parse(line))
+      .find(entry => entry.customType === 'miku-outreach-message');
+    assert.equal(saved.content, outreachText);
+    assert.equal(saved.display, false);
     assert.match(JSON.stringify(afterRead.messages), /READ_FIXTURE/);
-    assert.match(JSON.stringify(afterBlockedWrite.messages), /这次只主动说一句/);
+    assert.match(JSON.stringify(afterBlockedWrite.messages), /这次只主动说一句，可以读取资料。/);
     assert.equal(existsSync(target), false);
-    for (const input of f.requests) assert.deepEqual(input.tools.map((tool: { function: { name: string } }) => tool.function.name), ['read']);
-    const firstPrompt=outreach.messages.find((m:{role:string})=>['system','developer'].includes(m.role)).content;
-    assert.match(firstPrompt,/## 工作[\s\S]*- read — [\s\S]*## 陪伴[\s\S]*人格原文[\s\S]*自述原文/);
-    assert.ok(firstPrompt.includes('自述原文\n\n' + ownTimePrompt));
-    assert.doesNotMatch(firstPrompt,/- (?:bash|edit|write) — /);
-    const encodedPrompt = JSON.stringify(ownTimePrompt).slice(1,-1);
-    assert.ok(!JSON.stringify(outreach.messages.filter((m:{role:string})=>m.role==='user')).includes(encodedPrompt));
-    await factory.close();
-    factory = new PiFactory(f.config);
     const resumed=await factory.open({...options,ref:main.ref});
     await resumed.run('可以，现在动手');
-    const normal=f.requests.at(-1)!;
-    const nextPrompt=normal.messages.find((m:{role:string})=>['system','developer'].includes(m.role)).content;
-    assert.match(nextPrompt,/- edit — [\s\S]*## 陪伴[\s\S]*自述原文/);
-    assert.ok(!JSON.stringify(normal.messages).includes(encodedPrompt));
-    assert.ok(normal.tools.some((t:{function:{name:string}})=>t.function.name==='bash'));
+    const system = before.messages[0].content;
+    assert.match(system,/## 工作[\s\S]*- read — [\s\S]*- edit — [\s\S]*## 陪伴[\s\S]*人格原文[\s\S]*自述原文/);
+    assert.ok(!system.includes(ownTimePrompt));
+    assert.ok(before.tools.some((t:{function:{name:string}})=>t.function.name==='bash'));
+    for (const input of f.requests.slice(1)) {
+      assert.equal(input.messages[0].content, system);
+      assert.equal(JSON.stringify(input.tools), JSON.stringify(before.tools));
+    }
+    assert.deepEqual(f.requests[4]!.messages.find((m: unknown) => JSON.stringify(m) === JSON.stringify(outreachMessage)), outreachMessage);
     assert.equal(readFileSync(target, 'utf8'), 'allowed on ordinary input');
   } finally {await factory.close();await f.close();}
 });
@@ -365,6 +368,7 @@ test('old read-only outreach transcripts recover prior or configured tools when 
       const markerIndex = records.findIndex(entry => entry.customType === 'miku-outreach-message');
       const marker = records[markerIndex];
       marker.customType = 'miku-outreach';
+      marker.content = '[Miku 主动发言]';
       const declarations = firstSystem.message.toolsAdded;
       if (firstMessage) {
         firstSystem.message.toolsAdded = declarations.filter((tool: {name: string}) => tool.name === 'read');
@@ -380,8 +384,11 @@ test('old read-only outreach transcripts recover prior or configured tools when 
       const resumed = await factory.open({ ...options, ref:initial.ref });
       await resumed.run('从这里继续');
       assert.equal(resumed.ref, initial.ref);
-      const restored = f.requests.at(-1)!.tools.map((tool: { function: { name: string } }) => tool.function.name);
+      const request = f.requests.at(-1)!;
+      const restored = request.tools.map((tool: { function: { name: string } }) => tool.function.name);
       assert.deepEqual(new Set(restored), new Set(defaults));
+      assert.ok(request.messages.some((m: {role: string; content: {text: string}[]}) =>
+        m.role === 'user' && m.content[0]?.text === '[Miku 主动发言]'));
     } finally { await factory.close(); await f.close(); }
   });
 });

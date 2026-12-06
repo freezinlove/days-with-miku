@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { contextMessage, contextSummaryFallback, contextSummaryLimit, contextSummaryNote, contextSummaryPrompt, contextSummaryShorten,
   ownTimePrompt, reflectionPrompt } from '../src/companion/index.js';
 import { PiFactory, type AppTool } from '../src/harness/index.js';
@@ -40,6 +40,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   const steeredPanel = contextMessage(panelTask, panelContext, 'STEERED_PANEL');
   const attachment = 'panel-material.txt';
   const materialFile = 'TOOL_START_' + 'z'.repeat(289) + 'NEVER_IN_SUMMARY';
+  const outreachWithSkills = ownTimePrompt + '\n\nOUTREACH_SKILL_SUGGESTION';
   let steering = false, waitingTool: ServerResponse | undefined;
   const f = await fixture({ retry: { enabled: false } }, (input, response) => {
     if (prompt(input) === contextSummaryPrompt) return answer(response, '阈值整理');
@@ -76,6 +77,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await submit(ownTimePrompt, 'review');
     await submit(ownTimePrompt, 'review');
     await submit(ownTimePrompt, 'review');
+    await submit(outreachWithSkills, 'review');
     steering = true;
     await work.send(id, 'READ_FOR_SUMMARY');
     await until(() => !!waitingTool, 8000);
@@ -95,9 +97,10 @@ test('threshold compaction labels Pi messages, and review still receives the ori
       }
       if (entry.message?.role === 'user' && text(entry.message) === 'DB_INPUT') entry.message.content = 'PI_ONLY_INPUT';
     }
-    const [oldOutreach, extension] = records.filter(entry => entry.customType === 'miku-outreach-message');
+    const [oldOutreach, extension, oldMarker] = records.filter(entry => entry.customType === 'miku-outreach-message');
     Object.assign(oldOutreach!, { customType: 'miku-outreach', content: 'LEGACY_OUTREACH' });
     Object.assign(extension!, { customType: 'test-extension', content: 'EXTENSION_RECORD' });
+    oldMarker!.content = '[Miku 主动发言]';
     writeFileSync(ref, records.map(entry => JSON.stringify(entry)).join('\n') + '\n');
     work = openWork();
     trigger = true;
@@ -122,7 +125,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
       if (entry.type === 'custom_message') {
         const source = entry.customType === 'miku-work-update' ? '工作更新'
           : entry.customType === 'test-extension' ? '我·工具' : '主动开口';
-        exactLine(source, entry.content, entry.timestamp);
+        exactLine(source, source === '主动开口' ? entry.content.split('\n')[0] : entry.content, entry.timestamp);
         assert.ok(wireUsers.includes(entry.content));
       } else if (entry.message?.role === 'user') {
         const content = text(entry.message);
@@ -136,6 +139,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     assert.ok(body.includes('我·工具] read ' + join(f.cwd, file)));
     assert.ok(body.includes('我·工具] read ' + materialFile.slice(0, 300)));
     assert.ok(!body.includes('NEVER_IN_SUMMARY'));
+    assert.ok(!body.includes('OUTREACH_SKILL_SUGGESTION'));
     assert.ok(!body.includes('RECENT_FOREGROUND'));
     for (const internal of [notice, ...legacyNotices, panel, steeredPanel, '[Miku 主动发言]', 'LEGACY_OUTREACH']) {
       assert.ok(!body.includes('用户] ' + internal));
@@ -159,6 +163,86 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   } finally { waitingTool?.destroy(); await work.close(); await f.close(); }
 });
 
+test('personal notes and monthly paths stay fixed until successful idle or Pi threshold compaction, reload, or reopen', async () => {
+  let usage = 10, offset = 0;
+  const f = await fixture({}, (input, response) => {
+    if (prompt(input) === contextSummaryPrompt) return answer(response, '已整理旧对话');
+    answer(response, usage < 100 ? '收到。' : '保留的近期原文' + long, usage);
+  });
+  const notes = join(f.config.dataDir, 'memory'), page = join(notes, '我.md'), notebooks = join(notes, '笔记');
+  const openWork = () => new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config), companionPrompt: 'fixture companion',
+    personalMemory: true, notifyCompanion: false, now: () => Date.now() + offset });
+  let work = openWork();
+  const id = work.companionId;
+  const send = async (input: string) => {
+    const { runId } = await work.send(id, input);
+    await work.wait(id);
+    assert.equal(work.getRun(runId).status, 'returned');
+  };
+  const lastSystem = () => prompt(f.requests.findLast(request => prompt(request) !== contextSummaryPrompt)!);
+  try {
+    mkdirSync(notebooks, { recursive: true });
+    writeFileSync(page, 'SELF_AT_OPEN');
+    writeFileSync(join(notebooks, '2026-11.md'), '旧月笔记');
+    await send('第一轮');
+    const initial = lastSystem();
+    assert.match(initial, /2026-11\.md[\s\S]*SELF_AT_OPEN/);
+
+    writeFileSync(page, 'SELF_AT_IDLE');
+    writeFileSync(join(notebooks, '2026-12.md'), '新月笔记');
+    await send('文件已改，系统提示仍旧');
+    assert.equal(lastSystem(), initial);
+    for (const [input, source] of [[ownTimePrompt, 'review'], ['已完成的工作通知', 'notification']] as const) {
+      work.submit(id, input, source);
+      await work.wait(id);
+      assert.equal(lastSystem(), initial);
+    }
+    usage = 47_000;
+    await send('闲置整理前的长回复');
+    const ref = work.getSession(id).ref!;
+    assert.equal(lastSystem(), initial);
+    assert.equal(compacted(ref).length, 0);
+    offset = 60 * 60_000 + 1_000;
+    work.backgroundTick();
+    await until(() => !!work.getSession(id).memoryProgress?.compactedThrough, 8000);
+    assert.equal(compacted(ref).length, 1);
+    usage = 10;
+    await send('闲置整理后');
+    const afterIdle = lastSystem();
+    assert.match(afterIdle, /2026-12\.md[\s\S]*SELF_AT_IDLE/);
+    assert.ok(afterIdle.includes('主对话原记录：' + ref));
+    assert.doesNotMatch(afterIdle, /2026-11\.md|SELF_AT_OPEN/);
+
+    writeFileSync(page, 'SELF_AT_THRESHOLD');
+    usage = 50_000;
+    await send('让 Pi 在轮后达到压缩阈值');
+    assert.equal(lastSystem(), afterIdle);
+    assert.equal(compacted(ref).length, 2);
+    usage = 10;
+    await send('自动压缩后');
+    assert.match(lastSystem(), /SELF_AT_THRESHOLD/);
+    assert.doesNotMatch(lastSystem(), /SELF_AT_IDLE/);
+
+    writeFileSync(page, 'SELF_AT_RELOAD');
+    await send('/reload');
+    await send('资源重载后');
+    assert.match(lastSystem(), /SELF_AT_RELOAD/);
+
+    writeFileSync(page, 'SELF_AT_CONFIG_CHANGE');
+    writeFileSync(join(f.pi, 'settings.json'), JSON.stringify({ cacheWarming: 'off', retry: { enabled: false } }));
+    await send('Pi 配置变化重建运行时后');
+    assert.match(lastSystem(), /SELF_AT_CONFIG_CHANGE/);
+
+    writeFileSync(page, 'SELF_AT_REOPEN');
+    await work.close();
+    work = openWork();
+    await send('后台重开后');
+    assert.match(lastSystem(), /SELF_AT_REOPEN/);
+    assert.equal(work.getSession(id).ref, ref);
+    assert.equal(compacted(ref).length, 2);
+  } finally { await work.close(); await f.close(); }
+});
+
 test('Pi overflow retries with the shared summary or the deterministic fallback, never native English', async () => {
   let overflow = 0;
   let summaryMode: 'normal' | 'fail' | 'empty' = 'normal';
@@ -176,11 +260,17 @@ test('Pi overflow retries with the shared summary or the deterministic fallback,
   const tool: AppTool = { name: 'large_output', description: 'test', parameters: { type: 'object' }, execute: async () => long + 'x'.repeat(1000) };
   const inputs = ['OVERFLOW_NORMAL', 'OVERFLOW_FAIL_' + '原'.repeat(160), 'OVERFLOW_EMPTY'];
   try {
-    const main = await factory.open({ id: 'main', cwd: f.cwd, personalContext: '', tools: [tool], onEvent() {} });
+    const options = { id: 'main', cwd: f.cwd, tools: [tool], onEvent() {} };
+    const main = await factory.open({ ...options, personalContext: 'SELF_BEFORE_OVERFLOW' });
     await main.run('earlier conversation');
     for (const [i, mode] of ['normal', 'fail', 'empty'].entries()) {
       summaryMode = mode as typeof summaryMode;
-      assert.equal((await main.run(inputs[i]!)).text, 'RECOVERED');
+      const previous = i === 0 ? 'SELF_BEFORE_OVERFLOW' : `SELF_AT_OVERFLOW_${i - 1}`;
+      const opened = await factory.open({ ...options, ref: main.ref, personalContext: `SELF_AT_OVERFLOW_${i}` });
+      const start = f.requests.length;
+      assert.equal((await opened.run(inputs[i]!)).text, 'RECOVERED');
+      assert.ok(prompt(f.requests[start]!).includes(previous));
+      assert.ok(prompt(f.requests.at(-1)!).includes(`SELF_AT_OVERFLOW_${i}`));
     }
     assert.equal(overflow, 6);
     assert.equal(f.requests.filter(request => prompt(request) === contextSummaryPrompt).length, 3);
