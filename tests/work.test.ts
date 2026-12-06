@@ -118,7 +118,7 @@ test('pending worker results are delivered after restart without unrelated user 
   const open = deliveryFactory.open.bind(deliveryFactory);
   deliveryFactory.open = async options => {
     const session = await open(options);
-    return { ...session, run: text => text.startsWith('后台工作有更新') && ++attempts === 1 ? Promise.reject(new Error('notice transport failed')) : session.run(text) };
+    return { ...session, run: text => text.startsWith('工作有更新') && ++attempts === 1 ? Promise.reject(new Error('notice transport failed')) : session.run(text) };
   };
   work = new WorkService({ dataDir, companionPrompt: 'main', factory: deliveryFactory, now: () => now });
   try {
@@ -235,12 +235,12 @@ test('completed workers deliver full final replies in one idle-time notice witho
     factory.finish(first.sessionId, finalReply);
     factory.finish(second.sessionId, 'another detail');
     await work.wait(first.sessionId); await work.wait(second.sessionId);
-    assert.equal(factory.inputs.filter(input => input.text.startsWith('后台工作有更新')).length, 0);
+    assert.equal(factory.inputs.filter(input => input.text.startsWith('工作有更新')).length, 0);
     factory.finish(work.companionId); await work.wait(work.companionId);
     await until(() => work.snapshot().tasks.every(task => !task.noticePending));
-    const notices = factory.inputs.filter(input => input.text.startsWith('后台工作有更新'));
+    const notices = factory.inputs.filter(input => input.text.startsWith('工作有更新'));
     assert.equal(notices.length, 1);
-    const payload = JSON.parse(notices[0]!.text.slice('后台工作有更新：'.length, -1));
+    const payload = JSON.parse(notices[0]!.text.slice('工作有更新：'.length, -1));
     assert.equal(payload.find((item: { id: string }) => item.id === first.id).result, finalReply);
     assert.equal(payload.find((item: { id: string }) => item.id === second.id).result, 'another detail');
     assert.ok(payload.every((item: { status: string }) => item.status === 'returned'));
@@ -263,8 +263,8 @@ test('worker failures and empty replies report their actual state without manufa
     await work.wait(failed.sessionId); await work.wait(empty.sessionId);
     factory.finish(work.companionId); await work.wait(work.companionId);
     await until(() => work.snapshot().tasks.every(task => !task.noticePending));
-    const notice = factory.inputs.find(item => item.text.startsWith('后台工作有更新：'))!;
-    const payload = JSON.parse(notice.text.slice('后台工作有更新：'.length, -1));
+    const notice = factory.inputs.find(item => item.text.startsWith('工作有更新：'))!;
+    const payload = JSON.parse(notice.text.slice('工作有更新：'.length, -1));
     assert.equal(payload.find((item: { id: string }) => item.id === failed.id).error, 'provider failed');
     assert.equal(payload.find((item: { id: string }) => item.id === failed.id).status, 'failed');
     assert.equal(payload.find((item: { id: string }) => item.id === empty.id).result, '');

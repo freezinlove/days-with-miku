@@ -203,7 +203,7 @@ export class WorkService {
     const role = review ? this.getSession(session.skillReview!.sourceId).role : session.role;
     return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model, thinking: session.thinking,
       ...(role === 'companion' ? {
-        rolePrompt: companionRole + '\n- 工作目录可能由其他会话共用。修改前核对文件现状，保留他人已有改动。仅在用户明确要求时创建 worktree。',
+        rolePrompt: companionRole,
         speakingFirst: isOutreach(active?.record), quoteInputs: this.companionQuoteInputs().map(({ prompt }) => prompt),
         personalContext: this.options.personalMemory ? this.personalContext(session.ref) : undefined,
         projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
@@ -899,7 +899,7 @@ export class WorkService {
       return { id: task.id, title: task.title, status: run.status, result: run.result ?? '', files: run.files, error: run.error };
     });
     const run = this.submit(this.companionId,
-      `后台工作有更新：${JSON.stringify(results)}。`,
+      `工作有更新：${JSON.stringify(results)}。`,
       'notification');
     const current = this.active.get(this.companionId)!;
     // The live record is the one later saves write; mark it, not a copy.

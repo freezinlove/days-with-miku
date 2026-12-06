@@ -73,7 +73,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     return list;
   }
   function askHtml({ id, sessionId, request }) {
-    const owner = sessionId === store.state.companionId ? '' : `（${esc(store.tasks().find(t => t.sessionId === sessionId)?.title ?? '后台任务')}）`;
+    const title = sessionId === store.state.companionId ? undefined : store.tasks().find(t => t.sessionId === sessionId)?.title;
+    const owner = title ? `（${esc(title)}）` : '';
     const head = `<b>${esc(request.title)}</b>${owner}${request.message ? `<br>${esc(request.message)}` : ''}`;
     let body = '';
     if (request.kind === 'select') body = (request.options || []).map(o => `<button data-answer="${esc(o.value)}">${esc(o.label)}</button>`).join('');

@@ -62,7 +62,7 @@ export class ControlledFactory implements ExecutionFactory {
       ref: options.ref ?? `controlled:${options.id}`,
       run: text => {
         this.inputs.push({ id: options.id, text });
-        if (text.startsWith('后台工作有更新：')) return Promise.resolve({ text: '收到更新' });
+        if (text.startsWith('工作有更新：')) return Promise.resolve({ text: '收到更新' });
         return new Promise<RunResult>((resolve, reject) => this.pending.set(options.id, { resolve, reject }));
       },
       steer: async text => { if (!this.pending.has(options.id)) return false; this.steering.push({ id: options.id, text }); return true; },
