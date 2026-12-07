@@ -60,10 +60,15 @@ def depth_buffer(v, f, ids, active, matrix, w, h):
 
 depths=[];vis=[]
 for k,m in enumerate(matrices):
-    d,i=depth_buffer(verts,faces,owners,(group==0)|moving[k],m,width,height)
+    active = (group == 0) | moving[k]
+    excluded = tuple(views[k].get("excluded_prefixes", ()))
+    if excluded:
+        active &= np.array([not o["name"].startswith(excluded) for o in objs])
+    d,i=depth_buffer(verts,faces,owners,active,m,width,height)
     prefix = views[k].get("object_prefix")
     if prefix:
-        eligible = np.array([o["name"].startswith(prefix) for o in objs])
+        prefixes = (prefix,) if isinstance(prefix, str) else tuple(prefix)
+        eligible = np.array([o["name"].startswith(prefixes) for o in objs])
         visible = i >= 0
         i[visible & ~eligible[i]] = -1
     depths.append(d);vis.append(i)

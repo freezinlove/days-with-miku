@@ -104,7 +104,7 @@ def render_sample(file):
         s.render.filepath=str(file)
         bpy.ops.render.render(write_still=True)
 
-def capture(label, matrix, moving=False, warm=False, object_prefix=None):
+def capture(label, matrix, moving=False, warm=False, object_prefix=None, excluded_prefixes=()):
     c.matrix_world = matrix
     bpy.context.view_layer.update()
     s.render.resolution_percentage = 100
@@ -113,6 +113,8 @@ def capture(label, matrix, moving=False, warm=False, object_prefix=None):
     shot = dict(name=label, matrix=np.array(proj @ c.matrix_world.inverted()).tolist(), moving=moving, warm=warm)
     if object_prefix:
         shot["object_prefix"] = object_prefix
+    if excluded_prefixes:
+        shot["excluded_prefixes"] = excluded_prefixes
     shots.append(shot)
     render_sample(work/(label+".png"))
     print("Surface sample", label, flush=True)
@@ -148,6 +150,38 @@ if pegboards:
         capture("pegboard-b", pegboards.matrix_world.copy(), object_prefix="洞洞板B · ")
     finally:
         c.data = main_data
+wall_props = s.objects.get("审片 · 洞洞板 A 挂件")
+if wall_props:
+    prop_prefixes = (
+        "备用键盘 · ", "壁挂 · 石墨功能区键盘 · ",
+        "壁挂 · 雾青六十配列键盘 · ", "壁挂 · 莓紫备用手柄", "壁挂 · 雾蓝双摇杆手柄",
+        "壁挂 · 灰紫十六位手柄 · ", "壁挂 · 海盐十六位手柄 · ",
+        "挂架 · 冲孔钢钩", "挂架 · 端部护套", "壁挂耳机",
+    )
+    main_data = c.data
+    sample_lens = wall_props.data.copy()
+    c.data = sample_lens
+    try:
+        capture("pegboard-a", wall_props.matrix_world.copy(), object_prefix=prop_prefixes)
+        # Sample the finish behind the hanging props with matching visibility
+        # in the render and the baker's depth buffer.
+        hidden = [o for o in s.objects if o.name.startswith(prop_prefixes) and not o.hide_render]
+        for o in hidden:
+            o.hide_render = True
+        try:
+            capture("pegboard-a-clean", wall_props.matrix_world.copy(),
+                    object_prefix="洞洞板 · ", excluded_prefixes=prop_prefixes)
+        finally:
+            for o in hidden:
+                o.hide_render = False
+        sample_lens.lens = 42
+        capture("headsets-front", aimed((-.627, 1.28, 1.69), (-.551, 2.18, 1.615)),
+                object_prefix="壁挂耳机")
+        capture("headsets-side", aimed((-.095, 1.42, 1.77), (-.545, 2.18, 1.626)),
+                object_prefix="壁挂耳机")
+    finally:
+        c.data = main_data
+        bpy.data.cameras.remove(sample_lens)
 # A light-state sheet provides the authored board colour change independently of the camera.
 lamp = s.objects.get("展板灯 · 宽幅暖光")
 if lamp:
