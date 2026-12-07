@@ -13,7 +13,7 @@ import { companionTools, contextMessage } from '../src/companion/index.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
 import type { MessageReceipt } from '../src/protocol.js';
-import { until } from './helpers.js';
+import { until, workClock } from './helpers.js';
 
 // Same installed version, real CLI process vs our real SDK process. Scripted local
 // responses control failure timing and tool choices; this is not a model-quality score.
@@ -155,11 +155,13 @@ test('companion forwards selected images on delegation and on a message to the s
   const firstPng = 'iVBORw0KGgoAAAANSUhEUgAAABcAAAAQAQAAAADVVNm1AAAAKElEQVR42mN8+Ogww+F2PoZ2PhlGPj4ZJj4ZCyYZiwImi8JHjETIAQBSNRLgGTZntgAAAABJRU5ErkJggg==';
   const secondPng = 'iVBORw0KGgoAAAANSUhEUgAAAB8AAAAQAQAAAADGg5lBAAAAM0lEQVR42mN+GKx2muFwO58Ms1o7nwwjH5+MBROfjEUBk4xF4SMmi8JHRxgeHm7nI1YJAHl9FylpW+N7AAAAAElFTkSuQmCC';
   writeFileSync(first, Buffer.from(firstPng, 'base64')); writeFileSync(second, Buffer.from(secondPng, 'base64'));
-  const work = new WorkService({ dataDir: f.config.dataDir, companionPrompt: 'Delegate', factory: new PiFactory(f.config), notifyCompanion: false });
+  const clock = workClock();
+  const work = new WorkService({ dataDir: f.config.dataDir, companionPrompt: 'Delegate', factory: new PiFactory(f.config), notifyCompanion: false, now: clock.now });
   work.setCompanionTools(companionTools(work));
   try {
     assert.throws(() => work.delegate('bad', 'bad', f.cwd, { attachments: ['relative.png'] }), /绝对/);
     await work.send(work.companionId, 'DELEGATE_SECOND', undefined, 'user', [first, second]);
+    clock.tick(work);
     await work.wait(work.companionId);
     const [task] = work.listTasks(); assert.ok(task);
     workerId = task.sessionId;
@@ -167,6 +169,7 @@ test('companion forwards selected images on delegation and on a message to the s
     assert.deepEqual(work.taskResult(task.id).run.attachments, [second]);
     assert.match(work.taskResult(task.id).run.input, /DELEGATE_SECOND/);
     await work.send(work.companionId, 'NOW_USE_FIRST');
+    clock.tick(work);
     await work.wait(work.companionId); await work.wait(task.sessionId);
     assert.equal(work.listTasks().length, 1);
     assert.deepEqual(work.taskResult(task.id).run.attachments, [first]);
@@ -179,7 +182,8 @@ test('companion forwards selected images on delegation and on a message to the s
 });
 
 test('companion delegates with stable references to original user messages already in model context', { timeout: 30000 }, async () => {
-  const first = 'CSV_EXPORT_COLUMNS', second = 'DATE_FILTER_ONLY', final = 'START_WORK', notice = 'AUTO_WORK_NOTICE';
+  const firstLines = ['CSV_EXPORT_COLUMNS', 'KEEP_COLUMN_ORDER', '[表情:委屈]'];
+  const first = firstLines.join('\n\n'), second = 'DATE_FILTER_ONLY', final = 'START_WORK', notice = 'AUTO_WORK_NOTICE';
   const seen: string[][] = [];
   const f = await fixture({}, (input, response) => {
     if (!input.tools?.some((tool: Packet) => tool.function.name === 'work_delegate')) return answer(response, 'DONE');
@@ -193,14 +197,20 @@ test('companion delegates with stable references to original user messages alrea
     }
     answer(response, 'OK');
   });
-  const work = new WorkService({ dataDir: f.config.dataDir, companionPrompt: 'Delegate', factory: new PiFactory(f.config), notifyCompanion: false });
+  const clock = workClock();
+  const work = new WorkService({ dataDir: f.config.dataDir, companionPrompt: 'Delegate', factory: new PiFactory(f.config), notifyCompanion: false, now: clock.now });
   const tools = companionTools(work);
   work.setCompanionTools(tools);
   try {
-    await work.send(work.companionId, first); await work.wait(work.companionId);
+    const batch = await work.send(work.companionId, firstLines[0]!);
+    for (const line of firstLines.slice(1)) assert.deepEqual(await work.send(work.companionId, line), batch);
+    clock.tick(work); await work.wait(work.companionId);
+    assert.equal(f.requests.length, 1);
+    const wireText = JSON.stringify(f.requests[0]!.messages.at(-1)!.content);
+    assert.ok(wireText.includes(JSON.stringify(first).slice(1, -1)));
     work.submit(work.companionId, notice, 'notification'); await work.wait(work.companionId);
-    await work.send(work.companionId, second); await work.wait(work.companionId);
-    await work.send(work.companionId, final); await work.wait(work.companionId);
+    await work.send(work.companionId, second); clock.tick(work); await work.wait(work.companionId);
+    await work.send(work.companionId, final); clock.tick(work); await work.wait(work.companionId);
     assert.equal(seen[3]?.length, 2);
     assert.equal(seen[0]?.[0], seen[3]?.[0]);
     assert.equal(seen[1]?.[0], seen[3]?.[0]);
@@ -247,8 +257,9 @@ test('work_message forwards earlier user words and the selected panel screenshot
   const png = 'iVBORw0KGgoAAAANSUhEUgAAABcAAAAQAQAAAADVVNm1AAAAKElEQVR42mN8+Ogww+F2PoZ2PhlGPj4ZJj4ZCyYZiwImi8JHjETIAQBSNRLgGTZntgAAAABJRU5ErkJggg==';
   for (const path of [first, second]) writeFileSync(path, Buffer.from(png, 'base64'));
   writeFileSync(extra, 'EXTRA');
+  const clock = workClock();
   const work = new WorkService({ dataDir: f.config.dataDir, companionPrompt: 'Delegate', factory: new PiFactory(f.config), notifyCompanion: false,
-    automaticSkillReviews: false });
+    automaticSkillReviews: false, now: clock.now });
   const tools = companionTools(work);
   work.setCompanionTools(tools);
   try {
@@ -256,14 +267,16 @@ test('work_message forwards earlier user words and the selected panel screenshot
     const unrelated = work.delegate('其他任务', 'OTHER', f.cwd);
     workerId = task.sessionId;
     await Promise.all([work.wait(workerId), work.wait(unrelated.sessionId)]);
-    const say = async (text: string) => { await work.send(work.companionId, text); await work.wait(work.companionId); };
+    const say = async (text: string) => { await work.send(work.companionId, text); clock.tick(work); await work.wait(work.companionId); };
     await say(earlier);
     const context = { taskId: task.id, file: 'report.html', notes };
     const original = contextMessage(task, context, '先查清楚，不要改');
     const panel = (path: string) => ({ ...context, title: task.title, text: '先查清楚，不要改', attachments: [path] });
     await work.send(work.companionId, original, undefined, 'user', [first], panel(first));
+    clock.tick(work);
     await work.wait(work.companionId);
     await work.send(work.companionId, 'WAIT_FOR_ANNOTATION');
+    clock.tick(work);
     await until(() => !!release);
     const receipt = await work.send(work.companionId, original, 'steer', 'user', [second], panel(second));
     assert.equal(receipt.delivery, 'steering');

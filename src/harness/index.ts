@@ -39,6 +39,8 @@ export type HarnessEvent =
   | ({ type: 'skill-used' } & ({ path: string } | { name: string }))
   | { type: 'text'; text: string }
   | { type: 'next-reply'; text?: string }
+  /** The model moved from text to a tool call, so the text written so far is complete. */
+  | { type: 'text-end' }
   | { type: 'tool-start'; name: string; detail?: string }
   | { type: 'tool-update' | 'tool-end'; name: string; text?: string; isError?: boolean }
   | { type: 'status'; text: string }

@@ -10,7 +10,7 @@ import { PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './har
 import { WorkService } from './work/index.js';
 import { deleteConnection, discoverDraft, readBook, recordModelTest, saveConnection, visibleConnections, savePresetKey, connectionKey } from './model-connections.js';
 import { Pomodoro } from './pomodoro.js';
-import type { ConnectionInfo, DesktopModel, DesktopModels, SkillsOverview, SkillsSettings } from './protocol.js';
+import type { ConnectionInfo, DesktopModel, DesktopModels, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -146,6 +146,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     }
     if (request.method === 'POST') {
       const input = await body(request);
+      if (url.pathname === '/typing') {
+        if (Object.keys(input).length) throw new Error('请求必须是空 JSON 对象');
+        work.typing();
+        return json(response, 200, { ok: true } satisfies TypingReceipt);
+      }
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
       if (url.pathname === '/connections/discover') {
         const result = await discoverDraft(config, input);

@@ -55,6 +55,8 @@ export interface RunRecord {
   result?: string;
   error?: string;
   directives: string[];
+  /** Number of leading directives included in the initial user prompt, before any steering. */
+  mergedDirectives?: number;
   /** Earlier visible answers within a single Pi run, ordered among user interruptions. */
   earlierReplies?: { after: number; text: string }[];
   replyAfter?: number;

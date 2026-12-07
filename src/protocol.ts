@@ -24,7 +24,10 @@ export interface PomodoroState {
   settings: PomodoroSettings; phase?: PomodoroPhase;
   totalMinutes: number; todayMs: number; level: number; xp: number;
 }
+// RunRecord.mergedDirectives counts the leading directives sent with input in the initial prompt.
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord } from './work/index.js';
+/** POST /typing takes an empty object and returns an acknowledgement only. */
+export interface TypingReceipt { ok: true; }
 export type { ScheduleInput, ScheduleRecord } from './work/index.js';
 export type { WorkspaceState, WorkspaceRecord, RevisionInfo, RevisionDiff, OperationInfo } from './workspace/index.js';
 export interface ResourceItem {

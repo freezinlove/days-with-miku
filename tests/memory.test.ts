@@ -43,10 +43,12 @@ test('background review reads the complete interval and finishes alongside new i
   }) };
   const options = {dataDir:tmp.root,companionPrompt:'test',personalMemory:true,now:()=>now,factory};
   let work = new WorkService(options);
-  const say = async () => { await work.send(work.companionId,'聊两句'); await work.wait(work.companionId); };
+  const say = async (text = '聊两句') => {
+    await work.send(work.companionId,text); now+=2000; work.backgroundTick(); await work.wait(work.companionId);
+  };
   const tick = () => { now+=61000; work.backgroundTick(); };
   try {
-    await work.send(work.companionId,'开头标记'+'长'.repeat(3000)+'结尾标记'); await work.wait(work.companionId);
+    await say('开头标记'+'长'.repeat(3000)+'结尾标记');
     for(let i=1;i<9;i++) await say();
     tick(); assert.equal(calls,0);
     await say(); await say(); tick(); await until(()=>calls===1);
@@ -269,7 +271,7 @@ test('busy intervals preserve the draw and require ten continuous idle minutes a
     t.mock.timers.tick(2 * minute);
     factory.finish(ordinary,'done'); await work.wait(ordinary);
     t.mock.timers.tick(6 * minute); assert.equal(spoken(),false);
-    await work.send(main,'我又来了'); await flush();
+    await work.send(main,'我又来了'); t.mock.timers.tick(2000); work.backgroundTick(); await flush();
     await work.send(ordinary,'run again'); await flush();
     t.mock.timers.tick(8 * minute);
     factory.finish(main,'在'); await work.wait(main);

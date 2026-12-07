@@ -48,6 +48,14 @@ export async function until(predicate: () => boolean, timeout = 5000): Promise<v
   }
 }
 
+export function workClock() {
+  let time = Date.now();
+  return {
+    now: () => time,
+    tick(work: { backgroundTick(): void }, ms = 2000) { time += ms; work.backgroundTick(); },
+  };
+}
+
 export class ControlledFactory implements ExecutionFactory {
   readSteps?: ExecutionFactory['readSteps'];
   close(): void {}

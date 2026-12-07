@@ -235,21 +235,10 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
           catch (error) { chat.system(error.message.replace(/^Error invoking remote method .*?: Error: /,'')); }
         }
       };
-      // Selecting text in a written result quotes it into the composer.
-      el.onmouseup = () => setTimeout(() => {
-        const selection = getSelection(), text = selection.toString().trim();
-        el.querySelector('.pop')?.remove();
-        const source = selection.anchorNode?.parentElement?.closest('.doc, pre, .out, .result-table');
-        if (!text || !source || !el.contains(source)) return;
+      quoteSelection(el,(text,source) => {
         const file = active?.file ?? source.closest('.file-change')?.querySelector('[data-change-file]')?.dataset.changeFile;
-        const r = selection.getRangeAt(0).getBoundingClientRect(), w = el.getBoundingClientRect();
-        const pop = document.createElement('div');
-        pop.className = 'pop'; pop.style.left = Math.max(8, r.left - w.left) + 'px'; pop.style.top = (r.top - w.top - 40) + 'px';
-        pop.innerHTML = '<button>问 Miku</button>';
-        pop.onmousedown = e => e.preventDefault();
-        pop.onclick = () => { pop.remove(); selection.removeAllRanges(); chat.reference({ taskId: id, file, quote: text }); chat.focus(); };
-        el.append(pop);
-      }, 0);
+        chat.reference({ taskId: id, file, quote: text }); chat.focus();
+      });
       const stopContext = chat.onContextChange(syncReference);
       draw();
       fetchSteps();
@@ -271,12 +260,30 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
 }
 
 // A companion can reference a known local file without a task or a worker run.
+// Selecting text in a written result offers to quote it into the composer.
+function quoteSelection(el,onQuote) {
+  el.onmouseup = () => setTimeout(() => {
+    const selection = getSelection(), text = selection.toString().trim();
+    el.querySelector('.pop')?.remove();
+    const source = selection.anchorNode?.parentElement?.closest('.doc, pre, .out, .result-table');
+    if (!text || !source || !el.contains(source)) return;
+    const r = selection.getRangeAt(0).getBoundingClientRect(), w = el.getBoundingClientRect();
+    const pop = document.createElement('div');
+    pop.className = 'pop'; pop.style.left = Math.max(8, r.left - w.left) + 'px'; pop.style.top = (r.top - w.top - 40) + 'px';
+    pop.innerHTML = '<button>问 Miku</button>';
+    pop.onmousedown = e => e.preventDefault();
+    pop.onclick = () => { pop.remove(); selection.removeAllRanges(); onQuote(text,source); };
+    el.append(pop);
+  }, 0);
+}
+
 export function localFilePanel({desktop,chat,onPlayback}) {
   return { render(el,{file},nav) {
     const tab = {file};
     el.innerHTML = resultHeader({tabs:[tab],active:tab,files:[]}) + '<div class="wb" data-result></div>';
     const close = showResult(el.querySelector('[data-result]'),{file,desktop,onPlayback,pagePosition:{},
       onMissing(value) { el.querySelector('.file-tab').dataset.missing = String(value); }});
+    quoteSelection(el,text => { chat.reference({file,quote:text}); chat.focus(); });
     el.onclick = async event => {
       const button = event.target.closest('button');
       if (button?.hasAttribute('data-close-tab')) nav.close();
@@ -286,6 +293,6 @@ export function localFilePanel({desktop,chat,onPlayback}) {
         catch (error) { chat.system(error.message); }
       }
     };
-    return () => { close(); el.onclick = null; };
+    return () => { close(); el.onclick = el.onmouseup = null; };
   }};
 }

@@ -10,15 +10,17 @@ import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
 import type { ResourceInfo, SessionModels } from '../src/protocol.js';
 import { WorkService } from '../src/work/index.js';
-import { temporary, until } from './helpers.js';
+import { temporary, until, workClock } from './helpers.js';
 import { answer, fixture, type Packet } from './model-fixture.js';
 
 test('shared bad factories are isolated for companion and old/new workers, with a truthful reload and linked notice', { timeout: 30000 }, async () => {
   const f = await fixture({ defaultProjectTrust: 'always' });
-  const app = await startServer(f.config);
+  const clock = workClock();
+  const app = await startServer(f.config, undefined, clock.now);
   const work = app.work;
   const run = async (id: string, input: string) => {
     const sent = await work.send(id, input);
+    if (id === work.companionId) clock.tick(work);
     await work.wait(id);
     return work.getRun(sent.runId);
   };
@@ -128,7 +130,8 @@ test('Pi catalog and session model selection change the real wire request while 
     models: ['alpha', 'beta'].map(id => ({ id, name: id, contextWindow: 32768, maxTokens: 4096 })),
   } } }));
   // No Miku model or API-key configuration: native Pi resources are enough.
-  let backend = await startServer(config);
+  const clock = workClock();
+  let backend = await startServer(config, undefined, clock.now);
   try {
     const id = backend.work.companionId;
     const catalog = await request<SessionModels>(config.dataDir, `/sessions/${id}/models`);
@@ -136,20 +139,20 @@ test('Pi catalog and session model selection change the real wire request while 
     assert.ok(catalog.models.some(model => model.provider === provider && model.id === 'beta'));
     assert.doesNotMatch(JSON.stringify(catalog), /test-key-not-a-secret|baseUrl|apiKey/);
     await request(config.dataDir, `/sessions/${id}/model`, { provider, id: 'alpha' });
-    await backend.work.send(id, 'FIRST_MODEL_MESSAGE'); await backend.work.wait(id);
+    await backend.work.send(id, 'FIRST_MODEL_MESSAGE'); clock.tick(backend.work); await backend.work.wait(id);
     const ref = backend.work.getSession(id).ref;
     assert.equal(requests.at(-1)?.model, 'alpha');
     // Host delegation instructions reach Pi even with a user-written persona.
     assert.match(JSON.stringify(requests.at(-1)?.messages), /CUSTOM_PERSONA_MARKER/);
     assert.match(JSON.stringify(requests.at(-1)?.messages), /## 工作.*## 陪伴.*CUSTOM_PERSONA_MARKER/);
     await request(config.dataDir, `/sessions/${id}/model`, { provider, id: 'beta' });
-    await backend.work.send(id, 'LIVE_MODEL_SWITCH'); await backend.work.wait(id);
+    await backend.work.send(id, 'LIVE_MODEL_SWITCH'); clock.tick(backend.work); await backend.work.wait(id);
     assert.equal(requests.at(-1)?.model, 'beta');
     assert.equal(backend.work.getSession(id).ref, ref);
     await backend.close();
     config.personaPath = defaultPersonaPath;
-    backend = await startServer(config);
-    await backend.work.send(id, 'SECOND_MODEL_MESSAGE'); await backend.work.wait(id);
+    backend = await startServer(config, undefined, clock.now);
+    await backend.work.send(id, 'SECOND_MODEL_MESSAGE'); clock.tick(backend.work); await backend.work.wait(id);
     assert.equal(requests.at(-1)?.model, 'beta');
     assert.match(JSON.stringify(requests.at(-1)?.messages), /FIRST_MODEL_MESSAGE/);
     const system = requests.at(-1)?.messages.find(message => message.role === 'system' || message.role === 'developer');
@@ -226,6 +229,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
   work.setCompanionTools(companionTools(work));
   try {
     const main = work.submit(work.companionId, 'DELEGATE_FIXTURE');
+    now += 2000; work.backgroundTick();
     await until(() => workerWaiting || work.getRun(main.id).status === 'failed', 15000);
     await work.wait(work.companionId);
     assert.equal(work.getRun(main.id).status, 'returned', work.getRun(main.id).error);
@@ -256,6 +260,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.ok(!workerRequest.tools?.some(tool => /work_delegate|memory/.test(tool.function.name)));
     // The main session can finish a new conversation turn while its worker waits.
     const conversation = await work.send(work.companionId, 'CHAT_WHILE_WORKER_RUNS');
+    now += 2000; work.backgroundTick();
     await work.wait(work.companionId);
     assert.equal(work.getRun(conversation.runId).status, 'returned');
     assert.equal(work.taskResult(task.id).run.status, 'running');
@@ -280,6 +285,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.ok(followUpRequest);
     assert.match(JSON.stringify(followUpRequest.messages), /real Pi tool execution/);
     const scheduleRequest = await work.send(work.companionId, 'SCHEDULE_FIXTURE');
+    now += 2000; work.backgroundTick();
     await work.wait(work.companionId);
     assert.equal(work.getRun(scheduleRequest.runId).status, 'returned');
     assert.equal(work.listSchedules().length, 1);

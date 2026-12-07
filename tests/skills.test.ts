@@ -14,7 +14,7 @@ import { PiFactory } from '../src/harness/index.js';
 import type { ServerEvent, SessionRecord, SkillsOverview, SkillsSettings } from '../src/protocol.js';
 import { ownTimePrompt } from '../src/companion/index.js';
 import { fixture, answer, type Packet } from './model-fixture.js';
-import { ControlledFactory, temporary, until } from './helpers.js';
+import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
 const original = '---\nname: export-report\ndescription: Export reports.\n---\nWrite the report.\n';
 const source = { sessionId: 'work', title: '导出', runIds: ['one'] };
@@ -802,7 +802,8 @@ test('outreach mentions eligible pending and auto-applied skills separately and 
 
 test('ordinary companion replies mark valid skill links before completion and ignore missing or mentioned ids', async () => {
   const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
-  const work = new WorkService({ dataDir, companionPrompt: '', factory });
+  const clock = workClock();
+  const work = new WorkService({ dataDir, companionPrompt: '', factory, now: clock.now });
   const db = work.skills.candidates, id = work.companionId;
   try {
     const session = work.createSession('user', '做法来源', tmp.dir('project'));
@@ -817,6 +818,7 @@ test('ordinary companion replies mark valid skill links before completion and ig
     });
     const reply = async (text: string) => {
       const run = await work.send(id, '说说工作做法');
+      clock.tick(work);
       await until(() => factory.pending.has(id));
       factory.finish(id, text); await work.wait(id);
       assert.equal(work.getRun(run.runId).status, 'returned');

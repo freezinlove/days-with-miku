@@ -61,6 +61,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   const id = work.companionId;
   const send = async (input: string) => {
     await work.send(id, input, 'followUp');
+    offset += 2000; work.backgroundTick();
     await work.wait(id);
   };
   const submit = async (input: string, source: 'notification' | 'review') => {
@@ -73,6 +74,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await submit(notice, 'notification');
     for (const legacy of legacyNotices) await submit(legacy, 'notification');
     await work.send(id, panel, 'followUp', 'user', [join(f.cwd, attachment)], { ...panelContext, title: panelTask.title, text: panelWords });
+    offset += 2000; work.backgroundTick();
     await work.wait(id);
     await submit(ownTimePrompt, 'review');
     await submit(ownTimePrompt, 'review');
@@ -80,6 +82,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await submit(outreachWithSkills, 'review');
     steering = true;
     await work.send(id, 'READ_FOR_SUMMARY');
+    offset += 2000; work.backgroundTick();
     await until(() => !!waitingTool, 8000);
     // Pi assigns the entry ID to a panel directive delivered during a streaming turn.
     await work.send(id, steeredPanel, 'steer', 'user', undefined, { ...panelContext, title: panelTask.title, text: 'STEERED_PANEL' });
@@ -147,7 +150,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     const d = new Date(persisted.find(entry => entry.message?.role === 'user' && text(entry.message) === 'THRESHOLD_SPLIT_PREFIX')!.message.timestamp);
     assert.deepEqual(compacted(ref).map(entry => entry.summary), [note(d) + '\n阈值整理']);
     for (let i = 0; i < 6; i++) await send('REVIEW_INTERVAL_' + i);
-    offset = 61_000;
+    offset += 61_000;
     work.backgroundTick();
     await until(() => !!work.getSession(id).memoryProgress?.through, 8000);
     assert.ok(review.includes('用户：DB_INPUT'));
@@ -176,6 +179,7 @@ test('personal notes and monthly paths stay fixed until successful idle or Pi th
   const id = work.companionId;
   const send = async (input: string) => {
     const { runId } = await work.send(id, input);
+    offset += 2000; work.backgroundTick();
     await work.wait(id);
     assert.equal(work.getRun(runId).status, 'returned');
   };
@@ -202,7 +206,7 @@ test('personal notes and monthly paths stay fixed until successful idle or Pi th
     const ref = work.getSession(id).ref!;
     assert.equal(lastSystem(), initial);
     assert.equal(compacted(ref).length, 0);
-    offset = 60 * 60_000 + 1_000;
+    offset += 60 * 60_000 + 1_000;
     work.backgroundTick();
     await until(() => !!work.getSession(id).memoryProgress?.compactedThrough, 8000);
     assert.equal(compacted(ref).length, 1);

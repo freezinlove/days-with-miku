@@ -489,6 +489,8 @@ export class PiSessionFactory implements ExecutionFactory {
       }
       if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
         emit({ type: 'text', text: event.assistantMessageEvent.delta });
+      } else if (event.type === 'message_update' && event.assistantMessageEvent.type === 'toolcall_start') {
+        emit({ type: 'text-end' });
       } else if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
         if (event.type === 'tool_execution_start') {
           if (event.toolName === 'read' && typeof event.args?.path === 'string'
