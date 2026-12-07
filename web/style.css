@@ -505,42 +505,47 @@ body.offline #comp{opacity:.6}
 .model-limit-fields small{display:block;color:var(--rose)}
 [data-recommendation]{display:block;margin:.3rem 0;color:var(--paper-mid)}
 
-/* Round clock */
+/* Desk clock */
+@font-face{
+  font-family:Nunito;src:url("./fonts/nunito-latin-700-normal.woff2") format("woff2");font-weight:700;font-display:swap
+}
 #pomodoro{position:relative;--clock-accent:#39c5bb;--clock-accent-ink:#12252d}
 #rail-top:has(.focus-shell:not([hidden])){z-index:1}
-.focus-shell{--clock-size:max(158px,14rem);position:relative;width:var(--clock-size);height:var(--clock-size);margin:0}
+.focus-shell{--clock-width:max(176px,18rem);position:relative;width:var(--clock-width);aspect-ratio:3/2;margin:0}
 .focus-face{
-  position:relative;width:100%;height:100%;border-radius:50%;isolation:isolate;
-  color:#fff4df;background:var(--clock-surface,rgba(14,23,40,.96));border:2px solid #99958c;
-  box-shadow:inset 0 2px 0 #eee5cf52,inset 0 -3px 0 #060b16,0 .4rem 1.1rem #0007
+  position:absolute;inset:0;border-radius:clamp(19px,2rem,32px);
+  color:#fff4df;background:#101b30;border:1px solid #a9b4c65e;
+  box-shadow:inset 0 1px 0 #dceafa24,inset 0 -3px 0 #060b16ad,0 .3rem .75rem #0006
 }
 .focus-ring{
-  --xp:0%;position:absolute;inset:5%;border-radius:50%;pointer-events:none;
-  background:conic-gradient(var(--clock-accent) var(--xp),#a99c8255 0);
-  mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#000 calc(100% - 2px))
+  --xp:0;position:absolute;inset:0;width:100%;height:100%;pointer-events:none;
+  fill:none;stroke:#8799ae4d;stroke-width:2.7
 }
-.focus-dial,.focus-setup{position:absolute;inset:8%;border-radius:50%}
-.focus-dial{display:grid;place-items:center;font:500 max(27px,2.6rem)/1 var(--f-mono);font-variant-numeric:tabular-nums}
-.focus-face[data-kind=work]{--clock-surface:rgba(16,36,43,.96)}
-.focus-face[data-kind=rest],.focus-face[data-kind=longRest]{--clock-surface:rgba(45,32,28,.96)}
-.focus-setup{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:.45rem}
-.focus-clock-fields{display:flex;align-items:flex-end;gap:.1rem;font:500 max(24px,2.4rem)/1 var(--f-mono)}
-.focus-clock-fields label{display:flex;align-items:center;flex-direction:column;gap:.18rem}
-.focus-clock-fields label span{font:400 max(10px,.76rem)/1.2 var(--f-ui);color:#c7c2b7;white-space:nowrap}
+.focus-progress{stroke:var(--clock-accent);stroke-dasharray:var(--xp) 100}
+.focus-dial,.focus-setup{position:absolute;inset:0;border-radius:inherit}
+.focus-dial,.focus-clock-fields{font-family:Nunito,var(--f-mono);font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+.focus-dial{display:grid;place-items:center;font-size:max(36px,4.1rem)}
+.focus-setup{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:max(5px,.55rem)}
+.focus-clock-fields{display:flex;align-items:baseline;gap:max(14px,1.6rem);font-size:max(27px,2.75rem)}
+.focus-clock-fields label{display:flex;align-items:center;flex-direction:column;gap:.24rem}
+.focus-clock-fields label span{font:400 max(10px,.8rem)/1.2 var(--f-ui);color:#c8d2df;white-space:nowrap}
 .focus-clock-fields input,.focus-rounds input{
   appearance:textfield;color:inherit;background:transparent;border:0;border-bottom:1px solid #f2e8d556;
   padding:.05em .08em;width:2.15ch;font:inherit;text-align:center;font-variant-numeric:tabular-nums
 }
 .focus-clock-fields input::-webkit-inner-spin-button,.focus-rounds input::-webkit-inner-spin-button{appearance:none}
-.focus-clock-fields input:focus,.focus-rounds input:focus{outline:1px solid var(--clock-accent);border-radius:.12rem}
+.focus-clock-fields input:focus-visible,.focus-rounds input:focus-visible{outline:1px solid var(--clock-accent);border-radius:.12rem}
 .focus-rounds{display:flex;align-items:center;gap:.75rem;font-size:max(11px,.87rem)}
 .focus-rounds input{width:2.3ch}
-.focus-more{font-size:max(10px,.74rem);color:#d5cdbd}
-.focus-fold{position:absolute;top:2%;left:50%;transform:translateX(-50%);display:grid;place-items:center;color:#d5cdbd}
+.focus-more,.focus-fold{position:absolute;padding:3px;color:#c8d2df}
+.focus-more{bottom:max(8px,.7rem);left:max(12px,.95rem);font-size:max(10px,.74rem);line-height:1.2}
+.focus-fold{top:max(8px,.65rem);right:max(10px,.8rem);display:grid;place-items:center;min-width:20px;min-height:20px}
+.focus-more:hover,.focus-fold:hover{color:#fff4df}
 .focus-fold .i{width:max(11px,.86rem);height:max(11px,.86rem)}
 .focus-dial:focus-visible,.focus-toggle:focus-visible,.focus-face button:focus-visible{outline:2px solid #fff4df;outline-offset:2px}
-body:has(#ws:not([hidden])) .focus-shell.running{--clock-size:4.7rem}
-body:has(#ws:not([hidden])) .focus-dial{font-size:max(12px,1.02rem)}
+body:has(#ws:not([hidden])) .focus-shell.running{--clock-width:max(73px,5.3rem)}
+body:has(#ws:not([hidden])) .focus-shell.running .focus-face{border-radius:.65rem}
+body:has(#ws:not([hidden])) .focus-dial{font-size:max(15px,1.42rem)}
 .focus-panel{
   position:absolute;top:0;right:calc(100% + .8rem);width:min(24rem,calc(100vw - 25rem));
   max-height:calc(100dvh - 16.5rem);overflow:auto;color-scheme:light;padding:.85rem 1rem;

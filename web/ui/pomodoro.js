@@ -23,9 +23,12 @@ export function createPomodoro({ desktop, closePanels }) {
     </button>
     <form id="focus-clock" class="focus-shell" hidden>
       <div class="focus-face">
-        <div class="focus-ring" role="meter" aria-label="本级陪伴经验" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+        <svg class="focus-ring" viewBox="0 0 300 200" role="meter" aria-label="本级陪伴经验" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <path id="focus-track" pathLength="100" d="M150 11H266A23 23 0 0 1 289 34V166A23 23 0 0 1 266 189H34A23 23 0 0 1 11 166V34A23 23 0 0 1 34 11Z" />
+          <use href="#focus-track" class="focus-progress" />
+        </svg>
         <div class="focus-setup">
-          <div class="focus-clock-fields">${number('work', '专注 · 分', 99)}<span aria-hidden="true">:</span>${number('rest', '休息 · 分', 99)}</div>
+          <div class="focus-clock-fields">${number('work', '专注 · 分', 99)}${number('rest', '休息 · 分', 99)}</div>
           <div class="focus-rounds"><label><input name="rounds" type="number" min="1" max="24" required aria-label="轮数"> 轮</label>
             <button type="submit" class="focus-primary">开始</button></div>
           <button type="button" class="focus-more" aria-controls="focus-panel" aria-expanded="false">更多设置</button>
@@ -60,7 +63,7 @@ export function createPomodoro({ desktop, closePanels }) {
     </form>`;
   const $ = selector => root.querySelector(selector);
   const toggle = $('.focus-toggle'), dial = $('.focus-dial'), panel = $('.focus-panel'), form = $('form');
-  const face = $('.focus-face'), ring = $('.focus-ring'), more = $('.focus-more');
+  const ring = $('.focus-ring'), more = $('.focus-more');
   const field = name => form.elements.namedItem(name);
   let state, stowed = true, busy = false, initialized = false;
 
@@ -116,14 +119,13 @@ export function createPomodoro({ desktop, closePanels }) {
     if (current) {
       const time = clock(current.remainingMs);
       if (dial.firstElementChild.textContent !== time) dial.firstElementChild.textContent = time;
-      face.dataset.kind = current.kind;
       dial.setAttribute('aria-label', '打开番茄钟，' + (current.paused ? '已暂停，' : '') + phaseNames[current.kind] + '，' + time);
       $('.focus-stage').textContent = phaseNames[current.kind] + ' · 第 ' + current.round + ' / ' + state.settings.rounds + ' 轮' + (current.paused ? ' · 已暂停' : '');
       const pause = $('.focus-running .focus-primary');
       pause.dataset.focus = current.paused ? 'resume' : 'pause';
       pause.textContent = current.paused ? '继续' : '暂停';
-    } else delete face.dataset.kind;
-    ring.style.setProperty('--xp', state.xp + '%');
+    }
+    ring.style.setProperty('--xp', state.xp);
     ring.setAttribute('aria-valuenow', state.xp);
     $('.focus-today').textContent = '今日专注 ' + (state.todayMs >= 60_000 ? shortDuration(Math.floor(state.todayMs / 60_000)) : Math.floor(state.todayMs / 1000) + ' 秒');
     $('.focus-level').textContent = '陪伴 Lv.' + state.level;

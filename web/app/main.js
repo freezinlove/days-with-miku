@@ -2,7 +2,7 @@
 import { updateRunPreview } from '../../dist/preview.js';
 import { Director } from '../director/director.js';
 import { createStore } from './store.js';
-import { createChat } from '../ui/chat.js';
+import { chatFilePath, createChat } from '../ui/chat.js';
 import { modelPicker } from '../ui/model-picker.js';
 import { createPanel, icon } from '../ui/panel.js';
 import { tasksPanel, taskPanel, localFilePanel } from '../ui/tasks.js';
@@ -41,9 +41,8 @@ async function start() {
       const inner = /^miku:(skill\/(.+)|settings\/resources)$/.exec(href);
       if (inner) return inner[2] ? openSkill(decodeURIComponent(inner[2])) : nav.open('settings', { page: 'ext' }, { replace: true });
       if (href.startsWith('miku:')) return;
-      if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(href)) {
-        let file = href;
-        try { file = decodeURIComponent(href); } catch { /* Literal filename. */ }
+      const file = chatFilePath(href);
+      if (file) {
         nav.open('localFile',{file},{replace:nav.current()?.kind === 'localFile'});
       } else desktop.shell.open(href).catch(error => chat.system(error.message));
     },
