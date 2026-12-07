@@ -104,13 +104,16 @@ def render_sample(file):
         s.render.filepath=str(file)
         bpy.ops.render.render(write_still=True)
 
-def capture(label, matrix, moving=False, warm=False):
+def capture(label, matrix, moving=False, warm=False, object_prefix=None):
     c.matrix_world = matrix
     bpy.context.view_layer.update()
     s.render.resolution_percentage = 100
     s.render.resolution_x,s.render.resolution_y = 1600,900
     proj = c.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=1600, y=900)
-    shots.append(dict(name=label, matrix=np.array(proj @ c.matrix_world.inverted()).tolist(), moving=moving, warm=warm))
+    shot = dict(name=label, matrix=np.array(proj @ c.matrix_world.inverted()).tolist(), moving=moving, warm=warm)
+    if object_prefix:
+        shot["object_prefix"] = object_prefix
+    shots.append(shot)
     render_sample(work/(label+".png"))
     print("Surface sample", label, flush=True)
 
@@ -135,6 +138,16 @@ views={"main":scene_camera, **routes, "desk-top":aimed((.10,-.58,1.9),(-.20,-.20
 moving = [o for o in s.objects if kind(o) != "static" and not o.hide_render]
 for o in moving: o.hide_render=True
 for label,mat in views.items(): capture(label,mat)
+# The second pegboard sits outside the main camera. Sample it head-on so the
+# printed holes keep their shape and neighbouring objects keep their own views.
+pegboards = s.objects.get("审片 · 洞洞板 A 与 B")
+if pegboards:
+    main_data = c.data
+    c.data = pegboards.data
+    try:
+        capture("pegboard-b", pegboards.matrix_world.copy(), object_prefix="洞洞板B · ")
+    finally:
+        c.data = main_data
 # A light-state sheet provides the authored board colour change independently of the camera.
 lamp = s.objects.get("展板灯 · 宽幅暖光")
 if lamp:
