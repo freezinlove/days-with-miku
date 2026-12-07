@@ -153,6 +153,27 @@ if pegboards:
         capture("pegboard-b", pegboards.matrix_world.copy(), object_prefix="洞洞板B · ")
     finally:
         c.data = main_data
+collection_camera = s.objects.get("审片 · 洞洞板 B 收藏")
+if collection_camera:
+    main_data = c.data
+    sample_lens = collection_camera.data.copy()
+    c.data = sample_lens
+    try:
+        capture("pegboard-b-collection", collection_camera.matrix_world.copy(), object_prefix="洞洞板B · 收藏")
+        capture("pegboard-b-collection-side", aimed((.86, 1.02, 1.58), (.115, 2.18, 1.285)),
+                object_prefix="洞洞板B · 收藏")
+        sample_lens.lens = 38
+        capture("pegboard-b-figurine", aimed((-.073, 1.53, 1.626), (-.077, 2.14, 1.595)),
+                object_prefix="洞洞板B · 收藏手办")
+        capture("pegboard-b-figurine-side", aimed((-.389, 1.57, 1.66), (-.077, 2.14, 1.595)),
+                object_prefix="洞洞板B · 收藏手办")
+        capture("pegboard-b-fufu", aimed((.112, 1.17, 1.15), (.112, 2.15, .976)),
+                object_prefix="洞洞板B · 收藏Fufu")
+        capture("pegboard-b-fufu-side", aimed((.53, 1.21, 1.16), (.12, 2.14, .975)),
+                object_prefix="洞洞板B · 收藏Fufu")
+    finally:
+        c.data = main_data
+        bpy.data.cameras.remove(sample_lens)
 strip_review = s.objects.get("审片 · A 与 B 暖光灯带")
 if strip_review:
     main_data = c.data
