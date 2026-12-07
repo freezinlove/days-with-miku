@@ -39,14 +39,15 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
         const id = ++toolId; toolCalls.set(id, { resolve, reject }); send({ type: 'tool', id, name: tool.name, args });
       }) })),
     });
-    return { ref: session.ref, reviewSkills: session.reviewSkills };
+    return { ref: session.ref };
   }
   if (input.method === 'dispose') { await shutdown(); return; }
   if (input.method === 'abort') { for (const call of toolCalls.values()) call.reject(new Error('已停止等待产品工具；操作可能已发生，请核对记录')); toolCalls.clear(); await session?.abort(); return; }
   if (input.method === 'answer') { factory?.answer('', first as string, second as string | boolean | undefined); return; }
   if (!session) throw new Error('Pi 会话尚未初始化');
   switch (input.method) {
-    case 'tidy': return session.tidy?.(first as string);
+    case 'reviewSkills': return session.reviewSkills?.() ?? [];
+    case 'tidy': return session.tidy?.();
     case 'cancelMaintenance': return session.cancelMaintenance?.();
     case 'title': return session.generateTitle?.(first as string);
     case 'run': return session.run(first as string, second as string[] | undefined);

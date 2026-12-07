@@ -59,8 +59,10 @@ export function createStore(updateRunPreview) {
     apply,
     setConnected(value) { state.connected = value; notify(); },
     companionRuns() {
+      // Runs that have not started yet (no startedAt) follow the started ones, in arrival order.
+      const at = run => run.startedAt || '￿';
       return [...state.runs.values()].filter(run => run.sessionId === state.companionId && run.status !== 'steered')
-        .sort((a, b) => a.startedAt < b.startedAt ? -1 : 1);
+        .sort((a, b) => at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0);
     },
     /** Delegated work, newest first, with its latest run. */
     tasks() {
@@ -69,7 +71,10 @@ export function createStore(updateRunPreview) {
     },
     task(id) { const task = state.tasks.get(id); return task && { ...task, run: runOf(task.runId) }; },
     activeWorkers() { return view.tasks().filter(task => live.has(task.run.status)).length; },
-    companionRun() { return view.companionRuns().findLast(run => live.has(run.status)); },
+    companionRun() {
+      const runs = view.companionRuns();
+      return runs.findLast(run => run.status === 'running') ?? runs.findLast(run => live.has(run.status));
+    },
     preview(runId) { return state.previews.get(runId); },
     isLive: run => live.has(run.status),
   };

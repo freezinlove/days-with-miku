@@ -17,7 +17,8 @@ const commands = [
   { name: 'help', description: '使用说明' }, { name: 'quit', description: '离开前台，后台继续' },
   { name: 'deliveries', description: '查看历史副本资料' }, { name: 'checkpoint', description: '手动保存历史副本' },
   { name: 'skills', description: '查看、启用或撤回 Skill 改进' }, { name: 'refine', description: '复盘此项工作，可填写关注点' },
-  { name: 'resources', description: '共享扩展列表与配置路径' },
+  { name: 'resources', description: '查看共享 Skill、Pi 包与 MCP' },
+  { name: 'mcp', description: 'Pi 原生命令，查看 MCP 连接与登录' },
   { name: 'model', description: '搜索并切换当前会话的模型' },
   { name: 'login', description: '全局服务商登录，所有会话共享' }, { name: 'logout', description: '全局登出服务商' },
   { name: 'thinking', description: '当前会话的推理级别' }, { name: 'respond', description: '答复等待中的扩展对话' },
@@ -44,7 +45,7 @@ const help = `主对话里可以随时接着说。工作会话忙时默认排队
 - /queue 要求：留到下一轮。/steer 要求：按 Pi 回合边界引导当前执行，空闲时立即开始。
 - /result taskId：查看返回结果。停止会取消尚未执行的排队消息。
 - /refine [关注点] 复盘工作；/skills 查看进度、差异、启用与撤回。
-- /resources 查看共享扩展目录与包；/install 来源、/uninstall 来源复用 Pi 安装管理。
+- /resources 查看共享 Skill、Pi 包与 MCP；/install 来源、/uninstall 来源管理资源。/mcp 查看当前会话的 MCP 连接与登录。
 - /model [搜索词]：选择当前会话的模型；沿用 Pi 模型目录与已有凭据，从下一轮执行生效。
 - /schedules：创建、修改、暂停或删除定时安排，查看最近一次结果；也可直接让主 Agent 安排。
 - /reload：重新加载当前会话的 Pi 资源和工具连接，保留工作记录；执行中输入时默认排队。
@@ -108,10 +109,18 @@ export async function openTerminal(options: TerminalOptions) {
   async function resources(action?: 'install' | 'remove', source?: string) {
     connected();
     if (action) message('正在修改共享资源；可继续交流。安装状态不明确时先查看 /resources，不自动重试。');
-    const info = await request<ResourceInfo>(options.dataDir, '/resources', action ? { action, source: action === 'install' && source ? installSource(source) : source } : undefined, action ? 300000 : 15000);
+    if (action) {
+      const result = await request<{ message: string }>(options.dataDir, '/resources',
+        { action, source: action === 'install' && source ? installSource(source) : source }, 300000);
+      if (!disposed) message(result.message + ' · /resources 查看');
+      return;
+    }
+    const info = await request<ResourceInfo>(options.dataDir, '/resources');
     if (disposed) return;
-    if (action) { message('共享资源已更新，后续执行加载最新配置；/resources 查看。'); return; }
-    view.show('Pi 共享资源', `目录：${info.directory}\n\nMCP 配置：${info.mcpConfig}\n\n${info.packages.map(item => `- ${item.source} · ${item.installed ? '已安装' : '路径不存在'}`).join('\n') || '暂无已登记的包。也可将 SKILL.md 放入 skills/名称/，将 Pi 扩展放入 extensions/。'}\n\n安装一份，所有会话按需加载；新一轮执行读取最新配置。请在使用相关扩展的工作结束后再移除它。`);
+    const status = { ok: '正常', disabled: '已停用', missing: '缺失', failed: '失败', installing: '正在安装' };
+    const kind = { skill: 'Skill', package: 'Pi 包', mcp: 'MCP' };
+    view.show('工具与扩展', `目录：${info.directory}\n\nMCP 配置：${info.mcpConfig}\n\n${info.items.map(item =>
+      `- ${kind[item.kind]}「${item.name}」 · ${status[item.status]} · ${item.source}${item.error || item.summary ? '\n  ' + (item.error ?? item.summary) : ''}`).join('\n') || '暂无共享资源。'}`);
   }
 
   function select(id: string) {

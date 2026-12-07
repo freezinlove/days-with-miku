@@ -55,13 +55,15 @@ export interface RunRecord {
   result?: string;
   error?: string;
   directives: string[];
+  /** Number of leading directives included in the initial user prompt, before any steering. */
+  mergedDirectives?: number;
   /** Earlier visible answers within a single Pi run, ordered among user interruptions. */
   earlierReplies?: { after: number; text: string }[];
   replyAfter?: number;
   stopRequested?: boolean;
   revisionId?: string;
   deliveryError?: string;
-  notices?: { text: string; level: 'info' | 'warning' | 'error' }[];
+  notices?: { text: string; level: 'info' | 'warning' | 'error'; link?: string }[];
   /** Tasks reported by this notification run. */
   taskIds?: string[];
   reportedRuns?: Record<string, string>;
@@ -106,7 +108,7 @@ export interface ScheduleRecord extends ScheduleInput {
 
 export interface WorkEvent {
   seq: number;
-  type: 'session' | 'run' | 'task' | 'model-config' | HarnessEvent['type'];
+  type: 'session' | 'run' | 'task' | 'model-config' | 'skills' | 'resources' | Exclude<HarnessEvent['type'], 'resource-diagnostics' | 'skill-used'>;
   sessionId: string;
   runId?: string;
   text?: string;
@@ -116,6 +118,7 @@ export interface WorkEvent {
   detail?: string;
   isError?: boolean;
   level?: 'info' | 'warning' | 'error';
+  link?: string;
   session?: SessionRecord;
   run?: RunRecord;
   task?: TaskRecord;

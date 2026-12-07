@@ -3,7 +3,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -127,6 +127,12 @@ handle('files:pick', async event => {
   const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), { properties: ['openFile', 'multiSelections'] });
   return result.canceled ? [] : result.filePaths;
 });
+handle('files:pick-folder', async event => {
+  const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), { properties: ['openDirectory'] });
+  return result.canceled ? null : result.filePaths[0] ?? null;
+});
+handle('files:kinds', async (_event, paths) => Promise.all((Array.isArray(paths) ? paths : []).filter(path => typeof path === 'string')
+  .map(async path => ({ path, directory: await stat(path).then(info => info.isDirectory(), () => false) }))));
 handle('files:capture', async (event, rect) => {
   const image = await event.sender.capturePage(rect);
   const file = join(app.getPath('temp'), `miku-annotation-${Date.now()}.png`);

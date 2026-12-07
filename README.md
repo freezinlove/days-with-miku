@@ -244,7 +244,8 @@ Enter 发送，Ctrl+J 换行；支持 Shift+Enter 的终端也可用它换行。
 | F6、/queue（不带文本） | 查看待发送消息；TUI 可选中一条立即引导或取消 |
 | /refine [关注点] | 复盘当前工作，在主对话里可选择一个普通 session 或 worker |
 | /skills | 查看复盘进度、候选依据与差异，启用、拒绝或撤回 |
-| /resources | 共享 Pi 包列表及资源、MCP 配置路径 |
+| /resources | 共享 Skill、Pi 包和 MCP 清单，含来源、配置路径和状态 |
+| /mcp | Pi 的 MCP 连接状态与登录入口 |
 | /reload | 重新加载当前会话的 Pi 资源与工具连接，保留原历史；运行中默认排到下一轮 |
 | /model [搜索词] | TUI 搜索并切换当前会话的模型，下一轮执行生效；不更改其他会话或全局默认值 |
 | /login、/logout | TUI 全局服务商登录／登出，复用 Pi 认证；不向模型发送密钥 |
@@ -255,7 +256,7 @@ Enter 发送，Ctrl+J 换行；支持 Shift+Enter 的终端也可用它换行。
 | /compact [要求] | worker／普通 session 经原消息队列调用 Pi 手动压缩；主 Agent 只用 Pi 自动压缩 |
 | /respond | TUI 答复等待中的扩展选择、确认、输入或编辑，包括项目资源信任；取消交给 Pi 处理，不默认确认 |
 | /schedules | TUI 查看、新建、修改、暂停、恢复、删除定时安排，并查看最近一次结果；文本聊天打印列表 |
-| /install 来源、/uninstall 来源 | TUI 安装／移除共享 Pi package；纯文本模式使用下面的一次性 CLI 命令 |
+| /install 来源、/uninstall 来源 | TUI 添加 Skill、MCP JSON 或 Pi 包，或移除已登记的 Pi 包；纯文本模式使用下面的一次性 CLI 命令 |
 | /stop [sessionId] | 停止指定会话并取消未开始消息；仍未退出时再次停止，强制终止其进程树；不停止其他会话 |
 | /resume [sessionId] | 显式继续已有会话，先核对当前记录和文件 |
 | /result taskId | 查看委托结果与记录入口 |
@@ -264,6 +265,8 @@ Enter 发送，Ctrl+J 换行；支持 Shift+Enter 的终端也可用它换行。
 | /quit | 断开前台，后台继续 |
 
 TUI、文本 CLI 和主 Agent 的 work_message 都通过同一后台消息入口。在主对话按 Enter 即可接着说。Pi 在下一处可接收输入的位置读取新消息，赶上执行结束时由下一轮接续。普通工作会话忙时默认排队，可用 /steer 或从待发送列表中选择“立即引导”。转为引导的消息不会再作为下一轮重复发送。主 Agent 操控 worker 时自行选择 steer 或 followUp；省略模式沿用 steer。前一轮失败、停止或后台重启时，尚未执行的消息保留记录但不会自动续跑。停止进行中发送的新消息会明确报未接收。主对话不占工作容量；自己派出的 worker 完成通知在主对话空闲时汇总，不灌入全部工具日志。maxWorkers 是普通 session 与 worker 共用的并发容量；满时沿用 queued 记录按接收顺序等待，忙碌会话不阻塞其他可执行会话，不提前创建排队任务的 Pi 运行时。计划模式仍未加入。
+
+任务列表在客户端查看，主 Agent 没有 `work_list`，只能按已有任务 ID 用 `work_result` 查结果。`work_delegate` 和 `work_message` 都会自动转交本轮适用的用户原话，也可用 `references` 选取近期对话中模型可见的 `[u…]` 标记。任务面板消息及其附件只能通过 `work_message` 引用给原 worker。
 
 定时工作可直接告诉主 Agent，也可用 `/schedules`。每次到点创建新的普通 worker；对某一次结果继续修改时沿用该 worker。支持 `in 30m`、`every 2h`、带时区的 ISO 时间和 cron（如 `0 9 * * *`），默认系统时区，可显式填写 `Asia/Shanghai`。Croner 负责时间计算，work 保存和调度，执行仍用现有 Pi 链路。
 
@@ -298,9 +301,11 @@ history 默认读取前 16000 个字符，返回 nextOffset；可将 offset 作�
 
 ## 在工作中改进 Skill
 
-你自己开的普通 session 和 Miku 派出的 worker 都可以积累经验。每个会话单独累计 15 次模型迭代。一次纯文字回复计一次；同一次模型响应里并行调用多个工具也计一次。前台可以直接提出 Skill 候选，调用 `skill_manage` 会重新计数。达到门槛后先交付当前工作，再安排后台复盘。定时 worker 跳过自动复盘，仍可手动指定。没有新方法时可以产生零个候选。
+你自己开的普通 session 和 Miku 派出的 worker 都可以积累经验。每个会话单独累计模型迭代，默认门槛是 15 次。一次纯文字回复计一次，同一次模型响应里并行调用多个工具也计一次。调用 `skill_manage` 会重新计数。达到门槛后先交付当前工作，再安排后台复盘。worker 收到过续办或执行中引导时，这批工作交付后不等门槛即可复盘，包括定时 worker。若最后一轮已经调用 `skill_manage`，则仍按门槛判断。定时 worker 不按门槛触发，也可手动复盘。没有新方法时可以产生零个候选。
 
-在工作会话里输入 `/refine` 就能立即指定这次工作，也可以输入 `/refine 核对月结时的退款处理`。如果工作还在执行，结束后再复盘。同一段工作可再次手动复盘，显式关注点优先。主对话的 TUI 可直接选择来源；在 `--plain` 主对话输入 `/refine` 会列出可选 ID，再用 `/refine 会话ID [关注点]` 指定。每次独立的 `skill_manage` 调用提交一项候选，同一批次内的多文件修改一起启用或拒绝。打开 `/skills` 查看候选、理由、来源与文件差异；看完差异按 Esc 返回，选择「启用」后，新会话就能加载改过的技能。已经打开的会话需要刷新技能目录时可用 `/reload`。也能拒绝或撤回。遇到手动编辑过的文件，列表会显示冲突差异。
+在工作会话里输入 `/refine` 就能指定这次工作，也可以输入 `/refine 核对月结时的退款处理`。工作还在执行时，结束后再复盘。复盘已经运行时登记的新关注点在当前复盘结束后安排，即使这次复盘失败。主对话的 TUI 可直接选择来源。纯文本模式用 `/refine 会话ID [关注点]` 指定。
+
+每次 `skill_manage` 调用提交一项候选，同批多文件一起启用或拒绝。只可修改 Miku 共享目录 `pi/skills` 中的 Skill，包内、项目和外部 Skill 只读。候选的标题和摘要来自 Skill 文件，理由可由模型另写一句。用 `/skills` 查看复盘状态、来源和全文差异。她空闲时也可能用链接提到待确认的做法，每个候选只交给她一次。扫描拦截或超时不写入候选，复盘会说明原因。可以启用、拒绝或撤回，人工改动冲突时不会覆盖。已经打开的会话需要刷新时用 `/reload`。
 
 一次性 CLI 也可以完成同样的操作：
 
@@ -314,7 +319,7 @@ npm run cli -- skills reject <候选ID>
 npm run cli -- skills undo <候选ID>
 ```
 
-配置文件中的 `skills.creation_nudge_interval` 默认为 15（Hermes 示例值），已有显式配置继续生效，设为 0 关闭自动触发。`auxiliary.background_review.enabled` 默认为 true，关掉仍可手动复盘。复盘默认沿用来源模型，可同时填写 `auxiliary.background_review.provider` 和 `model` 指定已注册的其他模型，找不到时提示并回到来源模型。不同模型复盘压缩较早历史，保留最近 24 条及必要的工具调用前文。`max_input_tokens` 控制单次后台复盘累计输入预算，默认按模型上下文的 75% 计算，上限 600,000，未知时 120,000，非正数关闭该项预算。同一次复盘最多 16 次模型迭代，抢占与显式续办沿用已用预算。旧版本已排除的普通会话仍不参与复盘。重启后的中断复盘可从原工作会话用 `/refine` 继续。
+配置文件中的 `skills.creation_nudge_interval` 默认为 15（Hermes 示例值），设为 0 关闭按门槛触发。`auxiliary.background_review.enabled` 默认为 true，关闭后不再自动复盘，仍可手动复盘。复盘默认沿用来源模型，可同时填写 `auxiliary.background_review.provider` 和 `model` 指定已注册的其他模型，找不到时提示并回到来源模型。不同模型复盘压缩较早历史，保留最近 24 条及必要的工具调用前文。`max_input_tokens` 控制单次后台复盘累计输入预算，默认按模型上下文的 75% 计算，上限 600,000，未知时 120,000，非正数关闭该项预算。同一次复盘最多 16 次模型迭代，抢占与显式续办沿用已用预算。旧版本已排除的普通会话仍不参与复盘。重启后的中断复盘可从原工作会话用 `/refine` 继续。
 
 ## Skill、扩展与 MCP
 
@@ -322,7 +327,7 @@ npm run cli -- skills undo <候选ID>
 
 扩展 notify、MCP 诊断和工具错误保存后显示；`/mcp` 的文字状态可直接查看。选择、确认、输入和编辑请求经 HTTP/SSE 提示，用 `/respond` 答复，不抢输入焦点；重连仍可看到未结束的请求。超时仅在扩展指定时使用其值。自定义 Pi 终端组件、快捷键和主题不复刻，要求自定义组件时明确报错。完整工具内容仍交给模型并写入 JSONL，显示截取不影响执行输入。
 
-资源放在固定数据目录的 `pi/` 下，升级保留旧数据时仍是原 `.miku/pi`。安装一份，各会话分别加载，不共享会话状态或长期记忆。这个目录替代其他 Pi 的全局配置目录；资源发现、用户 `~/.agents/skills`、项目资源和 `defaultTools` 沿用 Pi。项目 `.pi` 和项目 `.agents/skills` 遵循 Pi 的信任设置与 `trust.json`，首次需要选择时通过 `/respond` 答复；不自动信任，也不一律屏蔽。共享身份文件仍不注入 worker。损坏扩展导致本次初始化失败；无效 settings 配置按 Pi 警告并回退。
+资源放在固定数据目录的 `pi/` 下，升级保留旧数据时仍是原 `.miku/pi`。各会话分别加载，不共享会话状态或长期记忆。资源发现、用户 `~/.agents/skills`、项目资源和 `defaultTools` 沿用 Pi。项目信任按 Pi 设置和 `trust.json` 决定，首次需要选择时通过 `/respond` 答复。损坏的共享扩展会被跳过，并在主对话给出一条可打开「工具与扩展」的系统提醒。项目或显式扩展的初始化错误仍会阻止该次运行。无效 settings 在运行时按 Pi 警告回退，管理资源前则需修好文件。
 
 ```powershell
 npm run cli -- resources
@@ -331,7 +336,9 @@ npm run cli -- install "npm:PACKAGE_NAME"
 npm run cli -- uninstall "SOURCE_FROM_RESOURCES"
 ```
 
-来源支持 Pi 的本地路径、npm 包和 Git 来源。本地包使用绝对路径，或在 CLI／TUI 中输入以 `./`、`../` 开头的路径，由前端按启动目录解析；后台包管理统一以共享资源目录为基准，不依赖任何项目。包列表中的本地来源由 Pi 按共享资源目录保存，可直接复制来卸载。也可以把普通 Skill 放进数据目录的 `pi/skills/名称/SKILL.md`，把扩展放进 `pi/extensions/`。Skill 沿用 Pi 的按需读取，也支持 `/skill:名称`；提示模板与扩展文本命令交给 Pi。包依赖由 Pi 管理，不为 worker 复制安装目录。安装／移除后下一轮执行读取最新资源；请等使用相关扩展的工作结束再移除。安装请求超时或断线时先检查 resources，不自动重复安装。
+添加接受本地 Skill 目录或 `SKILL.md`、GitHub 的 `tree/<ref>/<子路径>` 单 Skill 链接、MCP JSON 和 Pi 包来源。Skill 连同支持文件复制到 `pi/skills`。Pi 包支持本地路径、npm（裸包名也可）和 Git。CLI／TUI 将本地相对路径按启动目录解析，卸载使用 `resources` 中的包来源。包先下载并用 Pi 检查资源再登记，这一步不运行扩展。结构有效但加载失败的扩展在会话加载时隔离。清单显示安装中、缺失和失败等状态，包的详情列出包含的资源。扩展会以当前用户权限运行代码。运行中不能移除 npm 或 Git 包，本地包只取消引用。断线后查看清单，不自动重复安装。
+
+MCP JSON 接受 `mcpServers`、VS Code 的 `servers` 和裸的名称映射。同名不会覆盖。不转换 VS Code 输入变量、Codex TOML、旧 SSE 或其他工具的插件格式。资源接口可启用、停用、移除或按需检查 MCP。检查复用 Pi 的 `mcp list --json`，只返回连接状态、工具名和简短错误，不返回命令参数和凭据。
 
 MCP 直接使用数据目录下的 `pi/mcp.json`，也可使用随依赖安装的 Pi CLI 管理它。在安装目录运行，先从 doctor 取得实际路径：
 
@@ -343,7 +350,7 @@ npx --no-install pi mcp list
 npx --no-install pi mcp remove filesystem
 ```
 
-MCP 支持 stdio 和 streamable HTTP；同一个 session 跨轮保留 Pi 运行时、扩展状态和 MCP 连接，各 session 互相独立。回复结束、停止当前执行、切换模型或关闭前台不会自动关闭工具连接；后台关闭时统一释放。后台重启只恢复历史，不恢复已死亡进程的内存。共享 settings.json、mcp.json、models.json 或项目指令变化，在该 session 下一轮重建运行时；安装／移除包也通过共享配置生效。直接编辑扩展代码或增添 Skill 后可发送 `/reload`，显式重载会重建该会话的工具连接。环境变量密钥在后台进程启动时继承，新增变量后需重启后台。也可以直接编辑 `mcp.json`，例如：
+MCP 支持 stdio 和 Streamable HTTP。同一个 session 跨轮保留 Pi 运行时、扩展状态和 MCP 连接，后台关闭时统一释放。共享设置、项目指令或项目 `.pi/mcp.json` 变化后，该会话下一轮按 Pi 信任规则重新加载，原历史保留。直接编辑扩展代码或增添 Skill 后可发送 `/reload`。回执列出加载失败的扩展，不保证所有 MCP 已连通。新增环境变量后需重启后台才能继承。也可以直接编辑 `mcp.json`，例如：
 
 ```json
 {

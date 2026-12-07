@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>聊天区示意</title>
+<style>
+:root{--ink:#ece5d6;--muted:#a3a9bf;--faint:#727a96;--paper:rgba(241,232,214,.97);--paper-ink:#3b3327;--paper-soft:#8a7b62;--paper-line:rgba(59,51,39,.14);--dark:rgba(24,29,49,.93);--line:rgba(236,229,214,.1);--line-2:rgba(236,229,214,.18)}
+*{box-sizing:border-box}
+body{margin:0;background:#0b101c;color:var(--ink);font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;padding:24px;display:flex;flex-direction:column;gap:28px;align-items:center}
+.cap{font-size:15px;color:var(--muted);width:calc(100vw - 48px)}
+.f{width:calc(100vw - 48px);aspect-ratio:16/9;position:relative;overflow:hidden;border-radius:6px;container-type:inline-size;background:center/cover}
+.ui{position:absolute;inset:0;font-size:1cqw;line-height:1.55}
+.vig{position:absolute;inset:0;background:linear-gradient(180deg,rgba(8,11,20,.5),rgba(8,11,20,0) 9em)}
+.vig.left{background:linear-gradient(180deg,rgba(8,11,20,.5),rgba(8,11,20,0) 9em),linear-gradient(90deg,rgba(8,11,20,.5),rgba(8,11,20,0) 36em)}
+.rail{position:absolute;right:2.2em;top:6em;display:flex;flex-direction:column;gap:1em}
+.rb{width:3.2em;height:3.2em;border-radius:50%;border:1px solid var(--line-2);background:rgba(13,18,32,.55)}
+.music{position:absolute;right:2.2em;top:1.6em;font-size:1.05em;opacity:.9}
+.av{width:2.5em;height:2.5em;border-radius:50%;flex:none;background:#0d1220 url(avatar.jpg) center/cover;box-shadow:0 0 0 1px var(--line-2)}
+.chat{position:absolute;left:2.2em;bottom:2.2em;top:5em;width:30em;display:flex;flex-direction:column;gap:.55em;justify-content:flex-end}
+.stream{display:flex;flex-direction:column;gap:.55em;overflow:hidden;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 4em);mask-image:linear-gradient(180deg,transparent 0,#000 4em)}
+.row{display:flex;gap:.7em;align-items:flex-end}
+.col{display:flex;flex-direction:column;gap:.35em;align-items:flex-start;min-width:0}
+.b{background:var(--paper);color:var(--paper-ink);border-radius:1.1em;padding:.5em .95em;font-size:1.1em;max-width:24em}
+.col>.b:not(:last-child){border-bottom-left-radius:.35em}
+.b ul{margin:.2em 0 0;padding-left:1.2em}
+.me{align-self:flex-end;background:var(--dark);color:var(--ink);border-radius:1.1em;border-bottom-right-radius:.35em;padding:.5em .95em;font-size:1.1em;max-width:22em}
+.lk{display:inline-block;border:1px solid var(--paper-line);border-radius:.5em;padding:0 .45em;font-size:.88em;margin:0 .15em;color:#2c7a6f;background:rgba(58,165,151,.08)}
+.card{background:var(--paper);color:var(--paper-ink);border-radius:1.1em;overflow:hidden;width:24em;font-size:1.02em}
+.card .thumb{height:7.5em;background:url(crt.jpg) center 40%/cover}
+.card .bd{padding:.6em .95em .75em}
+.card .soft{color:var(--paper-soft);font-size:.92em}
+.chips{display:flex;gap:.45em;flex-wrap:wrap;margin-top:.5em}
+.chip{border:1px solid var(--paper-line);border-radius:.6em;padding:.05em .6em;font-size:.9em;color:var(--paper-ink)}
+.sticker{width:7.5em;height:7.5em;border-radius:1em;background:rgba(241,232,214,.95) url(close.jpg) 16% 92%/400% no-repeat;box-shadow:0 0 0 1px var(--line-2)}
+.sticker.me2{align-self:flex-end;background-position:52% 30%;background-size:330%}
+.box{background:var(--dark);border-radius:1.8em;font-size:1.08em;color:var(--muted);overflow:hidden;flex:none}
+.box .ctx{display:flex;align-items:center;gap:.6em;padding:.6em 1.4em .45em;font-size:.88em;border-bottom:1px solid var(--line)}
+.box .ctx b{color:var(--ink);font-weight:500}
+.box .ctx .x{margin-left:auto;color:var(--faint)}
+.comp{display:flex;align-items:center;gap:.9em;padding:.55em .7em .55em 1.3em}
+.comp .sp{flex:1}
+.emo{color:var(--muted);font-size:1.15em}
+.emo.on{color:var(--ink)}
+.send{width:2.1em;height:2.1em;border-radius:50%;background:#f1e8d6;display:grid;place-items:center;color:var(--paper-ink)}
+.btn{position:absolute;left:2.2em;bottom:2.2em;width:3.6em;height:3.6em;border-radius:50%;background:#0d1220 url(avatar.jpg) center/cover;box-shadow:0 0 0 1px var(--line-2),0 0 0 .35em rgba(13,18,32,.45)}
+.badge{position:absolute;right:-.45em;top:-.45em;min-width:1.5em;height:1.5em;padding:0 .4em;border-radius:.75em;background:#e5484d;color:#fff;font-size:.95em;line-height:1.5em;text-align:center;font-weight:500;box-shadow:0 0 0 .18em rgba(13,18,32,.85)}
+.peek{position:absolute;left:6.6em;bottom:3em}
+.peek .b{max-width:15em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.picker{background:rgba(241,232,214,.97);border-radius:1.2em;padding:.9em .9em .6em;flex:none}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:.55em}
+.grid i{aspect-ratio:1;border-radius:.7em;background:url(close.jpg) no-repeat;background-size:420%}
+.packs{display:flex;gap:.4em;margin-top:.7em;padding-top:.55em;border-top:1px solid var(--paper-line)}
+.packs i{width:2.6em;height:2.6em;border-radius:.6em;background:url(avatar.jpg) center/cover;opacity:.55}
+.packs i.on{opacity:1;box-shadow:0 0 0 2px #3aa597}
+.packs .add{background:none;border:1px dashed var(--paper-soft);opacity:1;display:grid;place-items:center;color:var(--paper-soft);font-style:normal;font-size:1.3em}
+.card.doc .hd{display:flex;align-items:center;gap:.5em;padding:.6em .95em 0;font-weight:500}
+.card.doc .hd .k{font-size:.8em;color:var(--paper-soft);font-weight:400;border:1px solid var(--paper-line);border-radius:.4em;padding:0 .35em}
+.card.doc ul{margin:.3em 0 0;padding-left:1.2em}
+.card.doc .more{color:#2c7a6f;font-size:.9em;margin-top:.35em}
+.panel{position:absolute;right:7.2em;top:5em;bottom:2.2em;width:38em;background:var(--paper);color:var(--paper-ink);border-radius:1em;padding:1.4em 1.8em;font-size:1.02em;overflow:hidden}
+.panel h3{margin:0 0 .6em;font-size:1.35em;font-weight:500}
+.panel h4{margin:1em 0 .3em;font-size:1.08em;font-weight:500}
+.panel p,.panel li{margin:.2em 0;color:var(--paper-ink)}
+.panel ul{padding-left:1.2em;margin:.2em 0}
+.panel .sel{background:rgba(58,165,151,.22)}
+.panel .tools{position:absolute;right:1.4em;top:1.3em;font-size:.9em;color:var(--paper-soft)}
+</style></head><body>
+
+<div class="cap">① 主镜头 · 收起：只剩她的头像和未读数。她最新一条冒出来，一行，超出就省略号，几秒后淡出。点头像展开。</div>
+<div class="f" style="background-image:url(room.jpg)"><div class="ui">
+  <div class="vig"></div>
+  <div class="music">猛独が襲う — STUDY WITH MIKU ver.</div>
+  <div class="rail"><div class="rb"></div><div class="rb"></div></div>
+  <div class="btn"><span class="badge">3</span></div>
+  <div class="peek"><div class="b">登录页改好了，按钮换成了导航同色，悬停时加深一档</div></div>
+</div></div>
+
+<div class="cap">② 近景 · 闲聊：气泡浮在场景左侧，只在最上面一小段淡出。表情包是图片，不带气泡底；双方都能发。点左侧以外的场景收起。</div>
+<div class="f" style="background-image:url(close.jpg)"><div class="ui">
+  <div class="vig left"></div>
+  <div class="chat"><div class="stream">
+    <div class="row"><div class="av"></div><div class="col"><div class="b">今天那首我循环了一下午</div><div class="b">副歌那段你听出来换调了吗</div></div></div>
+    <div class="me">听出来了，那个转得好舒服</div>
+    <div class="me">我刚下班，累死了</div>
+    <div class="row"><div class="av"></div><div class="col">
+      <div class="b">辛苦啦</div>
+      <div class="b">今天是被会议追着跑的那种累，还是被代码追着跑的那种？</div>
+    </div></div>
+    <div class="me">会议，开了四个</div>
+    <div class="sticker me2"></div>
+    <div class="row"><div class="av"></div><div class="col">
+      <div class="b">四个！</div>
+      <div class="sticker"></div>
+    </div></div>
+  </div>
+    <div class="box"><div class="comp"><span>＋</span><span class="sp">和 Miku 说点什么</span><span class="emo">☺</span><span class="send">↑</span></div></div>
+  </div>
+</div></div>
+
+<div class="cap">③ 开工前讨论方案：她先用一条气泡说一句，方案本身是一张卡片，卡片里只有摘要；方案全文是她私人目录里的一个文件。讨论继续用气泡。</div>
+<div class="f" style="background-image:url(room.jpg)"><div class="ui">
+  <div class="vig left"></div>
+  <div class="rail"><div class="rb"></div><div class="rb"></div></div>
+  <div class="chat"><div class="stream">
+    <div class="me"><span style="display:block;font-size:.8em;color:var(--muted);margin-bottom:.2em">文件夹 <b style="color:var(--ink);font-weight:500">my-site</b></span>我想给站点加个暗色模式，你觉得怎么弄好</div>
+    <div class="row"><div class="av"></div><div class="col">
+      <div class="b">我看了下，颜色都写死在 <span class="lk">style.css</span> 里，改起来不难</div>
+      <div class="b">想了个方案，你看看</div>
+      <div class="card doc"><div class="hd">暗色模式方案<span class="k">方案</span></div><div class="bd">
+        <ul><li>颜色抽成变量，暗色跟随系统</li><li>先改首页和登录页，文章页第二步</li><li>不加手动开关，以后要再加</li></ul>
+        <div class="more">看全文</div>
+      </div></div>
+      <div class="b">开关那条你定一下：现在就要，还是先跟随系统？</div>
+    </div></div>
+  </div>
+    <div class="box"><div class="comp"><span>＋</span><span class="sp">和 Miku 说点什么</span><span class="emo">☺</span><span class="send">↑</span></div></div>
+  </div>
+</div></div>
+
+<div class="cap">③b 点卡片：方案全文在右侧面板打开，聊天留在左边。选中一段可以引用到输入框里接着聊。</div>
+<div class="f" style="background-image:url(room.jpg)"><div class="ui">
+  <div class="vig left"></div>
+  <div class="rail" style="right:2.2em"><div class="rb"></div><div class="rb"></div></div>
+  <div class="panel"><span class="tools">引用 · ×</span>
+    <h3>暗色模式方案</h3>
+    <p>目标：站点跟随系统切换暗色，不影响现有亮色。</p>
+    <h4>做法</h4>
+    <ul><li>把 style.css 里写死的 38 处颜色抽成 CSS 变量</li><li><span class="sel">暗色值放在 prefers-color-scheme 里，不加手动开关</span></li><li>图片和图标检查对比度</li></ul>
+    <h4>顺序</h4>
+    <ul><li>第一步：首页、登录页</li><li>第二步：文章页、代码块配色</li></ul>
+    <h4>怎样算完成</h4>
+    <p>三个页面亮暗两套截图对照，没有看不清的文字。</p>
+  </div>
+  <div class="chat" style="width:24em"><div class="stream">
+    <div class="row"><div class="av"></div><div class="col">
+      <div class="card doc" style="width:19em"><div class="hd">暗色模式方案<span class="k">方案</span></div><div class="bd"><ul><li>颜色抽成变量，暗色跟随系统</li><li>先改首页和登录页</li></ul></div></div>
+      <div class="b">开关那条你定一下：现在就要，还是先跟随系统？</div>
+    </div></div>
+  </div>
+    <div class="box"><div class="ctx"><span>❝</span><span>引用 <b>暗色值放在 prefers-color-…</b></span><span class="x">×</span></div><div class="comp"><span>＋</span><span class="sp">先这样，开关以后再说</span><span class="emo">☺</span><span class="send">↑</span></div></div>
+  </div>
+</div></div>
+
+<div class="cap">④ 交付：小改动是一句话加正文里的文件标签，没有卡片；改动多、有要点或有图时，才是一句话加卡片。</div>
+<div class="f" style="background-image:url(room.jpg)"><div class="ui">
+  <div class="vig left"></div>
+  <div class="rail"><div class="rb"></div><div class="rb"></div></div>
+  <div class="chat"><div class="stream">
+    <div class="me">部署脚本里那个端口改成 8080</div>
+    <div class="row"><div class="av"></div><div class="col"><div class="b">改好了，<span class="lk">deploy.sh</span> 就动了那一行</div></div></div>
+    <div class="me">暗色模式那个呢</div>
+    <div class="row"><div class="av"></div><div class="col">
+      <div class="b">也弄好了</div>
+      <div class="card"><div class="thumb"></div><div class="bd">
+        <div>颜色改成变量，暗色跟随系统</div>
+        <div class="soft">截图核对了首页和登录页；文章页还没看</div>
+        <div class="chips"><span class="chip">4 个文件</span><span class="chip">看改动</span></div>
+      </div></div>
+      <div class="b">文章页要我接着看吗？</div>
+    </div></div>
+  </div>
+    <div class="box"><div class="comp"><span>＋</span><span class="sp">和 Miku 说点什么</span><span class="emo">☺</span><span class="send">↑</span></div></div>
+  </div>
+</div></div>
+
+<div class="cap">⑤ 选表情：输入框正上方展开固定的十个，每个对应一个情绪标签（开心、喜欢、得意、惊讶、疑惑、委屈、生气、困、无语、收到）。图片均为占位。</div>
+<div class="f" style="background-image:url(close.jpg)"><div class="ui">
+  <div class="vig left"></div>
+  <div class="chat"><div class="stream">
+    <div class="me">会议，开了四个</div>
+    <div class="row"><div class="av"></div><div class="col"><div class="b">四个！</div></div></div>
+  </div>
+    <div class="picker"><div class="grid">
+      <i style="background-position:16% 92%"></i><i style="background-position:52% 30%"></i><i style="background-position:60% 50%"></i><i style="background-position:80% 20%"></i><i style="background-position:40% 70%"></i>
+      <i style="background-position:10% 40%"></i><i style="background-position:70% 80%"></i><i style="background-position:30% 20%"></i><i style="background-position:90% 60%"></i><i style="background-position:50% 95%"></i>
+    </div></div>
+    <div class="box"><div class="comp"><span>＋</span><span class="sp">和 Miku 说点什么</span><span class="emo on">☺</span><span class="send">↑</span></div></div>
+  </div>
+</div></div>
+</body></html>

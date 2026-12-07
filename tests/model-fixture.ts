@@ -7,17 +7,18 @@ import { temporary } from './helpers.js';
 
 export type Packet = Record<string, any>;
 type ToolCall = { name: string; args: Packet };
-export function answer(response: ServerResponse, content: string | ToolCall | ToolCall[], inputTokens = 10) {
+export function answer(response: ServerResponse, content: string | ToolCall | ToolCall[], inputTokens = 10, finish?: 'length') {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const tool = typeof content !== 'string';
   const calls = !tool ? [] : Array.isArray(content) ? content : [content];
   const delta = tool ? { role: 'assistant', tool_calls: calls.map((call, index) => ({ index, id: index ? `call-fixture-${index}` : 'call-fixture',
     type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } })) } : { role: 'assistant', content };
-  for (const [value, finish_reason] of [[delta, null], [{}, tool ? 'tool_calls' : 'stop']]) response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: value, finish_reason }], usage: { prompt_tokens: inputTokens, completion_tokens: 1, total_tokens: inputTokens + 1 } })}\n\n`);
+  for (const [value, finish_reason] of [[delta, null], [{}, finish ?? (tool ? 'tool_calls' : 'stop')]]) response.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: value, finish_reason }], usage: { prompt_tokens: inputTokens, completion_tokens: 1, total_tokens: inputTokens + 1 } })}\n\n`);
   response.end('data: [DONE]\n\n');
 }
 
-export async function fixture(settings: Packet = {}, respond: (input: Packet, response: ServerResponse) => void = (_input, response) => answer(response, 'FINAL_FIXTURE')) {
+export async function fixture(settings: Packet = {}, respond: (input: Packet, response: ServerResponse) => void = (_input, response) => answer(response, 'FINAL_FIXTURE'),
+  contextWindow = 65536) {
   const tmp = temporary(), cwd = tmp.dir('project'), config = loadConfig(tmp.dir('state')), pi = tmp.dir('state/pi');
   const requests: Packet[] = [];
   const server = createServer((incoming, response) => { void (async () => {
@@ -30,7 +31,7 @@ export async function fixture(settings: Packet = {}, respond: (input: Packet, re
   writeFileSync(join(pi, 'settings.json'), JSON.stringify({ cacheWarming: 'off', ...settings }));
   writeFileSync(join(pi, 'models.json'), JSON.stringify({ providers: { fixture: {
     baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'test-fixture-not-secret',
-    models: [{ id: 'fixture', reasoning: true, input: ['text', 'image'], contextWindow: 65536, maxTokens: 4096 }],
+    models: [{ id: 'fixture', reasoning: true, input: ['text', 'image'], contextWindow, maxTokens: 4096 }],
   } } }));
   return { tmp, cwd, config, pi, requests, async close() { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); tmp.cleanup(); } };
 }

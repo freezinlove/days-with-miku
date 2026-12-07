@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import type { ConnectionInfo, ServerEvent } from './protocol.js';
+import type { ConnectionInfo, ServerEvent, TypingReceipt } from './protocol.js';
 
 export function connection(dataDir: string): ConnectionInfo {
   try { return JSON.parse(readFileSync(resolve(dataDir, 'server.json'), 'utf8')); }
@@ -11,7 +11,10 @@ export function connection(dataDir: string): ConnectionInfo {
 // A local install path belongs to the invoking terminal, not the backend cwd.
 // Sources copied from Pi's package list are passed unchanged when uninstalling.
 export function installSource(source: string): string {
-  return /^\.{1,2}([\\/]|$)/.test(source) ? resolve(source) : source;
+  source = source.trim();
+  if (source.startsWith('{')) return source;
+  const path = source.replace(/^"|"$/g, '');
+  return /^\.{1,2}([\\/]|$)/.test(path) || existsSync(resolve(path)) ? resolve(path) : source;
 }
 
 export async function request<T = unknown>(dataDir: string, path: string, body?: unknown, timeoutMs = 15000): Promise<T> {
@@ -25,6 +28,10 @@ export async function request<T = unknown>(dataDir: string, path: string, body?:
   const result = await response.json() as T & { error?: string };
   if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
   return result;
+}
+
+export function sendTyping(dataDir: string): Promise<TypingReceipt> {
+  return request<TypingReceipt>(dataDir, '/typing', {});
 }
 
 export async function events(dataDir: string, receive: (event: ServerEvent) => void, signal: AbortSignal,

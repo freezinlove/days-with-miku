@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { join, resolve } from 'node:path';
@@ -8,15 +10,16 @@ import { PiFactory, PiResources } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
 import { request } from '../src/client.js';
 import { startServer } from '../src/server.js';
-import type { ResourceInfo } from '../src/protocol.js';
-import { ControlledFactory, temporary } from './helpers.js';
+import type { McpCheck, ResourceInfo } from '../src/protocol.js';
+import { ControlledFactory, temporary, until } from './helpers.js';
 
 test('resource installation uses the backend and persists one shared Pi package registration', async () => {
   const tmp = temporary();
   const config = { ...loadConfig(tmp.dir('state')), workspace: tmp.dir('project') };
   const source = tmp.dir('package with spaces');
   writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'local-resource-fixture', version: '1.0.0', pi: { skills: ['./skills'] } }));
-  mkdirSync(join(source, 'skills'));
+  mkdirSync(join(source, 'skills', 'fixture'), { recursive: true });
+  writeFileSync(join(source, 'skills', 'fixture', 'SKILL.md'), '---\nname: fixture\ndescription: Test package skill\n---\nExample.');
   const app = await startServer(config, new ControlledFactory());
   try {
     const installed = await request<ResourceInfo>(config.dataDir, '/resources', { action: 'install', source });
@@ -26,11 +29,217 @@ test('resource installation uses the backend and persists one shared Pi package 
     assert.equal(resolve(installed.directory, installed.packages[0]!.source), source);
     await request(config.dataDir, '/resources', { action: 'install', source });
     assert.equal((await request<ResourceInfo>(config.dataDir, '/resources')).packages.length, 1);
-    assert.equal(new PiResources(config).list().packages.length, 1);
+    assert.equal((await new PiResources(config).list()).packages.length, 1);
     await request(config.dataDir, '/resources', { action: 'remove', source: installed.packages[0]!.source });
     assert.equal((await request<ResourceInfo>(config.dataDir, '/resources')).packages.length, 0);
     assert.equal(readFileSync(join(source, 'package.json'), 'utf8').includes('local-resource-fixture'), true);
   } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('resource add uses Pi discovery, imports independent skills and leaves directories untouched on rejection', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const source = tmp.dir('外部做法/一个 PDF'), empty = tmp.dir('empty'), market = tmp.dir('market');
+  const manifest = '---\nname: pdf\ndescription: Read a PDF.\n---\nExample with full body.\n';
+  writeFileSync(join(source, 'SKILL.md'), manifest);
+  writeFileSync(join(source, 'LICENSE'), 'fixture license');
+  writeFileSync(join(tmp.dir('外部做法/一个 PDF/references'), 'notes.md'), 'reference');
+  writeFileSync(join(tmp.dir('market/.claude-plugin'), 'marketplace.json'), '{}');
+  writeFileSync(join(market, 'README.md'), 'plain non-Pi directory');
+  const registeredMissing = join(tmp.root, 'already-gone');
+  writeFileSync(join(tmp.dir('state/pi'), 'settings.json'), JSON.stringify({ packages: [registeredMissing] }));
+  const app = await startServer(config, new ControlledFactory());
+  try {
+    const a = await request<{ message: string }>(config.dataDir, '/resources', { action: 'add', source: join(source, 'SKILL.md') });
+    assert.deepEqual(a, { message: '已添加 Skill「pdf」' });
+    await assert.rejects(request(config.dataDir, '/resources', { action: 'add', source }), /同名 Skill/);
+    for (const path of [empty, market]) {
+      await assert.rejects(request(config.dataDir, '/resources', { action: 'install', source: path }), /不是 Pi 包/);
+    }
+    const bad = join(tmp.root, 'manifest.txt');
+    writeFileSync(bad, 'not extension code');
+    await assert.rejects(request(config.dataDir, '/resources', { action: 'install', source: bad }), /不是 Pi 包/);
+    const info = await request<ResourceInfo>(config.dataDir, '/resources');
+    assert.equal(info.packages.length, 1);
+    assert.equal(info.items.find(item => item.kind === 'package')?.status, 'missing');
+    const skill = info.items.find(item => item.kind === 'skill')!;
+    assert.deepEqual(skill, { id: 'skill:' + join(info.directory, 'skills', 'pdf', 'SKILL.md'), kind: 'skill', name: 'pdf',
+      summary: 'Read a PDF.', source: join(info.directory, 'skills', 'pdf'), path: join(info.directory, 'skills', 'pdf', 'SKILL.md'),
+      editable: true, status: 'ok' });
+    const detail = await request(config.dataDir, '/resources/' + encodeURIComponent(skill.id));
+    assert.deepEqual(detail, { ...skill, body: manifest });
+    assert.equal(readFileSync(join(skill.source, 'references', 'notes.md'), 'utf8'), 'reference');
+    assert.equal(readFileSync(join(skill.source, 'LICENSE'), 'utf8'), 'fixture license');
+    await request(config.dataDir, '/resources', { action: 'remove', id: skill.id });
+    assert.equal(existsSync(skill.source), false);
+    assert.equal(readFileSync(join(source, 'SKILL.md'), 'utf8'), manifest);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('GitHub tree links import only the pinned skill directory from a sparse local Git fixture', async () => {
+  const tmp = temporary(), cwd = tmp.dir('repo'), config = loadConfig(tmp.dir('state'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try {
+    git('init', '--quiet');
+    for (const name of ['pdf', 'xlsx', 'brand-guidelines']) {
+      writeFileSync(join(tmp.dir('repo/skills/' + name), 'SKILL.md'), '---\nname: ' + name + '\ndescription: Fixture.\n---\nBody\n');
+      writeFileSync(join(tmp.dir('repo/skills/' + name), 'LICENSE'), 'license');
+    }
+    writeFileSync(join(cwd, 'outside'), 'not a skill file');
+    git('add', '.'); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+    const ref = git('rev-parse', 'HEAD');
+    // Do not change Git config or contact GitHub. Only the child inherits this redirect.
+    const override = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.' + pathToFileURL(cwd).href + '.insteadOf',
+      GIT_CONFIG_VALUE_0: 'https://github.com/anthropics/skills.git', GIT_ALLOW_PROTOCOL: 'file' };
+    const previous = Object.fromEntries(Object.keys(override).map(key => [key, process.env[key]]));
+    Object.assign(process.env, override);
+    try {
+      const resources = new PiResources(config);
+      for (const name of ['pdf', 'xlsx', 'brand-guidelines']) {
+        assert.deepEqual(await resources.add('https://github.com/anthropics/skills/tree/' + ref + '/skills/' + name, true),
+          { status: 200, message: '已添加 Skill「' + name + '」' });
+      }
+      const info = await resources.list();
+      assert.deepEqual(info.items.map(item => item.name).sort(), ['brand-guidelines', 'pdf', 'xlsx']);
+      assert.equal(existsSync(join(info.directory, 'skills', 'pdf', 'outside')), false);
+      assert.equal(existsSync(join(info.directory, 'skills', 'pdf', 'LICENSE')), true);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  } finally { tmp.cleanup(); }
+});
+
+test('background install persists fresh settings, exposes one row, and protects in-use npm packages', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state')), factory = new ControlledFactory(), pi = tmp.dir('state/pi');
+  const script = join(tmp.root, 'installer.cjs'), started = join(tmp.root, 'started'), go = join(tmp.root, 'go');
+  const outside = tmp.dir('native-added/prompts');
+  writeFileSync(join(outside, 'native.md'), 'Native prompt.');
+  const settings = join(pi, 'settings.json'), data = { npmCommand: [process.execPath, script] };
+  writeFileSync(settings, JSON.stringify(data));
+  writeFileSync(script, [
+    "const fs = require('node:fs'), p = require('node:path');",
+    "const [action, name, , prefix] = process.argv.slice(2);",
+    "if (action === 'install') {",
+    '  fs.appendFileSync(' + JSON.stringify(started) + ', "install\\n");',
+    '  const timer = setInterval(() => { if (!fs.existsSync(' + JSON.stringify(go) + ')) return;',
+    '    clearInterval(timer); const root = p.join(prefix, "node_modules", name);',
+    '    fs.mkdirSync(p.join(root, "prompts"), {recursive:true});',
+    '    fs.writeFileSync(p.join(root,"package.json"), JSON.stringify({ name, version:"1.0.0" }));',
+    '    fs.writeFileSync(p.join(root,"prompts","slow.md"), "Slow fixture");',
+    '  }, 5);',
+    "} else if (action === 'uninstall') fs.rmSync(p.join(prefix,'node_modules',name),{recursive:true,force:true});",
+  ].join('\n'));
+  const app = await startServer(config, factory);
+  const get = () => request<ResourceInfo>(config.dataDir, '/resources');
+  const add = () => fetch('http://127.0.0.1:' + app.connection.port + '/resources', {
+    headers: { authorization: 'Bearer ' + app.connection.token, 'content-type': 'application/json' },
+    method: 'POST', body: JSON.stringify({ action: 'add', source: 'slow-fixture' }) });
+  try {
+    const first = await add();
+    assert.equal(first.status, 202); assert.deepEqual(await first.json(), { message: '正在安装…' });
+    await until(() => existsSync(started));
+    assert.equal((await get()).items[0]?.status, 'installing');
+    assert.equal((await get()).items[0]?.id, 'package:npm:slow-fixture');
+    assert.deepEqual(await (await add()).json(), { message: '已在安装' });
+    writeFileSync(settings, JSON.stringify({ ...data, packages: [resolve(outside, '..')], defaultThinkingLevel: 'high' }));
+    writeFileSync(go, '');
+    await until(() => JSON.parse(readFileSync(settings, 'utf8')).packages?.includes('npm:slow-fixture'));
+    const listed = await get(), remote = listed.items.find(item => item.id === 'package:npm:slow-fixture')!;
+    assert.equal(remote.status, 'ok'); assert.deepEqual(remote.contents?.prompts, ['slow']);
+    assert.equal(readFileSync(started, 'utf8'), 'install\n');
+    assert.equal(JSON.parse(readFileSync(settings, 'utf8')).defaultThinkingLevel, 'high');
+    assert.equal(listed.packages.length, 2);
+    const job = app.work.createSession('user', 'busy', tmp.dir('work'));
+    await app.work.send(job.id, '请工作'); await until(() => factory.pending.has(job.id));
+    await assert.rejects(request(config.dataDir, '/resources', { action: 'remove', id: remote.id }), /结束后再移除/);
+    const local = listed.items.find(item => item.kind === 'package' && item.id !== remote.id)!;
+    await request(config.dataDir, '/resources', { action: 'remove', id: local.id });
+    assert.equal(factory.pending.has(job.id), true);
+    factory.finish(job.id); await app.work.wait(job.id);
+    await request(config.dataDir, '/resources', { action: 'remove', id: remote.id });
+    assert.equal((await get()).items.length, 0);
+  } finally {
+    if (!existsSync(go)) writeFileSync(go, '');
+    await app.close(); tmp.cleanup();
+  }
+});
+
+test('package failures distinguish missing tools, versions, network and settings without echoing raw output', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state')), pi = tmp.dir('state/pi');
+  const settings = join(pi, 'settings.json'), script = join(tmp.root, 'fail.cjs');
+  writeFileSync(script, "const code = process.argv[2]; if (code !== 'root') { console.error(code + ' STDERR_SECRET_FIXTURE'); process.exitCode=1; }");
+  const resources = new PiResources(config);
+  try {
+    writeFileSync(settings, JSON.stringify({ npmCommand: [join(tmp.root, 'missing-npm-executable')] }));
+    await assert.rejects(resources.add('npm:missing-tool', false), /没有找到 npm/);
+    for (const [marker, expected] of [['ETARGET', /指定版本/], ['ENOTFOUND', /网络或代理/]] as const) {
+      writeFileSync(settings, JSON.stringify({ npmCommand: [process.execPath, script, marker] }));
+      await assert.rejects(resources.add('npm:fixture', false), (error: Error) => {
+        assert.match(error.message, expected);
+        assert.doesNotMatch(error.message, /STDERR_SECRET_FIXTURE/);
+        return true;
+      });
+    }
+    const path = process.env.PATH;
+    process.env.PATH = tmp.root;
+    try { await assert.rejects(resources.add('git:https://github.com/anthropics/skills', false), /没有找到 Git/); }
+    finally { process.env.PATH = path; }
+    writeFileSync(settings, '{"headers": INVALID_PARSER_SECRET}');
+    await assert.rejects(resources.list(), (error: Error) => {
+      assert.ok(error.message.includes(settings)); assert.doesNotMatch(error.message, /PARSER_SECRET/);
+      return true;
+    });
+  } finally { tmp.cleanup(); }
+});
+
+
+test('MCP JSON aliases, state changes and native check expose no arguments or credentials', { timeout: 20000 }, async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state')), factory = new ControlledFactory();
+  const stdio = join(tmp.root, 'tools.cjs'), bad = join(tmp.root, 'broken.cjs');
+  writeFileSync(stdio, [
+    "require('node:readline').createInterface({input: process.stdin}).on('line', line => {",
+    "  const m = JSON.parse(line); if (m.id === undefined) return;",
+    "  process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/message',params:{level:'info',data:process.env.PRIVATE}})+'\\n');",
+    "  const msg = m.method === 'initialize' ? {protocolVersion:m.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'tools',version:'1'}}",
+    "    : {tools:[{name:'read_fixture',inputSchema:{type:'object'}}]};",
+    "  process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:msg})+'\\n');",
+    "});",
+  ].join('\n'));
+  writeFileSync(bad, "console.error(process.env.PRIVATE,process.argv[2]);process.exit(1);");
+  const remote = createServer((incoming, response) => {
+    incoming.resume();
+    response.writeHead(400);
+    response.end(String(incoming.headers['x-private']));
+  });
+  await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve));
+  const addr = remote.address(); assert.ok(addr && typeof addr !== 'string');
+  const app = await startServer(config, factory);
+  const call = (action: string, id: string) => request<McpCheck>(config.dataDir, '/resources', { action, id });
+  const add = (value: object) => request<{ message: string }>(config.dataDir, '/resources', { action: 'add', source: JSON.stringify(value) });
+  try {
+    const key = 'PRIVATE_ENV_TEST', arg = 'PRIVATE_ARG_TEST', header = 'PRIVATE_HEADER_TEST', query = 'PRIVATE_QUERY_TEST';
+    assert.deepEqual(await add({ servers: { local: { command: process.execPath, args: [stdio, arg], env: { PRIVATE: key } } } }), { message: '已添加 MCP「local」' });
+    await add({ mcpServers: { broken: { command: process.execPath, args: [bad, arg], env: { PRIVATE: key } } } });
+    await add({ remote: { url: 'http://127.0.0.1:' + addr.port + '/mcp?key=' + query, headers: { 'X-Private': header, Authorization: 'Bearer ' + header } } });
+    await assert.rejects(add({ local: { command: process.execPath } }), /同名/);
+    await assert.rejects(add({ servers: { old: { type: 'sse', url: 'http://127.0.0.1/sse' } } }), /旧 SSE/);
+    await assert.rejects(add({ servers: { bad: { command: '$' + '{input:command}' } } }), /输入变量/);
+    await assert.rejects(request(config.dataDir, '/resources', { action: 'add', source: '[mcp_servers.demo]\ncommand = "local"' }), /TOML/);
+    const info = await request<ResourceInfo>(config.dataDir, '/resources');
+    assert.deepEqual(info.items.map(i => [i.id, i.status]), [['mcp:local', 'ok'], ['mcp:broken', 'ok'], ['mcp:remote', 'ok']]);
+    assert.deepEqual(await call('check', 'mcp:local'), { status: 'connected', tools: ['read_fixture'] });
+    const errors = await Promise.all([call('check', 'mcp:broken'), call('check', 'mcp:remote')]);
+    assert.ok(errors.every(e => e.status === 'failed' && e.error && e.tools.length === 0));
+    assert.doesNotMatch(JSON.stringify({ info, errors }), /PRIVATE_(ENV|ARG|HEADER|QUERY)_TEST|tools\.cjs|broken\.cjs/);
+    assert.deepEqual(await call('disable', 'mcp:local'), { message: '已停用 MCP。' });
+    assert.deepEqual(await call('check', 'mcp:local'), { status: 'disabled', tools: [] });
+    assert.equal((await request<ResourceInfo>(config.dataDir, '/resources')).items.find(i => i.id === 'mcp:local')?.status, 'disabled');
+    assert.deepEqual(await call('enable', 'mcp:local'), { message: '已启用 MCP。' });
+    assert.equal(JSON.parse(readFileSync(info.mcpConfig, 'utf8')).mcpServers.local.enabled, true);
+    assert.deepEqual(await call('remove', 'mcp:local'), { message: '已移除资源。' });
+    await assert.rejects(call('check', 'mcp:local'), /找不到/);
+  } finally {
+    await app.close(); remote.closeAllConnections(); await new Promise<void>(resolve => remote.close(() => resolve())); tmp.cleanup();
+  }
 });
 
 // A scripted model drives the real SDK and a real stdio MCP child. This verifies
@@ -68,10 +277,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
 });`);
   const resources = new PiResources(config);
-  await resources.change('install', source);
+  await resources.add(source, false);
   const settingsPath = join(resources.directory, 'settings.json');
   writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, 'utf8')), defaultProjectTrust: 'never' }));
-  writeFileSync(resources.list().mcpConfig, JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [mcpScript], exposure: 'direct' } } }));
+  writeFileSync((await resources.list()).mcpConfig, JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [mcpScript], exposure: 'direct' } } }));
   // Project code isn't implicitly trusted; explicit shared installation is sufficient.
   mkdirSync(join(workspace, '.pi', 'extensions'), { recursive: true });
   writeFileSync(join(workspace, '.pi', 'extensions', 'untrusted.mjs'), "throw new Error('UNTRUSTED_PROJECT_EXTENSION');");
@@ -135,8 +344,9 @@ createInterface({ input: process.stdin }).on('line', line => {
     assert.equal(work.getRun(reloaded.runId).status, 'returned', work.getRun(reloaded.runId).error);
     await work.send(tasks[0]!.sessionId, '/skill:fresh'); await work.wait(tasks[0]!.sessionId);
     assert.match(JSON.stringify(requests.at(-1)), /FRESH_SKILL_BODY/);
-    assert.equal(resources.list().packages.length, 1);
-    await resources.change('remove', source);
+    const listed = await resources.list();
+    assert.equal(listed.packages.length, 1);
+    await resources.change('remove', listed.items.find(item => item.kind === 'package')!.id);
     const afterRemove = await work.send(tasks[0]!.sessionId, 'AFTER_REMOVE'); await work.wait(tasks[0]!.sessionId);
     assert.equal(work.getRun(afterRemove.runId).status, 'returned', work.getRun(afterRemove.runId).error);
     assert.ok(!requests.at(-1)!.tools?.some(tool => tool.function.name === 'fixture_extension'));

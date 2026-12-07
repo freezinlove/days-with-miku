@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import type { AppTool, ExecutionFactory, ExecutionSession, HarnessEvent, Interaction, InteractionAnswer, ModelSelection, SessionRole, RunResult } from '../harness/index.js';
+import { matchQuoteInput, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
 import { updateRunPreview } from '../preview.js';
 import { workspacePath, WorkspaceManager } from '../workspace/index.js';
-import { type SkillReview, skillReviewPrompt } from '../skills/index.js';
+import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
-import { companionRole, ownTimePrompt, reflectionPrompt } from '../companion/index.js';
+import { companionRole, ownTimePrompt, ownTimeWithSkills, reflectionPrompt } from '../companion/index.js';
 import { WorkMemory } from './personal-memory.js';
 import { OutreachTimer } from './outreach.js';
 import { nextSchedule, prepareSchedule } from './schedules.js';
@@ -39,12 +39,25 @@ interface WorkOptions {
   formatError?: (error: unknown) => string;
   skillInterval?: number;
   skillKeyEnv?: string;
+  skillWriteApproval?: boolean;
   automaticSkillReviews?: boolean;
+  resourceDiagnostics?: (loaded: string[], failed: string[]) => void;
   now?: () => number;
 }
 
 function isOutreach(run?: RunRecord) {
-  return run?.source === 'review' && run.input === ownTimePrompt;
+  return run?.source === 'review' && (run.input === ownTimePrompt || run.input.startsWith(ownTimePrompt + '\n\n'));
+}
+
+const replyWaitMs = 2000;
+
+function initialInput(run: RunRecord): string {
+  return run.mergedDirectives ? [run.input, ...run.directives.slice(0, run.mergedDirectives)].join('\n\n') : run.input;
+}
+
+function canMergeInput(text: string, attachments?: string[], message?: TaskMessage | null): boolean {
+  // Keep Pi commands intact and keep task context and attachments on their own input.
+  return !message && !attachments?.length && !text.trimStart().startsWith('/');
 }
 
 function validateAttachments(paths?: string[]): void {
@@ -63,6 +76,9 @@ export class WorkService {
   private readonly fileJobs = new Set<Promise<unknown>>();
   private pendingModelChange?: () => void;
   private readonly active = new Map<string, ActiveRun>();
+  private readonly waitingUserRuns = new Set<string>();
+  private lastUserMessageAt = -Infinity;
+  private lastTypingAt = -Infinity;
   private readonly listeners = new Set<(event: WorkEvent) => void>();
   private companionTools: AppTool[] = [];
   private seq = 0;
@@ -78,6 +94,7 @@ export class WorkService {
     this.store = new WorkStore(resolve(options.dataDir, 'work.sqlite'));
     this.skills = new WorkSkillReviews(options, this.store, {
       ready: () => !this.closing && !this.storageError, busy: id => this.active.get(id)?.record, pump: () => this.pumpQueue(),
+      changed: () => this.emit({ type: 'skills', sessionId: this.companionId }),
     });
     this.store.transaction(() => {
       const interrupted = new Set<string>();
@@ -120,6 +137,8 @@ export class WorkService {
   private now(): number { return this.options.now?.() ?? Date.now(); }
   private timestamp(): string { return new Date(this.now()).toISOString(); }
 
+  typing(): void { this.lastTypingAt = this.now(); }
+
   private companionBusy(): boolean {
     return this.closing || !!this.storageError || this.active.has(this.companionId) ||
       this.store.hasPendingNotice() || [...this.interactions.values()].some(i => i.sessionId === this.companionId);
@@ -136,6 +155,9 @@ export class WorkService {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
+
+  resourcesChanged() { if (!this.closing) this.emit({ type: 'resources', sessionId: this.companionId }); }
+  hasRunningWork() { return this.active.size > 0; }
 
   private emit(event: Omit<WorkEvent, 'seq'>): void {
     // Durable changes are already saved. Include their public records so clients
@@ -167,9 +189,9 @@ export class WorkService {
     return handle.inspect();
   }
 
-  async entries(sessionId: string) {
+  async entries(sessionId: string, displayWorkUpdates = true) {
     const ref = this.getSession(sessionId).ref;
-    return ref && this.options.factory.readEntries ? this.options.factory.readEntries(ref) : [];
+    return ref && this.options.factory.readEntries ? this.options.factory.readEntries(ref, displayWorkUpdates) : [];
   }
 
   async selectThinking(sessionId: string, thinking: string) {
@@ -187,28 +209,35 @@ export class WorkService {
     else handle?.answer?.(id, value);
   }
 
-  private openSession(session: SessionRecord, review?: SkillReview) {
+  private openSession(session: SessionRecord, review?: SkillReview, reviewSource?: Parameters<ExecutionFactory['open']>[0]['reviewSource']) {
     if (session.skillReview && !review) throw new Error('后台复盘只通过 Skill 入口查看');
     const active = this.active.get(session.id);
-    if (review) return this.options.factory.open({ id: session.id, cwd: session.cwd, model: session.model,
+    if (review && !reviewSource) return this.options.factory.open({ id: session.id, cwd: session.cwd, model: session.model,
       thinking: session.thinking, ref: session.ref, projectContext: false, skillReview: true, reviewUsage: active?.record.reviewUsage,
-      appendPrompt: skillReviewPrompt + (active?.record.input ? '\n\nThe user explicitly requested this review with the following focus — prioritize it over the general instructions above:\n' + active.record.input : ''),
+      appendPrompt: skillReviewPrompt + (active?.record.input ? '\n\n' + skillReviewFocus + '\n' + active.record.input : ''),
       tools: review.tools(), onEvent: event => this.executionEvent(session.id, event) });
-    const foreground = session.role !== 'companion' && this.skills.allowed(session.id)
-      ? this.skills.toolsFor(session.id, active ? [active.record.id] : [], () => active?.handle?.reviewSkills ?? [],
-        () => !!active && this.active.get(session.id) === active && !active.abort.signal.aborted) : undefined;
-    const tools = foreground?.tools(false) ?? [];
-    if (session.role === 'worker') tools.push(this.fileDeliveryTool(session));
-    const directoryRule = '工作目录可能由其他会话共用。修改前核对文件现状，保留他人已有改动。仅在用户明确要求时创建 worktree。';
-    const collaboration = (foreground ? '按需使用 Skill。明确可复用的经验可以通过 skill_manage 提出待审修改。只有用户明确要求直接编辑技能文件时才用通用文件工具修改它。\n' : '') +
-      '除非用户明确要求隔离，否则直接使用指定目录，不自行建立副本或 worktree。当前工作目录可能被其他会话同时使用。修改前核对相关文件，保留非本任务的已有修改；发现外部变化时重新读取并调整，无法协调时报告具体问题。不要覆盖或撤销他人的工作。';
+    const role = review ? this.getSession(session.skillReview!.sourceId).role : session.role;
     return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model, thinking: session.thinking,
-      rolePrompt:session.role === 'companion' ? companionRole + '\n- ' + directoryRule : undefined,
-      speakingFirst: isOutreach(active?.record),
-      quoteInputs: session.role === 'companion' ? this.companionQuoteInputs() : undefined,
-      personalContext: this.options.personalMemory && session.role === 'companion' ? this.personalContext(session.ref) : undefined,
-      projectContext: session.role !== 'companion', appendPrompt: session.role === 'companion' ? this.options.companionPrompt : collaboration + (session.role === 'worker' ? '\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : ''),
-      tools: session.role === 'companion' ? this.companionTools : tools, onEvent: event => this.executionEvent(session.id, event) });
+      ...(role === 'companion' ? {
+        rolePrompt: companionRole,
+        speakingFirst: isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
+        personalContext: this.options.personalMemory ? this.personalContext(session.ref) : undefined,
+        projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
+      } : this.foregroundOptions(session, role, review)),
+      ...(reviewSource ? { skillReview: true, reviewUsage: active?.record.reviewUsage, reviewSource } : {}),
+      onEvent: event => this.executionEvent(session.id, event) });
+  }
+
+  private foregroundOptions(session: SessionRecord, role: 'worker' | 'user', review?: SkillReview) {
+    const active = this.active.get(session.id);
+    const skills = review ?? (this.skills.allowed(session.id)
+      ? this.skills.toolsFor(session.id, active ? [active.record.id] : [], () => active?.handle?.reviewSkills?.() ?? [],
+        () => !!active && this.active.get(session.id) === active && !active.abort.signal.aborted) : undefined);
+    const tools = skills?.tools(false) ?? [];
+    if (role === 'worker') tools.push(this.fileDeliveryTool(session));
+    const collaboration = (skills ? foregroundSkillGuidance(skills.writeApproval) + '\n只有用户明确要求直接编辑技能文件时才用通用文件工具修改它。\n' : '') +
+      '除非用户明确要求隔离，否则直接使用指定目录，不自行建立副本或 worktree。当前工作目录可能被其他会话同时使用。修改前核对相关文件，保留非本任务的已有修改；发现外部变化时重新读取并调整，无法协调时报告具体问题。不要覆盖或撤销他人的工作。';
+    return { projectContext: true, appendPrompt: collaboration + (role === 'worker' ? '\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : ''), tools };
   }
 
   private fileDeliveryTool(session: SessionRecord): AppTool {
@@ -216,6 +245,7 @@ export class WorkService {
       name: 'work_deliver', description: '登记本轮最终交给用户的文件。paths 为完整清单，优先传相对工作目录的实际文件路径；重复调用替换本轮清单。',
       parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, minItems: 1 } }, required: ['paths'] },
       execute: async ({ paths }) => {
+        if (session.skillReview) throw new Error('后台复盘不能登记交付文件');
         const active = this.active.get(session.id);
         if (!active?.accepting || active.abort.signal.aborted) throw new Error('当前没有可交付的运行');
         if (!Array.isArray(paths) || !paths.length) throw new Error('请提供成果文件路径');
@@ -341,9 +371,19 @@ export class WorkService {
     try {
       const queued = this.store.runs().filter(run => run.status === 'queued');
       queued.sort((a, b) => Number(!!this.getSession(a.sessionId).skillReview) - Number(!!this.getSession(b.sessionId).skillReview));
-      for (const run of queued) {
-        if (run.status !== 'queued' || this.getRun(run.id).status !== 'queued') continue;
+      let companionBlocked = false;
+      for (const { id } of queued) {
+        const run = this.getRun(id);
+        if (run.status !== 'queued') continue;
         const session = this.getSession(run.sessionId);
+        if (session.id === this.companionId) {
+          if (companionBlocked) continue;
+          if (this.waitingUserRuns.has(id) && this.now() < Math.max(this.lastUserMessageAt, this.lastTypingAt) + replyWaitMs) {
+            // Only this session's queue is blocked. Later notifications cannot overtake it.
+            companionBlocked = true;
+            continue;
+          }
+        }
         if (!session.skillReview && session.role !== 'companion' && !this.active.has(session.id)) {
           const reviews = [...this.active.values()].filter(item => this.getSession(item.record.sessionId).skillReview);
           const own = reviews.find(item => this.getSession(item.record.sessionId).skillReview?.sourceId === session.id);
@@ -377,6 +417,7 @@ export class WorkService {
       const task = this.store.tasks().find(item => item.sessionId === session.id);
       if (task) this.store.saveTask({ ...task, runId: run.id, noticePending: false });
     });
+    this.waitingUserRuns.delete(run.id);
     const active: ActiveRun = { record: run, abort: new AbortController(), pending: [], done: Promise.resolve(),
       deliveries: Promise.resolve(), accepting: true, preview: { runId: run.id, text: '' } };
     const sessionId = session.id;
@@ -387,6 +428,7 @@ export class WorkService {
       this.failStorage(error);
     });
     this.emit({ type: 'run', sessionId, runId: run.id });
+    if (session.skillReview) this.skills.candidates.changed();
   }
 
   private failStorage(error: unknown): void {
@@ -451,28 +493,44 @@ export class WorkService {
     if (!index && run.source !== 'user') return;
     const message = run.taskMessages?.[index];
     if (message && !this.store.tasks().some(task => task.id === message.taskId && task.sessionId === workerId)) return;
-    return { prompt: index === 0 ? run.input : run.directives[index - 1]!, attachments: message?.attachments };
+    return { prompt: index <= (run.mergedDirectives ?? 0) ? initialInput(run) : run.directives[index - 1]!, attachments: message?.attachments };
   }
 
-  private companionQuoteInputs(): string[] {
+  private companionQuoteInputs() {
     const runs = this.store.memoryRuns(this.companionId);
     const active = this.active.get(this.companionId)?.record;
     if (active) runs.push(active);
     return runs.flatMap(run =>
-      [run.source === 'user' ? run.input : '', ...run.directives]
-        .filter((text, index) => text.trim() && !run.taskMessages?.[index]));
+      [run.source === 'user' ? initialInput(run) : '', ...run.directives]
+        .map((prompt, index) => ({ prompt, panel: run.taskMessages?.[index] }))
+        .filter(({ prompt }, index) => (index === 0 || index > (run.mergedDirectives ?? 0)) && prompt.trim()));
   }
 
-  async companionQuotes(references: readonly string[]): Promise<string[]> {
+  async companionQuotes(references: readonly string[], workerId?: string) {
     if (!references.length) return [];
-    const eligible = new Set(this.companionQuoteInputs());
-    const entries = await this.entries(this.companionId);
-    const quotes = new Map(entries.filter(entry => entry.role === 'user' && eligible.has(entry.text))
+    const inputs = this.companionQuoteInputs();
+    const eligible = new Set(inputs.map(({ prompt }) => prompt));
+    const entries = await this.entries(this.companionId, false);
+    const quotes = new Map(entries.filter(entry => entry.role === 'user')
       .map(entry => [`u${entry.id}`, entry.text]));
     return [...new Set(references)].map(reference => {
-      const quote = quotes.get(reference);
-      if (quote === undefined) throw new Error(`找不到可引用的用户原话：${reference}`);
-      return quote;
+      const text = quotes.get(reference);
+      const match = text === undefined ? undefined : matchQuoteInput(text, eligible);
+      if (!match) throw new Error(`找不到可引用的用户原话：${reference}`);
+      const { prompt, paths } = match;
+      const panels = inputs.flatMap(input => input.prompt === prompt && input.panel ? [input.panel] : []);
+      if (!panels.length) return { prompt };
+      if (!workerId) throw new Error(`不能在 work_delegate 中引用任务面板消息：${reference}。请用 work_message 发给原 worker。`);
+      if (!this.store.tasks().some(task => task.id === panels[0]!.taskId && task.sessionId === workerId)) {
+        throw new Error(`不能引用其他任务的面板消息：${reference}。只能发给原 worker。`);
+      }
+      // Identical panel text can accompany different screenshots. Use the paths recorded by Pi.
+      const panel = panels.length === 1 ? panels[0] : panels.find(({ attachments }) => {
+        const resolved = new Set(attachments?.map(path => resolve(path)));
+        return resolved.size === paths.size && [...resolved].every(path => paths.has(path));
+      });
+      if (!panel) throw new Error(`无法确认这条面板消息的附件：${reference}`);
+      return { prompt, attachments: panel.attachments };
     });
   }
 
@@ -500,7 +558,7 @@ export class WorkService {
     };
     const previous = previousDelivery();
     if (previous) return previous;
-    const text = queued?.input ?? (input as string);
+    const text = queued ? initialInput(queued) : input as string;
     attachments = queued?.attachments ?? attachments;
     message = queued?.taskMessages?.[0] ?? message;
     validateAttachments(attachments);
@@ -508,12 +566,12 @@ export class WorkService {
     if (!text.trim()) throw new Error('输入不能为空');
     const active = this.active.get(sessionId);
     if (!active) {
-      if (!queued) return this.queueMessage(sessionId, text, source, undefined, attachments, message);
+      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message });
       this.pumpQueue();
       return { runId: queued.id, delivery: this.getRun(queued.id).status === 'queued' ? 'queued' : 'started' };
     }
     if (active.record.stopRequested) throw new Error('该会话正在停止；停止完成后可继续发送消息');
-    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, queued?.id, attachments, message);
+    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message });
     if (mode === 'followUp' || !active.accepting || isOutreach(active.record)) return enqueue();
     // Serialize input delivery only, never other sessions or the shared directory.
     const delivery = active.deliveries.then(async (): Promise<MessageReceipt> => {
@@ -532,7 +590,10 @@ export class WorkService {
         // makes repeated clicks safe; acceptance does not prove model consumption.
         if (queued) this.store.saveRun({ ...queued, status: 'steered', endedAt: new Date().toISOString() });
       });
-      if (queued) this.emit({ type: 'run', sessionId, runId: queued.id });
+      if (queued) {
+        this.waitingUserRuns.delete(queued.id);
+        this.emit({ type: 'run', sessionId, runId: queued.id });
+      }
       this.emit({ type: 'run', sessionId, runId: active.record.id });
       let removed = false;
       const removeDirective = () => {
@@ -568,10 +629,18 @@ export class WorkService {
     return delivery;
   }
 
-  private queueMessage(sessionId: string, text: string, source: RunRecord['source'], existingId?: string, attachments?: string[], message?: TaskMessage): MessageReceipt {
-    const run: RunRecord = existingId
-      ? { ...this.getRun(existingId), status: 'queued', endedAt: undefined, error: undefined }
-      : { id: randomUUID(), sessionId, input: text, attachments, ...(message && { taskMessages: [message] }), source, status: 'queued', startedAt: '', directives: [] };
+  private queueMessage(sessionId: string, text: string, source: RunRecord['source'], options: {
+    existingId?: string; attachments?: string[]; message?: TaskMessage; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns'>;
+  } = {}): MessageReceipt {
+    const { existingId, attachments, message, notice } = options;
+    const wait = sessionId === this.companionId && source === 'user' && !existingId && !this.active.has(sessionId);
+    const latest = wait && this.waitingUserRuns.size && canMergeInput(text, attachments, message)
+      ? this.store.runs().findLast(item => item.sessionId === sessionId && item.status === 'queued' && item.source === 'user') : undefined;
+    const run: RunRecord = latest && this.waitingUserRuns.has(latest.id) && canMergeInput(latest.input, latest.attachments, latest.taskMessages?.[0])
+      ? { ...latest, directives: [...latest.directives, text], mergedDirectives: latest.directives.length + 1 }
+      : existingId
+        ? { ...this.getRun(existingId), status: 'queued', endedAt: undefined, error: undefined }
+        : { id: randomUUID(), sessionId, input: text, attachments, ...(message && { taskMessages: [message] }), ...notice, source, status: 'queued', startedAt: '', directives: [] };
     const session = this.getSession(sessionId);
     if (session.autoTitle === true && source === 'user') {
       this.store.transaction(() => {
@@ -582,6 +651,10 @@ export class WorkService {
       this.emit({ type: 'session', sessionId });
     } else {
       this.store.saveRun(run);
+      if (wait) {
+        this.lastUserMessageAt = this.now();
+        this.waitingUserRuns.add(run.id);
+      }
       if (source !== 'notification' && source !== 'review') this.touchSession(sessionId);
     }
     if (!this.active.has(sessionId)) {
@@ -601,6 +674,7 @@ export class WorkService {
     if (run.status === 'stopped') return;
     if (run.status !== 'queued') throw new Error('消息已开始执行或引导，不能从等待列表取消');
     this.store.saveRun({ ...run, status: 'stopped', endedAt: new Date().toISOString(), error: '用户取消了这条排队消息。' });
+    this.waitingUserRuns.delete(runId);
     if (!this.active.has(sessionId)) {
       const next = this.store.runs().find(item => item.sessionId === sessionId && item.status === 'queued');
       const task = this.store.tasks().find(item => item.sessionId === sessionId);
@@ -614,6 +688,7 @@ export class WorkService {
     for (const run of this.store.runs().filter(item => item.sessionId === sessionId && item.status === 'queued')) {
       run.status = status; run.error = reason; run.endedAt = new Date().toISOString();
       this.store.saveRun(run);
+      this.waitingUserRuns.delete(run.id);
       this.emit({ type: 'run', sessionId, runId: run.id });
     }
   }
@@ -664,6 +739,10 @@ export class WorkService {
   }
 
   private executionEvent(sessionId: string, event: HarnessEvent): void {
+    if (event.type === 'resource-diagnostics') {
+      if (!this.closing) this.options.resourceDiagnostics?.(event.loaded, event.failed);
+      return;
+    }
     if (event.type === 'review-usage') {
       const active = this.active.get(sessionId);
       if (active) {
@@ -673,6 +752,11 @@ export class WorkService {
       return;
     }
     if (this.closing) return;
+    if (event.type === 'skill-used') {
+      try { this.skills.library.use(event); }
+      catch (error) { this.skillLibraryWarning(error); }
+      return;
+    }
     if (this.getSession(sessionId).skillReview && event.type !== 'notice') return;
     if (event.type === 'interaction' || event.type === 'interaction-end') {
       if (event.type === 'interaction') this.interactions.set(event.interaction.id, { sessionId, request: event.interaction });
@@ -684,7 +768,8 @@ export class WorkService {
     const run = active?.record ?? (event.type === 'notice' ? this.store.runs().findLast(item => item.sessionId === sessionId) : undefined);
     if (!run) { if (event.type === 'interaction' || event.type === 'interaction-end') this.emit({ ...event, sessionId }); return; }
     if (event.type === 'notice') {
-      run.notices = [...(run.notices ?? []), { text: event.text.slice(-12000), level: event.level }].slice(-20);
+      const { text, level, link } = event;
+      run.notices = [...(run.notices ?? []), { text: text.slice(-12000), level, ...(link ? { link } : {}) }].slice(-20);
       this.store.saveRun(run);
     } else if (active) {
       if (event.type === 'tool-end' && !event.isError && (event.name === 'write' || event.name === 'edit')) run.changedFiles = true;
@@ -708,24 +793,32 @@ export class WorkService {
     const run = active.record;
     const previousRef = session.ref;
     const source = session.skillReview;
-    const review = this.skills.prepare(session, () => active.handle?.reviewSkills ?? [], () => !this.closing && !active.abort.signal.aborted);
+    const review = this.skills.prepare(session, () => active.handle?.reviewSkills?.() ?? [], () => !this.closing && !active.abort.signal.aborted);
     try {
       active.abort.signal.throwIfAborted();
       // Old sessions retain their actual cwd; never rebuild or relocate their files.
       workspacePath(session.cwd);
       if (source && !this.skills.allowed(source.sourceId)) throw new Error('来源会话已排除');
-      active.handle = await this.openSession(session, review);
-      if (!run.stopRequested && !active.shutdown && !active.yielding) {
+      const input = review ? this.skills.input(session, run.input) : undefined;
+      const reviewSource = input?.reviewSource;
+      active.handle = await this.openSession(session, review, reviewSource);
+      const mayRun = !run.stopRequested && !active.shutdown && !active.yielding;
+      if (mayRun || (reviewSource && active.yielding && !run.stopRequested && !active.shutdown)) {
         session.ref = active.handle.ref;
         // Model selection may have changed while this execution was opening.
         this.store.saveSession({ ...this.getSession(session.id), ref: session.ref });
         this.emit({ type: 'session', sessionId: session.id });
+      }
+      if (mayRun) {
         const fork = run.input.match(/^\/fork\s+(\S+)$/);
         const compact = run.input.match(/^\/compact(?:\s+([\s\S]*))?$/);
-        const pending = review ? (async () => {
-          const resumed = previousRef && (await this.options.factory.readEntries?.(previousRef))?.some(entry => entry.role === 'user');
-          const material = resumed ? '请从当前复盘记录继续，已暂存的修改可以用 skill_view 读取。'
-            : await this.skills.input(session);
+        const pending = input ? (async () => {
+          // A fork already contains the worker's user messages before the review starts.
+          const resumed = previousRef && (await this.options.factory.readEntries?.(previousRef))?.some(entry => entry.role === 'user'
+            && (!reviewSource || entry.text.startsWith(skillReviewPrompt + '\n\n' + skillReviewToolNotice)));
+          const material = resumed ? (review?.writeApproval ? '请从当前复盘记录继续，已暂存的修改可以用 skill_view 读取。'
+            : '请从当前复盘记录继续，可以用 skill_view 读取当前做法。')
+            : await input.text();
           active.abort.signal.throwIfAborted();
           return active.handle!.run(material);
         })() : fork ? (async () => {
@@ -737,7 +830,7 @@ export class WorkService {
         })() : compact ? (async () => {
           if (!active.handle?.compact) throw new Error('当前执行器不支持手动压缩');
           return { text: await active.handle.compact(compact[1]) };
-        })() : active.handle.run(run.input, run.attachments);
+        })() : active.handle.run(initialInput(run), run.attachments);
         // Observe rejection immediately while queued steering is being delivered.
         // The original promise is still awaited below; failures are not treated as success.
         void pending.catch(() => {});
@@ -754,7 +847,7 @@ export class WorkService {
             removed++;
             this.store.saveRun(run);
             this.emit({ type: 'run', sessionId: session.id, runId: run.id });
-            if (!run.stopRequested && !active.shutdown && !this.closing) this.queueMessage(session.id, text, source, queuedId, attachments, message);
+            if (!run.stopRequested && !active.shutdown && !this.closing) this.queueMessage(session.id, text, source, { existingId: queuedId, attachments, message });
             else if (queuedId) {
               this.store.saveRun({ ...this.getRun(queuedId), status: run.stopRequested ? 'stopped' : 'interrupted',
                 endedAt: new Date().toISOString(), error: '执行已停止，引导未送达。' });
@@ -767,9 +860,11 @@ export class WorkService {
         if (result.evidence && !review && this.skills.allowed(session.id)) run.evidence = result.evidence;
         if (review && source && !active.abort.signal.aborted && !this.closing) {
           const ids = await review.finish();
+          const error = run.notices?.findLast(notice => notice.level === 'error' && (!reviewSource || notice.text.startsWith('skill_manage：')));
           run.result = (result.reviewLimit ? '复盘达到' + result.reviewLimit + '预算。' : '') +
-            (ids.length ? '已提交 ' + ids.length + ' 个待审候选。' : '复盘完成，没有新候选。') + (ids.length && result.text ? '\n' + result.text : '');
-        } else run.result = run.source === 'review' && result.text.trim() === 'NO_REPLY' ? '' : result.text;
+            (ids.length ? (review.writeApproval ? '待确认：' : '') + this.skills.candidates.summarize(ids)
+              : error ? '未能提交改动：' + error.text.split(/\r?\n/, 1)[0] : '复盘完成，没有需要改的做法。');
+        } else if (!review) run.result = run.source === 'review' && result.text.trim() === 'NO_REPLY' ? '' : result.text;
       }
       run.status = run.stopRequested ? 'stopped' : active.shutdown ? 'interrupted' : 'returned';
     } catch (error) {
@@ -777,6 +872,8 @@ export class WorkService {
       run.result ??= active.preview.text || undefined;
       run.status = run.stopRequested ? 'stopped' : active.shutdown ? 'interrupted' : 'failed';
       run.error = this.options.formatError?.(error) ?? (error instanceof Error ? error.message : String(error));
+      if (review && run.status === 'failed' && !this.skills.candidates.draft(session.id))
+        run.result = '未能提交改动：' + run.error.split(/\r?\n/, 1)[0];
     } finally {
       active.accepting = false;
       await active.deliveries;
@@ -807,6 +904,18 @@ export class WorkService {
         this.store.saveRun(run);
         const task = this.store.tasks().find(item => item.sessionId === session.id);
         if (task) this.store.saveTask({ ...task, noticePending: true });
+        if (run.source === 'notification' && run.status === 'returned') {
+          for (const item of this.store.tasks()) if (run.reportedRuns?.[item.id] === item.runId) {
+            this.store.saveTask({ ...item, noticePending: false });
+          }
+        }
+        if (session.role === 'companion' && run.status === 'returned' && run.result) {
+          const links = new Set(Array.from(run.result.matchAll(/\]\(<?miku:skill\/([\w-]+)>?\)/g), match => match[1]));
+          if (links.size) {
+            const ids = this.skills.candidates.unmentioned(() => true).flatMap(({ id }) => links.has(id) ? [id] : []);
+            if (ids.length) this.skills.candidates.markMentioned(ids);
+          }
+        }
       });
       const outreach = isOutreach(run);
       if (outreach) this.outreach?.turnFinished();
@@ -814,15 +923,17 @@ export class WorkService {
       for (const [id, item] of this.interactions) if (item.sessionId === session.id) this.interactions.delete(id);
       this.updateOutreachBusy();
       this.emit({ type: 'run', sessionId: session.id, runId: run.id });
+      if (review) this.skills.candidates.changed();
       if (this.closing || (!outreach && (run.status === 'failed' || run.status === 'interrupted'))) {
         this.endQueued(session.id, 'interrupted', '前一轮未正常完成，排队消息未执行；核对记录后显式继续。');
       }
       this.pumpQueue();
       if (!this.closing && !this.storageError) {
-        if (run.status === 'returned' && (source || run.requestedSkillReview !== undefined || (run.evidence && run.result?.trim()))) {
-          this.skills.afterDelivery(source?.sourceId ?? session.id);
+        if (source && run.status !== 'queued') this.skills.afterDelivery(source.sourceId, run.status === 'returned');
+        else if (run.status === 'returned' && session.role !== 'companion') {
+          this.skills.afterDelivery(session.id, !!run.evidence && !!run.result?.trim());
         }
-        if (run.source !== 'notification') this.drainNotifications();
+        if (run.source !== 'notification' || run.status === 'returned') this.drainNotifications();
       }
     }
   }
@@ -831,7 +942,8 @@ export class WorkService {
     if (this.options.notifyCompanion === false || this.active.has(this.companionId) || this.closing || this.storageError) return;
     const lastNotice = this.store.runs().findLast(run => run.source === 'notification');
     const lastUser = this.store.runs().findLast(run => run.sessionId === this.companionId && run.source === 'user');
-    if (lastNotice?.status === 'stopped' && (!lastUser || lastUser.startedAt <= lastNotice.startedAt)) return;
+    if (lastNotice?.status === 'queued') return;
+    if (lastNotice?.status === 'stopped' && (!lastUser || lastUser.startedAt <= (lastNotice.startedAt || lastNotice.endedAt || ''))) return;
     // Retry delivery using the existing notification run, never replay worker work.
     if (lastNotice?.status === 'failed' && this.now() - Date.parse(lastNotice.endedAt ?? lastNotice.startedAt) < 60000) return;
     const pending = this.store.tasks().filter(task => task.noticePending && !this.active.has(task.sessionId)
@@ -841,25 +953,10 @@ export class WorkService {
       const run = this.getRun(task.runId);
       return { id: task.id, title: task.title, status: run.status, result: run.result ?? '', files: run.files, error: run.error };
     });
-    const run = this.submit(this.companionId,
-      `后台工作有更新：${JSON.stringify(results)}。`,
-      'notification');
-    const current = this.active.get(this.companionId)!;
-    // The live record is the one later saves write; mark it, not a copy.
-    const record = current.record.id === run.id ? current.record : run;
-    record.taskIds = pending.map(task => task.id);
-    record.reportedRuns = Object.fromEntries(pending.map(task => [task.id, task.runId]));
-    this.store.saveRun(record);
-    this.emit({ type: 'run', sessionId: this.companionId, runId: run.id });
-    void current.done.then(() => {
-      if (this.closing || this.getRun(run.id).status !== 'returned') return;
-      for (const task of pending) {
-        const latest = this.store.tasks().find(item => item.id === task.id);
-        if (latest?.runId === task.runId) this.store.saveTask({ ...latest, noticePending: false });
-      }
-      this.updateOutreachBusy();
-      this.drainNotifications();
-    }).catch(error => this.failStorage(error));
+    this.queueMessage(this.companionId, `工作有更新：${JSON.stringify(results)}。`, 'notification', { notice: {
+      taskIds: pending.map(task => task.id),
+      reportedRuns: Object.fromEntries(pending.map(task => [task.id, task.runId])),
+    } });
   }
 
   async wait(sessionId: string): Promise<void> {
@@ -915,7 +1012,10 @@ export class WorkService {
     if (this.timer || this.closing) return;
     if (this.options.personalMemory) {
       this.outreach = new OutreachTimer(() => this.now(), () => {
-        try { this.submit(this.companionId, ownTimePrompt, 'review'); }
+        try {
+          const candidates = this.skills.candidates.unmentioned(id => this.skills.allowed(id));
+          this.submit(this.companionId, ownTimeWithSkills(candidates), 'review');
+        }
         catch (error) { this.failStorage(error); }
       });
       this.updateOutreachBusy();
@@ -947,7 +1047,16 @@ export class WorkService {
       }
     }
     this.drainNotifications();
+    if (this.waitingUserRuns.size) this.pumpQueue();
+    try {
+      this.skills.library.tick(now, cutoff => !this.active.size && this.store.skillCuratorIdle(cutoff), error => this.skillLibraryWarning(error));
+    } catch (error) { this.skillLibraryWarning(error); }
     if (this.options.personalMemory) this.memory.tick();
+  }
+
+  private skillLibraryWarning(error: unknown) {
+    this.emit({ type: 'notice', sessionId: this.companionId, level: 'warning',
+      text: 'Skill 库维护失败：' + (this.options.formatError?.(error) ?? String(error)) });
   }
 
   private getFiles(): WorkspaceManager { return this.files ??= new WorkspaceManager(this.options.dataDir); }

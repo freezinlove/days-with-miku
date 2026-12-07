@@ -1,10 +1,55 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { startServer } from '../src/server.js';
 import { events, request } from '../src/client.js';
+import type { ResourceInfo, ServerEvent, SkillsOverview } from '../src/protocol.js';
 import type { MessageReceipt, RunRecord, ScheduleRecord, TaskRecord } from '../src/work/index.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
+
+test('resource and skill invalidations share SSE sequence, follow persistence, and carry no payload', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state')), factory = new ControlledFactory();
+  config.skills!.write_approval = true;
+  const app = await startServer(config, factory), work = app.work;
+  const abort = new AbortController(), received: ServerEvent[] = [];
+  const listening = events(config.dataDir, event => { received.push(event); }, abort.signal);
+  try {
+    await until(() => received.some(e => e.type === 'snapshot'));
+    const invalid = tmp.dir('empty');
+    assert.deepEqual(await request(config.dataDir, '/resources', { action: 'add', source: invalid }), { message: '正在安装…' });
+    await until(() => received.filter(e => e.type === 'resources').length >= 2);
+    const failed = (await request<ResourceInfo>(config.dataDir, '/resources')).items[0]!;
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.error!, /不是 Pi 包/);
+    assert.equal(existsSync(join(config.dataDir, 'pi', 'settings.json')), false);
+    await request(config.dataDir, '/resources', { action: 'remove', id: failed.id });
+    await until(() => received.filter(e => e.type === 'resources').length === 3);
+
+    const s = work.createSession('user', '候选测试', tmp.dir('project'));
+    await work.send(s.id, '生成候选'); await until(() => factory.pending.has(s.id));
+    const tool = factory.opened.find(o => o.id === s.id)!.tools!.find(item => item.name === 'skill_manage')!;
+    const candidate = await tool.execute({ rationale: '减少返工。', operations: [
+      { name: 'fixture', action: 'create', content: '---\nname: fixture\ndescription: Fixture method.\n---\nVerify results.\n' },
+    ] }) as { pending_id: string };
+    await until(() => received.some(e => e.type === 'skills'), 1000);
+    const overview = await request<SkillsOverview>(config.dataDir, '/skills');
+    assert.equal(overview.candidates[0]?.id, candidate.pending_id);
+    assert.equal(overview.candidates[0]?.rationale, '减少返工。');
+    await request(config.dataDir, '/skills/' + candidate.pending_id + '/reject', {});
+    await until(() => received.filter(e => e.type === 'skills').length >= 2);
+    assert.equal((await request<SkillsOverview>(config.dataDir, '/skills')).candidates[0]?.status, 'rejected');
+
+    for (const event of received) {
+      if (event.type !== 'skills' && event.type !== 'resources') continue;
+      assert.deepEqual(Object.keys(event).sort(), ['seq', 'sessionId', 'type']);
+      assert.equal(event.sessionId, work.companionId);
+    }
+    assert.ok(received.every((event, index) => !index || event.seq > received[index - 1]!.seq));
+    factory.finish(s.id); await work.wait(s.id);
+  } finally { abort.abort(); await listening; await app.close(); tmp.cleanup(); }
+});
 
 test('HTTP worker creation validates attachments before accepting and persists them in the queue', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
@@ -44,7 +89,7 @@ test('HTTP schedule management reaches the live backend timer and regular worker
     factory.finish(user.id); await app.work.wait(user.id);
     await until(() => factory.pending.has(task.session.id));
     factory.finish(task.session.id); await app.work.wait(task.session.id);
-    await until(() => factory.inputs.some(item => item.text.startsWith('后台工作有更新')));
+    await until(() => factory.inputs.some(item => item.text.startsWith('工作有更新')));
     await request(config.dataDir, `/schedules/${job.id}`, { title: 'edited', goal: 'new goal', cwd, when: 'every 1h' });
     assert.equal(app.work.listSchedules()[0]!.enabled, false);
     await request(config.dataDir, `/schedules/${job.id}/resume`, {});

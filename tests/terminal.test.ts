@@ -150,11 +150,11 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     const lastUser = JSON.stringify(input.messages.findLast((m: Packet) => m.role === 'user'));
     if (lastUser.includes('PRIVATE_GOAL')) { worker = response; return; }
     if (lastUser.includes('补充一句')) { answer(response, '记下了蓝色。'); return; }
-    if (lastUser.includes('后台工作有更新') && userFirst) { answer(response, '检查完成。'); return; }
-    if (input.messages.at(-1).role === 'user' && !lastUser.includes('后台工作有更新')) {
+    if (lastUser.includes('工作有更新') && userFirst) { answer(response, '检查完成。'); return; }
+    if (input.messages.at(-1).role === 'user' && !lastUser.includes('工作有更新')) {
       answer(response, { name: 'work_delegate', args: { title: '检查配色', goal: 'PRIVATE_GOAL', cwd } }); return;
     }
-    if (!userFirst && !lastUser.includes('后台工作有更新')) { answer(response, '我来看看。'); return; }
+    if (!userFirst && !lastUser.includes('工作有更新')) { answer(response, '我来看看。'); return; }
     main = response;
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     response.write('data: ' + JSON.stringify({ id: 'stub', choices: [{ index: 0, delta: { role: 'assistant', content: '先前的答复。' }, finish_reason: null }] }) + '\n\n');
@@ -196,8 +196,12 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     assert.match(notice.input, /PRIVATE_RESULT/);
     assert.equal(notice.status, 'returned');
     await app.close();
-    app = await openTerminal({ dataDir: f.config.dataDir, terminal: new TestTerminal() });
+    const reopened = new TestTerminal();
+    app = await openTerminal({ dataDir: f.config.dataDir, terminal: reopened });
     check(screen(app));
+    await until(() => app!.state.connected);
+    reopened.send('/history');
+    await until(() => screen(app!).includes('会话历史') && screen(app!).includes('工作有更新：'));
   } finally { main?.destroy(); worker?.destroy(); await app?.close(); await backend.close(); await f.close(); }
 });
 
@@ -214,7 +218,7 @@ test('worker reports reach main in full while TUI shows its reply and keeps the 
     await until(() => screen(app!).includes('收到更新'));
     assert.doesNotMatch(screen(app), /Worker 结果已送达主 Agent|后台更新/);
     assert.doesNotMatch(screen(app), /WORKER_ORIGINAL_REPORT/);
-    assert.match(factory.inputs.find(item => item.text.startsWith('后台工作有更新：'))!.text, /WORKER_ORIGINAL_REPORT/);
+    assert.match(factory.inputs.find(item => item.text.startsWith('工作有更新：'))!.text, /WORKER_ORIGINAL_REPORT/);
     terminal.key('\x1b[15~'); terminal.key('\r');
     assert.match(screen(app), /WORKER_ORIGINAL_REPORT/);
   } finally { await app?.close(); await backend.close(); tmp.cleanup(); }
@@ -505,6 +509,7 @@ test('TUI loads legacy records separately and preserves apply/undo without putti
 
 test('user can request review, inspect the actual skill diff, return to approve, and undo from the TUI', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), terminal = new TestTerminal();
+  config.skills!.write_approval = true;
   const path = join(tmp.dir('state/pi/skills/delivery'), 'SKILL.md');
   const original = '---\nname: delivery\ndescription: Verify deliverables.\n---\nReopen the file.\n';
   writeFileSync(path, original);
@@ -513,7 +518,7 @@ test('user can request review, inspect the actual skill diff, return to approve,
   factory.open = async options => {
     const session = await open(options);
     if (!options.skillReview) return session;
-    return { ...session, reviewSkills: [{ name:'delivery', description:'Verify', filePath:path }], run: async () => {
+    return { ...session, reviewSkills: () => [{ name:'delivery', description:'Verify', filePath:path }], run: async () => {
       const tool = (name: string) => options.tools!.find(t => t.name === name)!;
       await tool('skill_view').execute({name:'delivery'});
       await tool('skill_manage').execute({operations:[{name:'delivery',action:'patch',old_string:'Reopen the file.',new_string:'Check the exported file.'}]});
@@ -529,13 +534,13 @@ test('user can request review, inspect the actual skill diff, return to approve,
     app = await openTerminal({dataDir:config.dataDir,terminal,sessionId:user.id});
     await until(()=>app!.state.connected);
     terminal.send('/refine'); await until(()=>server.work.skills.list().length===1 && app!.state.notice.includes('已安排后台复盘'));
-    terminal.send('/skills'); await until(()=>screen(app!).includes('待审 · delivery'));
+    terminal.send('/skills'); await until(()=>screen(app!).includes('等你确认 · delivery'));
     terminal.key('\r'); await until(()=>screen(app!).includes('查看完整差异'));
     terminal.key('\r'); await until(()=>screen(app!).includes('Check the exported file.'));
     assert.equal(readFileSync(path,'utf8'),original);
     terminal.key('\x1b'); await until(()=>screen(app!).includes('查看完整差异'));
-    terminal.key('\x1b[B');terminal.key('\r');await until(()=>readFileSync(path,'utf8').includes('Check the exported file.') && app!.state.notice.includes('已启用'));
-    terminal.send('/skills');await until(()=>screen(app!).includes('已启用 · delivery'));
+    terminal.key('\x1b[B');terminal.key('\r');await until(()=>readFileSync(path,'utf8').includes('Check the exported file.') && app!.state.notice.includes('在用的'));
+    terminal.send('/skills');await until(()=>screen(app!).includes('在用的 · delivery'));
     terminal.key('\r');await until(()=>screen(app!).includes('撤回'));
     terminal.key('\x1b[B');terminal.key('\r');await until(()=>readFileSync(path,'utf8')===original);
   } finally { await app?.close(); await server.close(); tmp.cleanup(); }
