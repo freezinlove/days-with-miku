@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { matchQuoteInput, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
+import { clampModelThinking, matchQuoteInput, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
 import { updateRunPreview } from '../preview.js';
 import { workspacePath, WorkspaceManager } from '../workspace/index.js';
 import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
@@ -11,6 +11,7 @@ import { companionRole, ownTimePrompt, ownTimeWithSkills, reflectionPrompt } fro
 import { WorkMemory } from './personal-memory.js';
 import { OutreachTimer } from './outreach.js';
 import { nextSchedule, prepareSchedule } from './schedules.js';
+import type { DesktopModelRequest, DesktopModels, DesktopProviders } from '../protocol.js';
 import type { MessageMode, MessageReceipt, RunPreview, RunRecord, TaskMessage, ScheduleInput, ScheduleRecord, SessionRecord, TaskRecord, WorkEvent } from './types.js';
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord, WorkEvent, WorkSnapshot } from './types.js';
 export type { ScheduleInput, ScheduleRecord } from './types.js';
@@ -34,6 +35,7 @@ interface WorkOptions {
   persona?: string;
   personalMemory?: boolean;
   factory: ExecutionFactory;
+  defaultModel?: () => ModelSelection | undefined;
   maxWorkers?: number;
   notifyCompanion?: boolean;
   formatError?: (error: unknown) => string;
@@ -217,7 +219,8 @@ export class WorkService {
       appendPrompt: skillReviewPrompt + (active?.record.input ? '\n\n' + skillReviewFocus + '\n' + active.record.input : ''),
       tools: review.tools(), onEvent: event => this.executionEvent(session.id, event) });
     const role = review ? this.getSession(session.skillReview!.sourceId).role : session.role;
-    return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model, thinking: session.thinking,
+    return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model,
+      thinking: session.thinking ?? (role === 'companion' ? 'low' : undefined),
       ...(role === 'companion' ? {
         rolePrompt: companionRole,
         speakingFirst: isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
@@ -293,17 +296,57 @@ export class WorkService {
     return session;
   }
 
-  async selectDesktopModel(model: ModelSelection, level?: string) {
-    const catalog = await this.models(this.companionId);
-    const selected = catalog.models.find(m => m.provider === model.provider && m.id === model.id);
-    if (!selected) throw Error('模型不可用，请检查连接和模型能力');
-    if (level !== undefined && !selected.levels?.includes(level)) throw Error('该模型不支持这个思考档位');
+  async desktopModels(providers: DesktopProviders): Promise<DesktopModels> {
+    const catalog = await this.options.factory.getModels?.();
+    const available = new Map<string, Map<string, DesktopModels['groups'][number]['models'][number]>>();
+    for (const model of catalog?.models ?? []) {
+      if (!available.has(model.provider)) available.set(model.provider, new Map());
+      available.get(model.provider)!.set(model.id, { ...model, available: true });
+    }
+    const groups: DesktopModels['groups'] = [];
+    const add = (provider: string, name: string, models: { id: string; name: string }[]) => {
+      const registered = available.get(provider);
+      available.delete(provider);
+      if (models.length) groups.push({ provider, name, models: models.map(m =>
+        registered?.get(m.id) ?? { ...m, provider, available: false }) });
+    };
+    for (const relay of providers.relays) add(relay.id, relay.name, relay.models.map(id => ({ id, name: id })));
+    for (const preset of providers.native) {
+      if (preset.configured || available.has(preset.id)) add(preset.id, preset.name, preset.models);
+    }
+    for (const [provider, models] of available) groups.push({ provider, name: provider, models: [...models.values()] });
+    // Report the level each slot will actually run with, so clients never guess defaults or clamping.
+    const main = this.getSession(this.companionId), companion = main.model ?? catalog?.defaultModel;
+    const level = (selection: ModelSelection | undefined, wanted: string) => {
+      const levels = groups.find(g => g.provider === selection?.provider)?.models.find(m => m.id === selection?.id)?.levels;
+      return levels?.length ? clampModelThinking(levels, wanted) : wanted;
+    };
+    const worker = main.newWorkerModel?.model;
+    return { companion: { model: companion, thinking: level(companion, main.thinking ?? 'low') },
+      worker: { model: worker, thinking: level(worker ?? companion, main.newWorkerModel?.thinking ?? 'medium') }, groups };
+  }
+
+  async selectDesktopModel({ role, provider, id, thinking }: DesktopModelRequest, providers: DesktopProviders): Promise<{ pending: boolean }> {
+    if (role !== 'companion' && role !== 'worker') throw Error('请选择模型用途');
+    const hasModel = provider !== undefined || id !== undefined;
+    let model: ModelSelection | undefined;
+    if (hasModel || role === 'companion') {
+      if (typeof provider !== 'string' || !provider.trim() || typeof id !== 'string' || !id.trim()) throw Error('请提供完整的模型选择');
+      model = { provider: provider.trim(), id: id.trim() };
+    }
+    if (thinking !== undefined && (typeof thinking !== 'string' || !thinking.trim())) throw Error('思考档位必须为非空文本');
+    const desktop = await this.desktopModels(providers);
+    const find = (selection?: ModelSelection) => desktop.groups.find(g => g.provider === selection?.provider)?.models.find(m => m.id === selection?.id);
+    if (model && !find(model)?.available) throw Error('模型不可用，请检查连接和凭据');
     const current = this.getSession(this.companionId);
-    const sameModel = current.model?.provider === model.provider && current.model.id === model.id;
-    const thinking = level ?? (sameModel && current.thinking && selected.levels?.includes(current.thinking) ? current.thinking : selected.defaultThinking);
-    this.store.saveSession({ ...current, model, thinking, newWorkerModel: { model, thinking } });
+    const companion = role === 'companion';
+    const levels = find(model ?? desktop.companion.model)?.levels;
+    const level = thinking ?? (companion ? current.thinking ?? 'low' : current.newWorkerModel?.thinking ?? 'medium');
+    const clamped = levels ? clampModelThinking(levels, level) : level;
+    if (this.closing) throw Error('后台正在关闭');
+    this.store.saveSession(companion ? { ...current, model, thinking: clamped } : { ...current, newWorkerModel: { model, thinking: clamped } });
     this.emit({ type: 'session', sessionId: current.id });
-    return { model, thinking, pending: this.active.has(current.id) };
+    return { pending: companion && this.active.has(current.id) };
   }
 
   createSession(role: SessionRole, title: string | undefined, cwd?: string, options: { workspaceId?: string } = {}): SessionRecord {
@@ -337,8 +380,10 @@ export class WorkService {
     if (workspace && workspace.status !== 'ready') throw new Error('历史副本尚未准备完成；请先核对其已有文件，不自动重建');
     const directory = workspace?.cwd ?? cwd;
     if (!directory?.trim() || !isAbsolute(directory)) throw new Error('请明确指定工作目录的绝对路径');
+    const main = role === 'worker' ? this.getSession(this.companionId) : undefined;
     return {
-      ...(role === 'worker' && this.getSession(this.companionId).newWorkerModel),
+      ...(main && { model: main.newWorkerModel?.model ?? main.model ?? this.options.defaultModel?.(),
+        thinking: main.newWorkerModel?.thinking ?? 'medium' }),
       id: randomUUID(), role, title, cwd: workspacePath(directory), workspaceId: workspace?.id, createdAt: this.timestamp(),
     };
   }

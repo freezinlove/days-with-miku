@@ -1,15 +1,45 @@
 import type { RunPreview, WorkEvent, WorkSnapshot } from './work/index.js';
-import type { ModelCatalog, ModelOption, ModelSelection, RelayModelMatch } from './harness/index.js';
+import type { ModelCatalog, ModelOption, ModelSelection } from './harness/index.js';
 export type { ModelSelection, ModelOption } from './harness/index.js';
 export type { Interaction, InteractionAnswer, SessionDetails, LoginProvider, LoginState } from './harness/index.js';
 export type SessionModels = ModelCatalog & { selected?: ModelSelection };
-export interface DesktopModel extends ModelOption {
-  match: RelayModelMatch['match']; available: boolean; candidates?: ModelSelection[];
-}
+
+// Desktop model settings. Users give an address, a key and model IDs; capabilities fall back to defaults.
+export type ModelRole = 'companion' | 'worker';
+/** A missing worker model means new work follows her model. Thinking is clamped to the model's levels. */
+export interface ModelSlot { model?: ModelSelection; thinking?: string }
+export interface DesktopModel extends ModelOption { available: boolean }
 export interface DesktopModels {
-  selected?: ModelSelection;
-  groups: { provider: string; name: string; total: number; available: number; models: DesktopModel[] }[];
+  companion: ModelSlot;
+  worker: ModelSlot;
+  groups: { provider: string; name: string; models: DesktopModel[] }[];
 }
+/** POST /desktop-model. A worker request without provider and id follows her model again. */
+export interface DesktopModelRequest { role: ModelRole; provider?: string; id?: string; thinking?: string }
+/** Optional per-model corrections; any omitted field uses the catalog, the service's list, then the default. */
+export interface ModelOverride { id: string; contextWindow?: number; maxTokens?: number; input?: ('text' | 'image')[]; reasoning?: boolean }
+export type RelayApi = 'openai-completions' | 'openai-responses' | 'anthropic-messages';
+export interface DesktopProviders {
+  native: {
+    id: string; name: string; methods: ('oauth' | 'api_key')[];
+    hasKey: boolean; authenticated: boolean; configured: boolean; tested?: string;
+    models: { id: string; name: string }[]; overrides: ModelOverride[];
+  }[];
+  relays: {
+    id: string; name: string; api: RelayApi; baseUrl: string; hasKey: boolean; tested?: string;
+    models: string[]; overrides: ModelOverride[];
+  }[];
+}
+/** POST /connections. An empty name is derived from the address host. */
+export interface RelaySaveRequest {
+  id?: string; name?: string; api: RelayApi; baseUrl: string; apiKey?: string;
+  models: string[]; overrides?: ModelOverride[];
+}
+/** POST /connections/preset */
+export interface PresetSaveRequest { provider: string; apiKey?: string; overrides?: ModelOverride[] }
+/** POST /connections/discover: IDs for autocomplete only; nothing is saved. */
+export interface DiscoverRequest { id?: string; api: RelayApi; baseUrl: string; apiKey?: string }
+export interface DiscoverResult { ids: string[] }
 
 export interface PomodoroSettings {
   work: number; rounds: number; rest: number;

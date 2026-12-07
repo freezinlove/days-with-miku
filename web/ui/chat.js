@@ -8,6 +8,7 @@ import { stickerHtml, stickers, stickerTag, stickerText } from './stickers.js';
 
 const icon = id => `<svg class="i"><use href="#${id}"/></svg>`;
 const failed = { failed: '这一轮没有完成', stopped: '已停止', interrupted: '后台重启，这一轮被中断' };
+const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?(?:length|window)|maximum context|image|vision|multimodal|api[ _-]?key|unauthori[sz]ed|authentication|\b40[13]\b/i;
 const dots = '<div class="dots"><i></i><i></i><i></i></div>';
 const absolute = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
 const baseName = path => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
@@ -131,9 +132,11 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       const failure = run.error || failed[run.status];
       // A failure is one plain line; the full text (stacks, paths) stays in the tooltip.
       const firstLine = run.error?.split(/\r?\n/)[0].replace(/\s+Require stack:.*$/, '');
+      // Limits, images and keys rejected by the service are fixed in model settings.
+      const fix = run.error && modelFixable.test(run.error) ? ' <a href="#" data-href="miku:settings/model">去模型设置</a>' : '';
       if (failure && run.source !== 'review') list.push({ key: run.id + '/err', sys: true, urgent: true,
         text: run.error ? '出错了：' + firstLine : failure,
-        html: run.error ? `<span title="${esc(run.error)}">${esc('出错了：' + firstLine)}</span>` : esc(failure) });
+        html: run.error ? `<span title="${esc(run.error)}">${esc('出错了：' + firstLine)}</span>${fix}` : esc(failure) });
     }
     if (userTyping) list.push({ key: 'me/typing', me: true, html: `<div class="bub">${dots}</div>` });
     if (state.storageError) list.push({ key: 'storage-error', sys: true, urgent: true, text: state.storageError, html: esc(state.storageError) });

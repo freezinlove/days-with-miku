@@ -6,7 +6,7 @@ import { mountResources } from './resources.js';
 
 const pages = [['model', '模型'], ['ext', '工具与扩展'], ['persona', '人格'], ['sound', '声音'], ['data', '数据'], ['about', '关于']];
 
-export function settingsPanel({ api, desktop, music, picker, store }) {
+export function settingsPanel({ api, desktop, music, models, store }) {
   return {
     render(el, params, nav) {
       let page = params.page || 'model';
@@ -25,7 +25,7 @@ export function settingsPanel({ api, desktop, music, picker, store }) {
         async model(signal) {
           const mount = document.createElement('div');
           pg.replaceChildren(mount);
-          await connectionForm(mount, { api, desktop, picker, edit: params.edit, signal });
+          await connectionForm(mount, { api, desktop, models, edit: params.edit, signal });
           params.edit = undefined;
         },
         ext(signal) { mountResources(pg, { api, desktop, store, nav, signal }); },

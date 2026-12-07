@@ -3,7 +3,7 @@ import { updateRunPreview } from '../../dist/preview.js';
 import { Director } from '../director/director.js';
 import { createStore } from './store.js';
 import { createChat } from '../ui/chat.js';
-import { modelPicker } from '../ui/model-picker.js';
+import { modelSettings } from '../ui/models.js';
 import { createPanel, icon } from '../ui/panel.js';
 import { tasksPanel, taskPanel, localFilePanel } from '../ui/tasks.js';
 import { skillsPanel, skillPanel } from '../ui/skills.js';
@@ -38,8 +38,8 @@ async function start() {
     onSent: () => { userSendAt = Date.now(); },
     onLink: href => {
       // Her internal links open our own panels; they never reach the system.
-      const inner = /^miku:(skill\/(.+)|settings\/resources)$/.exec(href);
-      if (inner) return inner[2] ? openSkill(decodeURIComponent(inner[2])) : nav.open('settings', { page: 'ext' }, { replace: true });
+      const inner = /^miku:(skill\/(.+)|settings\/(resources|model))$/.exec(href);
+      if (inner) return inner[2] ? openSkill(decodeURIComponent(inner[2])) : nav.open('settings', { page: inner[3] === 'model' ? 'model' : 'ext' }, { replace: true });
       if (href.startsWith('miku:')) return;
       if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(href)) {
         let file = href;
@@ -48,8 +48,7 @@ async function start() {
       } else desktop.shell.open(href).catch(error => chat.system(error.message));
     },
   });
-  const picker = modelPicker({ store, api, onAvailability: ready => chat.setEnabled(ready, '请在设置里选择已启用的模型'),
-    onEdit: edit => nav.open('settings', { page: 'model', edit }, { replace: true }) });
+  const models = modelSettings({ store, api, onAvailability: ready => chat.setEnabled(ready, '先在设置里选好 Miku 用的模型') });
   chat.setEnabled(false, '正在读取模型设置…');
   const music = createMusic({ desktop, onChange: state => crt?.update(state), onOpenCrt: () => openCrt() });
   const annotate = createAnnotator({ chat, desktop });
@@ -58,7 +57,7 @@ async function start() {
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, store }), skill: skillPanel({ api, store, onChanged: refreshSkills, onOpenTask: openSourceTask }),
-      settings: settingsPanel({ api, desktop, music, picker, store }), resource: resourcePanel({ api, desktop, store }),
+      settings: settingsPanel({ api, desktop, music, models, store }), resource: resourcePanel({ api, desktop, store }),
     },
     onChange: top => { if (top) { choosingMusic = false; pomodoro.collapse(); } renderRail(); stage?.setMaxFps(top ? 30 : 60); },
   });
@@ -194,7 +193,7 @@ async function start() {
   retry.onclick = loadRoom;
   void loadRoom();
   await music.reload();
-  if (await picker.refresh()) chat.setEnabled(true);
+  if (await models.refresh().catch(() => false)) chat.setEnabled(true);
   else {
     chat.setEnabled(false, '先在设置里接上模型');
     nav.open('settings', { page: 'model' });

@@ -10,17 +10,31 @@ import {
 import type { TSchema } from 'typebox';
 import type { AppConfig } from '../config.js';
 import { readApiKey, redactError } from '../config.js';
-import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, RelayModelMatch, ModelPreset } from './index.js';
+import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, ModelPreset } from './index.js';
 import { piNative } from './native.js';
 import { configurePiDirectory } from './resources.js';
-import { configureModel, draftMatches, registerConnections } from './models.js';
-import { bookPath, readBook } from '../model-connections.js';
+import { configureModel, registerConnections } from './models.js';
+import { bookPath, connectionKey, readBook } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
 import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, outreachType, promptReview, restoreLegacyOutreachTools, workUpdateType } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 const skillReviewTools = new Set(['skills_list', 'skill_view', 'skill_manage', 'read', 'grep', 'find', 'ls']);
+
+export function configuredModel(config: AppConfig): ModelSelection | undefined {
+  if (config.model.provider && config.model.model) return { provider: config.model.provider, id: config.model.model };
+  const settings = SettingsManager.create(resolve(config.dataDir, 'companion-workspace'), resolve(config.dataDir, 'pi'), { projectTrusted: false });
+  const provider = settings.getDefaultProvider(), id = settings.getDefaultModel();
+  return provider && id ? { provider, id } : undefined;
+}
+
+export function clampModelThinking(levels: readonly string[], level: string) {
+  // Reconstruct the capability Pi uses for clamping from the catalog's UI projection.
+  const thinkingLevelMap = Object.fromEntries(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+    .map(name => [name, levels.includes(name) ? name : null]));
+  return clampThinkingLevel({ reasoning: true, thinkingLevelMap } as Parameters<typeof clampThinkingLevel>[0], level as ModelThinkingLevel);
+}
 
 function forkSkillReview(source: NonNullable<OpenOptions['reviewSource']>, sessionDir: string, cwd: string, routed: boolean) {
   if (!existsSync(source.ref)) throw new Error('本轮 Pi 记录不可用');
@@ -105,7 +119,6 @@ export function digestReviewInput(input: string) {
 
 export class PiSessionFactory implements ExecutionFactory {
   private runtime?: Promise<ModelRuntime>;
-  private readonly relayMatches = new WeakMap<ModelRuntime, RelayModelMatch[]>();
   private readonly presets = new WeakMap<ModelRuntime, ModelPreset[]>();
   private modelsConfig?: string;
   private interactions = new Map<string, (value: InteractionAnswer) => void>();
@@ -145,34 +158,23 @@ export class PiSessionFactory implements ExecutionFactory {
     if (key && (!config.model.baseUrl || runtime.getModel(config.model.provider, config.model.model))) {
       await runtime.setRuntimeApiKey(config.model.provider, key);
     }
-    const relays = new Set(readBook(config).connections.map(c => c.id));
+    const relays = new Set(readBook(config, false).connections.map(c => c.id));
     this.presets.set(runtime, runtime.getProviders().filter(provider => !relays.has(provider.id))
       .map(provider => ({ id: provider.id, name: provider.name,
         methods: [...(provider.auth.oauth ? ['oauth' as const] : []), ...(provider.auth.apiKey ? ['api_key' as const] : [])],
         models: runtime.getModels(provider.id).map(({ id, name, contextWindow, maxTokens }) => ({ id, name, contextWindow, maxTokens })),
       })).filter(provider => provider.models.length));
-    this.relayMatches.set(runtime, await registerConnections(runtime, config));
+    await registerConnections(runtime, config);
     return runtime;
-  }
-
-  private defaultModel(): ModelSelection | undefined {
-    if (this.config.model.provider && this.config.model.model) return { provider: this.config.model.provider, id: this.config.model.model };
-    const settings = SettingsManager.create(resolve(this.config.dataDir, 'companion-workspace'), resolve(this.config.dataDir, 'pi'), { projectTrusted: false });
-    const provider = settings.getDefaultProvider();
-    const id = settings.getDefaultModel();
-    return provider && id ? { provider, id } : undefined;
   }
 
   async getModels(currentThinking?: string): Promise<ModelCatalog> {
     const runtime = await this.getRuntime();
-    const book = readBook(this.config), connections = new Map(book.connections.map(c => [c.id, c]));
+    const book = readBook(this.config, false), connections = new Map(book.connections.map(c => [c.id, c]));
+    const keyed = new Set(book.connections.filter(c => !c.deleted && connectionKey(this.config, book, c.id)).map(c => c.id));
     const models = (await runtime.getAvailable()).filter(m => {
       const c = connections.get(m.provider);
-      if (c?.deleted) return false;
-      if (c?.enabled) return c.enabled.includes(m.id);
-      if (c?.retired?.includes(m.id) && !c.manual.some(model => model.id === m.id)) return false;
-      const enabled = Object.hasOwn(book.presets ?? {}, m.provider) ? book.presets?.[m.provider]?.enabled : undefined;
-      return !enabled || enabled.includes(m.id);
+      return !c || (keyed.has(c.id) && (c.legacy || c.models.includes(m.id)));
     });
     // Only presentation data crosses the execution boundary, never SDK objects or credentials.
     const settings = SettingsManager.create(resolve(this.config.dataDir, 'companion-workspace'), resolve(this.config.dataDir, 'pi'), { projectTrusted: false });
@@ -182,13 +184,8 @@ export class PiSessionFactory implements ExecutionFactory {
         provider: m.provider, id: m.id, name: m.name, levels: getSupportedThinkingLevels(m),
         defaultThinking: clampThinkingLevel(m, settings.getModelThinkingLevel(m.provider, m.id) ?? fallback),
       })),
-      defaultModel: this.defaultModel(),
+      defaultModel: configuredModel(this.config),
     };
-  }
-
-  async getRelayModelMatches(draft?: { api: string; ids: string[] }) {
-    const runtime = await this.getRuntime();
-    return draft ? draftMatches(runtime, this.config, draft) : this.relayMatches.get(runtime) ?? [];
   }
 
   async testModel(selection: ModelSelection) {

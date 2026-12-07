@@ -64,7 +64,7 @@ export async function checkDesktopWrite(window, profile) {
   });
   await new Promise(resolve => relay.listen(0, '127.0.0.1', resolve));
   const began = Date.now();
-  const paths = new Set(['/connections/discover', '/connections', '/desktop-providers', '/desktop-models']);
+  const paths = new Set(['/connections/discover', '/connections', '/desktop-providers', '/desktop-models', '/desktop-model', '/desktop-model/test']);
   const subscriptions = ['create', 'headers', 'error'].map(event => {
     const topic = channel('undici:request:' + event);
     const listen = ({ request, response, error }) => {
@@ -93,7 +93,7 @@ export async function checkDesktopWrite(window, profile) {
         return;
       }
       if (reported && !late.includes(label)) late.push(label);
-      if (elapsed >= 85000 || (!state.busy && state.note && !state.note.startsWith('获取到') && !state.note.startsWith('正在获取'))) {
+      if (elapsed >= 85000 || (!state.busy && state.note)) {
         const saved = await request(dir, '/connections');
         throw Error(label + '未完成 ' + JSON.stringify(state) + '；后台已保存测试连接=' + saved.some(c => c.name === 'Local write check'));
       }
@@ -104,29 +104,25 @@ export async function checkDesktopWrite(window, profile) {
     const click = selector => read(`document.querySelector(${JSON.stringify(selector)}).click()`);
     await watchForm("!!document.querySelector('[data-add-provider]')", '打开设置');
     await click('[data-add-provider]');
-    await click('[data-add-custom]');
+    await click('[data-relay=openai-completions]');
     const base = 'http://127.0.0.1:' + relay.address().port + '/v1';
     await read(`document.querySelector('[data-name]').value='Local write check';
       document.querySelector('[data-endpoint]').value=${JSON.stringify(base)};
-      document.querySelector('[data-protocol]').value='openai-completions';
-      document.querySelector('[data-secret]').value='write-check-fixture'`);
-    console.log('点击获取目录', Date.now() - began, 'ms');
-    await click('[data-refresh]');
-    await watchForm("!!document.querySelector('[data-id=writer]') && !document.querySelector('.connection-form').inert", '获取模型目录');
-    const row = '.model-candidate[data-id=writer]';
-    await click(row + ' [data-enable]');
-    await click(row + ' [data-expand-model]');
-    await click(row + ' [data-use-suggestion]');
+      document.querySelector('[data-secret]').value='write-check-fixture';
+      document.querySelector('[data-model]').value='writer'`);
     console.log('点击保存', Date.now() - began, 'ms');
     await click('.connection-form [type=submit]');
-    await watchForm("!!document.querySelector('[data-provider-edit]')", '保存模型设置');
+    await watchForm("!!document.querySelector('[data-provider-edit]')", '保存并测试连接');
+    assert.match(await read("document.querySelector('[data-provider-note]').textContent"), /测试通过/);
     const provider = await read("document.querySelector('[data-provider-edit]').dataset.providerEdit");
-    await click('[data-nav=close]');
-    await click('#model-trigger');
-    const writerButton = `[...document.querySelectorAll('#model-list button')].find(b => b.textContent === 'writer')`;
-    await until(() => read(`!!(${writerButton})`), 'model in composer');
+    await click('[data-role=companion] summary');
+    const writerButton = `[...document.querySelectorAll('[data-role=companion] .combo-list button')].find(b => b.textContent === 'writer')`;
+    await until(() => read(`!!(${writerButton})`), 'model in settings');
     await read(`${writerButton}.click()`);
-    await until(() => read("document.querySelector('#model-trigger').textContent==='writer' && !document.querySelector('#input').disabled"), 'selected model');
+    await until(() => read("document.querySelector('[data-role=companion] summary').textContent==='writer' && !document.querySelector('#input').disabled"), 'selected model');
+    assert.match(await read("document.querySelector('[data-role=worker] summary').textContent"), /^跟 Miku 一样 · writer$/);
+    assert.equal(await read("!!document.querySelector('#model-dock')"), false, '聊天区不再有模型入口');
+    await click('[data-nav=close]');
     const send = async message => read(`document.querySelector('#input').value=${JSON.stringify(message)}; document.querySelector('#send-btn').click()`);
     await send(first);
     await until(() => existsSync(file) && readFileSync(file, 'utf8') === 'first', 'first written to disk');
