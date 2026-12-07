@@ -153,6 +153,17 @@ if pegboards:
         capture("pegboard-b", pegboards.matrix_world.copy(), object_prefix="洞洞板B · ")
     finally:
         c.data = main_data
+strip_review = s.objects.get("审片 · A 与 B 暖光灯带")
+if strip_review:
+    main_data = c.data
+    c.data = strip_review.data
+    try:
+        capture("cabinet-warm-strip", strip_review.matrix_world.copy(), object_prefix=(
+            "窗柜 · 背面嵌入灯带", "窗柜 · 灯槽遮光翻边", "窗柜 · 暖带墙面安装轨",
+            "室内 · 转角闭合墙", "洞洞板B · ",
+        ))
+    finally:
+        c.data = main_data
 wall_props = s.objects.get("审片 · 洞洞板 A 挂件")
 if wall_props:
     prop_prefixes = (
