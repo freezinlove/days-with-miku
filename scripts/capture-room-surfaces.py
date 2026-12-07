@@ -160,7 +160,7 @@ if wall_props:
         "壁挂 · 雾青六十配列键盘 · ", "壁挂 · 莓紫备用手柄", "壁挂 · 雾蓝双摇杆手柄",
         "壁挂 · 灰紫十六位手柄 · ", "壁挂 · 海盐十六位手柄 · ",
         "挂架 · 冲孔钢钩", "挂架 · 端部护套", "壁挂耳机",
-        "洞洞板A · 灯牌", "洞洞板A · 卡带",
+        "洞洞板A · 灯牌", "洞洞板A · 卡带", "洞洞板A · 演出",
     )
     main_data = c.data
     sample_lens = wall_props.data.copy()
@@ -191,7 +191,7 @@ if wall_display:
     main_data = c.data
     sample_lens = main_data.copy()
     c.data = sample_lens
-    display_prefixes = ("洞洞板A · 灯牌", "洞洞板A · 卡带")
+    display_prefixes = ("洞洞板A · 灯牌", "洞洞板A · 卡带", "洞洞板A · 演出")
     try:
         sample_lens.lens = 35
         capture("pegboard-display-front", aimed((-.587, 1.13, 1.20), (-.623, 2.19, 1.158)),
@@ -200,6 +200,21 @@ if wall_display:
                 object_prefix=display_prefixes)
         capture("pegboard-sign-close", aimed((-.465, 1.69, 1.36), (-.482, 2.183, 1.328)),
                 object_prefix="洞洞板A · 灯牌")
+        if s.objects.get("洞洞板A · 演出纸品"):
+            paper_close = aimed((-.535, 1.64, 1.13), (-.531, 2.204, 1.105))
+            sample_lens.lens = 46
+            capture("pegboard-mementos", paper_close, object_prefix="洞洞板A · 演出")
+            # The overlapping ticket and clips must stay out of the card's print.
+            overlay_prefixes = ("洞洞板A · 演出票根", "洞洞板A · 演出固定夹")
+            overlays = [o for o in s.objects if o.name.startswith(overlay_prefixes) and not o.hide_render]
+            for o in overlays:
+                o.hide_render = True
+            try:
+                capture("pegboard-memento-card", paper_close, object_prefix="洞洞板A · 演出纪念卡",
+                        excluded_prefixes=overlay_prefixes)
+            finally:
+                for o in overlays:
+                    o.hide_render = False
     finally:
         c.data = main_data
         bpy.data.cameras.remove(sample_lens)
