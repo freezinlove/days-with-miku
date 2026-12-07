@@ -5,7 +5,7 @@ import { WorkStore } from '../src/work/store.js';
 import { WorkMemory } from '../src/work/personal-memory.js';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { PersonalNotes, handoffPrompt, ownTimePrompt, reflectionPrompt } from '../src/companion/index.js';
+import { PersonalNotes, contextSummaryNote, contextSummaryPrompt, ownTimePrompt, reflectionPrompt } from '../src/companion/index.js';
 import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
 import { answer, fixture } from './model-fixture.js';
@@ -43,10 +43,12 @@ test('background review reads the complete interval and finishes alongside new i
   }) };
   const options = {dataDir:tmp.root,companionPrompt:'test',personalMemory:true,now:()=>now,factory};
   let work = new WorkService(options);
-  const say = async () => { await work.send(work.companionId,'聊两句'); await work.wait(work.companionId); };
+  const say = async (text = '聊两句') => {
+    await work.send(work.companionId,text); now+=2000; work.backgroundTick(); await work.wait(work.companionId);
+  };
   const tick = () => { now+=61000; work.backgroundTick(); };
   try {
-    await work.send(work.companionId,'开头标记'+'长'.repeat(3000)+'结尾标记'); await work.wait(work.companionId);
+    await say('开头标记'+'长'.repeat(3000)+'结尾标记');
     for(let i=1;i<9;i++) await say();
     tick(); assert.equal(calls,0);
     await say(); await say(); tick(); await until(()=>calls===1);
@@ -62,10 +64,11 @@ test('background review reads the complete interval and finishes alongside new i
 test('Pi compacts only the old prefix, updates the previous summary and protects an incoming turn', async () => {
   let held:ServerResponse|undefined, hold=false, usage=45000;
   let reply = '收到。';
+  const long = '留'.repeat(40_000);
   const f=await fixture({compaction:{keepRecentTokens:3}},(input,response)=>{
-    if(JSON.stringify(input.messages).includes(handoffPrompt.slice(0,15))) {
+    if(input.messages[0]?.content === contextSummaryPrompt) {
       if(hold) { held=response; return; }
-      return answer(response,JSON.stringify(input.messages).includes('<previous-summary>') ? '无待接续事项。' : '等用户试听蓝牙。');
+      return answer(response,JSON.stringify(input.messages.at(-1)).includes('<上一份整理>') ? '无待接续事项。' : '等用户试听蓝牙。');
     }
     answer(response,reply,usage);
   });
@@ -74,46 +77,54 @@ test('Pi compacts only the old prefix, updates the previous summary and protects
     const options={id:'main',cwd:f.cwd,onEvent:()=>{},personalContext:'SELF_MARKER_ONE'};
     const main=await factory.open(options);
     for(const msg of ['OLD_DONE','second','third']) await main.run(msg);
-    assert.equal(await main.tidy!(handoffPrompt),false);
-    usage=47000; await main.run('fourth');
+    assert.equal(await main.tidy!(),false);
+    usage=47000; reply = '第四轮保留' + long; await main.run('fourth');
     assert.match(JSON.stringify(f.requests.at(-1)?.messages),/SELF_MARKER_ONE/);
-    assert.ok(await main.tidy!(handoffPrompt));
+    assert.ok(await main.tidy!());
     const first = JSON.stringify(f.requests.at(-1)?.messages);
-    assert.match(first,/为上述记录生成首份上下文摘要/);
-    assert.match(first,/OLD_DONE.*third/s);
-    assert.doesNotMatch(first,/fourth|<previous-summary>|SELF_MARKER/);
-    const next=await factory.open({...options,ref:main.ref,personalContext:'SELF_MARKER_TWO'});
+    assert.match(first,/OLD_DONE.*third.*fourth/s);
+    assert.doesNotMatch(first,/第四轮保留|SELF_MARKER/);
+    assert.doesNotMatch(f.requests.at(-1)?.messages.at(-1)?.content,/上一份整理/);
+    const next=await factory.open({...options,ref:main.ref});
+    reply = '收到。';
     await next.run('第五轮');
     const actual=JSON.stringify(f.requests.at(-1)?.messages);
-    assert.match(actual,/等用户试听蓝牙/); assert.match(actual,/fourth/);
-    assert.doesNotMatch(actual,/OLD_DONE|SELF_MARKER_ONE/);
-    assert.equal(actual.match(/SELF_MARKER_TWO/g)?.length,1);
+    assert.match(actual,/等用户试听蓝牙/); assert.match(actual,/第四轮保留/);
+    assert.doesNotMatch(actual,/OLD_DONE/);
+    assert.equal(actual.match(/SELF_MARKER_ONE/g)?.length,1);
     assert.match(await factory.readHistory(main.ref),/OLD_DONE/);
     assert.doesNotMatch(await factory.readHistory(main.ref),/SELF_MARKER/);
     // The last assistant reply alone exceeds keepRecentTokens. Its user message is the split-turn prefix.
-    reply = '验收已通过，后续不再需要试听蓝牙。';
+    reply = '验收已通过，后续不再需要试听蓝牙。' + long;
     await next.run('长回合开头');
-    assert.ok(await next.tidy!(handoffPrompt));
+    assert.ok(await next.tidy!());
     const update = JSON.stringify(f.requests.at(-1)?.messages);
-    assert.match(update,/用新增记录更新 <previous-summary>/);
+    assert.match(update,/<上一份整理>/);
     assert.equal(update.match(/等用户试听蓝牙。/g)?.length,1);
-    assert.match(update,/fourth.*第五轮.*长回合开头/s);
+    assert.match(update,/第四轮保留.*第五轮.*长回合开头/s);
+    assert.doesNotMatch(update,/以下是较早对话的整理/);
     assert.doesNotMatch(update,/OLD_DONE|SELF_MARKER|验收已通过/);
     reply = '收到。';
     await next.run('另外聊件事');
     const afterUpdate = JSON.stringify(f.requests.at(-1)?.messages);
     assert.match(afterUpdate,/无待接续事项。/);
     assert.equal(afterUpdate.match(/验收已通过/g)?.length,1);
+    assert.equal(afterUpdate.match(/以下是较早对话的整理/g)?.length,1);
     assert.doesNotMatch(afterUpdate,/等用户试听蓝牙|长回合开头/);
     hold=true;
-    const pending=next.tidy!(handoffPrompt); const rejected=assert.rejects(pending);
+    reply = '另一轮原文' + long;
+    await next.run('取消前的材料');
+    const pending=next.tidy!(); const rejected=assert.rejects(pending);
     await until(()=>!!held);
+    reply = '收到。';
     await next.run('已经试听通过');
     await rejected;
     const simple=await factory.open({id:'worker',cwd:f.cwd,onEvent:()=>{}});
     await simple.run('new work');
     assert.doesNotMatch(JSON.stringify(f.requests.at(-1)?.messages),/SELF_MARKER|试听/);
-    assert.equal((await factory.readEntries(main.ref)).filter(e=>e.role==='compaction').length,2);
+    const saved = (await factory.readEntries(main.ref)).filter(e=>e.role==='compaction');
+    assert.equal(saved.length,2);
+    assert.ok(saved.every(e => e.text.startsWith(contextSummaryNote('').split('截至')[0]!)));
   } finally { held?.destroy(); await factory.close(); await f.close(); }
 });
 
@@ -260,7 +271,7 @@ test('busy intervals preserve the draw and require ten continuous idle minutes a
     t.mock.timers.tick(2 * minute);
     factory.finish(ordinary,'done'); await work.wait(ordinary);
     t.mock.timers.tick(6 * minute); assert.equal(spoken(),false);
-    await work.send(main,'我又来了'); await flush();
+    await work.send(main,'我又来了'); t.mock.timers.tick(2000); work.backgroundTick(); await flush();
     await work.send(ordinary,'run again'); await flush();
     t.mock.timers.tick(8 * minute);
     factory.finish(main,'在'); await work.wait(main);
@@ -299,41 +310,44 @@ test('the idle buffer starts after both a worker delivery and a pending main int
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('a proactive reply can read, blocks a requested write, and leaves normal tools available after reopening', async () => {
+test('ordinary and proactive requests share a byte-identical system and tools while outreach is read-only', async () => {
   let call = 0;
   const f = await fixture({}, (_input, response) => {
-    if (++call === 1) return answer(response, { name:'read', args:{ path:source } });
-    if (call === 2 || call === 4) return answer(response, { name:'write', args:{ path:target, content:'allowed on ordinary input' } });
+    if (++call === 2) return answer(response, { name:'read', args:{ path:source } });
+    if (call === 3 || call === 5) return answer(response, { name:'write', args:{ path:target, content:'allowed on ordinary input' } });
     answer(response, '收到。');
   });
   const source = join(f.cwd, 'source.txt'), target = join(f.cwd, 'target.txt');
   writeFileSync(source, 'READ_FIXTURE');
-  let factory = new PiFactory(f.config);
+  const factory = new PiFactory(f.config);
   const options={id:'main',cwd:f.cwd,rolePrompt:'## 工作\n工作职责',appendPrompt:'人格原文',personalContext:'我.md\n自述原文',onEvent:()=>{}};
   try {
-    const main=await factory.open({...options,speakingFirst:true});
-    await main.run(ownTimePrompt);
-    const [outreach, afterRead, afterBlockedWrite] = f.requests;
-    assert.ok(outreach && afterRead && afterBlockedWrite);
+    const main = await factory.open(options);
+    await main.run('先聊两句');
+    const outreachText = ownTimePrompt + '\n\n待确认的做法：CACHE_SKILL';
+    await (await factory.open({...options,ref:main.ref,speakingFirst:true})).run(outreachText);
+    const [before, outreach, afterRead, afterBlockedWrite] = f.requests;
+    assert.ok(before && outreach && afterRead && afterBlockedWrite);
+    const outreachMessage = { role: 'user', content: [{ type: 'text', text: outreachText }] };
+    assert.deepEqual(outreach.messages.at(-1), outreachMessage);
+    const saved = readFileSync(main.ref, 'utf8').trimEnd().split(/\r?\n/).map(line => JSON.parse(line))
+      .find(entry => entry.customType === 'miku-outreach-message');
+    assert.equal(saved.content, outreachText);
+    assert.equal(saved.display, false);
     assert.match(JSON.stringify(afterRead.messages), /READ_FIXTURE/);
-    assert.match(JSON.stringify(afterBlockedWrite.messages), /这次只主动说一句/);
+    assert.match(JSON.stringify(afterBlockedWrite.messages), /这次只主动说一句，可以读取资料。/);
     assert.equal(existsSync(target), false);
-    for (const input of f.requests) assert.deepEqual(input.tools.map((tool: { function: { name: string } }) => tool.function.name), ['read']);
-    const firstPrompt=outreach.messages.find((m:{role:string})=>['system','developer'].includes(m.role)).content;
-    assert.match(firstPrompt,/## 工作[\s\S]*- read — [\s\S]*## 陪伴[\s\S]*人格原文[\s\S]*自述原文/);
-    assert.ok(firstPrompt.includes('自述原文\n\n' + ownTimePrompt));
-    assert.doesNotMatch(firstPrompt,/- (?:bash|edit|write) — /);
-    const encodedPrompt = JSON.stringify(ownTimePrompt).slice(1,-1);
-    assert.ok(!JSON.stringify(outreach.messages.filter((m:{role:string})=>m.role==='user')).includes(encodedPrompt));
-    await factory.close();
-    factory = new PiFactory(f.config);
     const resumed=await factory.open({...options,ref:main.ref});
     await resumed.run('可以，现在动手');
-    const normal=f.requests.at(-1)!;
-    const nextPrompt=normal.messages.find((m:{role:string})=>['system','developer'].includes(m.role)).content;
-    assert.match(nextPrompt,/- edit — [\s\S]*## 陪伴[\s\S]*自述原文/);
-    assert.ok(!JSON.stringify(normal.messages).includes(encodedPrompt));
-    assert.ok(normal.tools.some((t:{function:{name:string}})=>t.function.name==='bash'));
+    const system = before.messages[0].content;
+    assert.match(system,/## 工作[\s\S]*- read — [\s\S]*- edit — [\s\S]*## 陪伴[\s\S]*人格原文[\s\S]*自述原文/);
+    assert.ok(!system.includes(ownTimePrompt));
+    assert.ok(before.tools.some((t:{function:{name:string}})=>t.function.name==='bash'));
+    for (const input of f.requests.slice(1)) {
+      assert.equal(input.messages[0].content, system);
+      assert.equal(JSON.stringify(input.tools), JSON.stringify(before.tools));
+    }
+    assert.deepEqual(f.requests[4]!.messages.find((m: unknown) => JSON.stringify(m) === JSON.stringify(outreachMessage)), outreachMessage);
     assert.equal(readFileSync(target, 'utf8'), 'allowed on ordinary input');
   } finally {await factory.close();await f.close();}
 });
@@ -356,6 +370,7 @@ test('old read-only outreach transcripts recover prior or configured tools when 
       const markerIndex = records.findIndex(entry => entry.customType === 'miku-outreach-message');
       const marker = records[markerIndex];
       marker.customType = 'miku-outreach';
+      marker.content = '[Miku 主动发言]';
       const declarations = firstSystem.message.toolsAdded;
       if (firstMessage) {
         firstSystem.message.toolsAdded = declarations.filter((tool: {name: string}) => tool.name === 'read');
@@ -371,8 +386,11 @@ test('old read-only outreach transcripts recover prior or configured tools when 
       const resumed = await factory.open({ ...options, ref:initial.ref });
       await resumed.run('从这里继续');
       assert.equal(resumed.ref, initial.ref);
-      const restored = f.requests.at(-1)!.tools.map((tool: { function: { name: string } }) => tool.function.name);
+      const request = f.requests.at(-1)!;
+      const restored = request.tools.map((tool: { function: { name: string } }) => tool.function.name);
       assert.deepEqual(new Set(restored), new Set(defaults));
+      assert.ok(request.messages.some((m: {role: string; content: {text: string}[]}) =>
+        m.role === 'user' && m.content[0]?.text === '[Miku 主动发言]'));
     } finally { await factory.close(); await f.close(); }
   });
 });

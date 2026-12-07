@@ -12,7 +12,7 @@ function inlineMarkup(text, renderFile) {
       else {
         const path = spaced ?? plain;
         html = renderFile?.(label,path,Boolean(embed)) ??
-          (embed || '')+'<a data-href="'+escapeHtml(path)+'">'+escapeHtml(label)+'</a>';
+          (embed || '')+'<a'+(/^miku:(?:skill\/|settings\/resources$)/.test(path) ? ' href="#"' : '')+' data-href="'+escapeHtml(path)+'">'+escapeHtml(label)+'</a>';
       }
       return '\u0000'+(tokens.push(html)-1)+'\u0000';
     });

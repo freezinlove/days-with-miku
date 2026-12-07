@@ -10,7 +10,7 @@ import { PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './har
 import { WorkService } from './work/index.js';
 import { deleteConnection, discoverDraft, readBook, recordModelTest, saveConnection, visibleConnections, savePresetKey, connectionKey } from './model-connections.js';
 import { Pomodoro } from './pomodoro.js';
-import type { ConnectionInfo, DesktopModel, DesktopModels } from './protocol.js';
+import type { ConnectionInfo, DesktopModel, DesktopModels, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -51,7 +51,7 @@ function acquireLock(path: string): void {
   try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
 }
 
-export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config)) {
+export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number) {
   let activeKey = readApiKey(config);
   const formatError = (error: unknown) => redactError(error, config, activeKey);
   const accounts = new PiAccounts(factory, formatError);
@@ -60,20 +60,22 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   acquireLock(lockPath);
   let work: WorkService;
   let pomodoro: Pomodoro;
+  const resources = new PiResources(config, () => work.resourcesChanged());
   try {
     work = new WorkService({
       dataDir: config.dataDir,
       personalMemory:true, persona:readFileSync(config.personaPath, 'utf8'),
       companionPrompt: loadCompanionPrompt(config.personaPath), factory, maxWorkers: config.maxWorkers,
       skillInterval: config.skills?.creation_nudge_interval,
+      skillWriteApproval: config.skills?.write_approval,
       automaticSkillReviews: config.auxiliary?.background_review.enabled, skillKeyEnv: config.model.apiKeyEnv,
-      formatError,
+      resourceDiagnostics: (loaded, failed) => resources.extensionDiagnostics(loaded, failed),
+      formatError, now,
     });
     work.setCompanionTools(companionTools(work));
     pomodoro = new Pomodoro(config.dataDir);
   } catch (error) { unlinkSync(lockPath); throw error; }
   const token = randomBytes(32).toString('hex');
-  const resources = new PiResources(config);
   const streams = new Set<ServerResponse>();
   let closed = false;
   let modelSave = Promise.resolve();
@@ -92,12 +94,14 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     if (parts[0] === 'sessions' && parts[1] && work.getSession(parts[1]).skillReview) throw new Error('请通过 Skill 列表查看复盘');
     if (request.method === 'GET') {
       if (url.pathname === '/skills/sources') return json(response, 200, work.skills.sources());
-      if (url.pathname === '/skills') return json(response, 200, { candidates: work.skills.list(), reviews: work.skills.status() });
+      if (url.pathname === '/skills') return json(response, 200, { candidates: work.skills.list(), reviews: work.skills.status(),
+        writeApproval: work.skills.writeApproval, skills: work.skills.library.list() } satisfies SkillsOverview);
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId });
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
-      if (url.pathname === '/resources') return json(response, 200, resources.list());
+      if (url.pathname === '/resources') return json(response, 200, await resources.list());
+      if (parts[0] === 'resources' && parts.length === 2) return json(response, 200, await resources.detail(parts[1]!));
       if (url.pathname === '/schedules') return json(response, 200, work.listSchedules());
       if (url.pathname === '/auth/providers') return json(response, 200, await accounts.providers());
       if (url.pathname === '/auth') return json(response, 200, accounts.snapshot());
@@ -142,6 +146,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     }
     if (request.method === 'POST') {
       const input = await body(request);
+      if (url.pathname === '/typing') {
+        if (Object.keys(input).length) throw new Error('请求必须是空 JSON 对象');
+        work.typing();
+        return json(response, 200, { ok: true } satisfies TypingReceipt);
+      }
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
       if (url.pathname === '/connections/discover') {
         const result = await discoverDraft(config, input);
@@ -186,6 +195,18 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, await work.selectDesktopModel(model, input.thinking === undefined ? undefined : text(input, 'thinking')));
       }
       if (url.pathname === '/skills/review') return json(response, 202, work.skills.request(text(input, 'sessionId'), true, input.focus === undefined ? '' : text(input, 'focus')));
+      if (url.pathname === '/skills/settings') {
+        if (typeof input.writeApproval !== 'boolean') throw new Error('writeApproval 必须为布尔值');
+        work.skills.setWriteApproval(input.writeApproval);
+        return json(response, 200, { writeApproval: work.skills.writeApproval } satisfies SkillsSettings);
+      }
+      if (parts[0] === 'skills' && parts[1] === 'library' && parts.length === 4) {
+        if (parts[3] === 'restore') return json(response, 200, work.skills.library.restore(parts[2]!));
+        if (parts[3] === 'pin') {
+          if (typeof input.pinned !== 'boolean') throw new Error('pinned 必须为布尔值');
+          return json(response, 200, work.skills.library.pin(parts[2]!, input.pinned));
+        }
+      }
       if (parts[0] === 'skills' && parts[1] && (parts[2] === 'approve' || parts[2] === 'reject' || parts[2] === 'undo')) {
         return json(response, 200, await work.skills.decide(parts[1], parts[2]));
       }
@@ -217,8 +238,17 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, await work.selectModel(parts[1], { provider: text(input, 'provider'), id: text(input, 'id') }));
       }
       if (url.pathname === '/resources') {
-        if (input.action !== 'install' && input.action !== 'remove') throw new Error('action 必须为 install 或 remove');
-        return json(response, 200, await resources.change(input.action, text(input, 'source')));
+        if (input.action === 'add' || input.action === 'install') {
+          const { status, message } = await resources.add(text(input, 'source'), input.action === 'add');
+          return json(response, status, input.action === 'install' ? { ...await resources.list(), message } : { message });
+        }
+        if (input.action === 'check') return json(response, 200, await resources.check(text(input, 'id')));
+        if (input.action === 'remove' || input.action === 'enable' || input.action === 'disable') {
+          const legacy = input.action === 'remove' && input.id === undefined;
+          const message = await resources.change(input.action, text(input, legacy ? 'source' : 'id'), () => work.hasRunningWork(), legacy);
+          return json(response, 200, legacy ? { ...await resources.list(), message } : { message });
+        }
+        throw new Error('未知资源操作。');
       }
       const workspaceId = input.workspaceId === undefined ? undefined : text(input, 'workspaceId');
       if (url.pathname === '/tasks') return json(response, 202, work.delegate(text(input, 'title'), text(input, 'goal'), workspaceId ? undefined : text(input, 'cwd'),

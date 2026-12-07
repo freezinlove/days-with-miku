@@ -8,6 +8,9 @@ import type { ExecutionFactory, ExecutionSession, RunResult } from '../src/harne
 import { Snapshots } from '../src/workspace/snapshots.js';
 import { WorkspaceStore, type WorkspaceRecord } from '../src/workspace/store.js';
 
+// Pi also discovers user-level resources such as ~/.agents/skills. Tests never see the real home.
+process.env.HOME = mkdtempSync(join(tmpdir(), 'miku-test-home-'));
+
 // Seed the old on-disk format directly. Production no longer creates copies.
 export async function legacyWorkspace(dataDir: string, source: string, title = 'legacy'): Promise<WorkspaceRecord> {
   const id = randomUUID(), baselineId = randomUUID(), createdAt = new Date().toISOString();
@@ -45,6 +48,14 @@ export async function until(predicate: () => boolean, timeout = 5000): Promise<v
   }
 }
 
+export function workClock() {
+  let time = Date.now();
+  return {
+    now: () => time,
+    tick(work: { backgroundTick(): void }, ms = 2000) { time += ms; work.backgroundTick(); },
+  };
+}
+
 export class ControlledFactory implements ExecutionFactory {
   readSteps?: ExecutionFactory['readSteps'];
   close(): void {}
@@ -59,7 +70,7 @@ export class ControlledFactory implements ExecutionFactory {
       ref: options.ref ?? `controlled:${options.id}`,
       run: text => {
         this.inputs.push({ id: options.id, text });
-        if (text.startsWith('后台工作有更新：')) return Promise.resolve({ text: '收到更新' });
+        if (text.startsWith('工作有更新：')) return Promise.resolve({ text: '收到更新' });
         return new Promise<RunResult>((resolve, reject) => this.pending.set(options.id, { resolve, reject }));
       },
       steer: async text => { if (!this.pending.has(options.id)) return false; this.steering.push({ id: options.id, text }); return true; },

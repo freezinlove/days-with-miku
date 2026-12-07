@@ -6,7 +6,62 @@ import { join } from 'node:path';
 import { WorkService } from '../src/work/index.js';
 import { companionTools } from '../src/companion/index.js';
 import { WorkStore } from '../src/work/store.js';
-import { ControlledFactory, temporary, until } from './helpers.js';
+import { ControlledFactory, temporary, until, workClock } from './helpers.js';
+
+test('a focus registered during a failed review queues the next review without rerunning the source', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, notifyCompanion: false, automaticSkillReviews: false });
+  try {
+    const s = work.createSession('user', '复盘关注点', tmp.dir('project'));
+    await work.send(s.id, '原工作'); await until(() => factory.pending.has(s.id));
+    factory.finish(s.id); await work.wait(s.id);
+    const first = work.skills.request(s.id, true, '看第一点')!.reviewId!;
+    await until(() => factory.pending.has(first));
+    assert.equal(work.skills.request(s.id, true, '再核对第二点')?.status, 'after-turn');
+    factory.pending.get(first)!.reject(new Error('假模型连接失败'));
+    await work.wait(first);
+    const next = work.skills.status().find(r => r.id !== first)!;
+    assert.ok(next);
+    await until(() => factory.pending.has(next.id));
+    assert.match(factory.opened.find(o => o.id === next.id)!.appendPrompt!, /再核对第二点/);
+    assert.match(work.skills.status().find(r => r.id === first)!.result!, /未能提交改动：假模型连接失败/);
+    factory.finish(next.id); await work.wait(next.id);
+    assert.equal(work.skills.status().length, 2);
+    assert.equal(factory.inputs.filter(i => i.id === s.id).length, 1);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('idle outreach offers a candidate once across turns and backend restarts', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  t.mock.method(Math, 'random', () => 0.5);
+  const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
+  const options = { dataDir, factory, personalMemory: true, companionPrompt: '', notifyCompanion: false };
+  let work = new WorkService(options);
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  try {
+    const s = work.createSession('user', '方法来源', tmp.dir('project'));
+    const main = work.companionId;
+    const candidate = work.skills.candidates.stage('new-method', 'fixture', { sessionId: s.id, title: s.title, runIds: [] },
+      [{ path: join(dataDir, 'pi', 'skills', 'new-method', 'SKILL.md'), before: null, after: 'fixture' }],
+      [], { title: 'new-method', summary: '新的核对方法。' })!;
+    work.startBackground();
+    t.mock.timers.tick(30 * 60_000); await flush();
+    const first = factory.inputs.filter(item => item.id === main).at(-1)!;
+    assert.match(first.text, new RegExp(candidate));
+    assert.match(first.text, /新的核对方法/);
+    assert.ok(factory.opened.findLast(o => o.id === main)?.speakingFirst);
+    factory.finish(main, `[新的核对方法](miku:skill/${candidate})`); await work.wait(main);
+    t.mock.timers.tick(120 * 60_000); await flush();
+    assert.doesNotMatch(factory.inputs.filter(i => i.id === main).at(-1)!.text, new RegExp(candidate));
+    factory.finish(main, '聊聊别的'); await work.wait(main);
+    await work.close();
+    work = new WorkService(options); work.startBackground();
+    t.mock.timers.tick(30 * 60_000); await flush();
+    assert.equal(factory.inputs.filter(i => i.id === main).length, 3);
+    assert.equal(factory.inputs.filter(i => i.text.includes(candidate)).length, 1);
+    factory.finish(main, '继续聊天'); await work.wait(main);
+  } finally { await work.close(); tmp.cleanup(); }
+});
 
 test('storage failure releases execution bookkeeping, blocks new work and preserves interruption on restart', async () => {
   const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
@@ -63,7 +118,7 @@ test('pending worker results are delivered after restart without unrelated user 
   const open = deliveryFactory.open.bind(deliveryFactory);
   deliveryFactory.open = async options => {
     const session = await open(options);
-    return { ...session, run: text => text.startsWith('后台工作有更新') && ++attempts === 1 ? Promise.reject(new Error('notice transport failed')) : session.run(text) };
+    return { ...session, run: text => text.startsWith('工作有更新') && ++attempts === 1 ? Promise.reject(new Error('notice transport failed')) : session.run(text) };
   };
   work = new WorkService({ dataDir, companionPrompt: 'main', factory: deliveryFactory, now: () => now });
   try {
@@ -80,12 +135,14 @@ test('pending worker results are delivered after restart without unrelated user 
 
 test('two workers do not block conversation; steering and stopping are session-specific', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: 'main identity', factory, notifyCompanion: false });
+  const clock = workClock();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: 'main identity', factory, notifyCompanion: false, now: clock.now });
   work.setCompanionTools(companionTools(work));
   try {
     const first = work.delegate('first', 'long first', tmp.dir('first'));
     const second = work.delegate('second', 'long second', tmp.dir('second'));
     const chat = work.submit(work.companionId, 'Can we keep talking?');
+    clock.tick(work);
     await until(() => factory.pending.size === 3);
     factory.finish(work.companionId, 'Yes, both workers are still running.');
     await work.wait(work.companionId);
@@ -168,11 +225,13 @@ test('a user message arriving during notification startup stays a user turn if P
 
 test('completed workers deliver full final replies in one idle-time notice without tool logs', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory });
+  const clock = workClock();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, now: clock.now });
   try {
     const first = work.delegate('first', 'do first', tmp.dir('first'));
     const second = work.delegate('second', 'do second', tmp.dir('second'));
     work.submit(work.companionId, 'ongoing conversation');
+    clock.tick(work);
     await until(() => factory.pending.size === 3);
     const finalReply = '完整结果\n' + '保留必要细节'.repeat(12000) + '\n结尾证据';
     factory.opened.find(item => item.id === first.sessionId)!.onEvent({ type: 'text', text: 'PRIVATE_INTERMEDIATE_TEXT' });
@@ -180,12 +239,12 @@ test('completed workers deliver full final replies in one idle-time notice witho
     factory.finish(first.sessionId, finalReply);
     factory.finish(second.sessionId, 'another detail');
     await work.wait(first.sessionId); await work.wait(second.sessionId);
-    assert.equal(factory.inputs.filter(input => input.text.startsWith('后台工作有更新')).length, 0);
+    assert.equal(factory.inputs.filter(input => input.text.startsWith('工作有更新')).length, 0);
     factory.finish(work.companionId); await work.wait(work.companionId);
     await until(() => work.snapshot().tasks.every(task => !task.noticePending));
-    const notices = factory.inputs.filter(input => input.text.startsWith('后台工作有更新'));
+    const notices = factory.inputs.filter(input => input.text.startsWith('工作有更新'));
     assert.equal(notices.length, 1);
-    const payload = JSON.parse(notices[0]!.text.slice('后台工作有更新：'.length, -1));
+    const payload = JSON.parse(notices[0]!.text.slice('工作有更新：'.length, -1));
     assert.equal(payload.find((item: { id: string }) => item.id === first.id).result, finalReply);
     assert.equal(payload.find((item: { id: string }) => item.id === second.id).result, 'another detail');
     assert.ok(payload.every((item: { status: string }) => item.status === 'returned'));
@@ -197,19 +256,21 @@ test('completed workers deliver full final replies in one idle-time notice witho
 
 test('worker failures and empty replies report their actual state without manufacturing a conclusion', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory });
+  const clock = workClock();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, now: clock.now });
   try {
     const failed = work.delegate('failed', 'check', tmp.dir('project'));
     const empty = work.delegate('empty', 'check', tmp.dir('project'));
     work.submit(work.companionId, 'busy');
+    clock.tick(work);
     await until(() => factory.pending.size === 3);
     factory.pending.get(failed.sessionId)!.reject(new Error('provider failed'));
     factory.finish(empty.sessionId, '');
     await work.wait(failed.sessionId); await work.wait(empty.sessionId);
     factory.finish(work.companionId); await work.wait(work.companionId);
     await until(() => work.snapshot().tasks.every(task => !task.noticePending));
-    const notice = factory.inputs.find(item => item.text.startsWith('后台工作有更新：'))!;
-    const payload = JSON.parse(notice.text.slice('后台工作有更新：'.length, -1));
+    const notice = factory.inputs.find(item => item.text.startsWith('工作有更新：'))!;
+    const payload = JSON.parse(notice.text.slice('工作有更新：'.length, -1));
     assert.equal(payload.find((item: { id: string }) => item.id === failed.id).error, 'provider failed');
     assert.equal(payload.find((item: { id: string }) => item.id === failed.id).status, 'failed');
     assert.equal(payload.find((item: { id: string }) => item.id === empty.id).result, '');

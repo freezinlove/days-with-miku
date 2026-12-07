@@ -36,16 +36,20 @@ export interface AppTool {
 
 export type HarnessEvent =
   | { type: 'review-usage'; iterations: number; inputTokens: number }
+  | ({ type: 'skill-used' } & ({ path: string } | { name: string }))
   | { type: 'text'; text: string }
   | { type: 'next-reply'; text?: string }
+  /** The model moved from text to a tool call, so the text written so far is complete. */
+  | { type: 'text-end' }
   | { type: 'tool-start'; name: string; detail?: string }
   | { type: 'tool-update' | 'tool-end'; name: string; text?: string; isError?: boolean }
   | { type: 'status'; text: string }
   | { type: 'interaction'; interaction: Interaction }
   | { type: 'interaction-end'; id: string }
-  | { type: 'notice'; text: string; level: 'info' | 'warning' | 'error' };
+  | { type: 'notice'; text: string; level: 'info' | 'warning' | 'error'; link?: string }
+  | { type: 'resource-diagnostics'; loaded: string[]; failed: string[] };
 
-export interface SkillResource { name: string; description: string; filePath: string; }
+export interface SkillResource { name: string; description: string; filePath: string; packaged?: boolean; }
 export interface TurnEvidence { start?: string; end: string; toolIterations: number; modelIterations?: number; skillManaged?: boolean; model?: ModelSelection; }
 export type EvidenceRange = TurnEvidence | { startedAt: string; endedAt: string };
 export interface RunResult {
@@ -56,9 +60,9 @@ export interface RunResult {
 
 export interface ExecutionSession {
   readonly ref: string;
-  readonly reviewSkills?: SkillResource[];
+  reviewSkills?(): SkillResource[] | Promise<SkillResource[]>;
   generateTitle?(firstMessage: string): Promise<string | undefined>;
-  tidy?(prompt: string): Promise<boolean>;
+  tidy?(): Promise<boolean>;
   cancelMaintenance?(): void;
   run(text: string, attachments?: string[]): Promise<RunResult>;
   /** False means execution has already ended; the caller can start a subsequent turn. */
@@ -97,21 +101,23 @@ export interface ExecutionFactory {
     projectContext?: boolean;
     memoryReview?: boolean;
     speakingFirst?: boolean;
+    workUpdate?: boolean;
     rolePrompt?: string;
     skillReview?: boolean;
+    reviewSource?: { ref: string; end: string };
     reviewUsage?: { iterations: number; inputTokens: number };
     appendPrompt?: string;
     personalContext?: string;
-    quoteInputs?: readonly string[];
     tools?: AppTool[];
     onEvent(event: HarnessEvent): void;
   }): Promise<ExecutionSession>;
   readEvidence?(ref: string, turn: EvidenceRange): Promise<unknown[]>;
   readHistory(ref: string): Promise<string>;
-  readEntries?(ref: string): Promise<SessionDetails['entries']>;
+  readEntries?(ref: string, displayWorkUpdates?: boolean): Promise<SessionDetails['entries']>;
   readSteps?(ref: string): Promise<SessionSteps>;
 }
 
 export { PiFactory } from './process.js';
-export { PiResources, type ResourceInfo } from './resources.js';
+export { PiResources } from './resources.js';
 export { PiAccounts, type LoginState } from './accounts.js';
+export { matchQuoteInput } from './native.js';

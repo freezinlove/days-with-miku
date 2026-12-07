@@ -33,7 +33,7 @@ export async function connectionForm(pg, { api, desktop, picker, edit, signal })
     });
     for (const button of pg.querySelectorAll('[data-provider-edit]')) button.onclick = () => openProvider(button.dataset.providerEdit);
     for (const button of pg.querySelectorAll('[data-provider-delete]')) button.onclick = async () => {
-      if (!window.confirm('删除后会从桌面模型选择器移除此提供商。若当前对话使用它，请改选模型。已有委托仍会沿用原模型及凭据。')) return;
+      if (!window.confirm('删除后会从桌面模型选择器移除此提供商。若当前对话使用它，请改选模型。已在进行的事仍会沿用原模型及凭据。')) return;
       const note = $('[data-provider-note]');
       try { await api('/connections/delete', { provider: button.dataset.providerDelete }); await updateHome(); }
       catch (error) { if (note) note.textContent = error.message; }

@@ -8,9 +8,98 @@ import { PiFactory } from '../src/harness/index.js';
 import { companionTools, loadCompanionPrompt } from '../src/companion/index.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
-import type { SessionModels } from '../src/protocol.js';
+import type { ResourceInfo, SessionModels } from '../src/protocol.js';
 import { WorkService } from '../src/work/index.js';
-import { temporary, until } from './helpers.js';
+import { temporary, until, workClock } from './helpers.js';
+import { answer, fixture, type Packet } from './model-fixture.js';
+
+test('shared bad factories are isolated for companion and old/new workers, with a truthful reload and linked notice', { timeout: 30000 }, async () => {
+  const f = await fixture({ defaultProjectTrust: 'always' });
+  const clock = workClock();
+  const app = await startServer(f.config, undefined, clock.now);
+  const work = app.work;
+  const run = async (id: string, input: string) => {
+    const sent = await work.send(id, input);
+    if (id === work.companionId) clock.tick(work);
+    await work.wait(id);
+    return work.getRun(sent.runId);
+  };
+  try {
+    const old = work.delegate('旧工作', '先跑一轮', f.cwd);
+    await work.wait(old.sessionId); await work.wait(work.companionId);
+    const oldRef = work.getSession(old.sessionId).ref;
+    const external = f.tmp.dir('shared-extension'), path = join(external, 'fault.mjs');
+    writeFileSync(path, "export default () => { throw new Error('FACTORY_STACK_SECRET_FIXTURE'); };");
+    // Simulate a previously registered shared path, outside the Pi directory.
+    writeFileSync(join(f.pi, 'settings.json'), JSON.stringify({ packages: [path], defaultProjectTrust: 'always' }));
+    const main = await run(work.companionId, '测试共享故障');
+    assert.equal(main.status, 'returned', main.error);
+    assert.deepEqual(main.notices?.filter(n => n.link), [{ level: 'warning', text: '扩展「fault.mjs」加载失败，已跳过', link: 'miku:settings/resources' }]);
+    assert.doesNotMatch(JSON.stringify(main), /FACTORY_STACK_SECRET_FIXTURE/);
+    const items = (await request<ResourceInfo>(f.config.dataDir, '/resources')).items;
+    assert.equal(items.find(item => item.kind === 'package')?.status, 'failed');
+    const reloaded = await run(work.companionId, '/reload');
+    assert.equal(reloaded.status, 'returned');
+    assert.match(reloaded.result!, /加载失败：fault\.mjs/);
+    assert.doesNotMatch(reloaded.result!, /工具连接已重新建立/);
+    const continued = await run(old.sessionId, '继续旧工作');
+    assert.equal(continued.status, 'returned', continued.error);
+    assert.equal(work.getSession(old.sessionId).ref, oldRef);
+    const fresh = work.delegate('新工作', '照常完成', f.cwd);
+    await work.wait(fresh.sessionId); await work.wait(work.companionId);
+    assert.equal(work.taskResult(fresh.id).run.status, 'returned');
+    assert.equal(work.taskResult(fresh.id).run.notices?.filter(n => n.text.includes('fault.mjs')).length, 1);
+    const projectPath = join(f.tmp.dir('project/.pi/extensions'), 'project-bad.js');
+    writeFileSync(projectPath, "export default () => { throw new Error('project failure'); };");
+    writeFileSync(join(f.cwd, '.pi', 'settings.json'), '{}');
+    const project = work.createSession('user', '项目扩展仍严格', f.cwd);
+    const failed = await run(project.id, '项目错误不能吞');
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.error!, /project-bad\.js/);
+    const fixedPath = join(external, 'fixed.mjs');
+    writeFileSync(fixedPath, 'export default () => {};');
+    writeFileSync(join(f.pi, 'settings.json'), JSON.stringify({ packages: [fixedPath], defaultProjectTrust: 'always' }));
+    const fixed = await run(work.companionId, '/reload');
+    assert.doesNotMatch(fixed.result!, /加载失败/);
+    assert.equal((await request<ResourceInfo>(f.config.dataDir, '/resources')).items.find(item => item.kind === 'package')?.status, 'ok');
+  } finally { await app.close(); await f.close(); }
+});
+
+test('current loader catalog and project MCP fingerprint follow reloads without losing Pi history', { timeout: 25000 }, async () => {
+  const f = await fixture({ defaultProjectTrust: 'always' }, (packet, response) => {
+    const scope = packet.messages.slice(packet.messages.findLastIndex((m: {role: string}) => m.role === 'user'));
+    if (JSON.stringify(scope[0]?.content).includes('VIEW_CURRENT') && scope.at(-1)?.role !== 'tool')
+      return answer(response, { name: 'skill_view', args: { name: 'fresh' } });
+    return answer(response, 'fixture');
+  });
+  const work = new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config), companionPrompt: '', notifyCompanion: false });
+  try {
+    const user = work.createSession('user', '资源重载', f.cwd);
+    const run = async (input: string) => {
+      const receipt = await work.send(user.id, input); await work.wait(user.id);
+      assert.equal(work.getRun(receipt.runId).status, 'returned', work.getRun(receipt.runId).error);
+    };
+    const life = join(f.tmp.root, 'resource-lifetimes.txt');
+    writeFileSync(join(f.tmp.dir('state/pi/extensions'), 'lifetime.js'), "import { appendFileSync } from 'node:fs'; export default () => appendFileSync(" + JSON.stringify(life) + ", 'open\\n');");
+    await run('VIEW_CURRENT without fresh');
+    assert.doesNotMatch(JSON.stringify(f.requests[0]!.messages[0]), /Skill after reload/);
+    assert.match(JSON.stringify(f.requests[1]!.messages.at(-1)), /技能不存在/);
+    const fresh = f.tmp.dir('state/pi/skills/fresh');
+    writeFileSync(join(fresh, 'SKILL.md'), '---\nname: fresh\ndescription: Skill after reload\n---\nRELOAD_SKILL_BODY\n');
+    await run('/reload');
+    await run('VIEW_CURRENT with fresh');
+    const wire = f.requests.at(-1)!;
+    assert.match(JSON.stringify(wire.messages[0]), /Skill after reload/);
+    assert.match(JSON.stringify(wire.messages.at(-1)), /RELOAD_SKILL_BODY/);
+    const ref = work.getSession(user.id).ref;
+    const opens = readFileSync(life, 'utf8');
+    writeFileSync(join(f.tmp.dir('project/.pi'), 'mcp.json'), '{"mcpServers":{}}');
+    await run('MCP_CHANGED');
+    assert.equal(work.getSession(user.id).ref, ref);
+    assert.ok(readFileSync(life, 'utf8').length > opens.length, 'project MCP edit must rebuild the cached runtime');
+    assert.match(await work.history(user.id), /VIEW_CURRENT without fresh/);
+  } finally { await work.close(); await f.close(); }
+});
 
 interface WireMessage { role: string; content?: unknown; }
 interface WireRequest { messages: WireMessage[]; tools?: { function: { name: string } }[]; }
@@ -41,7 +130,8 @@ test('Pi catalog and session model selection change the real wire request while 
     models: ['alpha', 'beta'].map(id => ({ id, name: id, contextWindow: 32768, maxTokens: 4096 })),
   } } }));
   // No Miku model or API-key configuration: native Pi resources are enough.
-  let backend = await startServer(config);
+  const clock = workClock();
+  let backend = await startServer(config, undefined, clock.now);
   try {
     const id = backend.work.companionId;
     const catalog = await request<SessionModels>(config.dataDir, `/sessions/${id}/models`);
@@ -49,20 +139,20 @@ test('Pi catalog and session model selection change the real wire request while 
     assert.ok(catalog.models.some(model => model.provider === provider && model.id === 'beta'));
     assert.doesNotMatch(JSON.stringify(catalog), /test-key-not-a-secret|baseUrl|apiKey/);
     await request(config.dataDir, `/sessions/${id}/model`, { provider, id: 'alpha' });
-    await backend.work.send(id, 'FIRST_MODEL_MESSAGE'); await backend.work.wait(id);
+    await backend.work.send(id, 'FIRST_MODEL_MESSAGE'); clock.tick(backend.work); await backend.work.wait(id);
     const ref = backend.work.getSession(id).ref;
     assert.equal(requests.at(-1)?.model, 'alpha');
     // Host delegation instructions reach Pi even with a user-written persona.
     assert.match(JSON.stringify(requests.at(-1)?.messages), /CUSTOM_PERSONA_MARKER/);
     assert.match(JSON.stringify(requests.at(-1)?.messages), /## 工作.*## 陪伴.*CUSTOM_PERSONA_MARKER/);
     await request(config.dataDir, `/sessions/${id}/model`, { provider, id: 'beta' });
-    await backend.work.send(id, 'LIVE_MODEL_SWITCH'); await backend.work.wait(id);
+    await backend.work.send(id, 'LIVE_MODEL_SWITCH'); clock.tick(backend.work); await backend.work.wait(id);
     assert.equal(requests.at(-1)?.model, 'beta');
     assert.equal(backend.work.getSession(id).ref, ref);
     await backend.close();
     config.personaPath = defaultPersonaPath;
-    backend = await startServer(config);
-    await backend.work.send(id, 'SECOND_MODEL_MESSAGE'); await backend.work.wait(id);
+    backend = await startServer(config, undefined, clock.now);
+    await backend.work.send(id, 'SECOND_MODEL_MESSAGE'); clock.tick(backend.work); await backend.work.wait(id);
     assert.equal(requests.at(-1)?.model, 'beta');
     assert.match(JSON.stringify(requests.at(-1)?.messages), /FIRST_MODEL_MESSAGE/);
     const system = requests.at(-1)?.messages.find(message => message.role === 'system' || message.role === 'developer');
@@ -109,7 +199,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
       const userIndex = input.messages.findLastIndex(message => message.role === 'user');
       const message = JSON.stringify(input.messages[userIndex]?.content);
       const toolAnswered = input.messages.slice(userIndex + 1).some(value => value.role === 'tool');
-      if (message.includes('后台工作有更新：')) {
+      if (message.includes('工作有更新：')) {
         reply(response, 'Worker delivery received.');
       } else if (message.includes('SCHEDULE_FIXTURE')) {
         reply(response, toolAnswered ? 'Scheduled.' : { name: 'work_schedule', args: { action: 'create', title: 'scheduled fixture', goal: 'WRITE_FIXTURE', cwd: workspace, when: 'in 1s' } });
@@ -139,6 +229,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
   work.setCompanionTools(companionTools(work));
   try {
     const main = work.submit(work.companionId, 'DELEGATE_FIXTURE');
+    now += 2000; work.backgroundTick();
     await until(() => workerWaiting || work.getRun(main.id).status === 'failed', 15000);
     await work.wait(work.companionId);
     assert.equal(work.getRun(main.id).status, 'returned', work.getRun(main.id).error);
@@ -149,12 +240,13 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     const mainRequest = requests.find(input => input.tools?.some(tool => tool.function.name === 'work_delegate'))!;
     const workerRequest = requests.find(input => JSON.stringify(input.messages).includes('WRITE_FIXTURE') && !input.tools?.some(tool => tool.function.name === 'work_delegate'))!;
     assert.ok(mainRequest && workerRequest);
-    assert.ok(!mainRequest.tools?.some(tool => tool.function.name === 'wait_for_user'));
+    assert.ok(!mainRequest.tools?.some(tool => ['wait_for_user', 'work_list'].includes(tool.function.name)));
     assert.ok(JSON.stringify(mainRequest.messages).includes('MAIN_ONLY_PERSONA_MARKER'));
     const system = String(mainRequest.messages.find(m => m.role === 'system' || m.role === 'developer')?.content);
     const [workPrompt, personal] = system.split('## 陪伴');
-    assert.match(workPrompt!, /## 工作[\s\S]*第一步调用 work_delegate[\s\S]*已给出确切文件路径/);
-    assert.match(workPrompt!, /成果批注明确提出修改时.*先用 work_message.*再回复用户/);
+    assert.match(workPrompt!, /## 工作[\s\S]*### 说话[\s\S]*第一人称[\s\S]*### 分工[\s\S]*私人目录[\s\S]*### 开始与继续[\s\S]*### 交付/);
+    assert.match(workPrompt!, /用户追加、纠正、返工或批注时，当轮就用 work_message 在原任务上接着做/);
+    assert.doesNotMatch(workPrompt!, /工作目录可能由其他会话共用/);
     assert.ok(personal?.includes('MAIN_ONLY_PERSONA_MARKER'));
     assert.match(personal!, /## 我的记忆[\s\S]*月笔记/);
     assert.doesNotMatch(workPrompt!, /MAIN_ONLY_PERSONA_MARKER|## 我的记忆/);
@@ -168,6 +260,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.ok(!workerRequest.tools?.some(tool => /work_delegate|memory/.test(tool.function.name)));
     // The main session can finish a new conversation turn while its worker waits.
     const conversation = await work.send(work.companionId, 'CHAT_WHILE_WORKER_RUNS');
+    now += 2000; work.backgroundTick();
     await work.wait(work.companionId);
     assert.equal(work.getRun(conversation.runId).status, 'returned');
     assert.equal(work.taskResult(task.id).run.status, 'running');
@@ -192,6 +285,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.ok(followUpRequest);
     assert.match(JSON.stringify(followUpRequest.messages), /real Pi tool execution/);
     const scheduleRequest = await work.send(work.companionId, 'SCHEDULE_FIXTURE');
+    now += 2000; work.backgroundTick();
     await work.wait(work.companionId);
     assert.equal(work.getRun(scheduleRequest.runId).status, 'returned');
     assert.equal(work.listSchedules().length, 1);
@@ -207,13 +301,46 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     await until(() => work.snapshot().tasks.every(item => !item.noticePending), 15000);
     const completion = requests.find(input => {
       const latestUser = JSON.stringify(input.messages.findLast(message => message.role === 'user')?.content);
-      return latestUser.includes('后台工作有更新：') && latestUser.includes(scheduled.task.id);
+      return latestUser.includes('工作有更新：') && latestUser.includes(scheduled.task.id);
     })!;
     assert.ok(completion);
-    assert.match(JSON.stringify(completion.messages.findLast(message => message.role === 'user')?.content), /Wrote result.txt through the real Pi tool\./);
+    const mainId = work.companionId;
     const delivery = work.snapshot().runs.findLast(run => run.source === 'notification')!;
-    assert.equal(delivery.result, 'Worker delivery received.');
-    assert.match(workPrompt!, /完成通知已带回 worker 的最后答复/);
+    const scheduledRun = work.taskResult(scheduled.task.id).run;
+    const expected = '工作有更新：' + JSON.stringify([{ id: scheduled.task.id, title: scheduled.task.title,
+      status: 'returned', result: 'Wrote result.txt through the real Pi tool.' }]) + '。';
+    assert.deepEqual(completion.messages.findLast(message => message.role === 'user')?.content, [{ type: 'text', text: expected }]);
+    assert.deepEqual([delivery.source, delivery.status, delivery.input, delivery.result, delivery.reportedRuns],
+      ['notification', 'returned', expected, 'Worker delivery received.', { [scheduled.task.id]: scheduledRun.id }]);
+
+    const mainHistory = await work.history(mainId);
+    const mainRecords = mainHistory.trim().split('\n').map(line => JSON.parse(line) as Packet);
+    const marker = mainRecords.find(entry => entry.type === 'custom_message' && entry.content === expected)!;
+    assert.deepEqual([marker.customType, marker.display], ['miku-work-update', false]);
+    assert.ok(!mainRecords.some(entry => entry.message?.role === 'user' && JSON.stringify(entry.message.content).includes('工作有更新：')));
+
+    // The desktop's run input still has source=notification, while the terminal's
+    // /history keeps the formerly visible input and reply in its display view.
+    const display = (await work.entries(mainId)).filter(entry => entry.role === 'user' || entry.role === 'assistant');
+    assert.equal(display.find(entry => entry.id === marker.id)?.text, expected);
+    assert.ok(display.some(entry => entry.role === 'assistant' && entry.text === delivery.result));
+    await assert.rejects(work.companionQuotes(['u' + marker.id]), /找不到可引用的用户原话/);
+
+    const history = companionTools(work).find(tool => tool.name === 'session_history')!;
+    assert.deepEqual(await history.execute({ sessionId: mainId, view: 'trace', limit: 32_000 }),
+      { text: mainHistory, nextOffset: mainHistory.length, total: mainHistory.length });
+    const conversationHistory = await history.execute({ sessionId: mainId, view: 'conversation' }) as ReturnType<typeof work.conversation>;
+    assert.deepEqual(conversationHistory.turns.find(turn => turn.id === delivery.id),
+      { id: delivery.id, status: 'returned', source: 'notification', input: expected, attachments: undefined, interruptions: [], reply: delivery.result });
+    assert.equal(work.skills.allowed(mainId), false);
+    assert.equal(delivery.evidence, undefined);
+    const workerHistory = await work.history(scheduled.session.id);
+    assert.deepEqual(await history.execute({ sessionId: scheduled.session.id, view: 'trace', limit: 32_000 }),
+      { text: workerHistory, nextOffset: workerHistory.length, total: workerHistory.length });
+    const evidence = await factory.readEvidence(work.getSession(scheduled.session.id).ref!, scheduledRun.evidence!);
+    assert.ok(JSON.stringify(evidence).includes('Wrote result.txt through the real Pi tool.'));
+    assert.ok(!JSON.stringify(evidence).includes('miku-work-update'));
+    assert.match(workPrompt!, /完成通知会带回最后的答复[\s\S]*已经告诉过用户的不再重复/);
     const user = work.createSession('user', 'cancellation', tmp.dir('independent'));
     const cancelled = work.submit(user.id, 'BLOCK_FIXTURE');
     await until(() => blocking, 10000);

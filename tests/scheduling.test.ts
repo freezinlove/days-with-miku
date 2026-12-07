@@ -3,7 +3,7 @@ import test from 'node:test';
 import { companionTools } from '../src/companion/index.js';
 import { WorkService } from '../src/work/index.js';
 import { prepareSchedule } from '../src/work/schedules.js';
-import { ControlledFactory, temporary, until } from './helpers.js';
+import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
 const day = 86400000;
 const epoch = Date.parse('2026-11-17T00:00:00Z');
@@ -41,7 +41,8 @@ test('ordinary history pages the latest three actual turns, preserving steering 
 
 test('global FIFO admits workers, user sessions and follow-ups through one queue; main stays available', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, maxWorkers: 1, notifyCompanion: false });
+  const clock = workClock();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, maxWorkers: 1, notifyCompanion: false, now: clock.now });
   try {
     const first = work.delegate('first', 'one', tmp.dir('project'));
     const second = work.delegate('second', 'two', tmp.dir('project'));
@@ -53,7 +54,9 @@ test('global FIFO admits workers, user sessions and follow-ups through one queue
     const promoted = await work.send(second.sessionId, { queuedRunId: second.runId }, 'steer');
     assert.equal(promoted.delivery, 'queued'); // No running turn to steer, no bypass.
     const main = await work.send(work.companionId, 'chat now');
-    assert.equal(main.delivery, 'started');
+    assert.equal(main.delivery, 'queued');
+    clock.tick(work);
+    assert.equal(work.getRun(main.runId).status, 'running');
     await until(() => factory.pending.size === 2);
     assert.equal(factory.opened.some(item => item.id === second.sessionId), false);
     factory.finish(work.companionId); await work.wait(work.companionId);
@@ -143,7 +146,7 @@ test('each scheduled occurrence uses a fresh ordinary worker, queues normally, r
     assert.deepEqual(options.tools?.map(t => t.name), ['skills_list','skill_view','skill_manage','work_deliver']);
     assert.ok(!options.appendPrompt?.includes('main identity'));
     factory.finish(first.session.id, 'scheduled result'); await work.wait(first.session.id);
-    await until(() => factory.inputs.some(item => item.text.startsWith('后台工作有更新') && item.text.includes(first.task.id)));
+    await until(() => factory.inputs.some(item => item.text.startsWith('工作有更新') && item.text.includes(first.task.id)));
     work.backgroundTick();
     const second = work.taskResult(work.listSchedules()[0]!.lastTaskId!);
     assert.notEqual(second.session.id, first.session.id);

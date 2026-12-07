@@ -1,10 +1,17 @@
-// The one conversation: transcript from the companion's runs, her replies as they stream,
-// extension dialogs as plain system cards, and the composer with its optional context.
-import { deliveryReply } from './chat-results.js';
+// The one conversation. Collapsed, it is her avatar with an unread count and a one-line peek;
+// expanded, the full history floats over the room. Her reply is one text shown as several
+// messages (bubbles, cards, stickers); extension dialogs and failures are plain system text.
+import { deliveryContext } from './chat-results.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
+import { plainLine, segments } from './segments.js';
+import { stickerHtml, stickers, stickerTag, stickerText } from './stickers.js';
 
 const icon = id => `<svg class="i"><use href="#${id}"/></svg>`;
 const failed = { failed: '这一轮没有完成', stopped: '已停止', interrupted: '后台重启，这一轮被中断' };
+const dots = '<div class="dots"><i></i><i></i><i></i></div>';
+const absolute = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
+const baseName = path => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+const PEEK_MS = 6000, QUIET_MS = 2000;
 
 // A message sent about a task is stored as the companion's input; show only what the user said.
 export function userWords(input, message) {
@@ -24,23 +31,78 @@ export function userWords(input, message) {
   return { text: said, ref };
 }
 
+// In the user's own words an absolute path shows as a small chip with its name; the text is unchanged.
+const pathPattern = /[a-z]:[\\/][^\s"<>|*?，。；、]*|\\\\[^\s"<>|*?，。；、]+|(?<=^|\s)\/[^\s/，。；、]+(?:\/[^\s/，。；、]+)+/gi;
+function withPathChips(text) {
+  let html = '', last = 0;
+  for (const match of text.matchAll(pathPattern)) {
+    const path = match[0].replace(/[.,;:!?)）]+$/, '');
+    html += esc(text.slice(last, match.index)) +
+      `<span class="path-chip" title="${esc(path)}">${icon('folder')}${esc(baseName(path))}</span>`;
+    last = match.index + path.length;
+  }
+  return html + esc(text.slice(last));
+}
+
+// Links in her messages are chips: local files open in the panel, web links show their domain.
+function chipLinks(renderFile) {
+  return (label, href, embed) => {
+    const delivered = renderFile?.(label, href, embed);
+    if (delivered !== undefined || embed === undefined || embed) return delivered;
+    let target = href;
+    try { target = decodeURIComponent(href); } catch { /* Literal filename. */ }
+    if (absolute.test(target)) return `<a class="lk" data-href="${esc(href)}" title="${esc(target)}">${icon('file')}${esc(label || baseName(target))}</a>`;
+    if (/^https?:\/\//i.test(href)) return `<a class="lk" data-href="${esc(href)}" title="${esc(href)}">${esc(label || domain(href))}</a>`;
+  };
+}
+function domain(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+}
+const bareUrls = html => html.replace(/<a data-href="(https?:[^"]+)">\1<\/a>/g,
+  (_, url) => `<a class="lk" data-href="${url}" title="${url}">${esc(domain(url.replaceAll('&amp;', '&')))}</a>`);
+
 export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) {
-  const stream = document.getElementById('stream'), chat = document.getElementById('chat');
-  const input = document.getElementById('input'), ctxRow = document.getElementById('ctx');
-  const nodes = new Map();
-  let context = null, sending = false;
+  const $ = id => document.getElementById(id);
+  const chat = $('chat'), stream = $('stream'), input = $('input'), ctxRow = $('ctx'), comp = $('comp');
+  const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
+  const nodes = new Map(), thumbs = new Map();
+  let context = null, sending = false, pinned = true;
   let expanded = localStorage.getItem('chat-expanded') === 'true';
-  const toggle = document.getElementById('chat-toggle'), latest = document.getElementById('chat-latest');
 
   // ---- transcript ----
+  function herReply(list, key, text, done, run) {
+    const ctx = run ? deliveryContext(store, run) : {};
+    const md = source => bareUrls(markdown(source, chipLinks(ctx.renderFile)));
+    const { parts, pending } = segments(text, done);
+    const bodies = parts.map(part => part.kind === 'sticker' ? '' : md(part.text));
+    // Entries into reported work go at the bottom of her last card, or after her last message.
+    const entries = done && run ? ctx.entries() : '';
+    const image = done && run ? ctx.image() : undefined;
+    const lastCard = parts.findLastIndex(part => part.kind === 'card');
+    parts.forEach((part, i) => {
+      let html;
+      if (part.kind === 'sticker') html = stickerHtml(part.tag);
+      else if (part.kind === 'bubble') html = `<div class="bub say md">${bodies[i]}</div>`;
+      else {
+        const own = i === lastCard;
+        const thumb = own && image ? `<button class="thumb" data-task="${esc(image.taskId)}" data-run="${esc(image.runId || '')}" data-file="${esc(image.file)}" aria-label="查看 ${esc(image.file)}"></button>` : '';
+        html = `<div class="card">${thumb}<div class="card-hd">${esc(part.title)}</div><div class="card-bd md">${bodies[i]}</div>${own && entries ? `<div class="card-acts">${entries}</div>` : ''}</div>`;
+      }
+      list.push({ key: `${key}/${i}`, her: true, peek: plainLine(part), html: `<div class="av"></div>${html}` });
+    });
+    if (entries && lastCard < 0) list.push({ key: key + '/entries', her: true, html: `<div class="av"></div><div class="entries">${entries}</div>` });
+    return pending;
+  }
   function items(state) {
     const list = [];
-    const user = (key, input, context) => {
-      const words = userWords(input, context);
-      list.push({ key, me: true, html: `<div class="av you">我</div><div class="bub">${words.ref ? `<span class="rf">${words.ref}</span>` : ''}${esc(words.text || '（看一下这些批注）')}</div>` });
+    const user = (key, input, message) => {
+      const words = userWords(input, message);
+      const tag = !words.ref && stickerTag(words.text || '');
+      list.push({ key, me: true, html: tag ? stickerHtml(tag) :
+        `<div class="bub">${words.ref ? `<span class="rf">${words.ref}</span>` : ''}${withPathChips(words.text || '（看一下这些批注）')}</div>` });
     };
-    const reply = (key, text, run) => list.push({ key, her: true,
-      html: `<div class="av"></div><div class="bub"><div class="sec say md">${run ? deliveryReply(store,run,text) : markdown(text)}</div></div>` });
+    // While she waits for the user to finish, the user's own side shows that they are still typing.
+    const userTyping = waitingForUser() && Date.now() - lastTyped < QUIET_MS;
     for (const run of store.companionRuns()) {
       const preview = store.preview(run.id);
       const liveRun = store.isLive(run);
@@ -48,25 +110,39 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       if (run.source === 'user') user(run.id + '/in', run.input, run.taskMessages?.[0]);
       const text = liveRun ? (outreachLike ? '' : preview?.text) : run.result;
       const after = Math.min(preview?.after ?? run.replyAfter ?? run.directives.length, run.directives.length);
+      let pending = false;
       for (let i = 0; i <= run.directives.length; i++) {
         if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i]);
-        run.earlierReplies?.forEach((item, n) => { if (Math.min(item.after, run.directives.length) === i) reply(`${run.id}/e${n}`, item.text); });
-        if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) reply(run.id + '/out', text, run);
+        run.earlierReplies?.forEach((item, n) => {
+          if (Math.min(item.after, run.directives.length) === i) herReply(list, `${run.id}/e${n}`, item.text, true);
+        });
+        if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) pending = herReply(list, run.id + '/out', text, !liveRun || !!preview?.textDone, run);
       }
-      if (liveRun && !text && run.source !== 'review') {
-        list.push({ key: run.id + '/typing', her: true, html: '<div class="av"></div><div class="bub"><div class="dots"><i></i><i></i><i></i></div></div>' });
+      if (liveRun && (!text || pending || preview?.textDone) && !outreachLike && !(userTyping && run.status === 'queued')) {
+        list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub">${dots}</div>` });
         // Model retries and waits are system facts, shown in plain text.
         if (preview?.activity) list.push({ key: run.id + '/activity', sys: true, html: esc(preview.activity) });
       }
+      // Notices meant for the user carry a link to where they can act on them.
+      run.notices?.forEach((notice, n) => {
+        if (notice.link) list.push({ key: `${run.id}/n${n}`, sys: true, urgent: true, text: notice.text,
+          html: `${esc(notice.text)} <a href="#" data-href="${esc(notice.link)}">去查看</a>` });
+      });
       const failure = run.error || failed[run.status];
-      if (failure && run.source !== 'review') list.push({ key: run.id + '/err', sys: true, html: esc(run.error ? '出错了：' + run.error : failure) });
+      // A failure is one plain line; the full text (stacks, paths) stays in the tooltip.
+      const firstLine = run.error?.split(/\r?\n/)[0].replace(/\s+Require stack:.*$/, '');
+      if (failure && run.source !== 'review') list.push({ key: run.id + '/err', sys: true, urgent: true,
+        text: run.error ? '出错了：' + firstLine : failure,
+        html: run.error ? `<span title="${esc(run.error)}">${esc('出错了：' + firstLine)}</span>` : esc(failure) });
     }
-    if (state.storageError) list.push({ key: 'storage-error', sys: true, html: esc(state.storageError) });
-    for (const [id, { sessionId, request }] of state.interactions) list.push({ key: 'ask/' + id, sys: true, ask: { id, sessionId, request } });
+    if (userTyping) list.push({ key: 'me/typing', me: true, html: `<div class="bub">${dots}</div>` });
+    if (state.storageError) list.push({ key: 'storage-error', sys: true, urgent: true, text: state.storageError, html: esc(state.storageError) });
+    for (const [id, { sessionId, request }] of state.interactions) list.push({ key: 'ask/' + id, sys: true, urgent: true, text: request.title, ask: { id, sessionId, request } });
     return list;
   }
   function askHtml({ id, sessionId, request }) {
-    const owner = sessionId === store.state.companionId ? '' : `（${esc(store.tasks().find(t => t.sessionId === sessionId)?.title ?? '后台任务')}）`;
+    const title = sessionId === store.state.companionId ? undefined : store.tasks().find(t => t.sessionId === sessionId)?.title;
+    const owner = title ? `（${esc(title)}）` : '';
     const head = `<b>${esc(request.title)}</b>${owner}${request.message ? `<br>${esc(request.message)}` : ''}`;
     let body = '';
     if (request.kind === 'select') body = (request.options || []).map(o => `<button data-answer="${esc(o.value)}">${esc(o.label)}</button>`).join('');
@@ -77,46 +153,104 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   function render(state) {
     const list = items(state);
     const keep = new Set(list.map(item => item.key));
-    for (const [key, el] of nodes) if (!keep.has(key)) { el.remove(); nodes.delete(key); }
+    for (const [key, el] of nodes) if (!keep.has(key)) { el.remove(); nodes.delete(key); dropThumb(key); }
     let previous = null;
-    for (const item of list) {
+    list.forEach((item, i) => {
       let el = nodes.get(item.key);
       const html = item.ask ? askHtml(item.ask) : item.html;
-      if (!el) {
-        el = document.createElement('div');
-        nodes.set(item.key, el);
-      }
-      el.className = item.sys ? 'sys' : item.me ? 'm me' : 'm her';
-      el.dataset.urgent = String(item.key === 'storage-error' || (item.key.endsWith('/err') && item === list.at(-1)));
-      if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+      if (!el) { el = document.createElement('div'); nodes.set(item.key, el); }
+      // Her consecutive messages share one avatar, shown beside the last of them.
+      el.className = item.sys ? 'sys' : item.me ? 'm me' : 'm her' + (list[i + 1]?.her ? '' : ' tail');
+      if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; fillThumb(item.key, el); }
       if (previous ? previous.nextSibling !== el : stream.firstChild !== el) (previous ? previous.after(el) : stream.prepend(el));
       previous = el;
-    }
-    markLast();
+    });
+    typingShown = nodes.has('me/typing');
+    attention(list);
     if (pinned) stream.scrollTop = stream.scrollHeight;
   }
-  function markLast() {
-    stream.querySelector('.last')?.classList.remove('last');
-    const children = [...stream.children];
-    const urgent = children.findLast(el => el.querySelector('.ask') || el.dataset.urgent === 'true');
-    (urgent ?? children.findLast(el => el.matches('.m') && !el.querySelector('.dots')) ?? children.at(-1))?.classList.add('last');
+
+  // A card's preview image comes from the task's own output through the result preview.
+  function fillThumb(key, el) {
+    const button = el.querySelector('.thumb');
+    if (!button) return dropThumb(key);
+    const { task, run, file } = button.dataset;
+    const cached = thumbs.get(key);
+    const show = url => { if (button.isConnected) button.innerHTML = `<img alt="" src="${esc(url)}">`; };
+    if (cached?.file === file) return cached.url.then(show, () => {});
+    dropThumb(key);
+    const url = desktop.preview.open(task, file, run || undefined);
+    thumbs.set(key, { file, url });
+    url.then(show, () => { button.remove(); });
   }
-  let pinned = true;
+  function dropThumb(key) {
+    const cached = thumbs.get(key);
+    if (!cached) return;
+    thumbs.delete(key);
+    cached.url.then(url => desktop.preview.close(url), () => {});
+  }
+
+  // ---- collapsed: her avatar, an unread count and a one-line peek ----
+  const seen = new Set();
+  let primed = false, peeked = null, peekTimer = 0, urgentShown = false, transient = null;
+  function attention(list) {
+    // History that was already there when the window opened is not news.
+    if (!primed || expanded) for (const item of list) if (item.peek !== undefined || item.urgent) seen.add(item.key);
+    primed = true;
+    const unread = list.filter(item => item.peek !== undefined && !seen.has(item.key));
+    badge.hidden = expanded || !unread.length;
+    badge.textContent = unread.length > 99 ? '99+' : String(unread.length);
+    if (expanded || transient) return expanded && hidePeek();
+    // What needs the user stays until it is handled; her newest line shows for a few seconds.
+    const urgent = list.findLast(item => item.ask || item.key === 'storage-error') ??
+      list.findLast(item => item.urgent && !seen.has(item.key));
+    if (urgent) { urgentShown = true; return showPeek(urgent.text, true); }
+    if (urgentShown) { urgentShown = false; hidePeek(); }
+    const newest = unread.at(-1);
+    if (newest && newest.key !== peeked) { peeked = newest.key; showPeek(newest.peek, false, PEEK_MS); }
+  }
+  function showPeek(text, system, ms) {
+    clearTimeout(peekTimer);
+    peek.innerHTML = system ? `<div class="sys">${esc(text)}</div>` : `<div class="bub say">${esc(text)}</div>`;
+    peek.hidden = false;
+    if (ms) peekTimer = setTimeout(hidePeek, ms);
+  }
+  function hidePeek() { clearTimeout(peekTimer); peek.hidden = true; }
+  function setExpanded(on) {
+    if (expanded === on) return;
+    expanded = on;
+    localStorage.setItem('chat-expanded', String(on));
+    layout();
+    render(store.state);
+  }
+  function layout() {
+    chat.classList.toggle('closed', !expanded);
+    document.body.classList.toggle('chat-full', expanded);
+    opener.setAttribute('aria-expanded', String(expanded));
+    autosize();
+    latest.hidden = true;
+    pinned = true;
+    stream.scrollTop = stream.scrollHeight;
+  }
+  opener.onclick = () => { setExpanded(true); input.focus(); };
+  peek.onclick = () => { setExpanded(true); input.focus(); };
+  // Clicking the room outside the conversation puts it away; the side rail and panels do not.
+  $('stage').addEventListener('pointerdown', () => { if (expanded) setExpanded(false); });
+
   stream.addEventListener('scroll', () => {
     if (!expanded) return;
     pinned = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 4;
     latest.hidden = pinned;
   });
   new ResizeObserver(() => { if (pinned) stream.scrollTop = stream.scrollHeight; }).observe(stream);
-  store.subscribe(render);
-  render(store.state);
+  latest.onclick = () => { pinned = true; stream.scrollTop = stream.scrollHeight; latest.hidden = true; };
 
   stream.addEventListener('click', async event => {
     const task = event.target.closest('[data-task]');
     if (task) return onOpenTask({id:task.dataset.task,file:task.dataset.file,runId:task.dataset.run,
       changes:task.hasAttribute('data-changes'),listFiles:task.hasAttribute('data-list-files')});
     const link = event.target.closest('[data-href]');
-    if (link) return onLink(link.dataset.href);
+    if (link) { event.preventDefault(); return onLink(link.dataset.href); }
     const ask = event.target.closest('[data-ask]');
     if (ask) {
       const button = event.target.closest('[data-answer], [data-answer-field]');
@@ -124,27 +258,22 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       const raw = button.hasAttribute('data-answer-field') ? ask.querySelector('[data-field]').value : button.dataset.answer;
       const value = raw === 'true' ? true : raw === 'false' ? false : raw === '' ? undefined : raw;
       await api(`/sessions/${encodeURIComponent(ask.dataset.session)}/answer`, { id: ask.dataset.ask, value }).catch(error => system(error.message));
-      return;
     }
   });
 
-  function layout() {
-    chat.classList.toggle('short', !expanded);
-    document.body.classList.toggle('chat-full', expanded);
-    toggle.setAttribute('aria-expanded', String(expanded));
-    toggle.title = expanded ? '收起对话' : '展开对话';
-    toggle.setAttribute('aria-label', toggle.title);
-    latest.hidden = true;
-    pinned = true;
-    stream.scrollTop = stream.scrollHeight;
+  // ---- typing: content changes in the box, sent about once a second ----
+  let lastTyped = 0, lastSignal = 0, typingTimer = 0, typingShown = false;
+  const waitingForUser = () => store.companionRuns().some(run => run.source === 'user' && run.status === 'queued');
+  function typed() {
+    lastTyped = Date.now();
+    if (lastTyped - lastSignal >= 1000) { lastSignal = lastTyped; api('/typing', {}).catch(() => {}); }
+    if (!typingShown && waitingForUser()) render(store.state);
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => render(store.state), QUIET_MS + 50);
   }
-  toggle.onclick = () => {
-    expanded = !expanded;
-    localStorage.setItem('chat-expanded', String(expanded));
-    layout();
-  };
-  latest.onclick = () => { pinned = true; stream.scrollTop = stream.scrollHeight; latest.hidden = true; };
+  store.subscribe(render);
   layout();
+  render(store.state);
 
   // ---- composer ----
   let attachments = [];
@@ -159,7 +288,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     if (context?.quote) { mark = 'quote'; label = (label ? label + ' · ' : '') + `引用 <b>${esc(context.quote.slice(0, 22))}${context.quote.length > 22 ? '…' : ''}</b>`; }
     if (attachments.length && !context) mark = 'file';
     const attachmentRow = attachments.length ? '<div class="annotation-item"><span>附件 <b>' +
-      esc(attachments.map(f => f.path.split(/[\\/]/).pop()).join('、')) +
+      esc(attachments.map(f => baseName(f.path)).join('、')) +
       '</b></span><button class="x" data-clear-files aria-label="移除附件">'+icon('x')+'</button></div>' : '';
     const groups = context?.annotations || [];
     const rows = groups.map((draft,i) => `<div class="annotation-item"><span><b>${esc(draft.file)}</b> · ${draft.notes.length} 条批注</span><button class="x" data-remove="${i}" aria-label="移除 ${esc(draft.file)} 的批注">${icon('x')}</button></div>`).join('');
@@ -187,17 +316,70 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     setContext({...base,file:base.file === draft.file ? undefined : base.file,annotations});
   }
   const contextListeners = new Set();
-  function setContext(next) { context = next; renderContext(); for (const notify of contextListeners) notify(); }
-  function autosize() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, innerHeight * .2) + 'px'; }
-  input.addEventListener('input', autosize);
+  function setContext(next) {
+    context = next; renderContext();
+    if (next) setExpanded(true);
+    for (const notify of contextListeners) notify();
+  }
+  function autosize() { if (!expanded) return; input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, innerHeight * .2) + 'px'; }
+  input.addEventListener('input', () => { autosize(); typed(); });
+  input.addEventListener('compositionupdate', typed);
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send(); }
   });
-  document.getElementById('send-btn').onclick = () => void send();
-  document.getElementById('attach-btn').onclick = async () => {
-    const files = await desktop.files.pick();
-    attachments.push(...files.map(path => ({ path })));
+  $('send-btn').onclick = () => void send();
+
+  // A folder goes with the message as its path, part of the user's own words; a file is an attachment.
+  function insertPath(path) {
+    const start = input.selectionStart ?? input.value.length, end = input.selectionEnd ?? start;
+    const before = input.value.slice(0, start), text = (before && !/\s$/.test(before) ? ' ' : '') + path + ' ';
+    input.value = before + text + input.value.slice(end);
+    input.selectionStart = input.selectionEnd = start + text.length;
+    autosize(); input.focus(); typed();
+  }
+  function addPaths(items) {
+    for (const item of items) item.directory ? insertPath(item.path) : attachments.push({ path: item.path });
     renderContext();
+  }
+  const menu = $('attach-menu'), picker = $('sticker-pick');
+  const place = (pop, anchor, width) => pop.addEventListener('toggle', event => {
+    if (event.newState !== 'open') return;
+    const box = anchor().getBoundingClientRect();
+    pop.style.left = box.left + 'px';
+    pop.style.bottom = innerHeight - box.top + 8 + 'px';
+    if (width) pop.style.width = box.width + 'px';
+  });
+  place(menu, () => $('attach-btn'));
+  place(picker, () => comp, true);
+  menu.onclick = async event => {
+    const kind = event.target.closest('[data-pick]')?.dataset.pick;
+    if (!kind) return;
+    menu.hidePopover();
+    try {
+      if (kind === 'folder') { const folder = await desktop.files.pickFolder(); if (folder) insertPath(folder); }
+      else addPaths((await desktop.files.pick()).map(path => ({ path })));
+    } catch (error) { system(error.message); }
+  };
+  document.addEventListener('dragover', event => {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+  });
+  document.addEventListener('drop', async event => {
+    if (!event.dataTransfer?.files.length) return;
+    event.preventDefault();
+    setExpanded(true);
+    try { addPaths(await desktop.files.dropped(event.dataTransfer.files)); }
+    catch (error) { system(error.message); }
+  });
+
+  // Stickers: ten emotion tags. Picking one sends it at once, like any other message.
+  picker.innerHTML = stickers.map(([tag]) => `<button data-sticker="${tag}" title="${tag}">${stickerHtml(tag)}</button>`).join('');
+  picker.onclick = async event => {
+    const tag = event.target.closest('[data-sticker]')?.dataset.sticker;
+    if (!tag) return;
+    picker.hidePopover();
+    try { await api('/messages', { text: stickerText(tag) }); onSent(null); }
+    catch (error) { system(error.message); }
   };
 
   async function send() {
@@ -205,7 +387,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     const original = input.value;
     let text = original.trim();
     const ctx = context;
-    if (ctx?.quote) text = `「${ctx.quote}」\n${text}`;
+    // A quote from a file outside any task names that file, so she knows where it came from.
+    if (ctx?.quote) text = (ctx.taskId || !ctx.file ? '' : ctx.file + ' 里的') + `「${ctx.quote}」\n${text}`;
     const groups = (ctx?.annotations || []).map(draft => ({draft, marks:[...draft.notes], shot:draft.shot}));
     const submitted = attachments.slice();
     const files = submitted.map(file => file.path);
@@ -240,10 +423,14 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   // System failures are plain text, never her voice.
   function system(text) {
     const el = document.createElement('div');
-    el.className = 'sys'; el.textContent = text; el.dataset.urgent = 'true';
-    stream.append(el); markLast();
+    el.className = 'sys'; el.textContent = text;
+    stream.append(el);
     if (pinned) stream.scrollTop = stream.scrollHeight;
-    setTimeout(() => { el.remove(); markLast(); }, 8000);
+    if (!expanded) { transient = text; showPeek(text, true); }
+    setTimeout(() => {
+      el.remove();
+      if (transient === text) { transient = null; hidePeek(); render(store.state); }
+    }, 8000);
   }
 
   return {
@@ -253,9 +440,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     updateAnnotation, context: () => context, system,
     onContextChange(fn) { contextListeners.add(fn); return () => contextListeners.delete(fn); },
     busy: () => !!input.value.trim(),
-    focus: () => input.focus(),
+    focus: () => { setExpanded(true); input.focus(); },
     setEnabled(on, placeholder) {
-      input.disabled = !on; document.getElementById('comp').classList.toggle('disabled', !on);
+      input.disabled = !on; comp.classList.toggle('disabled', !on);
       input.placeholder = on ? '和 Miku 说点什么' : placeholder;
     },
   };

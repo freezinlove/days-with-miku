@@ -20,18 +20,25 @@
   <div class="music" id="music" hidden></div>
   <div class="rail" id="rail-top"><div id="rail-actions"></div><div id="pomodoro"></div></div>
   <div class="rail low" id="rail-low"></div>
-  <div class="chat short" id="chat">
+  <div class="chat closed" id="chat">
+    <button class="chat-open" id="chat-open" title="和 Miku 聊天" aria-label="和 Miku 聊天" aria-controls="stream" aria-expanded="false"><span class="badge" hidden></span></button>
+    <div class="peek" id="chat-peek" hidden></div>
     <div class="stream" id="stream" aria-live="polite"></div>
     <button id="chat-latest" hidden>回到最新 ↓</button>
     <div class="comp" id="comp">
       <div class="ctx" id="ctx" hidden></div>
       <div class="row1">
-        <button class="ib0" id="attach-btn" title="添加文件"><svg class="i"><use href="#plus"/></svg></button>
-        <button class="ib0" id="chat-toggle" title="展开对话" aria-label="展开对话" aria-controls="stream" aria-expanded="false"><svg class="i"><use href="#back"/></svg></button>
+        <button class="ib0" id="attach-btn" title="添加文件或文件夹" aria-label="添加文件或文件夹" popovertarget="attach-menu"><svg class="i"><use href="#plus"/></svg></button>
         <textarea id="input" rows="1" placeholder="和 Miku 说点什么"></textarea>
+        <button class="ib0" id="sticker-btn" title="表情" aria-label="表情" popovertarget="sticker-pick"><svg class="i"><use href="#smile"/></svg></button>
         <button class="send" id="send-btn" title="发送"><svg class="i"><use href="#send"/></svg></button>
       </div>
     </div>
+    <div class="chat-menu" id="attach-menu" popover>
+      <button data-pick="file"><svg class="i"><use href="#file"/></svg>文件</button>
+      <button data-pick="folder"><svg class="i"><use href="#folder"/></svg>文件夹</button>
+    </div>
+    <div class="sticker-pick" id="sticker-pick" popover aria-label="表情"></div>
     <div id="model-dock">
       <button id="model-trigger" aria-controls="model-pop" aria-expanded="false" aria-label="切换模型与思考强度">模型</button>
       <section id="model-pop" aria-label="模型与思考强度" hidden>
@@ -58,6 +65,7 @@
   <symbol id="next" viewBox="0 0 16 16"><path d="M12 3.5v9M3.5 3.5L9.5 8l-6 4.5z"/></symbol>
   <symbol id="pause" viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="3" height="11" rx="1"/><rect x="9.5" y="2.5" width="3" height="11" rx="1"/></symbol>
   <symbol id="play" viewBox="0 0 16 16"><path d="M4.5 2.8v10.4L13 8z"/></symbol>
+  <symbol id="smile" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M5.5 9.5a3 3 0 0 0 5 0M6 6.3h.1M10 6.3h.1" stroke-width="1.6"/></symbol>
   <symbol id="plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
   <symbol id="mic" viewBox="0 0 16 16"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0M8 12.5V14"/></symbol>
   <symbol id="send" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></symbol>

@@ -8,6 +8,7 @@ import { createPanel, icon } from '../ui/panel.js';
 import { tasksPanel, taskPanel, localFilePanel } from '../ui/tasks.js';
 import { skillsPanel, skillPanel } from '../ui/skills.js';
 import { settingsPanel } from '../ui/settings.js';
+import { resourcePanel } from '../ui/resources.js';
 import { openTaskResult } from '../ui/result-tabs.js';
 import { createAnnotator } from '../ui/annotate.js';
 import { createMusic } from '../ui/music.js';
@@ -36,6 +37,10 @@ async function start() {
     onOpenTask: params => openTaskResult(nav,params),
     onSent: () => { userSendAt = Date.now(); },
     onLink: href => {
+      // Her internal links open our own panels; they never reach the system.
+      const inner = /^miku:(skill\/(.+)|settings\/resources)$/.exec(href);
+      if (inner) return inner[2] ? openSkill(decodeURIComponent(inner[2])) : nav.open('settings', { page: 'ext' }, { replace: true });
+      if (href.startsWith('miku:')) return;
       if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(href)) {
         let file = href;
         try { file = decodeURIComponent(href); } catch { /* Literal filename. */ }
@@ -52,8 +57,8 @@ async function start() {
     panels: {
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
-      skills: skillsPanel({ api, onChanged: refreshSkills }), skill: skillPanel({ api, onChanged: refreshSkills }),
-      settings: settingsPanel({ api, desktop, music, picker }),
+      skills: skillsPanel({ api, store }), skill: skillPanel({ api, store, onChanged: refreshSkills, onOpenTask: openSourceTask }),
+      settings: settingsPanel({ api, desktop, music, picker, store }), resource: resourcePanel({ api, desktop, store }),
     },
     onChange: top => { if (top) { choosingMusic = false; pomodoro.collapse(); } renderRail(); stage?.setMaxFps(top ? 30 : 60); },
   });
@@ -67,19 +72,28 @@ async function start() {
       <button class="rb ${kind === 'skills' || kind === 'skill' ? 'on' : ''}" data-open="skills">${icon('book')}${pendingSkills ? '<span class="dot"></span>' : ''}<span class="tip">做法</span></button>`;
     $('rail-low').innerHTML = `
       <button class="rb dim" data-open="hide">${icon('eye')}<span class="tip">只看她</span></button>
-      <button class="rb dim ${kind === 'settings' ? 'on' : ''}" data-open="settings">${icon('gear')}<span class="tip">设置</span></button>`;
+      <button class="rb dim ${kind === 'settings' || kind === 'resource' ? 'on' : ''}" data-open="settings">${icon('gear')}<span class="tip">设置</span></button>`;
   }
   async function refreshSkills() {
     const { candidates } = await api('/skills').catch(() => ({ candidates: [] }));
     pendingSkills = candidates.some(c => c.status === 'pending');
     renderRail();
   }
+  // From her link: open the list, then the candidate, so back lands on the list.
+  function openSkill(id) {
+    if (nav.current()?.kind !== 'skills') nav.open('skills', {}, { replace: true });
+    nav.open('skill', { id });
+  }
+  function openSourceTask(sessionId) {
+    const task = store.tasks().find(item => item.sessionId === sessionId);
+    if (task) openTaskResult(nav, { id: task.id });
+  }
   document.addEventListener('click', event => {
     const b = event.target.closest('[data-open]');
     if (!b) return;
     const kind = b.dataset.open, open = nav.current()?.kind;
     if (kind === 'hide') return hideUi(true);
-    const same = open === kind || (kind === 'tasks' && open === 'task') || (kind === 'skills' && open === 'skill');
+    const same = open === kind || (kind === 'tasks' && open === 'task') || (kind === 'skills' && open === 'skill') || (kind === 'settings' && open === 'resource');
     same ? nav.close() : nav.open(kind, {}, { replace: true });
   });
 
@@ -124,7 +138,7 @@ async function start() {
     if (event.key !== 'Escape') return;
     if (document.body.classList.contains('ui-hidden')) return hideUi(false);
     if (document.querySelector('.cm.open, :popover-open')) return;
-    if (nav.current()) return nav.current().kind === 'task' || nav.current().kind === 'skill' ? nav.back() : nav.close();
+    if (nav.current()) return ['task', 'skill', 'resource'].includes(nav.current().kind) ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
     pomodoro.collapse(true);
   });
@@ -149,10 +163,13 @@ async function start() {
   }, 100);
 
   // ---- connection and first use ----
-  store.subscribe(state => document.body.classList.toggle('offline', !state.connected));
+  store.subscribe((state, events = []) => {
+    document.body.classList.toggle('offline', !state.connected);
+    // The backend announces candidate changes; a fresh snapshot (reconnect) may hide one.
+    if (events.some(event => event.type === 'skills' || event.type === 'snapshot')) void refreshSkills();
+  });
   renderRail();
   void refreshSkills();
-  setInterval(refreshSkills, 5 * 60_000);
   const loading = $('loading'), retry = $('retry-room');
   async function loadRoom() {
     retry.disabled = true;
