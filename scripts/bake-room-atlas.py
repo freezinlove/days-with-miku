@@ -24,6 +24,7 @@ detail = np.array([bool(v.get("object_prefix")) for v in views])
 height,width = samples.shape[1:3]
 page_size = 2048
 outside=np.array([any(c.startswith(("城区 ·","天空 ·")) for c in o["collections"]) for o in objs])
+translucent = np.array(["translucent" in o for o in objs])
 
 @njit
 def depth_buffer(v, f, ids, active, matrix, w, h):
@@ -60,7 +61,7 @@ def depth_buffer(v, f, ids, active, matrix, w, h):
 
 depths=[];vis=[]
 for k,m in enumerate(matrices):
-    active = (group == 0) | moving[k]
+    active = ((group == 0) | moving[k]) & ~translucent
     excluded = tuple(views[k].get("excluded_prefixes", ()))
     if excluded:
         active &= np.array([not o["name"].startswith(excluded) for o in objs])
@@ -86,7 +87,7 @@ axis=np.argmax(np.abs(normal),axis=1)
 axis_sign=axis*2+(normal[np.arange(len(axis)),axis]<0)
 charts=[]
 for oid in range(len(objs)):
-    if outside[oid]:continue
+    if outside[oid] or translucent[oid]:continue
     fi=np.flatnonzero(owners==oid)
     if not len(fi):continue
     for side in np.unique(axis_sign[fi]):

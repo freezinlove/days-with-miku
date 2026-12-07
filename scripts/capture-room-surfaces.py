@@ -138,6 +138,9 @@ views={"main":scene_camera, **routes, "desk-top":aimed((.10,-.58,1.9),(-.20,-.20
        "desk-left":aimed((-.24,-1.05,1.30),(-.48,.12,.82)),
        "room-wide":aimed((.83,-1.54,1.5),(-.25,.12,.95))}
 moving = [o for o in s.objects if kind(o) != "static" and not o.hide_render]
+translucent = [o for o in s.objects if o.get("unlit_translucent") and not o.hide_render]
+# The clear parts are composited by Three. Sample the colour behind them.
+for o in translucent: o.hide_render = True
 for o in moving: o.hide_render=True
 for label,mat in views.items(): capture(label,mat)
 # The second pegboard sits outside the main camera. Sample it head-on so the
@@ -157,6 +160,7 @@ if wall_props:
         "壁挂 · 雾青六十配列键盘 · ", "壁挂 · 莓紫备用手柄", "壁挂 · 雾蓝双摇杆手柄",
         "壁挂 · 灰紫十六位手柄 · ", "壁挂 · 海盐十六位手柄 · ",
         "挂架 · 冲孔钢钩", "挂架 · 端部护套", "壁挂耳机",
+        "洞洞板A · 灯牌", "洞洞板A · 卡带",
     )
     main_data = c.data
     sample_lens = wall_props.data.copy()
@@ -179,6 +183,23 @@ if wall_props:
                 object_prefix="壁挂耳机")
         capture("headsets-side", aimed((-.095, 1.42, 1.77), (-.545, 2.18, 1.626)),
                 object_prefix="壁挂耳机")
+    finally:
+        c.data = main_data
+        bpy.data.cameras.remove(sample_lens)
+wall_display = s.objects.get("洞洞板A · 灯牌与卡带")
+if wall_display:
+    main_data = c.data
+    sample_lens = main_data.copy()
+    c.data = sample_lens
+    display_prefixes = ("洞洞板A · 灯牌", "洞洞板A · 卡带")
+    try:
+        sample_lens.lens = 35
+        capture("pegboard-display-front", aimed((-.587, 1.13, 1.20), (-.623, 2.19, 1.158)),
+                object_prefix=display_prefixes)
+        capture("pegboard-display-side", aimed((-.08, 1.34, 1.43), (-.59, 2.18, 1.19)),
+                object_prefix=display_prefixes)
+        capture("pegboard-sign-close", aimed((-.465, 1.69, 1.36), (-.482, 2.183, 1.328)),
+                object_prefix="洞洞板A · 灯牌")
     finally:
         c.data = main_data
         bpy.data.cameras.remove(sample_lens)
@@ -240,6 +261,7 @@ for name in ("联名椅 · 成型肩翼与石墨靠背","联名椅 · 独立绗�
     mod.node_group=mod.node_group.copy()
     node=next(n for n in mod.node_group.nodes if n.bl_idname=="GeometryNodeSubdivideMesh")
     node.inputs["Level"].default_value=0
+for o in translucent: o.hide_render = False
 for o in s.objects:
     if o.type=="MESH" and o.name.startswith(("窗柜 ·","矮柜 ·","收纳格 ·")):
         mod=o.modifiers.new("Coplanar boards","DECIMATE")
@@ -274,7 +296,10 @@ for item in bpy.context.evaluated_depsgraph_get().object_instances:
             slots.append(palettes[key])
         if not slots: slots=[0]
         col=[c.name for c in o.original.users_collection]
-        objects.append(dict(name=o.original.name,group=kind(o.original),collections=col))
+        record = dict(name=o.original.name, group=kind(o.original), collections=col)
+        if o.original.get("unlit_translucent"):
+            record["translucent"] = list(m.materials[0].diffuse_color)
+        objects.append(record)
         verts.append(v);faces.append(f+offset);offset+=len(v)
         ids.append(np.full(len(f),len(objects)-1,np.int32));materials.append(np.take(slots,mi))
     finally: o.to_mesh_clear()

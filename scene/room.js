@@ -34,6 +34,11 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
       mesh.material=new T.MeshBasicMaterial({map:await tex('outside-'+mesh.userData.exterior+'.webp'),side:T.DoubleSide});
       return;
     }
+    if (page === undefined && mesh.material.transparent) {
+      // The organizer uses thin, double-sided sheets over baked opaque cartridges.
+      mesh.material.forceSinglePass = true;
+      return;
+    }
     const chair=['back','seat','base'].includes(part);
     const matKey=[page,board,chair].join('-');
     if (!mats.has(matKey)) mats.set(matKey,(async ()=>{

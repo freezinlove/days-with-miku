@@ -133,7 +133,8 @@ def add(array,kind,component,bounds=False):
 zones=[]
 for o in objs:
     name=o["name"];collections=o["collections"]
-    if "玻璃 · 整面窗" in name:zone="glass"
+    if "translucent" in o:zone="translucent"
+    elif "玻璃 · 整面窗" in name:zone="glass"
     elif o["group"]!="static":zone=o["group"]
     elif collections[0].startswith("城区"):zone=collections[0]
     elif any("天空" in c for c in collections):zone="sky"
@@ -143,7 +144,7 @@ for o in objs:
 zone=np.array(zones)[owners]
 zone[(zone=="seat") & (v[f,1].mean(axis=1)<.39)]="base"
 for name in sorted(set(zone)):
-    if name in ("keys","sky","glass") or name.startswith("城区"):continue
+    if name in ("keys","sky","glass","translucent") or name.startswith("城区"):continue
     mask=zone==name
     for pg in np.unique(pages[mask]):
         for lit in (False,True):
@@ -163,6 +164,24 @@ for name in sorted(set(zone)):
             g["scenes"][0]["nodes"].append(idx)
             g["nodes"].append(dict(name=f"{name}_{pg}_{int(lit)}",mesh=idx,extras=dict(part=name,page=int(pg),board=bool(lit))))
             g["meshes"].append(dict(primitives=[dict(attributes=attributes,indices=ind)]))
+clear_colors = sorted({tuple(o["translucent"]) for o in objs if "translucent" in o})
+if clear_colors:
+    g["extensionsUsed"] = ["KHR_materials_unlit"]
+    g["materials"] = []
+    for color in clear_colors:
+        selected = np.array([tuple(o.get("translucent", ())) == color for o in objs])
+        positions, indices = np.unique(v[f[selected[owners]]].reshape(-1, 3), axis=0, return_inverse=True)
+        material = len(g["materials"])
+        g["materials"].append(dict(alphaMode="BLEND", doubleSided=True,
+                                  pbrMetallicRoughness=dict(baseColorFactor=list(color)),
+                                  extensions={"KHR_materials_unlit": {}}))
+        p = add(positions.astype("<f4"), "VEC3", 5126, True)
+        small = len(positions) <= 65536
+        ind = add(indices.astype("<u2" if small else "<u4"), "SCALAR", 5123 if small else 5125)
+        idx = len(g["nodes"])
+        g["scenes"][0]["nodes"].append(idx)
+        g["nodes"].append(dict(name="Clear display", mesh=idx, extras=dict(part="translucent")))
+        g["meshes"].append(dict(primitives=[dict(attributes={"POSITION": p}, indices=ind, material=material)]))
 for k in range(6):
     data=np.load(room/f"outside-{k}.npz")
     points=data["v"][:,[0,2,1]].astype("<f4"); points[:,2]*=-1
