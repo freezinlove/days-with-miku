@@ -1,5 +1,5 @@
 // The only surface the page gets: product requests and events, plus a few desktop operations.
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const listen = (channel, callback) => {
   const handler = (_event, value) => callback(value);
@@ -14,7 +14,10 @@ if (process.isMainFrame && location.href === 'miku://app/web/index.html') contex
   onEvent: callback => listen('api:event', callback),
   onConnection: callback => listen('api:connection', callback),
   music: { list: () => ipcRenderer.invoke('music:list'), choose: () => ipcRenderer.invoke('music:choose') },
-  files: { pick: () => ipcRenderer.invoke('files:pick'), capture: rect => ipcRenderer.invoke('files:capture', rect) },
+  files: { pick: () => ipcRenderer.invoke('files:pick'), pickFolder: () => ipcRenderer.invoke('files:pick-folder'),
+    // Dropped files carry their path only through webUtils; main tells files from folders.
+    dropped: files => ipcRenderer.invoke('files:kinds', [...files].map(file => webUtils.getPathForFile(file)).filter(Boolean)),
+    capture: rect => ipcRenderer.invoke('files:capture', rect) },
   preview: { open: (taskId, file, runId) => ipcRenderer.invoke('preview:open', taskId, file, runId), openPath: (taskId,file,runId,folder) => ipcRenderer.invoke('preview:open-path',taskId,file,runId,folder), close: url => ipcRenderer.invoke('preview:close', url) },
   shell: { open: target => ipcRenderer.invoke('shell:open', target), show: target => ipcRenderer.invoke('shell:show', target) },
   app: { info: () => ipcRenderer.invoke('app:info') },

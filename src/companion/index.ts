@@ -54,7 +54,7 @@ export function companionTools(work: WorkService): AppTool[] {
       execute: async args => {
         const input = await workerInput(string(args, 'goal'), args.attachments as string[] | undefined, args.references as string[] | undefined);
         const { id, sessionId } = work.delegate(string(args, 'title'), input.text, string(args, 'cwd'), { attachments: input.attachments });
-        return { id, sessionId };
+        return { id, sessionId, status: '已经开始做了。做完结果会自己回到这里，那时你再接着往下做' };
       },
     },
     {

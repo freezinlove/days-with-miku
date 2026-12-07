@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { WorkService } from '../src/work/index.js';
 import { companionTools } from '../src/companion/index.js';
 import { WorkStore } from '../src/work/store.js';
-import { ControlledFactory, temporary, until } from './helpers.js';
+import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
 test('a focus registered during a failed review queues the next review without rerunning the source', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
@@ -135,12 +135,14 @@ test('pending worker results are delivered after restart without unrelated user 
 
 test('two workers do not block conversation; steering and stopping are session-specific', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: 'main identity', factory, notifyCompanion: false });
+  const clock = workClock();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: 'main identity', factory, notifyCompanion: false, now: clock.now });
   work.setCompanionTools(companionTools(work));
   try {
     const first = work.delegate('first', 'long first', tmp.dir('first'));
     const second = work.delegate('second', 'long second', tmp.dir('second'));
     const chat = work.submit(work.companionId, 'Can we keep talking?');
+    clock.tick(work);
     await until(() => factory.pending.size === 3);
     factory.finish(work.companionId, 'Yes, both workers are still running.');
     await work.wait(work.companionId);
@@ -223,11 +225,13 @@ test('a user message arriving during notification startup stays a user turn if P
 
 test('completed workers deliver full final replies in one idle-time notice without tool logs', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory });
+  const clock = workClock();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, now: clock.now });
   try {
     const first = work.delegate('first', 'do first', tmp.dir('first'));
     const second = work.delegate('second', 'do second', tmp.dir('second'));
     work.submit(work.companionId, 'ongoing conversation');
+    clock.tick(work);
     await until(() => factory.pending.size === 3);
     const finalReply = '完整结果\n' + '保留必要细节'.repeat(12000) + '\n结尾证据';
     factory.opened.find(item => item.id === first.sessionId)!.onEvent({ type: 'text', text: 'PRIVATE_INTERMEDIATE_TEXT' });
@@ -252,11 +256,13 @@ test('completed workers deliver full final replies in one idle-time notice witho
 
 test('worker failures and empty replies report their actual state without manufacturing a conclusion', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory });
+  const clock = workClock();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, now: clock.now });
   try {
     const failed = work.delegate('failed', 'check', tmp.dir('project'));
     const empty = work.delegate('empty', 'check', tmp.dir('project'));
     work.submit(work.companionId, 'busy');
+    clock.tick(work);
     await until(() => factory.pending.size === 3);
     factory.pending.get(failed.sessionId)!.reject(new Error('provider failed'));
     factory.finish(empty.sessionId, '');

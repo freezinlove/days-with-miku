@@ -8,7 +8,7 @@ import { loadConfig } from '../src/config.js';
 import { PiFactory } from '../src/harness/index.js';
 import { configureModel } from '../src/harness/models.js';
 import { WorkService, type WorkEvent } from '../src/work/index.js';
-import { temporary, until } from './helpers.js';
+import { temporary, until, workClock } from './helpers.js';
 
 test('custom endpoints retain native model capabilities, siblings and protocol metadata; unknown models require a description', async () => {
   const tmp = temporary();
@@ -103,15 +103,17 @@ test('MCP diagnostics and explicit extension confirmation are visible, durable a
       ctx.ui.notify(accepted ? 'USER_ACCEPTED' : 'USER_DECLINED');
     }});
   };`);
-  let work = new WorkService({ dataDir: config.dataDir, companionPrompt: 'PERSONA', factory: new PiFactory(config), notifyCompanion: false });
+  const clock = workClock();
+  let work = new WorkService({ dataDir: config.dataDir, companionPrompt: 'PERSONA', factory: new PiFactory(config), notifyCompanion: false, now: clock.now });
   try {
     const id = work.companionId;
-    const first = await work.send(id, '/mcp'); await work.wait(id);
+    const first = await work.send(id, '/mcp'); clock.tick(work); await work.wait(id);
     assert.equal(work.getRun(first.runId).status, 'returned', work.getRun(first.runId).error);
     assert.match(JSON.stringify(work.getRun(first.runId).notices), /部分 MCP 配置、连接或登录有问题/);
     assert.doesNotMatch(JSON.stringify(work.getRun(first.runId).notices), /MCP_CONFIG_FIXTURE_SECRET/);
     const ref = work.getSession(id).ref; assert.ok(ref); assert.ok(readFileSync(ref, 'utf8'));
     const input = await work.send(id, '/needs-input');
+    clock.tick(work);
     await until(() => Boolean(work.snapshot().interactions.length), 15000);
     assert.equal(work.getRun(input.runId).status, 'running');
     const interaction = work.snapshot().interactions[0]!;
@@ -119,7 +121,7 @@ test('MCP diagnostics and explicit extension confirmation are visible, durable a
     assert.match(JSON.stringify(work.getRun(input.runId)), /USER_DECLINED/);
     assert.doesNotMatch(JSON.stringify(work.getRun(input.runId)), /USER_ACCEPTED/);
     writeFileSync(join(piDir, 'mcp.json'), '{}');
-    const reloaded = await work.send(id, '/reload'); await work.wait(id);
+    const reloaded = await work.send(id, '/reload'); clock.tick(work); await work.wait(id);
     assert.equal(work.getRun(reloaded.runId).status, 'returned', work.getRun(reloaded.runId).error);
     assert.equal(work.getSession(id).ref, ref);
     await work.close();
