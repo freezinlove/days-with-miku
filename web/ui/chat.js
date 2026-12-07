@@ -13,6 +13,12 @@ const absolute = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
 const baseName = path => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 const PEEK_MS = 6000, QUIET_MS = 2000;
 
+export function chatFilePath(href) {
+  let path = href;
+  try { path = decodeURIComponent(href); } catch { /* Literal filename. */ }
+  if (absolute.test(path)) return path;
+}
+
 // A message sent about a task is stored as the companion's input; show only what the user said.
 export function userWords(input, message) {
   if (message) {
@@ -49,9 +55,8 @@ function chipLinks(renderFile) {
   return (label, href, embed) => {
     const delivered = renderFile?.(label, href, embed);
     if (delivered !== undefined || embed === undefined || embed) return delivered;
-    let target = href;
-    try { target = decodeURIComponent(href); } catch { /* Literal filename. */ }
-    if (absolute.test(target)) return `<a class="lk" data-href="${esc(href)}" title="${esc(target)}">${icon('file')}${esc(label || baseName(target))}</a>`;
+    const file = chatFilePath(href);
+    if (file) return `<a class="lk" data-href="${esc(href)}" title="${esc(file)}">${icon('file')}${esc(label || baseName(file))}</a>`;
     if (/^https?:\/\//i.test(href)) return `<a class="lk" data-href="${esc(href)}" title="${esc(href)}">${esc(label || domain(href))}</a>`;
   };
 }
@@ -259,6 +264,22 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       const value = raw === 'true' ? true : raw === 'false' ? false : raw === '' ? undefined : raw;
       await api(`/sessions/${encodeURIComponent(ask.dataset.session)}/answer`, { id: ask.dataset.ask, value }).catch(error => system(error.message));
     }
+  });
+  stream.addEventListener('contextmenu', async event => {
+    const delivery = event.target.closest('[data-task][data-file]');
+    const href = event.target.closest('[data-href]')?.dataset.href;
+    const file = delivery?.dataset.file ?? (href && chatFilePath(href));
+    const taskId = delivery?.dataset.task, runId = delivery?.dataset.run || undefined;
+    const target = file ? { kind:'file', taskId, file, runId } :
+      href && /^https?:\/\//i.test(href) ? { kind:'web', href } : undefined;
+    if (!target) return;
+    event.preventDefault();
+    try {
+      if (await desktop.chatLinkMenu(target)) {
+        if (taskId) onOpenTask({ id:taskId, file, runId });
+        else onLink(href);
+      }
+    } catch (error) { system(error.message); }
   });
 
   // ---- typing: content changes in the box, sent about once a second ----

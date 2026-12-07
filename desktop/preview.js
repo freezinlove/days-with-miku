@@ -16,10 +16,10 @@ const inside = (base, file) => { const part = relative(base, file); return part 
 const pathKey = (root, file) => '/' + relative(root,file).split(sep).map(encodeURIComponent).join('/');
 
 async function resultLocation(request, taskId, selected, runId) {
+  if (typeof selected !== 'string' || !selected || selected.includes('\0')) throw Error('文件路径无效');
   if (taskId == null) {
-    if (typeof selected !== 'string' || !isAbsolute(selected)) throw Error('请提供文件的绝对路径');
-    const entry = await resolveExisting(selected,selected), root = dirname(entry);
-    return { root, actualRoot:root, entry, expected:entry, changes:[] };
+    if (!isAbsolute(selected)) throw Error('请提供文件的绝对路径');
+    return { entry:resolve(selected), changes:[] };
   }
   const route = '/tasks/' + encodeURIComponent(taskId);
   const { session, run: latest } = await request(route);
@@ -30,32 +30,33 @@ async function resultLocation(request, taskId, selected, runId) {
   if (!run.files?.includes(selected) && !changes.some(c => c.path === selected)) throw Error('该文件不在任务成果中');
   const entry = resolve(session.cwd, selected);
   const root = inside(session.cwd, entry) ? session.cwd : dirname(entry);
-  const actualRoot = await resolveExisting(root,selected);
-  const expected = resolve(actualRoot,relative(root,entry));
-  return {session, root, actualRoot, entry, expected, changes};
+  return {session, root, entry, changes};
 }
 
-async function resolveExisting(path, selected) {
-  try { return await realpath(path); }
-  catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw Error('原位置找不到 ' + selected);
+async function existingLocation({root,entry}) {
+  try {
+    const actualRoot = root ? await realpath(root) : undefined;
+    const actual = await realpath(entry);
+    if ((root && relative(resolve(actualRoot,relative(root,entry)),actual)) || !(await stat(actual)).isFile()) {
+      throw Error('成果路径已变化：' + entry);
+    }
+    return { actual, actualRoot:actualRoot ?? dirname(actual) };
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw Error('文件不存在：' + entry);
     throw error;
   }
 }
-async function existingFile(entry,expected,selected) {
-  const actual = await resolveExisting(entry,selected);
-  if (relative(expected,actual) || !(await stat(actual)).isFile()) throw Error('成果路径已变化：' + selected);
-  return actual;
-}
 
-export async function resultOpenPath(request, taskId, selected, runId) {
-  const {entry,expected} = await resultLocation(request,taskId,selected,runId);
-  return existingFile(entry,expected,selected);
+export async function resultOpenPath(request, taskId, selected, runId, { original = false } = {}) {
+  const location = await resultLocation(request,taskId,selected,runId);
+  return original ? location.entry : (await existingLocation(location)).actual;
 }
 
 export async function openPreview(owner, request, taskId, selected, runId) {
-  const {session, root, actualRoot, entry, expected, changes} = await resultLocation(request,taskId,selected,runId);
-  const actual = await existingFile(entry,expected,selected);
+  const location = await resultLocation(request,taskId,selected,runId);
+  const { actual, actualRoot } = await existingLocation(location);
+  const { session, changes, root = actualRoot } = location;
+  const entry = session ? location.entry : actual;
   const host = 'result-' + randomUUID(), key = pathKey(root,entry);
   const files = new Map([[key,actual]]);
   for (const change of changes) {

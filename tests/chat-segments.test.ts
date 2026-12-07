@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { plainLine, segments } from '../web/ui/segments.js';
+import { markdown } from '../web/ui/markdown.js';
 import { stickerTag, stickerText } from '../web/ui/stickers.js';
 import { updateRunPreview } from '../src/preview.js';
 
@@ -38,6 +39,11 @@ test('the collapsed peek is one plain line', () => {
   assert.equal(plainLine({ kind: 'sticker', tag: '困' }), '[表情]');
   assert.equal(plainLine({ kind: 'card', title: '暗色模式方案', text: '' }), '暗色模式方案');
   assert.equal(plainLine({ kind: 'bubble', text: '改好了 [deploy.sh](/a/deploy.sh)\n**刷新**看看' }), '改好了 deploy.sh 刷新看看');
+});
+
+test('a bare web link keeps Markdown punctuation, query parameters and the fragment', () => {
+  const url = 'http://localhost:4317/desk?theme=**mint**&mode=tea#clock';
+  assert.match(markdown('打开 ' + url), /data-href="http:\/\/localhost:4317\/desk\?theme=\*\*mint\*\*&amp;mode=tea#clock"/);
 });
 
 test('a sentence said before a tool call counts as finished once the tool call starts', () => {
