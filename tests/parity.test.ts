@@ -218,6 +218,12 @@ test('companion delegates with stable references to original user messages alrea
     const [task] = work.listTasks(); assert.ok(task);
     await work.wait(task.sessionId);
     assert.equal(work.taskResult(task.id).run.input, `FIX_DATES\n\n用户原始输入：\n${final}\n\n引用的用户原话：\n${first}\n\n${second}`);
+    const delegateResult = f.requests.findLast(input => input.messages.at(-1)?.role === 'tool')?.messages.at(-1);
+    const delegated = JSON.parse(delegateResult?.content ?? 'null');
+    assert.deepEqual(Object.keys(delegated).sort(), ['sessionId', 'status']);
+    assert.equal(delegated.sessionId, task.sessionId);
+    const resultTool = tools.find(tool => tool.name === 'work_result')!;
+    assert.deepEqual(await resultTool.execute({ sessionId: task.id }), await resultTool.execute({ sessionId: task.sessionId }));
     assert.match(await work.history(task.sessionId), /CSV_EXPORT_COLUMNS/);
     assert.doesNotMatch(await work.history(work.companionId), /\[u[0-9a-f]{8}\]/);
     const notifyEntry = (await work.entries(work.companionId)).find(entry => entry.text === notice);

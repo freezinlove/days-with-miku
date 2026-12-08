@@ -89,6 +89,7 @@ export function loadCompanionPrompt(path: string): string {
 const basicTools = [
   ['read', '读取文件内容。'],
   ['bash', '执行 shell 命令，例如列出目录、搜索内容或查找文件。'],
+  ['powershell', '执行 PowerShell 命令，例如列出目录、搜索内容或查找文件。'],
   ['edit', '精确匹配并替换文件中的文本，一次可修改同一文件中的多处内容。'],
   ['write', '创建文件或覆盖整个文件。'],
 ] as const;
@@ -99,6 +100,7 @@ export function companionToolGuide(active: ReadonlySet<string>, tools: readonly 
     .map(([name, description]) => `- ${name} — ${description}`);
   const rules = [
     active.has('bash') && '列目录、搜索内容和查找文件时，使用 bash 运行 ls、rg、find 等命令。',
+    active.has('powershell') && '列目录、搜索内容和查找文件时，使用 powershell 运行 Get-ChildItem、Select-String 等命令。',
     active.has('read') && '查看文件内容时使用 read，避免用 cat 或 sed 代替。',
     active.has('edit') && '局部修改使用 edit。对同一文件的多处修改尽量合并为一次调用。',
     active.has('edit') && '每个 edits[].oldText 都必须精确且唯一地匹配原文。匹配片段应简短、互不重叠。相邻修改可以合并，避免带入大段未变内容。',
