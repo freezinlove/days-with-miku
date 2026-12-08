@@ -8,6 +8,26 @@ import { companionTools } from '../src/companion/index.js';
 import { WorkStore } from '../src/work/store.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
+test('resolves session and legacy task IDs and suggests up to five recent tasks', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, notifyCompanion: false });
+  try {
+    const cwd = tmp.dir('project');
+    assert.throws(() => work.resolveSession('missing'), { message: '找不到任务：missing' });
+    const ordinary = work.createSession('user', 'ordinary', cwd);
+    const tasks = Array.from({ length: 6 }, (_, i) => work.delegate(`task ${i}`, 'check', cwd));
+    const task = tasks[0]!;
+    assert.equal(work.resolveSession(work.companionId), work.companionId);
+    assert.equal(work.resolveSession(ordinary.id), ordinary.id);
+    assert.equal(work.resolveSession(task.sessionId), task.sessionId);
+    assert.equal(work.resolveSession(task.id), task.sessionId);
+    assert.deepEqual(work.taskResult(task.sessionId), work.taskResult(task.id));
+    assert.throws(() => work.resolveSession('missing'), { message: [
+      '找不到任务：missing', ...tasks.slice(1).reverse().map(item => `「${item.title}」sessionId：${item.sessionId}`),
+    ].join('\n') });
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
 test('a focus registered during a failed review queues the next review without rerunning the source', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
   const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, notifyCompanion: false, automaticSkillReviews: false });
@@ -245,11 +265,12 @@ test('completed workers deliver full final replies in one idle-time notice witho
     const notices = factory.inputs.filter(input => input.text.startsWith('工作有更新'));
     assert.equal(notices.length, 1);
     const payload = JSON.parse(notices[0]!.text.slice('工作有更新：'.length, -1));
-    assert.equal(payload.find((item: { id: string }) => item.id === first.id).result, finalReply);
-    assert.equal(payload.find((item: { id: string }) => item.id === second.id).result, 'another detail');
+    assert.equal(payload.find((item: { sessionId: string }) => item.sessionId === first.sessionId).result, finalReply);
+    assert.equal(payload.find((item: { sessionId: string }) => item.sessionId === second.sessionId).result, 'another detail');
+    assert.ok(payload.every((item: object) => !('id' in item)));
     assert.ok(payload.every((item: { status: string }) => item.status === 'returned'));
     assert.doesNotMatch(notices[0]!.text, /PRIVATE_INTERMEDIATE_TEXT|PRIVATE_TOOL_TRACE|do first/);
-    assert.equal(work.taskResult(first.id).run.result, finalReply);
+    assert.equal(work.taskResult(first.sessionId).run.result, finalReply);
     assert.equal(work.snapshot().runs.find(run => run.source === 'notification')!.input, notices[0]!.text);
   } finally { await work.close(); tmp.cleanup(); }
 });
@@ -271,10 +292,10 @@ test('worker failures and empty replies report their actual state without manufa
     await until(() => work.snapshot().tasks.every(task => !task.noticePending));
     const notice = factory.inputs.find(item => item.text.startsWith('工作有更新：'))!;
     const payload = JSON.parse(notice.text.slice('工作有更新：'.length, -1));
-    assert.equal(payload.find((item: { id: string }) => item.id === failed.id).error, 'provider failed');
-    assert.equal(payload.find((item: { id: string }) => item.id === failed.id).status, 'failed');
-    assert.equal(payload.find((item: { id: string }) => item.id === empty.id).result, '');
-    assert.equal(payload.find((item: { id: string }) => item.id === empty.id).status, 'returned');
+    assert.equal(payload.find((item: { sessionId: string }) => item.sessionId === failed.sessionId).error, 'provider failed');
+    assert.equal(payload.find((item: { sessionId: string }) => item.sessionId === failed.sessionId).status, 'failed');
+    assert.equal(payload.find((item: { sessionId: string }) => item.sessionId === empty.sessionId).result, '');
+    assert.equal(payload.find((item: { sessionId: string }) => item.sessionId === empty.sessionId).status, 'returned');
   } finally { await work.close(); tmp.cleanup(); }
 });
 

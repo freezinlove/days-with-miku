@@ -301,13 +301,13 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     await until(() => work.snapshot().tasks.every(item => !item.noticePending), 15000);
     const completion = requests.find(input => {
       const latestUser = JSON.stringify(input.messages.findLast(message => message.role === 'user')?.content);
-      return latestUser.includes('工作有更新：') && latestUser.includes(scheduled.task.id);
+      return latestUser.includes('工作有更新：') && latestUser.includes(scheduled.task.sessionId);
     })!;
     assert.ok(completion);
     const mainId = work.companionId;
     const delivery = work.snapshot().runs.findLast(run => run.source === 'notification')!;
     const scheduledRun = work.taskResult(scheduled.task.id).run;
-    const expected = '工作有更新：' + JSON.stringify([{ id: scheduled.task.id, title: scheduled.task.title,
+    const expected = '工作有更新：' + JSON.stringify([{ sessionId: scheduled.task.sessionId, title: scheduled.task.title,
       status: 'returned', result: 'Wrote result.txt through the real Pi tool.' }]) + '。';
     assert.deepEqual(completion.messages.findLast(message => message.role === 'user')?.content, [{ type: 'text', text: expected }]);
     assert.deepEqual([delivery.source, delivery.status, delivery.input, delivery.result, delivery.reportedRuns],
@@ -366,5 +366,42 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     modelServer.closeAllConnections();
     await new Promise<void>(resolve => modelServer.close(() => resolve()));
     tmp.cleanup();
+  }
+});
+
+test('the worker keeps PowerShell after Pi reloads and rebuilds its resources', { skip: process.platform !== 'win32', timeout: 30000 }, async () => {
+  const command = `& '${process.execPath.replaceAll("'", "''")}' --version`;
+  const f = await fixture({}, (input, response) => {
+    const last = input.messages.at(-1);
+    if (last.role === 'tool') answer(response, 'checked');
+    else answer(response, { name: 'powershell', args: { command } });
+  });
+  const empty = f.tmp.dir('no-git');
+  const keys = ['PATH', 'ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA', 'USERPROFILE', 'HOME', 'MIKU_HOME'];
+  const previous = keys.map(key => process.env[key]);
+  for (const key of keys) process.env[key] = key === 'MIKU_HOME' ? f.config.dataDir : empty;
+  const factory = new PiFactory(f.config);
+  const options = { id: 'windows-shell', cwd: f.cwd, onEvent: () => {} };
+  try {
+    let session = await factory.open(options);
+    const check = async () => {
+      const start = f.requests.length;
+      assert.equal((await session.run('Check Node')).text, 'checked');
+      const names = f.requests[start]!.tools.map((tool: Packet) => tool.function.name);
+      assert.ok(names.includes('powershell') && !names.includes('bash'), names.join(', '));
+      const result = f.requests.at(-1)!.messages.at(-1);
+      assert.equal(result.role, 'tool');
+      assert.equal(result.content.trim(), process.version);
+    };
+    await check();
+    assert.match((await session.run('/reload')).text, /已重新加载/);
+    await check();
+    writeFileSync(join(f.pi, 'settings.json'), JSON.stringify({ defaultTools: ['bash', 'read', 'grep'] }));
+    session = await factory.open({ ...options, ref: session.ref });
+    await check();
+  } finally {
+    await factory.close();
+    keys.forEach((key, i) => { if (previous[i] === undefined) delete process.env[key]; else process.env[key] = previous[i]; });
+    await f.close();
   }
 });
