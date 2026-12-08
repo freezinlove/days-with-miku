@@ -143,14 +143,21 @@ translucent = [o for o in s.objects if o.get("unlit_translucent") and not o.hide
 for o in translucent: o.hide_render = True
 for o in moving: o.hide_render=True
 for label,mat in views.items(): capture(label,mat)
-# The second pegboard sits outside the main camera. Sample it head-on so the
-# printed holes keep their shape and neighbouring objects keep their own views.
+wall_props_prefixes = (
+    "备用键盘 · ", "壁挂 · 石墨功能区键盘 · ",
+    "壁挂 · 雾青六十配列键盘 · ", "壁挂 · 莓紫备用手柄", "壁挂 · 雾蓝双摇杆手柄",
+    "壁挂 · 灰紫十六位手柄 · ", "壁挂 · 海盐十六位手柄 · ",
+    "挂架 · 冲孔钢钩", "挂架 · 端部护套", "壁挂耳机",
+    "洞洞板A · 灯牌", "洞洞板A · 卡带", "洞洞板A · 演出",
+)
+# Capture both boards and the wall behind them under the same room lighting.
 pegboards = s.objects.get("审片 · 洞洞板 A 与 B")
 if pegboards:
     main_data = c.data
     c.data = pegboards.data
     try:
-        capture("pegboard-b", pegboards.matrix_world.copy(), object_prefix="洞洞板B · ")
+        capture("pegboards", pegboards.matrix_world.copy(),
+                object_prefix=("室内 · 转角闭合墙", "洞洞板 · ", "洞洞板B · ", *wall_props_prefixes))
     finally:
         c.data = main_data
 collection_camera = s.objects.get("审片 · 洞洞板 B 收藏")
@@ -181,32 +188,26 @@ if strip_review:
     try:
         capture("cabinet-warm-strip", strip_review.matrix_world.copy(), object_prefix=(
             "窗柜 · 背面嵌入灯带", "窗柜 · 灯槽遮光翻边", "窗柜 · 暖带墙面安装轨",
-            "室内 · 转角闭合墙", "洞洞板B · ",
+            "室内 · 转角闭合墙", "洞洞板 · ", "洞洞板B · ",
+            "洞洞板A · 卡带",
         ))
     finally:
         c.data = main_data
 wall_props = s.objects.get("审片 · 洞洞板 A 挂件")
 if wall_props:
-    prop_prefixes = (
-        "备用键盘 · ", "壁挂 · 石墨功能区键盘 · ",
-        "壁挂 · 雾青六十配列键盘 · ", "壁挂 · 莓紫备用手柄", "壁挂 · 雾蓝双摇杆手柄",
-        "壁挂 · 灰紫十六位手柄 · ", "壁挂 · 海盐十六位手柄 · ",
-        "挂架 · 冲孔钢钩", "挂架 · 端部护套", "壁挂耳机",
-        "洞洞板A · 灯牌", "洞洞板A · 卡带", "洞洞板A · 演出",
-    )
     main_data = c.data
     sample_lens = wall_props.data.copy()
     c.data = sample_lens
     try:
-        capture("pegboard-a", wall_props.matrix_world.copy(), object_prefix=prop_prefixes)
+        capture("pegboard-a", wall_props.matrix_world.copy(), object_prefix=wall_props_prefixes)
         # Sample the finish behind the hanging props with matching visibility
         # in the render and the baker's depth buffer.
-        hidden = [o for o in s.objects if o.name.startswith(prop_prefixes) and not o.hide_render]
+        hidden = [o for o in s.objects if o.name.startswith(wall_props_prefixes) and not o.hide_render]
         for o in hidden:
             o.hide_render = True
         try:
             capture("pegboard-a-clean", wall_props.matrix_world.copy(),
-                    object_prefix="洞洞板 · ", excluded_prefixes=prop_prefixes)
+                    object_prefix="洞洞板 · ", excluded_prefixes=wall_props_prefixes)
         finally:
             for o in hidden:
                 o.hide_render = False
