@@ -91,3 +91,63 @@ test('idle life: seated, then the handheld or a nap for a random while; typing g
   assert.equal(typing.step({ ...base, now: timing.gesture[0], workers: 1 }, ready('typing')).perform, 'chin-rest/typing');
   assert.equal(typing.step({ ...base, now: timing.gesture[0] + 1, workers: 1 }, ready('startup-greeting')).perform, undefined);
 });
+
+test('her own time types like work and never naps; the screen follows real work only', () => {
+  const d = new Director({ random: () => .99 });
+  const steps = [{ key: 'a', text: 'write walkman-case/v3.md' }];
+  let out = d.step({ ...base, now: 10 ** 9, ownTime: true, steps, hour: 3 }, ready('seated-idle'));
+  assert.equal(out.perform, 'typing');
+  assert.deepEqual(out.screen, steps);
+  out = d.step({ ...base, now: 10 ** 9 + 1, ownTime: true, steps, hour: 3 }, ready('sleep-breathing'));
+  assert.equal(out.perform, 'wake-up/seated-idle');
+  out = d.step({ ...base, now: 10 ** 9 + 2, steps, hour: 3 }, ready('seated-idle'));
+  assert.equal(out.screen, null, 'Nothing running: screensaver');
+});
+
+test('while the user focuses she stays seated: no handheld, no nap', () => {
+  const d = new Director({ random: () => .5 });
+  let now = 0;
+  d.step({ ...base, now, focusing: true }, ready('seated-idle'));
+  for (let i = 0; i < 50; i++) {
+    now += timing.idleBeforeActivity[1] + 1;
+    const out = d.step({ ...base, now, focusing: true }, ready('seated-idle'));
+    assert.equal(out.perform, undefined);
+  }
+  const out = d.step({ ...base, now: now + 1, focusing: true }, ready('handheld-play'));
+  assert.equal(out.perform, 'handheld-dock/seated-idle', 'Focus starting mid-game puts the handheld away');
+  assert.equal(out.herPlay, undefined, 'A game cut short is not a finished session');
+});
+
+test('a handheld session played through is reported once; one cut short by a message is not', () => {
+  const d = new Director({ random: () => .9 });
+  let now = 0;
+  d.step({ ...base, now }, ready('seated-idle'));
+  now += timing.idleBeforeActivity[1] + 1;
+  assert.equal(d.step({ ...base, now }, ready('seated-idle')).perform, 'handheld-pickup/handheld-play');
+  now += timing.handheld[1] + 1;
+  let out = d.step({ ...base, now }, ready('handheld-play'));
+  assert.deepEqual([out.perform, out.herPlay], ['handheld-dock/seated-idle', true]);
+  out = d.step({ ...base, now: now + 1 }, ready('seated-idle'));
+  assert.equal(out.herPlay, undefined);
+
+  const e = new Director({ random: () => .9 });
+  now = 0;
+  e.step({ ...base, now }, ready('seated-idle'));
+  now += timing.idleBeforeActivity[1] + 1;
+  e.step({ ...base, now }, ready('seated-idle'));
+  out = e.step({ ...base, now: now + 10, userSendAt: now + 10 }, ready('handheld-play'));
+  assert.deepEqual([out.perform, out.herPlay], ['handheld-message/phone-reading', undefined]);
+});
+
+test('her reply is held until she is reading the phone; no hold while workers keep her typing', () => {
+  const d = new Director({ random: () => .5 });
+  let out = d.step({ ...base, now: 1, userSendAt: 1 }, ready('seated-idle'));
+  assert.equal(out.holdReply, true);
+  out = d.step({ ...base, now: 2, userSendAt: 1, companionRunning: true, companionRunId: 'r', companionSource: 'user' }, { action: 'idle-message', ready: false, camera: { target: 'main' } });
+  assert.equal(out.holdReply, true);
+  out = d.step({ ...base, now: 3, userSendAt: 1, companionRunning: true, companionRunId: 'r', companionSource: 'user' }, ready('phone-reading'));
+  assert.equal(out.holdReply, false);
+  const e = new Director({ random: () => .5 });
+  out = e.step({ ...base, now: 1, userSendAt: 1, workers: 1 }, ready('typing'));
+  assert.equal(out.holdReply, false);
+});

@@ -26,7 +26,7 @@ process.on('message', message => {
 });
 
 async function dispatch(input: ProcessRequest): Promise<unknown> {
-  const [first, second] = input.args;
+  const [first, second, third] = input.args;
   if (input.method === 'open') {
     config = first as AppConfig;
     activeKey = typeof input.args[2] === 'string' ? input.args[2] : undefined;
@@ -50,7 +50,7 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
     case 'tidy': return session.tidy?.();
     case 'cancelMaintenance': return session.cancelMaintenance?.();
     case 'title': return session.generateTitle?.(first as string);
-    case 'run': return session.run(first as string, second as string[] | undefined);
+    case 'run': return session.run(first as string, second as string[] | undefined, third as string | undefined);
     case 'steer': return session.steer(first as string, second as string[] | undefined);
     case 'inspect': return session.inspect?.();
     case 'compact': return session.compact?.(first as string | undefined);

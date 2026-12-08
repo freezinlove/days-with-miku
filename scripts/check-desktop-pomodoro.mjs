@@ -2,9 +2,6 @@ import assert from 'node:assert/strict';
 import { setTimeout as wait } from 'node:timers/promises';
 import { request } from '../dist/client.js';
 
-const start = "document.querySelector('.focus-setup [type=submit]').click()";
-const toggle = "document.querySelector('.focus-toggle').click()";
-const dial = "document.querySelector('.focus-dial').click()";
 const status = () => request(process.env.MIKU_HOME, '/pomodoro');
 
 function actions(window) {
@@ -20,50 +17,61 @@ function actions(window) {
   return { read, until, click };
 }
 
-async function startClock({ read, until }) {
-  await read(start);
-  try {
-    await until("document.querySelector('.focus-dial')?.checkVisibility({ visibilityProperty: true })");
-  } catch (cause) {
-    let state;
-    try { state = await status(); }
-    catch (error) { throw Error('点击开始后，后台状态查询失败，无法确认是否开始。' + error.message, { cause }); }
-    if (!state.phase) throw Error('点击开始后，后台仍是空闲，桌面没有显示倒计时。', { cause });
-    const phase = state.phase.paused ? '已暂停' : '正在计时';
-    throw Error('点击开始后，后台' + phase + '，桌面没有显示倒计时。', { cause });
-  }
-}
-
-export async function checkPomodoroFlow(window) {
+/** The rail button opens the panel; start, the ring and tip, pause, resume and end. `shot(name)` saves a screenshot. */
+export async function checkPomodoroFlow(window, shot = async () => {}) {
   const a = actions(window);
-  await a.until("!!document.querySelector('.focus-total')?.textContent");
-  await a.read(toggle);
-  await startClock(a);
+  await a.until("!!document.querySelector('.focus-btn')");
+  // A fresh profile has no model, so startup opens settings once its checks finish; let that land first.
+  await a.until("document.querySelector('#ws .wh b')?.textContent.trim() === '设置'");
+  assert.equal(await a.read("!!document.querySelector('.focus-shell, .focus-dial')"), false, '场景上不再有浮动表盘');
+  await a.click('.focus-btn');
+  await a.until("!!document.querySelector('.focus-form') && !!document.querySelector('.focus-total')?.textContent");
+  assert.equal(await a.read("document.querySelector('#ws .wh b').textContent.trim()"), '番茄钟');
+  assert.equal(await a.read("/Lv\\.|XP/.test(document.querySelector('#ws').textContent)"), false, '面板不再显示等级和 XP');
+  await shot('pomodoro-panel-idle');
+  await a.click('[data-focus=start]');
+  try {
+    await a.until("!document.querySelector('.focus-now').hidden && document.querySelector('.focus-btn').classList.contains('timing')");
+  } catch (cause) {
+    const state = await status().catch(() => undefined);
+    throw Error('点击开始后桌面没有显示计时；后台' + (state?.phase ? (state.phase.paused ? '已暂停' : '正在计时') : '仍是空闲'), { cause });
+  }
   const running = (await status()).phase;
   assert.equal(running?.kind, 'work');
   assert.equal(running.paused, false);
-  const time = "document.querySelector('.focus-dial').textContent.trim()";
+  const time = "document.querySelector('.focus-clock').textContent.trim()";
   const shown = await a.read(time);
   assert.match(shown, /^\d{2}:\d{2}$/);
+  assert.match(await a.read("document.querySelector('.focus-btn .tip').textContent"), /^专注 · 第 1\/\d+ 轮 · \d{2}:\d{2}$/);
   await a.until(time + ' !== ' + JSON.stringify(shown));
   const next = await a.read(time);
-  assert.match(next, /^\d{2}:\d{2}$/);
-  assert.ok(next < shown, '表盘时间应递减');
+  assert.ok(next < shown, '倒计时应递减');
   assert.ok((await status()).phase.remainingMs < running.remainingMs);
+  const ring = "parseFloat(document.querySelector('.focus-btn circle').style.strokeDasharray)";
+  const before = await a.read(ring);
+  await a.until(`${ring} > ${before}`);
+  await shot('pomodoro-panel-running');
 
-  await a.read(dial);
   await a.click('[data-focus=pause]');
-  await a.until("!!document.querySelector('[data-focus=resume]') && !document.querySelector('#focus-clock').inert");
+  await a.until("document.querySelector('[data-focus=pause]').textContent === '继续' && !document.querySelector('.focus-form').inert");
   const paused = (await status()).phase;
   assert.equal(paused.id, running.id);
   assert.equal(paused.paused, true);
-  await a.click('[data-focus=resume]');
-  await a.until("!!document.querySelector('[data-focus=pause]') && !document.querySelector('#focus-clock').inert");
+  assert.match(await a.read("document.querySelector('.focus-btn .tip').textContent"), /已暂停$/);
+  await a.click('[data-focus=pause]');
+  await a.until("document.querySelector('[data-focus=pause]').textContent === '暂停' && !document.querySelector('.focus-form').inert");
   const resumed = (await status()).phase;
   assert.equal(resumed.id, running.id);
   assert.equal(resumed.paused, false);
+  // Close the panel: the countdown stays on the CRT and the ring keeps going.
+  await a.click('[data-nav=close]');
+  await wait(1200);
+  await shot('pomodoro-crt-countdown');
+  await a.click('.focus-btn');
+  await a.until("!!document.querySelector('[data-focus=end]')");
   await a.click('[data-focus=end]');
-  await a.until("!document.querySelector('.focus-toggle').hidden && document.querySelector('.focus-dial').hidden");
+  await a.until("!document.querySelector('.focus-btn').classList.contains('timing') && document.querySelector('.focus-btn .tip').textContent === '番茄钟'");
   assert.equal((await status()).phase, undefined);
-  console.log('番茄钟：开始、倒计时递减、暂停、继续和结束通过。');
+  await a.click('[data-nav=close]');
+  console.log('番茄钟：闹钟按钮与面板、开始、倒计时与外圈、暂停、继续、CRT 倒计时和结束通过。');
 }

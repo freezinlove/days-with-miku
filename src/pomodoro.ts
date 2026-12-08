@@ -9,6 +9,13 @@ const defaults: PomodoroSettings = {
 const minute = 60_000;
 const actions = ['attach', 'detach', 'tick', 'start', 'settings', 'pause', 'resume', 'skip', 'end', 'suspend'] as const;
 type Action = typeof actions[number];
+export type PomodoroNode = 'start' | 'rest' | 'work' | 'end';
+export interface PomodoroTransition {
+  before?: PomodoroPhase;
+  state: PomodoroState;
+  action: Action;
+  node?: PomodoroNode;
+}
 type Phase = PomodoroPhase & { checkpoint?: number };
 interface Saved { settings: PomodoroSettings; phase?: Phase }
 
@@ -70,7 +77,8 @@ export class Pomodoro {
   private saved: Saved;
   private owner?: string;
 
-  constructor(dir: string, private readonly now = Date.now, private readonly heartbeatGrace = 8_000) {
+  constructor(dir: string, private readonly now = Date.now, private readonly heartbeatGrace = 8_000,
+    private readonly changed?: (change: PomodoroTransition) => void) {
     this.db = new DatabaseSync(join(dir, 'focus.sqlite'));
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS pomodoro (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL);
@@ -114,13 +122,12 @@ export class Pomodoro {
   }
 
   snapshot(at = this.now()): PomodoroState {
-    const { today, total } = this.db.prepare('SELECT SUM(CASE WHEN day = ? THEN ms ELSE 0 END) AS today, SUM(ms) AS total FROM focus').get(day(at).key)!;
-    const earned = Math.floor(Number(total) / 36_000);
+    const { today } = this.db.prepare('SELECT SUM(ms) AS today FROM focus WHERE day = ?').get(day(at).key)!;
     const current = this.saved.phase;
     const phase = current && { id: current.id, kind: current.kind, round: current.round, durationMs: current.durationMs,
       remainingMs: current.remainingMs, paused: current.checkpoint === undefined || at - current.checkpoint > this.heartbeatGrace };
     return { settings: this.saved.settings, phase, totalMinutes: totalMinutes(this.saved.settings),
-      todayMs: Number(today), level: 1 + Math.floor(earned / 100), xp: earned % 100 };
+      todayMs: Number(today) };
   }
 
   command(input: Record<string, unknown>) {
@@ -129,6 +136,7 @@ export class Pomodoro {
     const now = this.now();
     if (action !== 'attach' && owner !== this.owner) return { attached: false, owned: !!this.owner, state: this.snapshot(now) };
     const at = typeof input.at === 'number' && Number.isSafeInteger(input.at) && input.at > 0 ? Math.min(input.at, now) : now;
+    const before = this.snapshot(now).phase;
     const initial = this.saved.phase;
     const expected = ['pause', 'resume', 'skip', 'end'].includes(action);
     if ((expected && input.phaseId !== initial?.id) || action === 'tick' && initial?.checkpoint === undefined) {
@@ -166,7 +174,14 @@ export class Pomodoro {
     }
     this.saved = saved;
     this.owner = action === 'detach' ? undefined : owner;
-    return { attached: true, state: this.snapshot(now), transitioned };
+    const state = this.snapshot(now);
+    const after = state.phase;
+    let node: PomodoroNode | undefined;
+    if (initial?.id !== after?.id) {
+      node = !after ? 'end' : after.kind !== 'work' ? 'rest' : !initial || after.round === 1 ? 'start' : 'work';
+    }
+    this.changed?.({ before, state, action, node });
+    return { attached: true, state, transitioned };
   }
 
   close() { this.db.close(); }

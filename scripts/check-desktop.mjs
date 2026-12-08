@@ -5,11 +5,14 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { app } from 'electron';
 import { request } from '../dist/client.js';
 import { checkPomodoroFlow } from './check-desktop-pomodoro.mjs';
+import { checkCompanionFlow } from './check-desktop-companion.mjs';
 import { checkDesktopWrite } from './check-desktop-write.mjs';
 
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
 app.setPath('userData', profile);
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+// Other windows on the desktop must not hide the check window from the page's visibility.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 process.env.MIKU_HOME = join(profile, 'state');
 
 const deadline = Date.now() + 90000;
@@ -27,6 +30,9 @@ app.once('browser-window-created', async (_event, window) => {
     if (process.argv.includes('--pomodoro')) {
       stage = '番茄钟';
       await checkPomodoroFlow(window);
+    } else if (process.argv.includes('--companion')) {
+      stage = '陪伴：专注、在场、CRT 游戏、她自己的时间、回复等待';
+      await checkCompanionFlow(window, process.env.MIKU_CHECK_SHOTS || join(profile, 'shots'));
     } else {
       stage = '选择模型、委托和继续修改文件';
       await checkDesktopWrite(window, profile);

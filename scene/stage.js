@@ -5,7 +5,6 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {characterMaterial, edgeMaterial} from './materials.js';
 import {nightLighting as night} from './night-lighting.js';
 import {createTerminalScreen} from './terminal-screen.js';
-import {powershellRecording} from './powershell-recording.js';
 import {actionRoutes, performancePlayer} from './performance.js';
 import {cameraPlayer} from './camera.js';
 import {bindGreetingCloth, group, loadRoom, matchFufuToRoom} from './room.js';
@@ -115,7 +114,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
   scene.add(fufu.scene);
   const fufuMixer = new T.AnimationMixer(fufu.scene);
   fufuMixer.clipAction(fufuClip).play();
-  const terminal = info.terminalScreen && createTerminalScreen(displayGeometry(info.terminalScreen), powershellRecording, renderer.capabilities);
+  const terminal = info.terminalScreen && createTerminalScreen(displayGeometry(info.terminalScreen), renderer.capabilities);
   if (terminal) scene.add(terminal.mesh);
 
   const deskAxis = vec(deskLamp.toward);
@@ -228,5 +227,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     /** Advance deterministically, for checks. */
     advance(ms) { for (let left=ms/1000; left>1e-7; left-=1/30) tick(Math.min(1/30,left)); draw(); },
     redraw() { dirty = true; },
+    /** Her desk monitor: terminal lines [{key, text}] in arrival order, or null for the screensaver. */
+    screen(lines) { if (!terminal) return; lines ? terminal.lines(lines) : terminal.saver(); },
   };
 }

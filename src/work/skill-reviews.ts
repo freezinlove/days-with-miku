@@ -82,7 +82,7 @@ export class WorkSkillReviews {
 
   allowed(id: string) {
     const session = this.store.session(id);
-    return !session.skillReview && (session.role === 'worker' || (session.role === 'user'
+    return !session.skillReview && !session.ownTime && (session.role === 'worker' || (session.role === 'user'
       && session.companionVisible !== false && this.store.legacyReviewsEnabled));
   }
 

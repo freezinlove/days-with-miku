@@ -36,7 +36,8 @@ export function temporary() {
   return { root, dir, cleanup: () => {
     assert.equal(dirname(realpathSync.native(root)), parent);
     assert.ok(basename(root).startsWith('miku-test-'));
-    rmSync(root, { recursive: true, force: true });
+    // Windows releases a child process's file handles a moment after it exits.
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   } };
 }
 
@@ -61,6 +62,7 @@ export class ControlledFactory implements ExecutionFactory {
   close(): void {}
   readonly opened: Parameters<ExecutionFactory['open']>[0][] = [];
   readonly inputs: { id: string; text: string }[] = [];
+  readonly environments: { id: string; text: string }[] = [];
   readonly steering: { id: string; text: string }[] = [];
   readonly pending = new Map<string, { resolve: (value: RunResult) => void; reject: (error: Error) => void }>();
 
@@ -68,7 +70,8 @@ export class ControlledFactory implements ExecutionFactory {
     this.opened.push(options);
     return {
       ref: options.ref ?? `controlled:${options.id}`,
-      run: text => {
+      run: (text, _attachments, environment) => {
+        if (environment !== undefined) this.environments.push({ id: options.id, text: environment });
         this.inputs.push({ id: options.id, text });
         if (text.startsWith('工作有更新：')) return Promise.resolve({ text: '收到更新' });
         return new Promise<RunResult>((resolve, reject) => this.pending.set(options.id, { resolve, reject }));

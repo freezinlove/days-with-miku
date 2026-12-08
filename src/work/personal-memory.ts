@@ -1,4 +1,4 @@
-import { PersonalNotes } from '../companion/index.js';
+import { ownTimeMaterial, PersonalNotes } from '../companion/index.js';
 import type { ExecutionSession } from '../harness/index.js';
 import type { WorkStore } from './store.js';
 import type { RunRecord, SessionRecord } from './types.js';
@@ -8,15 +8,16 @@ const minute = 60_000;
 const hour = 60 * minute;
 
 function conversation(run: RunRecord) {
-  const lines: string[] = [];
-  if (run.source === 'user') lines.push('用户：' + run.input);
-  if (run.source === 'notification') lines.push('收到的工作回报：' + run.input);
+  const lines: { at: string; text: string }[] = [];
+  const add = (text: string, at = run.startedAt) => lines.push({ at, text });
+  if (run.source === 'user') add('用户：' + run.input);
+  if (run.source === 'notification') add('收到的工作回报：' + run.input);
   const replies = [...run.earlierReplies ?? []];
   if (run.result) replies.push({ after:run.replyAfter ?? run.directives.length, text:run.result });
   for (let i = 0; i <= run.directives.length; i++) {
-    if (i) lines.push('用户：' + run.directives[i - 1]!);
+    if (i) add('用户：' + run.directives[i - 1]!);
     for (const reply of replies) {
-      if (Math.min(reply.after,run.directives.length) === i) lines.push('Miku：' + reply.text);
+      if (Math.min(reply.after,run.directives.length) === i) add('Miku：' + reply.text, reply === replies.at(-1) && run.result ? run.endedAt : run.startedAt);
     }
   }
   return lines;
@@ -43,6 +44,7 @@ export class WorkMemory {
     const session = this.store.session(this.id);
     this.store.saveSession({ ...session, memoryProgress:{ ...session.memoryProgress, ...patch } });
   }
+  get reviewing() { return this.review !== undefined; }
   get tidying() { return this.tidyJob !== undefined; }
   interruptTidy() {
     this.tidyCancelled = true;
@@ -54,15 +56,19 @@ export class WorkMemory {
     await this.reviewer?.abort().catch(() => {});
     await Promise.all([this.review,this.tidyJob]);
   }
-  private async reviewNotes(runs: RunRecord[], request?: string) {
+  private async reviewNotes(runs: RunRecord[], ownTime: RunRecord[], request?: string) {
     const pages = this.notes.reviewContext(new Date(this.options.now()));
-    const material = [pages, ...runs.flatMap(conversation), request].filter(Boolean).join('\n\n');
+    const entries = [...runs.flatMap(conversation), ...ownTime.map(run => ({
+      at: run.endedAt!, text: ownTimeMaterial(new Date(run.endedAt!), run.result ?? ''),
+    }))].sort((a, b) => a.at.localeCompare(b.at));
+    const material = [pages, ...entries.map(entry => entry.text), request].filter(Boolean).join('\n\n');
     const handle = await this.options.openReview(this.notes.dir);
     this.reviewer = handle;
     try {
       if (this.closing) return;
       await handle.run(material);
-      if (!this.closing) this.save({ through:runs.at(-1)?.id ?? this.progress().through, request:undefined, forget:undefined });
+      if (!this.closing) this.save({ through:runs.at(-1)?.id ?? this.progress().through,
+        ownTimeThrough: ownTime.at(-1)?.id ?? this.progress().ownTimeThrough, request:undefined, forget:undefined });
     } finally { this.reviewer = undefined; await handle.dispose(); }
   }
   private async tidy(last: RunRecord, context: string) {
@@ -86,13 +92,14 @@ export class WorkMemory {
       // Finish any explicit request left pending by an older installation.
       const previousRequest = progress.request ?? progress.forget;
       const runs = this.store.memoryRuns(this.id,progress.through);
-      if (previousRequest || runs.filter(r => r.source === 'user' && r.status === 'returned').length >= 10) {
-        this.review = this.reviewNotes(runs,previousRequest).catch(e => {
+      const ownTime = this.store.ownTimeRuns(progress.ownTimeThrough);
+      if (previousRequest || ownTime.length >= 3 || runs.filter(r => r.source === 'user' && r.status === 'returned').length >= 10) {
+        this.review = this.reviewNotes(runs, ownTime, previousRequest).catch(e => {
           if (!this.closing) this.options.warn(e);
         }).finally(() => { this.review = undefined; });
       }
     }
-    if (this.options.busy()) return;
+    if (this.review || this.options.busy()) return;
     const last = this.store.lastRun(this.id);
     const main = this.store.session(this.id);
     if (!last?.endedAt || !main.ref) return;

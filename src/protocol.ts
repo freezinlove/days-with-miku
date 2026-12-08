@@ -52,8 +52,34 @@ export interface PomodoroPhase {
 }
 export interface PomodoroState {
   settings: PomodoroSettings; phase?: PomodoroPhase;
-  totalMinutes: number; todayMs: number; level: number; xp: number;
+  totalMinutes: number; todayMs: number;
 }
+
+// ---- Companion life: presence, listening, her own time and the CRT arcade ----
+
+/** POST /presence from the desktop main process. here = the window is visible on screen. */
+export type PresenceState = 'here' | 'away';
+export interface PresenceRequest { state: PresenceState }
+/** POST /listening from the page. Memory only; an empty file clears it. */
+export interface ListeningRequest { file: string; title: string; artist?: string; playing: boolean }
+/** GET and POST /own-time. */
+export type OwnTimeLevel = 'off' | 'low' | 'normal';
+export interface OwnTimeSettings { level: OwnTimeLevel }
+/** Her own time for the room and the avatar line. Display only, never model input. */
+export interface ActivityState {
+  running: boolean;
+  /** Latest step while running, e.g. { tool: 'write', detail: 'walkman-case/v3.md' }. */
+  step?: { tool: string; detail?: string };
+  /** First sentence of the latest finished summary. */
+  latest?: string;
+}
+export type ArcadeGame = 'beat' | 'solder' | 'tape-run';
+export interface ArcadeScore { score: number; at: string }
+/** GET /arcade: the best five of each player, per game, highest first. */
+export interface ArcadeBoard { games: { id: ArcadeGame; you: ArcadeScore[]; her: ArcadeScore[] }[] }
+/** POST /arcade: the user's finished round, or the director's report of one complete handheld session. */
+export type ArcadeRequest = { game: ArcadeGame; score: number } | { herPlay: true };
+export interface ArcadeResult { board: ArcadeBoard; her?: { game: ArcadeGame; score: number } }
 // RunRecord.mergedDirectives counts the leading directives sent with input in the initial prompt.
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord } from './work/index.js';
 /** POST /typing takes an empty object and returns an acknowledgement only. */
@@ -100,6 +126,7 @@ export interface Snapshot extends WorkSnapshot {
   previews: RunPreview[];
   interactions?: { sessionId: string; request: import('./harness/index.js').Interaction }[];
   storageError?: string;
+  activity?: ActivityState;
 }
 
 export type ServerEvent = ({ type: 'snapshot' } & Snapshot) | WorkEvent;

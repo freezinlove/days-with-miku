@@ -12,7 +12,16 @@ const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?
 const dots = '<div class="dots"><i></i><i></i><i></i></div>';
 const absolute = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
 const baseName = path => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
-const PEEK_MS = 6000, QUIET_MS = 2000;
+const PEEK_MS = 6000, QUIET_MS = 2000, HOLD_MS = 3000;
+const doing = { write: '在写', edit: '在改', read: '在读', web_search: '在搜', fetch_content: '在看', get_search_content: '在看搜到的', source_check: '在查来源', bash: '在跑命令' };
+/** The avatar's hover line: her own time's current step, or the first line of its last summary. */
+export function activityLine(activity) {
+  if (!activity) return '';
+  if (!activity.running) return activity.latest || '';
+  const step = activity.step;
+  if (!step) return '在做自己的事';
+  return ((doing[step.tool] || '在用 ' + step.tool) + ' ' + (step.detail || '')).trim();
+}
 
 // A message sent about a task is stored as the companion's input; show only what the user said.
 export function userWords(input, message) {
@@ -68,6 +77,18 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
   const nodes = new Map(), thumbs = new Map();
   let context = null, sending = false, pinned = true;
+  // Her new reply waits until the room shows her reading the phone, at most HOLD_MS after it arrives.
+  const textSeen = new Map();
+  let hold = false, holdTimer = 0;
+  function held(run, text) {
+    if (!text || /^\s*NO_REPLY\s*$/.test(text)) return false;
+    if (!textSeen.has(run.id)) textSeen.set(run.id, primed ? Date.now() : 0);
+    const left = textSeen.get(run.id) + HOLD_MS - Date.now();
+    if (!hold || left <= 0) return false;
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => render(store.state), left + 20);
+    return true;
+  }
   let expanded = localStorage.getItem('chat-expanded') === 'true';
 
   // ---- transcript ----
@@ -109,7 +130,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       const liveRun = store.isLive(run);
       const outreachLike = run.source === 'review';
       if (run.source === 'user') user(run.id + '/in', run.input, run.taskMessages?.[0]);
-      const text = liveRun ? (outreachLike ? '' : preview?.text) : run.result;
+      const arrived = liveRun ? (outreachLike ? '' : preview?.text) : run.result;
+      const waiting = held(run, arrived);
+      const text = waiting ? '' : arrived;
       const after = Math.min(preview?.after ?? run.replyAfter ?? run.directives.length, run.directives.length);
       let pending = false;
       for (let i = 0; i <= run.directives.length; i++) {
@@ -119,7 +142,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
         });
         if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) pending = herReply(list, run.id + '/out', text, !liveRun || !!preview?.textDone, run);
       }
-      if (liveRun && (!text || pending || preview?.textDone) && !outreachLike && !(userTyping && run.status === 'queued')) {
+      if (waiting || liveRun && (!text || pending || preview?.textDone) && !outreachLike && !(userTyping && run.status === 'queued')) {
         list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub">${dots}</div>` });
         // Model retries and waits are system facts, shown in plain text.
         if (preview?.activity) list.push({ key: run.id + '/activity', sys: true, html: esc(preview.activity) });
@@ -139,6 +162,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
         html: run.error ? `<span title="${esc(run.error)}">${esc('出错了：' + firstLine)}</span>${fix}` : esc(failure) });
     }
     if (userTyping) list.push({ key: 'me/typing', me: true, html: `<div class="bub">${dots}</div>` });
+    for (const [id, text] of state.notices) list.push({ key: 'notice/' + id, sys: true, urgent: true, text, html: esc(text) });
     if (state.storageError) list.push({ key: 'storage-error', sys: true, urgent: true, text: state.storageError, html: esc(state.storageError) });
     for (const [id, { sessionId, request }] of state.interactions) list.push({ key: 'ask/' + id, sys: true, urgent: true, text: request.title, ask: { id, sessionId, request } });
     return list;
@@ -436,7 +460,22 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     }, 8000);
   }
 
+  // ---- the avatar's hover line ----
+  const now = document.createElement('span');
+  now.className = 'now'; now.hidden = true;
+  opener.append(now);
+
   return {
+    /** The director's "not reading the phone yet": hold her new bubbles and the peek. */
+    holdReply(on) {
+      if (hold === on) return;
+      hold = on;
+      if (!on) { clearTimeout(holdTimer); render(store.state); }
+    },
+    setActivity(activity) {
+      const text = activityLine(activity);
+      now.textContent = text; now.hidden = !text;
+    },
     reference(next) {
       setContext({...next,annotations:context?.taskId === next.taskId ? context.annotations : undefined});
     },

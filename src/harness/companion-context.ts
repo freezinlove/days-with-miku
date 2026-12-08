@@ -38,11 +38,13 @@ export function companionContext(companionPrompt: string | undefined, tools: App
       const messages = event.messages.slice();
       labelUserMessages(messages, ctx.sessionManager);
       const index = messages.findLastIndex(m => m.role === 'system' && !!m.sections?.companion);
-      const first = messages[0];
+      // A context-only custom message may precede Pi's first system entry.
+      const firstIndex = messages.findIndex(m => m.role === 'system');
+      const first = messages[firstIndex];
       if (first?.role !== 'system' || index < 0) return { messages };
       const { preamble, ...rest } = first.sections ?? {};
       const guide = companionToolGuide(active, tools ?? []);
-      messages[0] = { ...first, sections: { ...(preamble !== undefined && { preamble }), worktools: guide, ...rest } };
+      messages[firstIndex] = { ...first, sections: { ...(preamble !== undefined && { preamble }), worktools: guide, ...rest } };
       const body = [companion, notes()].filter(Boolean).join('\n\n');
       const last = messages[index];
       if (last?.role === 'system') messages[index] = { ...last, sections: { ...last.sections, companion: '<companion>\n' + body + '\n</companion>' } };
@@ -137,6 +139,7 @@ function toolTarget(args: Record<string, unknown>) {
   return targets.length ? clip(targets.join(' ').replace(/\s+/g, ' ').trim(), 320) : undefined;
 }
 
+export const environmentType = 'miku-environment';
 export const workUpdateType = 'miku-work-update';
 export const outreachType = 'miku-outreach-message';
 
@@ -186,11 +189,13 @@ function summaryMaterial(messages: Message[]) {
       line(source, text);
       if (source === 'user' && text.trim()) userLines.push(clip(text, 100));
     } else if (message.role === 'custom') {
+      if (message.customType === environmentType) continue;
       const source = message.customType === workUpdateType ? 'notification'
         : message.customType === outreachType || message.customType === 'miku-outreach' ? 'outreach' : 'tool';
       const text = contentText(message.content);
+      const lead = source === 'outreach' ? text.replace(/^（现在 [^\r\n]*）\r?\n+/, '') : text;
       // Keep the trigger, but leave its attached Skill suggestions out of the summary material.
-      line(source, source === 'outreach' ? text.split(/\r?\n/, 1)[0]! : text);
+      line(source, source === 'outreach' ? lead.split(/\r?\n/, 1)[0]! : lead);
     } else if (message.role === 'assistant') {
       const start = lines.length;
       for (const part of message.content) {

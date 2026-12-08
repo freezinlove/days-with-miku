@@ -12,6 +12,7 @@ export class WorkStore {
     for (const table of ['sessions', 'runs', 'tasks', 'schedules']) {
       this.db.exec(`CREATE TABLE IF NOT EXISTS ${table} (id TEXT PRIMARY KEY, body TEXT NOT NULL)`);
     }
+    this.db.exec('CREATE TABLE IF NOT EXISTS life (id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_items (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
     // Respect the old global opt-out when loading existing ordinary sessions.
     const legacy = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attention'").get();
     this.legacyReviewsEnabled = !legacy || this.db.prepare("SELECT json_extract(body,'$.enabled') AS enabled FROM attention WHERE id='ordinary-sessions'").get()?.enabled !== 0;
@@ -30,12 +31,12 @@ export class WorkStore {
     }
   }
 
-  private save(table: 'sessions' | 'runs' | 'tasks' | 'schedules', value: { id: string }): void {
+  private save<T extends { id: string }>(table: 'sessions' | 'runs' | 'tasks' | 'schedules' | 'life' | 'pending_items', value: T): void {
     this.db.prepare(`INSERT INTO ${table} (id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body`)
       .run(value.id, JSON.stringify(value));
   }
 
-  private list<T>(table: 'sessions' | 'runs' | 'tasks' | 'schedules'): T[] {
+  private list<T>(table: 'sessions' | 'runs' | 'tasks' | 'schedules' | 'life' | 'pending_items'): T[] {
     return this.db.prepare(`SELECT body FROM ${table} ORDER BY rowid`).all().map(row => JSON.parse(String(row.body)) as T);
   }
 
@@ -49,6 +50,32 @@ export class WorkStore {
 
   saveSession(value: SessionRecord): void { this.save('sessions', value); }
   saveRun(value: RunRecord): void { this.save('runs', value); }
+  life<T>(id: string): T | undefined {
+    const row = this.db.prepare('SELECT body FROM life WHERE id=?').get(id);
+    try { return row && (JSON.parse(String(row.body)) as { value?: T }).value; } catch { return undefined; }
+  }
+  saveLife(id: string, value: unknown) { this.save('life', { id, value }); }
+  pendingItems<T>() { return this.list<T>('pending_items'); }
+  savePendingItem<T extends { id: string }>(value: T) { this.save('pending_items', value); }
+  prunePendingItems(cutoff: number) {
+    this.db.prepare("DELETE FROM pending_items WHERE json_extract(body,'$.at')<=?").run(cutoff);
+  }
+  ownTimeRuns(through?: string, limit = -1): RunRecord[] {
+    const rows = this.db.prepare(`SELECT runs.body FROM runs JOIN sessions
+      ON sessions.id=json_extract(runs.body,'$.sessionId')
+      WHERE json_extract(sessions.body,'$.ownTime')=1 AND json_extract(runs.body,'$.status')='returned'
+      AND runs.rowid>coalesce((SELECT rowid FROM runs WHERE id=?),0)
+      ORDER BY runs.rowid DESC LIMIT ?`).all(through ?? null, limit);
+    return rows.reverse().map(row => JSON.parse(String(row.body)) as RunRecord);
+  }
+  hasQueuedCompanion(id: string) {
+    return !!this.db.prepare("SELECT 1 FROM runs WHERE json_extract(body,'$.sessionId')=? AND json_extract(body,'$.status')='queued' LIMIT 1").get(id);
+  }
+  hasWorkerWork() {
+    return !!this.db.prepare(`SELECT 1 FROM runs JOIN sessions ON sessions.id=json_extract(runs.body,'$.sessionId')
+      WHERE json_extract(runs.body,'$.status') IN ('queued','running') AND json_extract(sessions.body,'$.role') IN ('worker','user')
+      AND json_extract(sessions.body,'$.ownTime') IS NULL AND json_extract(sessions.body,'$.skillReview') IS NULL LIMIT 1`).get();
+  }
   memoryRuns(sessionId: string, through?: string) {
     // The companion executes its queue in arrival order. A steered message lives inside its receiving run.
     return this.db.prepare(`SELECT body FROM runs WHERE json_extract(body,'$.sessionId')=?

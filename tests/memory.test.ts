@@ -10,16 +10,15 @@ import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
 import { answer, fixture } from './model-fixture.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
-import { OutreachTimer } from '../src/work/outreach.js';
 
 test('the main context reads the current self and points to the latest notebook across months', () => {
   const tmp = temporary();
   try {
     const notes = new PersonalNotes(tmp.root);
-    assert.doesNotMatch(notes.context(),/我.md|最近的月笔记/);
-    mkdirSync(join(notes.dir,'笔记'),{recursive:true});
-    writeFileSync(join(notes.dir,'笔记','2026-11.md'),'只在旧笔记里');
-    writeFileSync(join(notes.dir,'我.md'),'我喜欢画窗子。');
+    assert.doesNotMatch(notes.context(),/self.md|最近的月笔记/);
+    mkdirSync(join(notes.dir,'journal'),{recursive:true});
+    writeFileSync(join(notes.dir,'journal','2026-11.md'),'只在旧笔记里');
+    writeFileSync(join(notes.dir,'self.md'),'我喜欢画窗子。');
     const foreground = notes.context('/actual/history.jsonl');
     assert.match(foreground,/我喜欢画窗子。/); assert.match(foreground,/actual\/history.jsonl/);
     assert.doesNotMatch(foreground,/只在旧笔记里/);
@@ -52,12 +51,12 @@ test('background review reads the complete interval and finishes alongside new i
     for(let i=1;i<9;i++) await say();
     tick(); assert.equal(calls,0);
     await say(); await say(); tick(); await until(()=>calls===1);
-    await say(); assert.ok(!existsSync(join(tmp.root,'memory','我.md')));
+    await say(); assert.ok(!existsSync(join(tmp.root,'memory','self.md')));
     tick(); assert.equal(calls,1);
     release!('今天就合上本子。'); await until(()=>!!work.getSession(work.companionId).memoryProgress?.through);
     await work.close(); work=new WorkService(options);
     tick(); assert.equal(calls,1);
-    assert.ok(!existsSync(join(tmp.root,'memory','我.md')));
+    assert.ok(!existsSync(join(tmp.root,'memory','self.md')));
   } finally { await work.close(); tmp.cleanup(); }
 });
 
@@ -170,9 +169,9 @@ test('a detached Pi reads an oversized dialogue and edits Markdown with the four
       }
       case 2:
         assert.match(latest,/LAST/);
-        return answer(response,{name:'write',args:{path:'我.md',content:'我喜欢黄伞。'}});
+        return answer(response,{name:'write',args:{path:'self.md',content:'我喜欢黄伞。'}});
       case 3:
-        return answer(response,{name:'edit',args:{path:'我.md',edits:[{oldText:'黄伞',newText:'雨声'}]}});
+        return answer(response,{name:'edit',args:{path:'self.md',edits:[{oldText:'黄伞',newText:'雨声'}]}});
       default: return answer(response,'写好了。');
     }
   });
@@ -181,7 +180,7 @@ test('a detached Pi reads an oversized dialogue and edits Markdown with the four
     const review=await factory.open({id:'private-review',cwd:f.cwd,memoryReview:true,projectContext:false,appendPrompt:reflectionPrompt,onEvent:()=>{}});
     assert.equal((await review.run(text)).text,'写好了。');
     assert.deepEqual(f.requests[0]?.tools?.map((t:{function:{name:string}})=>t.function.name).sort(),['bash','edit','read','write']);
-    assert.equal(readFileSync(join(f.cwd,'我.md'),'utf8'),'我喜欢雨声。');
+    assert.equal(readFileSync(join(f.cwd,'self.md'),'utf8'),'我喜欢雨声。');
     assert.ok(!existsSync(materialPath)); assert.ok(!existsSync(join(f.config.dataDir,'sessions','private-review')));
   } finally { await factory.close(); await f.close(); }
 });
@@ -205,111 +204,6 @@ test('a quiet hour gates compaction and both edges of maintenance are reported',
   } finally {await memory.close();store.close();tmp.cleanup();}
 });
 
-const minute = 60_000;
-const flush = () => new Promise<void>(resolve => setImmediate(resolve));
-
-test('outreach draws bounded triangular delays for the first and subsequent opportunities', t => {
-  t.mock.timers.enable({apis:['Date','setTimeout']});
-  const random = t.mock.method(Math,'random');
-  for (const [a,b,first,next] of [[0,0,15,60],[0,1-Number.EPSILON,30,120],[1-Number.EPSILON,1-Number.EPSILON,45,180]] as const) {
-    let draws = 0, sent = 0;
-    random.mock.mockImplementation(() => draws++ % 2 === 0 ? a : b);
-    const outreach = new OutreachTimer(Date.now, () => { sent++; outreach.turnFinished(); });
-    try {
-      t.mock.timers.tick(first * minute - 1); assert.equal(sent,0);
-      t.mock.timers.tick(1); assert.equal(sent,1);
-      t.mock.timers.tick(next * minute - 1); assert.equal(sent,1);
-      t.mock.timers.tick(1); assert.equal(sent,2);
-    } finally { outreach.close(); }
-  }
-});
-
-test('outreach starts from a blank session, ignores viewing and running workers, and restarts fresh', async t => {
-  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
-  t.mock.method(Math,'random',()=>0.5);
-  const tmp = temporary(), factory = new ControlledFactory();
-  const options = {dataDir:tmp.root,companionPrompt:'persona',personalMemory:true,factory};
-  let work = new WorkService(options);
-  const id = work.companionId;
-  const spoken = () => work.snapshot().runs.filter(r=>r.input===ownTimePrompt).length;
-  try {
-    work.startBackground();
-    work.startBackground();
-    const worker = work.delegate('work','still running',tmp.dir('project'));
-    t.mock.timers.tick(30 * minute - 1);
-    assert.equal(spoken(),0);
-    t.mock.timers.tick(1); await flush();
-    assert.equal(spoken(),1);
-    assert.ok(factory.pending.has(worker.sessionId));
-    assert.ok(factory.opened.some(o=>o.id===id && o.speakingFirst));
-    t.mock.timers.tick(2 * minute);
-    factory.finish(id,'你好'); await work.wait(id);
-    t.mock.timers.tick(120 * minute - 1); assert.equal(spoken(),1);
-    t.mock.timers.tick(1); await flush(); assert.equal(spoken(),2);
-    factory.finish(id,'我有个想法'); await work.wait(id);
-    factory.finish(worker.sessionId,'完成'); await work.wait(worker.sessionId); await work.wait(id); await flush();
-    t.mock.timers.tick(115 * minute);
-    await work.close();
-    work = new WorkService(options); work.startBackground();
-    t.mock.timers.tick(30 * minute - 1); assert.equal(spoken(),2);
-    t.mock.timers.tick(1); await flush(); assert.equal(spoken(),3);
-    factory.finish(id,'再聊聊'); await work.wait(id);
-  } finally { await work.close(); tmp.cleanup(); }
-});
-
-test('busy intervals preserve the draw and require ten continuous idle minutes after the last activity', async t => {
-  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
-  const random = t.mock.method(Math,'random',()=>0.5);
-  const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({dataDir:tmp.root,companionPrompt:'persona',personalMemory:true,factory});
-  const main = work.companionId, ordinary = work.createSession('user','project',tmp.root).id;
-  const spoken = () => work.snapshot().runs.some(r=>r.input===ownTimePrompt);
-  try {
-    work.startBackground();
-    t.mock.timers.tick(24 * minute);
-    await work.send(ordinary,'run'); await flush();
-    t.mock.timers.tick(2 * minute);
-    factory.finish(ordinary,'done'); await work.wait(ordinary);
-    t.mock.timers.tick(6 * minute); assert.equal(spoken(),false);
-    await work.send(main,'我又来了'); t.mock.timers.tick(2000); work.backgroundTick(); await flush();
-    await work.send(ordinary,'run again'); await flush();
-    t.mock.timers.tick(8 * minute);
-    factory.finish(main,'在'); await work.wait(main);
-    t.mock.timers.tick(12 * minute); assert.equal(spoken(),false);
-    factory.finish(ordinary,'done'); await work.wait(ordinary);
-    t.mock.timers.tick(10 * minute - 1); assert.equal(spoken(),false);
-    assert.equal(random.mock.callCount(),2);
-    t.mock.timers.tick(1); await flush(); assert.equal(spoken(),true);
-    factory.finish(main,'来啦'); await work.wait(main);
-  } finally { await work.close(); tmp.cleanup(); }
-});
-
-test('the idle buffer starts after both a worker delivery and a pending main interaction have cleared', async t => {
-  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
-  t.mock.method(Math,'random',()=>0.5);
-  const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({dataDir:tmp.root,companionPrompt:'persona',personalMemory:true,factory});
-  const main = work.companionId;
-  const spoken = () => work.snapshot().runs.some(r=>r.input===ownTimePrompt);
-  try {
-    work.startBackground();
-    const worker = work.delegate('task','work',tmp.root);
-    await flush();
-    t.mock.timers.tick(29 * minute);
-    factory.finish(worker.sessionId,'结果');
-    await work.wait(worker.sessionId); await work.wait(main); await flush();
-    assert.equal(work.taskResult(worker.id).task.noticePending,false);
-    t.mock.timers.tick(minute); assert.equal(spoken(),false);
-    const mainEvents = factory.opened.find(o=>o.id===main)!.onEvent;
-    mainEvents({type:'interaction',interaction:{id:'dialog',kind:'confirm',title:'确认'}});
-    t.mock.timers.tick(15 * minute); assert.equal(spoken(),false);
-    mainEvents({type:'interaction-end',id:'dialog'});
-    t.mock.timers.tick(10 * minute - 1); assert.equal(spoken(),false);
-    t.mock.timers.tick(1); await flush(); assert.equal(spoken(),true);
-    factory.finish(main,'你好'); await work.wait(main);
-  } finally { await work.close(); tmp.cleanup(); }
-});
-
 test('ordinary and proactive requests share a byte-identical system and tools while outreach is read-only', async () => {
   let call = 0;
   const f = await fixture({}, (_input, response) => {
@@ -320,7 +214,7 @@ test('ordinary and proactive requests share a byte-identical system and tools wh
   const source = join(f.cwd, 'source.txt'), target = join(f.cwd, 'target.txt');
   writeFileSync(source, 'READ_FIXTURE');
   const factory = new PiFactory(f.config);
-  const options={id:'main',cwd:f.cwd,rolePrompt:'## 工作\n工作职责',appendPrompt:'人格原文',personalContext:'我.md\n自述原文',onEvent:()=>{}};
+  const options={id:'main',cwd:f.cwd,rolePrompt:'## 工作\n工作职责',appendPrompt:'人格原文',personalContext:'self.md\n自述原文',onEvent:()=>{}};
   try {
     const main = await factory.open(options);
     await main.run('先聊两句');
@@ -429,7 +323,7 @@ test('the companion can edit its self description and write a monthly note with 
     if (step===2) return answer(response,{name:'write',args:{path:month,content:'今天的雨声。'}});
     answer(response,'收到。');
   });
-  const dir=join(f.config.dataDir,'memory'), page=join(dir,'我.md'), month=join(dir,'笔记','2026-11.md');
+  const dir=join(f.config.dataDir,'memory'), page=join(dir,'self.md'), month=join(dir,'journal','2026-11.md');
   const factory=new PiFactory(f.config);
   try {
     mkdirSync(dir); writeFileSync(page,'旧句');

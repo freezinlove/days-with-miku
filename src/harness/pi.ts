@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { access, readFile, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import {
   buildSessionContext, convertToLlm, createAgentSessionFromServices, createAgentSessionServices, DefaultPackageManager, hasTrustRequiringProjectResources, ProjectTrustStore,
-  loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition,
+  loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition, type ExtensionFactory,
 } from '@earendil-works/pi-coding-agent';
 import type { TSchema } from 'typebox';
 import type { AppConfig } from '../config.js';
@@ -17,10 +17,50 @@ import { configureModel, registerConnections } from './models.js';
 import { bookPath, connectionKey, readBook } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
-import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, outreachType, promptReview, restoreLegacyOutreachTools, workUpdateType } from './companion-context.js';
+import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, environmentType, outreachType, promptReview, restoreLegacyOutreachTools, workUpdateType } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 const skillReviewTools = new Set(['skills_list', 'skill_view', 'skill_manage', 'read', 'grep', 'find', 'ls']);
+
+const webTools = ['web_search', 'fetch_content', 'get_search_content', 'source_check'];
+const writeName = /^[a-z0-9._-]+$/;
+
+function validStudioPath(studio: string, path: string) {
+  const valid = (root: string, target: string) => {
+    const rel = relative(root, target);
+    return !!rel && !isAbsolute(rel) && rel.split(sep).every(part => part !== '..' && writeName.test(part));
+  };
+  if (!valid(studio, path)) return false;
+  try {
+    const suffix: string[] = [];
+    let ancestor = path;
+    for (;;) {
+      try { lstatSync(ancestor); break; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || ancestor === studio) return false; }
+      suffix.unshift(basename(ancestor));
+      ancestor = dirname(ancestor);
+    }
+    return valid(realpathSync(studio), resolve(realpathSync(ancestor), ...suffix));
+  } catch { return false; }
+}
+
+function studioGuard(studio: string, pathFor: (path: string, cwd: string) => string): ExtensionFactory {
+  let readWeb = false;
+  return pi => {
+    pi.on('tool_call', ({ toolName, input }) => {
+      if (toolName === 'bash' && readWeb) {
+        return { block: true, reason: '读过网页后，这一次不能再用 bash。想跑代码，下次再做。' };
+      }
+      if ((toolName === 'edit' || toolName === 'write') &&
+          (typeof input.path !== 'string' || !validStudioPath(studio, pathFor(input.path, studio)))) {
+        return { block: true, reason: '只能写在 studio/ 里，文件和文件夹名只用小写英文字母、数字、-、_ 和 .' };
+      }
+    });
+    pi.on('tool_result', ({ toolName, isError }) => {
+      if (!isError && webTools.includes(toolName)) readWeb = true;
+    });
+  };
+}
 
 export function configuredModel(config: AppConfig): ModelSelection | undefined {
   if (config.model.provider && config.model.model) return { provider: config.model.provider, id: config.model.model };
@@ -251,7 +291,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const interactions = this.interactions;
     const ask = (kind: 'input' | 'editor' | 'confirm' | 'select', title: string, extra: Record<string, unknown> = {}, signal?: AbortSignal, timeout?: number): Promise<InteractionAnswer> => {
       // Work does not forward review interactions, so nobody could answer them.
-      if (reviewSource || signal?.aborted) return Promise.resolve(undefined);
+      if (reviewSource || options.ownTime || signal?.aborted) return Promise.resolve(undefined);
       const id = randomUUID();
       return new Promise(resolve => {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -289,7 +329,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const agentDir = resolve(this.config.dataDir, 'pi');
     const projectFiles = () => options.projectContext === false ? [] : loadProjectContextFiles({ cwd: options.cwd, agentDir })
       .filter(file => resolve(dirname(file.path)) !== agentDir);
-    const stamp = JSON.stringify([routedReview, reviewSource, options.memoryReview, options.personalContext !== undefined, options.tools?.map(t => t.name), options.skillReview, options.rolePrompt, options.cwd, options.appendPrompt, projectFiles(),
+    const stamp = JSON.stringify([routedReview, reviewSource, options.memoryReview, options.ownTime, options.personalContext !== undefined, options.tools?.map(t => t.name), options.skillReview, options.rolePrompt, options.cwd, options.appendPrompt, projectFiles(),
       ...['settings.json', 'mcp.json', 'models.json', 'trust.json'].map(name => fileContent(resolve(agentDir, name))),
       ...['settings.json', 'mcp.json'].map(name => fileContent(resolve(options.cwd, '.pi', name)))]);
     const cached = this.sessions.get(options.id);
@@ -302,7 +342,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const privateReview = options.memoryReview || options.skillReview;
     const isolatedResources = privateReview && !reviewSource;
     const isCompanion = !!options.rolePrompt || options.personalContext !== undefined;
-    const isMain = isCompanion && !privateReview;
+    const isMain = isCompanion && !privateReview && !options.ownTime;
     // Work supplies fresh notes on activation, but only a context boundary changes the request prefix.
     let notesSnapshot = options.personalContext;
     const refreshNotes = () => { notesSnapshot = current.personalContext; };
@@ -314,7 +354,7 @@ export class PiSessionFactory implements ExecutionFactory {
       : reviewSource ? forkSkillReview(reviewSource, sessionDir, options.cwd, routedReview)
       : SessionManager.create(options.cwd, sessionDir);
     const trustStore = new ProjectTrustStore(agentDir), resolveTrust = hasTrustRequiringProjectResources(options.cwd);
-    const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
+    const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: options.ownTime || resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
     const native = await piNative();
     const summarize = companionSummarizer(runtime);
     native.http.applyHttpProxySettings(settings.getGlobalSettings().httpProxy);
@@ -333,7 +373,8 @@ export class PiSessionFactory implements ExecutionFactory {
           });
         }] : isMain
           ? [...native.extensions, companionContext(options.appendPrompt, options.tools, () => notesSnapshot, () => speakingFirst,
-            async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings)] : native.extensions,
+            async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings)]
+          : options.ownTime ? [...native.extensions, studioGuard(options.ownTime.studio, native.resolveToolPath)] : native.extensions,
         ...(options.rolePrompt ? { systemPromptOverride:(base: string | undefined) => [options.rolePrompt,base].filter(Boolean).join('\n\n') } : {}),
         ...(isolatedResources ? { noExtensions: true, noPromptTemplates: true,
           systemPromptOverride: () => options.appendPrompt, appendSystemPrompt: [] } : {}),
@@ -396,7 +437,8 @@ export class PiSessionFactory implements ExecutionFactory {
     }
     const { session, modelFallbackMessage } = await createAgentSessionFromServices({
       services, model, sessionManager: manager, customTools,
-      tools: options.memoryReview ? ['read','bash','edit','write'] : options.skillReview && !reviewSource ? customTools.map(tool => tool.name) : undefined,
+      excludeTools: isMain ? webTools : undefined,
+      tools: options.memoryReview ? ['read','bash','edit','write'] : options.ownTime ? ['+read','+bash','+edit','+write'] : options.skillReview && !reviewSource ? customTools.map(tool => tool.name) : undefined,
     });
     if (isMain) applyCompanionContextWindow(settings, session.model);
     if (modelFallbackMessage) notice(modelFallbackMessage, 'warning');
@@ -481,7 +523,7 @@ export class PiSessionFactory implements ExecutionFactory {
           }
           if (event.message.content.some(part => part.type === 'toolCall')) toolIterations++;
         }
-        if (event.message.role === 'custom' && event.message.customType !== workUpdateType) customOutput.push(typeof event.message.content === 'string' ? event.message.content
+        if (event.message.role === 'custom' && event.message.customType !== workUpdateType && event.message.customType !== environmentType) customOutput.push(typeof event.message.content === 'string' ? event.message.content
           : event.message.content.filter(item => item.type === 'text').map(item => item.text).join('\n'));
       }
       if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
@@ -497,14 +539,17 @@ export class PiSessionFactory implements ExecutionFactory {
               skillReads.set(event.toolCallId, path);
             }
           }
-          emit({ type: 'tool-start', name: event.toolName, detail: toolDetail(event.args) });
+          const ownPath = options.ownTime && ['read', 'write', 'edit'].includes(event.toolName) && typeof event.args?.path === 'string'
+            ? native.resolveToolPath(event.args.path, options.cwd) : undefined;
+          emit({ type: 'tool-start', name: event.toolName,
+            detail: ownPath ?? toolDetail(event.args), ...(options.ownTime && { callId: event.toolCallId }) });
         }
         else {
           const skillPath = skillReads.get(event.toolCallId);
           skillReads.delete(event.toolCallId);
           if (skillPath && !event.isError && event.durationMs !== undefined) emit({ type: 'skill-used', path: skillPath });
           const text = toolText(event.result);
-          emit({ type: 'tool-end', name: event.toolName, text, isError: event.isError });
+          emit({ type: 'tool-end', name: event.toolName, text, isError: event.isError, ...(options.ownTime && { callId: event.toolCallId }) });
           if (event.isError) notice(`${event.toolName}：${text}`, 'error');
         }
       } else if (event.type === 'tool_execution_update') {
@@ -540,7 +585,7 @@ export class PiSessionFactory implements ExecutionFactory {
       cancelMaintenance: maintenance?.cancelMaintenance,
       reviewSkills: () => resources.getSkills().skills.filter(skill => existsSync(skill.filePath))
         .map(({ name, description, filePath, sourceInfo }) => ({ name, description, filePath: realpathSync(filePath), packaged: sourceInfo.origin === 'package' })),
-      run: async (text, attachments) => {
+      run: async (text, attachments, environment) => {
         maintenance?.cancelMaintenance();
         running = true;
         const start = manager.getLeafId();
@@ -559,7 +604,10 @@ export class PiSessionFactory implements ExecutionFactory {
           }
           if (routedReview && !reviewSource) text = digestReviewInput(text);
           const files = await filesFor(attachments);
-          if (isMain) applyCompanionContextWindow(settings, session.model);
+          if (isMain) {
+            applyCompanionContextWindow(settings, session.model);
+            if (environment) await session.sendCustomMessage({ customType: environmentType, content: environment, display: false }, { triggerTurn: false });
+          }
           if (options.memoryReview) await promptReview(session,text);
           else if (current.speakingFirst) {
             speakingFirst = true;

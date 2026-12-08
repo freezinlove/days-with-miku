@@ -7,12 +7,15 @@ import { workspacePath, WorkspaceManager } from '../workspace/index.js';
 import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
-import { companionRole, ownTimePrompt, ownTimeWithSkills, reflectionPrompt } from '../companion/index.js';
+import { companionRole, environmentLine, focusInput, greetingInput, outreachInput, ownTimePrompt, ownTimeRole, reflectionPrompt, skillNotes, type FocusNode, type PendingItem } from '../companion/index.js';
 import { WorkMemory } from './personal-memory.js';
-import { OutreachTimer } from './outreach.js';
+import { Outreach } from './outreach.js';
+import { OwnTime } from './own-time.js';
+import { Presence } from './presence.js';
+import type { PomodoroTransition } from '../pomodoro.js';
 import { nextSchedule, prepareSchedule } from './schedules.js';
-import type { DesktopModelRequest, DesktopModels, DesktopProviders } from '../protocol.js';
-import type { MessageMode, MessageReceipt, RunPreview, RunRecord, TaskMessage, ScheduleInput, ScheduleRecord, SessionRecord, TaskRecord, WorkEvent } from './types.js';
+import type { DesktopModelRequest, DesktopModels, DesktopProviders, ListeningRequest, PomodoroState } from '../protocol.js';
+import type { MessageMode, MessageReceipt, ProactiveTrigger, RunPreview, RunRecord, TaskMessage, ScheduleInput, ScheduleRecord, SessionRecord, TaskRecord, WorkEvent } from './types.js';
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord, WorkEvent, WorkSnapshot } from './types.js';
 export type { ScheduleInput, ScheduleRecord } from './types.js';
 
@@ -24,6 +27,9 @@ interface ActiveRun {
   done: Promise<void>;
   deliveries: Promise<unknown>;
   accepting: boolean;
+  privateInput?: string;
+  replyAfterMs?: number;
+  userRevision: number;
   shutdown?: boolean;
   yielding?: boolean;
   preview: RunPreview;
@@ -45,13 +51,15 @@ interface WorkOptions {
   automaticSkillReviews?: boolean;
   resourceDiagnostics?: (loaded: string[], failed: string[]) => void;
   now?: () => number;
+  random?: () => number;
 }
 
 function isOutreach(run?: RunRecord) {
-  return run?.source === 'review' && (run.input === ownTimePrompt || run.input.startsWith(ownTimePrompt + '\n\n'));
+  return run?.source === 'review' && (!!run.trigger || run.input === ownTimePrompt || run.input.startsWith(ownTimePrompt + '\n\n'));
 }
 
 const replyWaitMs = 2000;
+const minute = 60_000;
 
 function initialInput(run: RunRecord): string {
   return run.mergedDirectives ? [run.input, ...run.directives.slice(0, run.mergedDirectives)].join('\n\n') : run.input;
@@ -71,7 +79,18 @@ function validateAttachments(paths?: string[]): void {
 
 export class WorkService {
   private readonly memory: WorkMemory;
-  private outreach?: OutreachTimer;
+  private readonly outreach: Outreach;
+  private readonly ownTime: OwnTime;
+  private readonly presence: Presence;
+  private listening?: ListeningRequest;
+  private focusState?: PomodoroState;
+  private focusNode?: { node: FocusNode; phaseId?: string };
+  private focusOwnTime?: { phaseId: string; first: boolean; ready: boolean };
+  private greeting?: { awayMs: number; firstToday: boolean };
+  private chat: { userAt?: number; replyAt?: number };
+  private userRevision = 0;
+  private readonly firstReplies = new Map<string, number>();
+  private readonly systemNotices = new Map<string, string>();
   private readonly store: WorkStore;
   readonly skills: WorkSkillReviews;
   private files?: WorkspaceManager;
@@ -98,6 +117,7 @@ export class WorkService {
       ready: () => !this.closing && !this.storageError, busy: id => this.active.get(id)?.record, pump: () => this.pumpQueue(),
       changed: () => this.emit({ type: 'skills', sessionId: this.companionId }),
     });
+    let ownTimeInterrupted = false;
     this.store.transaction(() => {
       const interrupted = new Set<string>();
       for (const run of this.store.runs()) {
@@ -108,7 +128,10 @@ export class WorkService {
         this.store.saveRun(run);
         const task = this.store.tasks().find(task => task.runId === run.id);
         if (task) this.store.saveTask({ ...task, noticePending: true });
-        if (run.status === 'interrupted') interrupted.add(run.sessionId);
+        if (run.status === 'interrupted') {
+          interrupted.add(run.sessionId);
+          if (this.store.session(run.sessionId).ownTime) ownTimeInterrupted = true;
+        }
       }
       // Older records identify their last scheduled occurrence through the schedule's task.
       const lastOccurrences = new Set(this.store.schedules().map(s => s.lastTaskId).filter(Boolean));
@@ -122,6 +145,20 @@ export class WorkService {
     const cwd = resolve(options.dataDir, 'companion-workspace');
     mkdirSync(cwd, { recursive: true });
     this.companionId = existing?.id ?? this.createSession('companion', 'Miku', cwd).id;
+    const now = this.now(), random = options.random ?? Math.random;
+    this.presence = new Presence(this.store, now);
+    const history = existing ? this.store.memoryRuns(this.companionId) : [];
+    const time = (value?: string) => value ? Date.parse(value) : undefined;
+    const lastUser = history.findLast(run => run.source === 'user' || run.directives.length);
+    const lastReply = history.findLast(run => (run.source === 'user' || run.directives.length) && run.status === 'returned' && run.result);
+    const lastReport = history.findLast(run => run.source === 'notification' && run.status === 'returned');
+    const firstSpeech = history.filter(run => isOutreach(run) && run.status === 'returned' && run.result);
+    const contact = firstSpeech.findLast(run => !run.trigger?.startsWith('focus-'));
+    this.chat = this.store.life('chat') ?? { userAt: time(lastUser?.startedAt), replyAt: time(lastReply?.endedAt) };
+    this.outreach = new Outreach(this.store, now, random, {
+      proactiveAt: time(firstSpeech.at(-1)?.endedAt), reportAt: time(lastReport?.endedAt),
+      awaitingAt: contact && (!lastUser || history.indexOf(lastUser) < history.indexOf(contact)) ? time(contact.endedAt) : undefined,
+    });
     this.memory = new WorkMemory(options.dataDir,this.store,this.companionId,{
       now:()=>this.now(),
       openReview:(dir) => {
@@ -131,9 +168,29 @@ export class WorkService {
           onEvent:() => {} });
       },
       open:()=>this.openSession(this.getSession(this.companionId)),
-      busy:()=>this.companionBusy(), tidyChanged:()=>this.updateOutreachBusy(),
+      busy:()=>this.companionBusy(), tidyChanged:()=>{},
       warn:error=>this.emit({type:'notice',sessionId:this.companionId,level:'warning',text:options.formatError?.(error) ?? String(error)}),
     });
+    this.ownTime = new OwnTime(options.dataDir, this.store, {
+      now: () => this.now(), random,
+      open: (session, onEvent) => options.factory.open({
+        id: session.id, cwd: session.cwd, model: session.model, thinking: session.thinking ?? 'low',
+        ownTime: { studio: session.cwd }, projectContext: false,
+        appendPrompt: [options.companionPrompt, ownTimeRole, this.personalContext()].filter(Boolean).join('\n\n'),
+        onEvent,
+      }),
+      activity: activity => this.emit({ type: 'activity', sessionId: this.companionId, activity }),
+      finished: (id, at, summary, links) => this.outreach.add(id, { kind: 'own-time', at, summary, links }),
+      errorText: error => options.formatError?.(error) ?? (error instanceof Error ? error.message : String(error)),
+      warn: text => this.systemNotice(text),
+      storageError: error => this.failStorage(error),
+    }, ownTimeInterrupted);
+    try {
+      const conflicts = this.memory.notes.migrate();
+      if (conflicts.length) this.systemNotice('新旧手记同时存在，已使用新路径并保留旧文件：' + conflicts.join('、'), 'memory-path-conflicts');
+    } catch (error) {
+      this.systemNotice('手记迁移未完成：' + (options.formatError?.(error) ?? String(error)));
+    }
   }
 
   private now(): number { return this.options.now?.() ?? Date.now(); }
@@ -143,23 +200,130 @@ export class WorkService {
 
   private companionBusy(): boolean {
     return this.closing || !!this.storageError || this.active.has(this.companionId) ||
-      this.store.hasPendingNotice() || [...this.interactions.values()].some(i => i.sessionId === this.companionId);
+      this.store.hasQueuedCompanion(this.companionId) || (this.options.notifyCompanion !== false && this.store.hasPendingNotice()) ||
+      [...this.interactions.values()].some(i => i.sessionId === this.companionId);
   }
 
-  private updateOutreachBusy(): void {
-    this.outreach?.setBusy(this.memory.tidying || this.companionBusy() ||
-      [...this.active.keys()].some(id => this.getSession(id).role === 'user'));
+  private lifeBusy() { return this.companionBusy() || this.memory.tidying || this.memory.reviewing; }
+
+  reportPresence(state: unknown) {
+    if (state !== 'here' && state !== 'away') throw new Error('无效的在场状态');
+    const greeting = this.presence.report(state, this.now());
+    if (state === 'away') this.greeting = undefined;
+    else if (greeting) this.greeting = greeting;
+  }
+
+  reportListening({ file, title, artist, playing }: Record<string, unknown>) {
+    if (file === '') { this.listening = undefined; return; }
+    if (typeof file !== 'string' || typeof title !== 'string' || typeof playing !== 'boolean' ||
+        (artist !== undefined && typeof artist !== 'string')) throw new Error('无效的正在播放信息');
+    this.listening = { file, title, artist, playing };
+  }
+
+  ownTimeSettings() { return this.ownTime.settings(); }
+  setOwnTimeLevel(level: unknown) { return this.ownTime.setLevel(level); }
+  arcadeRecord(item: Extract<PendingItem, { kind: 'arcade' }>) { this.outreach.add(randomUUID(), item); }
+
+  focusChanged(state: PomodoroState, node?: PomodoroTransition['node']) {
+    this.focusState = state;
+    if (!node) return;
+    this.focusNode = node === 'work' ? undefined : { node, phaseId: state.phase?.id };
+    this.focusOwnTime = state.phase?.kind === 'work' && (node === 'start' || this.ownTime.cooldownPassed(this.now()))
+      ? { phaseId: state.phase.id, first: node === 'start', ready: node === 'work' } : undefined;
+  }
+
+  private environment(replyAfterMs?: number) {
+    const now = this.now(), phase = this.focusState?.phase;
+    this.presence.tick(now);
+    const lastHereAt = this.presence.lastHereAt;
+    const line = (text: string) => text.replace(/[\r\n]+/g, ' ');
+    const song = this.listening, step = this.ownTime.activity.running ? this.ownTime.activity.step : undefined;
+    return environmentLine({
+      now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
+      focus: phase && { ...phase, rounds: this.focusState!.settings.rounds },
+      listening: song && { ...song, file: line(song.file), title: line(song.title), artist: song.artist && line(song.artist) },
+      ownTime: step && { ...step, detail: step.detail && line(step.detail) }, replyAfterMs,
+    });
+  }
+
+  private userMessage() {
+    const now = this.now();
+    this.chat.userAt = now;
+    this.userRevision++;
+    this.store.saveLife('chat', this.chat);
+    return this.outreach.userMessage(now);
+  }
+
+  private lifeTick(now: number) {
+    this.presence.tick(now);
+    if (this.lifeBusy()) return;
+    const main = this.getSession(this.companionId);
+    const quiet = now - Math.max(this.chat.userAt ?? -Infinity, this.chat.replyAt ?? -Infinity) >= 5 * minute;
+    const phase = this.focusState?.phase;
+    const focused = phase?.kind === 'work' && !phase.paused;
+    const configured = () => main.model ?? this.options.defaultModel?.();
+    // No greeting in the middle of a focus phase: the rest line carries what is waiting.
+    if (focused) this.greeting = undefined;
+    if (this.presence.here && (this.focusNode || this.greeting || quiet && !focused)) {
+      const candidates = this.skills.candidates.unmentioned(id => this.skills.allowed(id));
+      const speaking = this.focusNode || this.greeting || this.outreach.eligible(now, this.outreach.hasNew(now, candidates));
+      if (speaking && configured()) {
+        const items = this.outreach.items(now), skills = skillNotes(candidates) || undefined;
+        const environment = this.environment();
+        if (this.focusNode) {
+          const { node, phaseId } = this.focusNode;
+          this.focusNode = undefined;
+          this.speak(main, `focus-${node}`, focusInput({ environment, node, todayMs: this.focusState?.todayMs, items, skills }), phaseId);
+        } else if (this.greeting) {
+          const greeting = this.greeting;
+          this.greeting = undefined;
+          this.outreach.attempt(true);
+          this.speak(main, 'greeting', greetingInput({ environment, ...greeting, items, skills }));
+        } else {
+          const unanswered = this.outreach.unanswered(now);
+          this.store.transaction(() => { this.outreach.offer(now, candidates); this.outreach.attempt(true); });
+          this.speak(main, 'outreach', outreachInput({ environment, items, skills, musing: !items.length && !skills, unanswered }));
+        }
+        return;
+      }
+    }
+    const focus = this.focusOwnTime;
+    const early = focused && focus?.phaseId === phase.id;
+    if (this.presence.awayMs(now) >= 90 * minute || this.focusNode?.node === 'start' ||
+        (early ? !focus.ready : !quiet) || !this.ownTime.ready(now, !!(early && focus.first)) ||
+        this.store.hasWorkerWork()) return;
+    const model = configured();
+    if (!model) return;
+    if (early) this.focusOwnTime = undefined;
+    this.ownTime.start(model, main.thinking, this.environment());
+  }
+
+  private speak(main: SessionRecord, trigger: ProactiveTrigger, input: string, phaseId?: string) {
+    const run: RunRecord = { id: randomUUID(), sessionId: main.id, source: 'review', trigger,
+      input: '', status: 'running', startedAt: '', directives: [] };
+    this.startRun(main, run, input, phaseId);
+  }
+
+  systemNotice(text: string, once?: string) {
+    if (this.closing) return;
+    const id = once ?? randomUUID();
+    if (once && this.store.life('notice:' + once)) return;
+    try { this.store.saveLife('notice:' + id, text); }
+    catch (error) { this.failStorage(error); return; }
+    this.systemNotices.set(id, text);
+    this.emit({ type: 'notice', sessionId: this.companionId, level: 'warning', text, id });
   }
 
   setCompanionTools(tools: AppTool[]): void { this.companionTools = tools; }
 
   subscribe(listener: (event: WorkEvent) => void): () => void {
     this.listeners.add(listener);
+    for (const [id, text] of this.systemNotices) listener({ type: 'notice', seq: ++this.seq, sessionId: this.companionId, level: 'warning', text, id });
     return () => this.listeners.delete(listener);
   }
 
   resourcesChanged() { if (!this.closing) this.emit({ type: 'resources', sessionId: this.companionId }); }
-  hasRunningWork() { return this.active.size > 0; }
+  hasRunningWork() { return this.active.size > 0 || this.ownTime.running; }
 
   private emit(event: Omit<WorkEvent, 'seq'>): void {
     // Durable changes are already saved. Include their public records so clients
@@ -176,10 +340,10 @@ export class WorkService {
 
   snapshot() {
     const snapshot = this.store.snapshot();
-    const reviews = new Set(snapshot.sessions.filter(session => session.skillReview).map(session => session.id));
-    return { ...snapshot, sessions: snapshot.sessions.filter(session => !reviews.has(session.id)),
-      runs: snapshot.runs.filter(run => !reviews.has(run.sessionId)), companionId: this.companionId, seq: this.seq,
-      previews: [...this.active.values()].filter(active => !reviews.has(active.record.sessionId)).map(active => ({ ...active.preview })), interactions: [...this.interactions.values()], storageError: this.storageError };
+    const hidden = new Set(snapshot.sessions.filter(session => session.skillReview || session.ownTime).map(session => session.id));
+    return { ...snapshot, sessions: snapshot.sessions.filter(session => !hidden.has(session.id)),
+      runs: snapshot.runs.filter(run => !hidden.has(run.sessionId)), companionId: this.companionId, seq: this.seq,
+      previews: [...this.active.values()].filter(active => !hidden.has(active.record.sessionId)).map(active => ({ ...active.preview })), interactions: [...this.interactions.values()], storageError: this.storageError, activity: this.ownTime.activity };
   }
 
   async details(sessionId: string) {
@@ -212,6 +376,7 @@ export class WorkService {
   }
 
   private openSession(session: SessionRecord, review?: SkillReview, reviewSource?: Parameters<ExecutionFactory['open']>[0]['reviewSource']) {
+    if (session.ownTime) throw new Error('她自己的时间仅保留运行记录');
     if (session.skillReview && !review) throw new Error('后台复盘只通过 Skill 入口查看');
     const active = this.active.get(session.id);
     if (review && !reviewSource) return this.options.factory.open({ id: session.id, cwd: session.cwd, model: session.model,
@@ -404,7 +569,7 @@ export class WorkService {
   }
 
   private applyPendingModel() {
-    if (!this.pendingModelChange || this.closing || this.active.size || this.store.runs().some(r => r.status === 'queued')) return;
+    if (!this.pendingModelChange || this.closing || this.hasRunningWork() || this.store.runs().some(r => r.status === 'queued')) return;
     this.pendingModelChange();
     this.pendingModelChange = undefined;
     this.emit({ type: 'model-config', sessionId: this.companionId });
@@ -450,11 +615,12 @@ export class WorkService {
     if (!text.trim()) throw new Error('输入不能为空');
     this.getSession(sessionId);
     if (this.active.has(sessionId)) throw new Error('该 session 正在运行；请使用统一消息入口');
-    const receipt = this.queueMessage(sessionId, text, source);
+    const replyAfterMs = sessionId === this.companionId && source === 'user' ? this.userMessage() : undefined;
+    const receipt = this.queueMessage(sessionId, text, source, { replyAfterMs });
     return this.getRun(receipt.runId);
   }
 
-  private startRun(session: SessionRecord, run: RunRecord): void {
+  private startRun(session: SessionRecord, run: RunRecord, privateInput?: string, phaseId?: string): void {
     if (session.role === 'companion') this.memory.interruptTidy();
     run.status = 'running'; run.startedAt = this.timestamp();
     this.store.transaction(() => {
@@ -464,11 +630,11 @@ export class WorkService {
     });
     this.waitingUserRuns.delete(run.id);
     const active: ActiveRun = { record: run, abort: new AbortController(), pending: [], done: Promise.resolve(),
-      deliveries: Promise.resolve(), accepting: true, preview: { runId: run.id, text: '' } };
+      deliveries: Promise.resolve(), accepting: true, privateInput, replyAfterMs: this.firstReplies.get(run.id), userRevision: this.userRevision, preview: { runId: run.id, text: '' } };
     const sessionId = session.id;
     this.active.set(sessionId, active);
-    this.updateOutreachBusy();
-    active.done = Promise.resolve().then(() => this.execute(session, active)).catch(error => {
+    this.firstReplies.delete(run.id);
+    active.done = Promise.resolve().then(() => this.execute(session, active, phaseId)).catch(error => {
       this.active.delete(sessionId);
       this.failStorage(error);
     });
@@ -477,8 +643,6 @@ export class WorkService {
   }
 
   private failStorage(error: unknown): void {
-    this.outreach?.close();
-    this.outreach = undefined;
     this.storageError = `工作状态无法保存，已暂停接收新执行。请修复存储后重启并核对 Pi 历史。${this.options.formatError?.(error) ?? String(error)}`;
     console.error(this.storageError);
     // A failed database cannot record its own failure. Do not fabricate a durable success.
@@ -589,7 +753,7 @@ export class WorkService {
     if (this.closing) throw new Error('后台正在关闭');
     if (this.storageError) throw new Error(this.storageError);
     const session = this.getSession(sessionId);
-    if (session.skillReview) throw new Error('后台复盘不接受会话消息');
+    if (session.skillReview || session.ownTime) throw new Error('后台会话不接受用户消息');
     mode ??= session.role === 'companion' && source === 'user' && typeof input === 'string' && !input.startsWith('/') ? 'steer' : 'followUp';
     if (mode !== 'steer' && mode !== 'followUp') throw new Error('消息模式必须为 steer 或 followUp');
     const queued = typeof input === 'string' ? undefined : this.getRun(input.queuedRunId);
@@ -610,13 +774,14 @@ export class WorkService {
     if (session.role === 'companion' && /^\/(compact|fork)(\s|$)/.test(text)) throw new Error('主 Agent 自动管理上下文；手动压缩与历史分支用于普通 session 和 worker');
     if (!text.trim()) throw new Error('输入不能为空');
     const active = this.active.get(sessionId);
+    if (active?.record.stopRequested) throw new Error('该会话正在停止；停止完成后可继续发送消息');
+    const replyAfterMs = sessionId === this.companionId && source === 'user' && !queued ? this.userMessage() : undefined;
     if (!active) {
-      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message });
+      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message, replyAfterMs });
       this.pumpQueue();
       return { runId: queued.id, delivery: this.getRun(queued.id).status === 'queued' ? 'queued' : 'started' };
     }
-    if (active.record.stopRequested) throw new Error('该会话正在停止；停止完成后可继续发送消息');
-    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message });
+    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message, replyAfterMs });
     if (mode === 'followUp' || !active.accepting || isOutreach(active.record)) return enqueue();
     // Serialize input delivery only, never other sessions or the shared directory.
     const delivery = active.deliveries.then(async (): Promise<MessageReceipt> => {
@@ -675,7 +840,7 @@ export class WorkService {
   }
 
   private queueMessage(sessionId: string, text: string, source: RunRecord['source'], options: {
-    existingId?: string; attachments?: string[]; message?: TaskMessage; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns'>;
+    existingId?: string; attachments?: string[]; message?: TaskMessage; replyAfterMs?: number; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns'>;
   } = {}): MessageReceipt {
     const { existingId, attachments, message, notice } = options;
     const wait = sessionId === this.companionId && source === 'user' && !existingId && !this.active.has(sessionId);
@@ -686,6 +851,7 @@ export class WorkService {
       : existingId
         ? { ...this.getRun(existingId), status: 'queued', endedAt: undefined, error: undefined }
         : { id: randomUUID(), sessionId, input: text, attachments, ...(message && { taskMessages: [message] }), ...notice, source, status: 'queued', startedAt: '', directives: [] };
+    if (options.replyAfterMs !== undefined) this.firstReplies.set(run.id, options.replyAfterMs);
     const session = this.getSession(sessionId);
     if (session.autoTitle === true && source === 'user') {
       this.store.transaction(() => {
@@ -720,6 +886,7 @@ export class WorkService {
     if (run.status !== 'queued') throw new Error('消息已开始执行或引导，不能从等待列表取消');
     this.store.saveRun({ ...run, status: 'stopped', endedAt: new Date().toISOString(), error: '用户取消了这条排队消息。' });
     this.waitingUserRuns.delete(runId);
+    this.firstReplies.delete(runId);
     if (!this.active.has(sessionId)) {
       const next = this.store.runs().find(item => item.sessionId === sessionId && item.status === 'queued');
       const task = this.store.tasks().find(item => item.sessionId === sessionId);
@@ -734,6 +901,7 @@ export class WorkService {
       run.status = status; run.error = reason; run.endedAt = new Date().toISOString();
       this.store.saveRun(run);
       this.waitingUserRuns.delete(run.id);
+      this.firstReplies.delete(run.id);
       this.emit({ type: 'run', sessionId, runId: run.id });
     }
   }
@@ -768,7 +936,16 @@ export class WorkService {
     const session = this.getSession(sessionId);
     if (session.skillReview) throw new Error('请通过 Skill 列表查看复盘');
     const ref = session.ref;
-    return ref ? this.options.factory.readHistory(ref) : '';
+    if (!ref) return '';
+    const raw = await this.options.factory.readHistory(ref);
+    if (sessionId !== this.companionId) return raw;
+    return raw.split('\n').filter(line => {
+      try {
+        const entry = JSON.parse(line);
+        return entry.customType !== 'miku-environment' &&
+          !(entry.customType === 'miku-outreach-message' && typeof entry.content === 'string' && entry.content.startsWith('（现在 '));
+      } catch { return true; }
+    }).join('\n');
   }
 
   conversation(sessionId: string, before?: string) {
@@ -806,7 +983,6 @@ export class WorkService {
     if (event.type === 'interaction' || event.type === 'interaction-end') {
       if (event.type === 'interaction') this.interactions.set(event.interaction.id, { sessionId, request: event.interaction });
       else this.interactions.delete(event.id);
-      if (sessionId === this.companionId) this.updateOutreachBusy();
     }
     const active = this.active.get(sessionId);
     // A persistent MCP connection can report a problem while the model is idle.
@@ -834,7 +1010,7 @@ export class WorkService {
     this.emit({ ...event, sessionId, runId: run.id });
   }
 
-  private async execute(session: SessionRecord, active: ActiveRun): Promise<void> {
+  private async execute(session: SessionRecord, active: ActiveRun, phaseId?: string): Promise<void> {
     const run = active.record;
     const previousRef = session.ref;
     const source = session.skillReview;
@@ -875,7 +1051,9 @@ export class WorkService {
         })() : compact ? (async () => {
           if (!active.handle?.compact) throw new Error('当前执行器不支持手动压缩');
           return { text: await active.handle.compact(compact[1]) };
-        })() : active.handle.run(initialInput(run), run.attachments);
+        })() : active.handle.run(active.privateInput ?? initialInput(run), run.attachments,
+          session.id === this.companionId && (run.source === 'user' || run.source === 'notification')
+            ? this.environment(active.replyAfterMs) : undefined);
         // Observe rejection immediately while queued steering is being delivered.
         // The original promise is still awaited below; failures are not treated as success.
         void pending.catch(() => {});
@@ -955,6 +1133,7 @@ export class WorkService {
           }
         }
         if (session.role === 'companion' && run.status === 'returned' && run.result) {
+          this.outreach.mention(this.now(), run.result);
           const links = new Set(Array.from(run.result.matchAll(/\]\(<?miku:skill\/([\w-]+)>?\)/g), match => match[1]));
           if (links.size) {
             const ids = this.skills.candidates.unmentioned(() => true).flatMap(({ id }) => links.has(id) ? [id] : []);
@@ -963,10 +1142,23 @@ export class WorkService {
         }
       });
       const outreach = isOutreach(run);
-      if (outreach) this.outreach?.turnFinished();
+      if (session.id === this.companionId && !this.closing) {
+        if (run.trigger) {
+          const contact = run.trigger === 'greeting' || run.trigger === 'outreach';
+          const spoken = run.status === 'returned' && !!run.result?.trim();
+          this.outreach.finished(this.now(), spoken ? contact && active.userRevision === this.userRevision ? 'contact' : 'focus' : 'silent');
+          if (run.trigger === 'focus-start' && this.focusOwnTime && this.focusOwnTime.phaseId === phaseId) {
+            if (spoken) this.focusOwnTime.ready = true;
+            else this.focusOwnTime = undefined;
+          }
+        } else if (run.source === 'notification' && run.status === 'returned') this.outreach.finished(this.now(), 'report');
+        if (run.status === 'returned' && (run.source === 'user' || run.directives.length) && run.result) {
+          this.chat.replyAt = this.now();
+          this.store.saveLife('chat', this.chat);
+        }
+      }
       this.active.delete(session.id);
       for (const [id, item] of this.interactions) if (item.sessionId === session.id) this.interactions.delete(id);
-      this.updateOutreachBusy();
       this.emit({ type: 'run', sessionId: session.id, runId: run.id });
       if (review) this.skills.candidates.changed();
       if (this.closing || (!outreach && (run.status === 'failed' || run.status === 'interrupted'))) {
@@ -1055,16 +1247,6 @@ export class WorkService {
 
   startBackground(): void {
     if (this.timer || this.closing) return;
-    if (this.options.personalMemory) {
-      this.outreach = new OutreachTimer(() => this.now(), () => {
-        try {
-          const candidates = this.skills.candidates.unmentioned(id => this.skills.allowed(id));
-          this.submit(this.companionId, ownTimeWithSkills(candidates), 'review');
-        }
-        catch (error) { this.failStorage(error); }
-      });
-      this.updateOutreachBusy();
-    }
     this.drainNotifications();
     this.timer = setInterval(() => {
       try { this.backgroundTick(); }
@@ -1093,10 +1275,12 @@ export class WorkService {
     }
     this.drainNotifications();
     if (this.waitingUserRuns.size) this.pumpQueue();
+    else this.applyPendingModel();
     try {
       this.skills.library.tick(now, cutoff => !this.active.size && this.store.skillCuratorIdle(cutoff), error => this.skillLibraryWarning(error));
     } catch (error) { this.skillLibraryWarning(error); }
     if (this.options.personalMemory) this.memory.tick();
+    this.lifeTick(now);
   }
 
   private skillLibraryWarning(error: unknown) {
@@ -1132,8 +1316,7 @@ export class WorkService {
     if (this.closing) return;
     this.closing = true;
     clearInterval(this.timer);
-    this.outreach?.close();
-    this.outreach = undefined;
+    const ownTimeStopped = this.ownTime.close();
     const memoryStopped = this.memory.close();
     try {
       if (!this.storageError) {
@@ -1146,7 +1329,7 @@ export class WorkService {
     for (const active of running) void active.handle?.abort().catch(() => {});
     try {
       await this.options.factory.close();
-      await memoryStopped;
+      await Promise.all([memoryStopped, ownTimeStopped]);
       await Promise.allSettled(running.map(active => active.done));
       await Promise.allSettled([...this.fileJobs]);
     }

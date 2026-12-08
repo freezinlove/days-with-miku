@@ -1,4 +1,5 @@
 import type { HarnessEvent, Interaction, ModelSelection, SessionRole, TurnEvidence } from '../harness/index.js';
+import type { ActivityState } from '../protocol.js';
 export type { RunPreview } from '../preview.js';
 
 export interface SessionRecord {
@@ -14,12 +15,13 @@ export interface SessionRecord {
   /** Desktop selection inherited only when a new worker is created. */
   newWorkerModel?: { model?: ModelSelection; thinking?: string };
   thinking?: string;
+  ownTime?: true;
   skillReview?: { sourceId: string; runIds: string[] };
   scheduledWorker?: boolean;
   workspaceId?: string;
   createdAt: string;
   updatedAt?: string;
-  memoryProgress?: { through?: string; compactedThrough?: string; request?: string; forget?: string };
+  memoryProgress?: { through?: string; ownTimeThrough?: string; compactedThrough?: string; request?: string; forget?: string };
   companionVisible?: boolean;
 }
 
@@ -38,7 +40,10 @@ export interface TaskMessage {
   attachments?: string[];
 }
 
+export type ProactiveTrigger = 'outreach' | 'greeting' | 'focus-start' | 'focus-rest' | 'focus-end';
+
 export interface RunRecord {
+  trigger?: ProactiveTrigger;
   /** Entry zero is the initial input; following entries correspond to directives. */
   taskMessages?: (TaskMessage | null)[];
   id: string;
@@ -108,7 +113,8 @@ export interface ScheduleRecord extends ScheduleInput {
 
 export interface WorkEvent {
   seq: number;
-  type: 'session' | 'run' | 'task' | 'model-config' | 'skills' | 'resources' | Exclude<HarnessEvent['type'], 'resource-diagnostics' | 'skill-used'>;
+  activity?: ActivityState;
+  type: 'activity' | 'session' | 'run' | 'task' | 'model-config' | 'skills' | 'resources' | Exclude<HarnessEvent['type'], 'resource-diagnostics' | 'skill-used'>;
   sessionId: string;
   runId?: string;
   text?: string;

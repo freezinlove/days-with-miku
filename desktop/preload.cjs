@@ -7,7 +7,16 @@ const listen = (channel, callback) => {
   return () => ipcRenderer.removeListener(channel, handler);
 };
 
-if (process.isMainFrame && location.href === 'miku://app/web/index.html') contextBridge.exposeInMainWorld('miku', {
+const desktopPage = process.isMainFrame && location.href === 'miku://app/web/index.html';
+// Presence: the window counts as here while the page is visible; a fully covered or minimized
+// window turns hidden. Main combines this with window and system events.
+if (desktopPage) {
+  const report = () => void ipcRenderer.invoke('presence:visible', document.visibilityState === 'visible').catch(() => {});
+  document.addEventListener('visibilitychange', report);
+  window.addEventListener('DOMContentLoaded', report);
+}
+
+if (desktopPage) contextBridge.exposeInMainWorld('miku', {
   request: (path, body) => ipcRenderer.invoke('api:request', path, body).catch(error => {
     throw new Error(error.message.replace(/^Error invoking remote method 'api:request': Error:\s*/, ''));
   }),

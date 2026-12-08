@@ -29,15 +29,20 @@ export class Director {
     this.phone = null;            // {user, since, last, delegated, endAt}
     this.prev = {};               // previous facts, for edge detection
     this.idleSince = null; this.activity = null; this.nextGesture = null;
+    this.playedThrough = false;   // the handheld ran its full time, uninterrupted
   }
   between([a, b]) { return a + (b - a) * this.random(); }
 
   /**
    * @param {{now:number, workers:number, companionRunning:boolean, companionStreaming:boolean,
    *   companionRunId?:string, companionSource?:string, outreach?:boolean, userSendAt?:number,
-   *   choosingMusic?:boolean, inputBusy:boolean, panelOpen:boolean, hour:number}} f product facts
+   *   choosingMusic?:boolean, inputBusy:boolean, panelOpen:boolean, hour:number,
+   *   ownTime?:boolean, focusing?:boolean, steps?:{key:string,text:string}[]}} f product facts
+   *   (ownTime: her own time is running; focusing: a focus phase is counting, not paused;
+   *   steps: worker and own-time steps in arrival order)
    * @param {{action:string, ready:boolean, camera:{target:string}}} scene performer state
-   * @returns {{perform?:string, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt'}}
+   * @returns {{perform?:string, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt',
+   *   holdReply:boolean, herPlay?:boolean, screen:{key:string,text:string}[]|null}}
    */
   step(f, scene) {
     const p = this.prev, now = f.now;
@@ -65,15 +70,21 @@ export class Director {
     }
     this.prev = f;
 
-    // Where she should be.
+    // Where she should be. Typing means real work: a worker or her own time is running.
+    const working = f.workers > 0 || !!f.ownTime;
     let want;
     if (this.phone) want = 'phone-reading';
-    else if (f.workers > 0) want = 'typing';
-    else want = this.idleLife(now, f.hour, scene.action);
-    if (want !== 'seated-idle' && want !== 'handheld-play' && want !== 'sleep-breathing') { this.idleSince = null; this.activity = null; }
+    else if (working) want = 'typing';
+    else want = this.idleLife(now, f.hour, scene.action, !!f.focusing);
+    if (want !== 'seated-idle' && want !== 'handheld-play' && want !== 'sleep-breathing') { this.idleSince = null; this.activity = null; this.playedThrough = false; }
 
     const close = !!this.phone?.user && !f.panelOpen && !f.choosingMusic;
-    const out = { reply: want === 'phone-reading' && f.companionStreaming, follow: close };
+    const out = {
+      reply: want === 'phone-reading' && f.companionStreaming, follow: close,
+      // Her new reply waits until she is actually reading the phone.
+      holdReply: !!this.phone && scene.action !== 'phone-reading',
+      screen: working ? (f.steps || []) : null,
+    };
     if (f.panelOpen && scene.camera.target === 'phone') out.shot = 'main';
     else if (close && scene.action === 'phone-reading' && scene.ready && scene.camera.target === 'main') out.shot = 'phone';
     // Off the phone, the close-up never lingers: the camera pulls back as the phone goes down.
@@ -82,20 +93,30 @@ export class Director {
     else if (scene.camera.target === 'crt') out.shot = 'main';
     if (!scene.ready) return out;
     out.perform = this.exit(scene.action, want, now);
+    if (out.perform === 'handheld-dock/seated-idle' && this.playedThrough) out.herPlay = true;
+    if (out.perform?.startsWith('handheld-')) this.playedThrough = false;
     if (!f.choosingMusic && out.perform?.startsWith('phone-putdown') && scene.camera.target === 'phone') out.shot = 'main';
     return out;
   }
 
   // Seated idle, then now and then the handheld or a nap; each lasts a random while.
-  idleLife(now, hour, action) {
+  // While the user focuses she stays with them: no handheld, no nap.
+  idleLife(now, hour, action, focusing) {
     this.idleSince ??= now;
+    if (focusing && this.activity && this.activity.kind !== 'seated-idle') this.activity = null;
     if (!this.activity) {
       this.activity = { kind: 'seated-idle', until: now + this.between(timing.idleBeforeActivity) };
     } else if (now >= this.activity.until && action === this.activity.kind) {
       if (this.activity.kind === 'seated-idle') {
-        const kind = this.random() < sleepChance(hour) ? 'sleep-breathing' : 'handheld-play';
-        this.activity = { kind, until: now + this.between(kind === 'sleep-breathing' ? timing.sleep : timing.handheld) };
-      } else this.activity = { kind: 'seated-idle', until: now + this.between(timing.idleBeforeActivity) };
+        if (focusing) this.activity.until = now + this.between(timing.idleBeforeActivity);
+        else {
+          const kind = this.random() < sleepChance(hour) ? 'sleep-breathing' : 'handheld-play';
+          this.activity = { kind, until: now + this.between(kind === 'sleep-breathing' ? timing.sleep : timing.handheld) };
+        }
+      } else {
+        if (this.activity.kind === 'handheld-play') this.playedThrough = true;
+        this.activity = { kind: 'seated-idle', until: now + this.between(timing.idleBeforeActivity) };
+      }
     }
     return this.activity.kind;
   }

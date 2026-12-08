@@ -13,6 +13,7 @@ import { openTaskResult } from '../ui/result-tabs.js';
 import { createAnnotator } from '../ui/annotate.js';
 import { createMusic } from '../ui/music.js';
 import { createPomodoro } from '../ui/pomodoro.js';
+import { games } from '../games/index.js';
 
 const desktop = window.miku;
 const api = (path, body) => desktop.request(path, body);
@@ -40,6 +41,10 @@ async function start() {
       // Her internal links open our own panels; they never reach the system.
       const inner = /^miku:(skill\/(.+)|settings\/(resources|model))$/.exec(href);
       if (inner) return inner[2] ? openSkill(decodeURIComponent(inner[2])) : nav.open('settings', { page: inner[3] === 'model' ? 'model' : 'ext' }, { replace: true });
+      const arcade = /^miku:arcade\/(.+)$/.exec(href);
+      if (arcade) return openCrt('games', decodeURIComponent(arcade[1]));
+      const song = /^miku:music\/(.+)$/.exec(href);
+      if (song) return void music.playFile(decodeURIComponent(song[1])).catch(error => chat.system(error.message));
       if (href.startsWith('miku:')) return;
       if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(href)) {
         let file = href;
@@ -50,18 +55,24 @@ async function start() {
   });
   const models = modelSettings({ store, api, onAvailability: ready => chat.setEnabled(ready, '先在设置里选好 Miku 用的模型') });
   chat.setEnabled(false, '正在读取模型设置…');
-  const music = createMusic({ desktop, onChange: state => crt?.update(state), onOpenCrt: () => openCrt() });
+  const music = createMusic({ desktop, api, onChange: state => crt?.update(state), onOpenCrt: () => openCrt('radio') });
   const annotate = createAnnotator({ chat, desktop });
+  let focus = null;
+  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, onState: state => {
+    const phase = state?.phase;
+    focus = phase ? { kind: phase.kind, round: phase.round, rounds: state.settings.rounds, remainingMs: phase.remainingMs, durationMs: phase.durationMs, paused: phase.paused } : null;
+    crt?.update({ focus });
+  } });
   const nav = createPanel({
     panels: {
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, store }), skill: skillPanel({ api, store, onChanged: refreshSkills, onOpenTask: openSourceTask }),
       settings: settingsPanel({ api, desktop, music, models, store }), resource: resourcePanel({ api, desktop, store }),
+      focus: pomodoro.panel,
     },
-    onChange: top => { if (top) { choosingMusic = false; pomodoro.collapse(); } renderRail(); stage?.setMaxFps(top ? 30 : 60); },
+    onChange: top => { if (top) choosingMusic = false; pomodoro.setOpen(top?.kind === 'focus'); renderRail(); stage?.setMaxFps(top ? 30 : 60); },
   });
-  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, closePanels: () => nav.close() });
 
   // ---- right rail ----
   function renderRail() {
@@ -96,9 +107,22 @@ async function start() {
     same ? nav.close() : nav.open(kind, {}, { replace: true });
   });
 
+  // ---- arcade: the CRT's games and both players' boards ----
+  let board = { games: [] };
+  const boardRows = () => games.map(def => ({ id: def.id, name: def.name, help: def.help,
+    ...(board.games.find(item => item.id === def.id) ?? { you: [], her: [] }) }));
+  function receiveBoard(next) { if (next?.games) board = next; crt?.update({ games: boardRows() }); }
+  const refreshBoard = () => api('/arcade').then(receiveBoard, () => {});
+  const submitScore = (game, score) => api('/arcade', { game, score }).then(result => receiveBoard(result.board), error => chat.system(error.message));
+
   // ---- shots ----
   let shot = 'main', choosingMusic = false;
-  function openCrt() { if (crt) { nav.close(); choosingMusic = true; } }
+  function openCrt(tab = 'radio', gameId) {
+    if (!crt) return;
+    nav.close(); choosingMusic = true;
+    crt.show(tab, gameId);
+    if (tab === 'games') void refreshBoard();
+  }
   function leaveCrt() { choosingMusic = false; }
   $('back-scene').onclick = leaveCrt;
   function syncShot() {
@@ -106,27 +130,40 @@ async function start() {
     if (target === shot) return;
     shot = target;
     document.body.dataset.shot = shot;
+    hint.hidden = true;
     $('back-scene').hidden = shot !== 'crt';
     crt.update({ mode: shot === 'crt' ? 'list' : 'now' });
   }
 
-  // ---- pointer on the room: the CRT opens song choice; in the CRT shot rows pick songs ----
+  // ---- pointer on the room: the CRT opens radio and games; in the CRT shot tabs, songs and games ----
   const canvas = $('stage'), hint = $('hint');
+  const actionable = target => target && !target.glass;
   canvas.addEventListener('pointermove', event => {
-    const row = crt?.hit(event.clientX, event.clientY) ?? null;
-    canvas.style.cursor = row !== null ? 'pointer' : 'default';
-    if (shot === 'crt') crt.hover(row);
-    hint.hidden = !(shot === 'main' && row !== null);
-    if (!hint.hidden) { hint.textContent = '选歌'; hint.style.left = event.clientX + 'px'; hint.style.top = event.clientY + 'px'; }
+    const target = crt?.hit(event.clientX, event.clientY) ?? null;
+    canvas.style.cursor = shot === 'main' ? (target ? 'pointer' : 'default') : actionable(target) ? 'pointer' : 'default';
+    if (shot === 'crt') crt.hover(target);
+    hint.hidden = !(shot === 'main' && target);
+    if (!hint.hidden) { hint.textContent = '电台 · 游戏'; hint.style.left = event.clientX + 'px'; hint.style.top = event.clientY + 'px'; }
   });
   canvas.addEventListener('pointerleave', () => { hint.hidden = true; });
   canvas.addEventListener('click', event => {
-    const row = crt?.hit(event.clientX, event.clientY) ?? null;
-    if (row === null) return;
-    if (shot === 'main') openCrt();
-    else if (shot === 'crt' && row >= 0) void music.play(row);
+    const target = crt?.hit(event.clientX, event.clientY) ?? null;
+    if (!target) return;
+    if (shot === 'main') return openCrt();
+    if (shot !== 'crt') return;
+    if (target.tab) { crt.show(target.tab); if (target.tab === 'games') void refreshBoard(); }
+    else if (target.track !== undefined) void music.play(target.track);
+    else if (target.game !== undefined) crt.play(games[target.game]);
   });
   canvas.addEventListener('wheel', event => { if (shot === 'crt') crt.scroll(Math.sign(event.deltaY)); });
+  // A game on the CRT takes the keyboard while it runs; Escape ends it without a score.
+  const typingTarget = event => event.target.closest?.('input, textarea, select, [contenteditable]');
+  for (const type of ['keydown', 'keyup']) document.addEventListener(type, event => {
+    if (!crt?.playing() || shot !== 'crt' || typingTarget(event)) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (event.code === 'Escape') { if (type === 'keydown') crt.quit(); return; }
+    crt.key(event.code, type === 'keydown');
+  }, true);
 
   // ---- hide interface ----
   function hideUi(on) { document.body.classList.toggle('ui-hidden', on); $('ui').inert = on; hint.hidden = true; }
@@ -139,7 +176,18 @@ async function start() {
     if (document.querySelector('.cm.open, :popover-open')) return;
     if (nav.current()) return ['task', 'skill', 'resource'].includes(nav.current().kind) ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
-    pomodoro.collapse(true);
+  });
+
+  // ---- her monitor: worker steps and her own time's steps, in arrival order ----
+  let steps = [], stepCount = 0;
+  function addStep(text) { steps = [...steps, { key: String(++stepCount), text: text.trim() }].slice(-12); }
+  store.subscribe((state, events = []) => {
+    const taskRuns = new Set([...state.tasks.values()].map(task => task.runId));
+    for (const event of events) {
+      if (event.type === 'tool-start' && taskRuns.has(event.runId)) addStep(`${event.name} ${event.detail || ''}`);
+      if (event.type === 'activity' && event.activity?.step) addStep(`${event.activity.step.tool} ${event.activity.step.detail || ''}`);
+    }
+    chat.setActivity(state.activity);
   });
 
   // ---- director: product facts → performer and camera ----
@@ -153,13 +201,23 @@ async function start() {
       companionRunning: !!run, companionStreaming: !!run && !!store.preview(run.id)?.text,
       companionRunId: run?.id, companionSource: run?.source, outreach: run?.source === 'review',
       choosingMusic, userSendAt, inputBusy: chat.busy(), panelOpen: !!nav.current(), hour: new Date().getHours(),
+      ownTime: !!store.state.activity?.running, focusing: focus?.kind === 'work' && !focus.paused, steps,
     }, scene);
     stage.followPhone(out.follow);
     stage.reply(out.reply);
     if (out.shot) stage.shot(out.shot);
     if (out.perform) stage.perform(out.perform);
+    chat.holdReply(out.holdReply);
+    stage.screen(out.screen);
+    if (out.herPlay) void api('/arcade', { herPlay: true }).then(result => receiveBoard(result.board), () => {});
     syncShot();
   }, 100);
+
+  // Handles for the desktop check script (scripts/check-desktop-companion.mjs) only.
+  window.mikuCheck = {
+    openCrt, leaveCrt, playGame: id => crt?.play(games.find(game => game.id === id)), playing: () => !!crt?.playing(),
+    scene: () => stage?.state(), shot: () => shot,
+  };
 
   // ---- connection and first use ----
   store.subscribe((state, events = []) => {
@@ -178,8 +236,9 @@ async function start() {
       const canvas = document.querySelector('#stage canvas').cloneNode(false);
       $('stage').replaceChildren(canvas);
       stage = await createStage(canvas, { assets: '/assets/', fit: 'cover' });
-      crt = createCrtScreen(stage);
-      crt.update(music.state());
+      crt = createCrtScreen(stage, { onScore: submitScore });
+      crt.update({ ...music.state(), focus, games: boardRows() });
+      void refreshBoard();
       stage.setMaxFps(nav.current() ? 30 : 60);
       loading.hidden = true;
     } catch (error) {

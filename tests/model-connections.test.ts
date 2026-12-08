@@ -80,7 +80,7 @@ test('preset catalog no longer filters by old enabled IDs and old overrides and 
   const tmp = temporary(), config = loadConfig(tmp.dir('state'));
   seedPiCatalog(config.dataDir);
   oldBook(config);
-  const app = await startServer(config);
+  const app = await startServer(config, undefined, undefined, { autoWebAccess: false });
   const provider = 'desk-base-a';
   try {
     const read = async () => (await request<DesktopProviders>(config.dataDir, '/desktop-providers')).native.find(p => p.id === provider)!;
@@ -115,7 +115,7 @@ test('discovery returns only ids and writes nothing, even for an unmigrated conn
     res.end(JSON.stringify({ data: ids.map(id => ({ id, context_window: 200000 })), has_more: !second, last_id: ids.at(-1) }));
   });
   const saved = oldBook(config, relay.url + '/v1');
-  const app = await startServer(config);
+  const app = await startServer(config, undefined, undefined, { autoWebAccess: false });
   try {
     assert.deepEqual(await request<DiscoverResult>(config.dataDir, '/connections/discover', { id: 'explicit', api: 'openai-responses', baseUrl: relay.url }), { ids: relayIds });
     assert.equal(readFileSync(bookPath(config.dataDir), 'utf8'), saved);
@@ -137,7 +137,7 @@ test('relay capability fields resolve independently and every explicit model is 
       { id: 'tiny', context_window: 20000 }, { id: 'output-only', max_output_tokens: 12345 },
     ] }));
   });
-  const app = await startServer(config);
+  const app = await startServer(config, undefined, undefined, { autoWebAccess: false });
   const models = ['unknown', 'vendor/fixture-auto', 'fixture-auto', 'fixture-agree', 'fixture-conflict', 'fixture-other-api', 'remote', 'tiny', 'output-only'];
   const draft: RelaySaveRequest = { name: '', api: 'openai-responses', baseUrl: relay.url + '/v1/responses', apiKey: 'first-fixture-key', models,
     overrides: [{ id: 'fixture-auto', contextWindow: 90000, input: ['image'], reasoning: false }, { id: 'remote', maxTokens: 8000 }] };

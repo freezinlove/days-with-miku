@@ -14,6 +14,7 @@
     "check": "tsc -p tsconfig.check.json && node scripts/check-boundaries.mjs",
     "test": "tsx --test tests/config.test.ts tests/work.test.ts",
     "test:all": "tsx --test tests/*.test.ts",
+    "sim:day": "tsx --test tests/companion-day.test.ts",
     "scene": "node scripts/scene-preview.mjs",
     "scene:build": "python scripts/build-scene-assets.py",
     "scene:check": "node scripts/check-rehearsal.mjs",

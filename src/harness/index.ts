@@ -36,8 +36,8 @@ export type HarnessEvent =
   | { type: 'next-reply'; text?: string }
   /** The model moved from text to a tool call, so the text written so far is complete. */
   | { type: 'text-end' }
-  | { type: 'tool-start'; name: string; detail?: string }
-  | { type: 'tool-update' | 'tool-end'; name: string; text?: string; isError?: boolean }
+  | { type: 'tool-start'; name: string; detail?: string; callId?: string }
+  | { type: 'tool-update' | 'tool-end'; name: string; text?: string; isError?: boolean; callId?: string }
   | { type: 'status'; text: string }
   | { type: 'interaction'; interaction: Interaction }
   | { type: 'interaction-end'; id: string }
@@ -59,7 +59,7 @@ export interface ExecutionSession {
   generateTitle?(firstMessage: string): Promise<string | undefined>;
   tidy?(): Promise<boolean>;
   cancelMaintenance?(): void;
-  run(text: string, attachments?: string[]): Promise<RunResult>;
+  run(text: string, attachments?: string[], environment?: string): Promise<RunResult>;
   /** False means execution has already ended; the caller can start a subsequent turn. */
   steer(text: string, attachments?: string[]): Promise<boolean>;
   abort(): Promise<void>;
@@ -94,6 +94,7 @@ export interface ExecutionFactory {
     thinking?: string;
     projectContext?: boolean;
     memoryReview?: boolean;
+    ownTime?: { studio: string };
     speakingFirst?: boolean;
     workUpdate?: boolean;
     rolePrompt?: string;

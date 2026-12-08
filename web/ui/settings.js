@@ -30,8 +30,13 @@ export function settingsPanel({ api, desktop, music, models, store }) {
         },
         ext(signal) { mountResources(pg, { api, desktop, store, nav, signal }); },
         async persona() {
-          const persona = await api('/persona');
-          pg.innerHTML = `<div class="fld"><label>她的档案</label><textarea data-persona>${esc(persona.text)}</textarea>
+          const [persona, own] = await Promise.all([api('/persona'), api('/own-time')]);
+          const levels = [['off', '关'], ['low', '少'], ['normal', '正常']];
+          pg.innerHTML = `<div class="fld"><label>她自己的时间</label>
+            <div class="seg" role="radiogroup" aria-label="她自己的时间">${levels.map(([value, name]) =>
+              `<button role="radio" aria-checked="${own.level === value}" data-own-time="${value}">${name}</button>`).join('')}</div>
+            <small>没事的时候她会上网逛逛、写点东西、做点小玩意；一起专注时她也去做自己的。这些和她主动找你说话一样，会用你的模型调用量；选“少”或“关”可以减少。</small></div>
+            <div class="fld"><label>她的档案</label><textarea data-persona>${esc(persona.text)}</textarea>
             <small>${persona.active ? '' : '改动在下次启动后台时生效。'}${persona.custom ? '这是改过的版本。' : '这是默认档案。'}</small></div>
             <div class="row" style="display:flex;gap:1.2rem"><button class="b1" data-save-persona>保存</button>${persona.custom ? '<button class="b2" data-reset-persona>恢复默认</button>' : ''}<span data-note class="ok"></span></div>`;
         },
@@ -59,6 +64,10 @@ export function settingsPanel({ api, desktop, music, models, store }) {
         const at = view, current = () => view === at;
         const note = text => { const n = pg.querySelector('[data-note]'); if (n) n.textContent = text; };
         try {
+          if (t.dataset.ownTime) {
+            await api('/own-time', { level: t.dataset.ownTime });
+            return current() && pg.querySelectorAll('[data-own-time]').forEach(b => b.setAttribute('aria-checked', String(b === t)));
+          }
           if (t.hasAttribute('data-save-persona')) { await api('/persona', { text: pg.querySelector('[data-persona]').value }); return current() && show('persona'); }
           if (t.hasAttribute('data-reset-persona')) { await api('/persona', { reset: true }); return current() && show('persona'); }
           if (t.hasAttribute('data-folder')) { await desktop.music.choose(); await music.reload(); return current() && show('sound'); }

@@ -7,7 +7,7 @@ export function createStore(updateRunPreview) {
   const state = {
     connected: false, companionId: '', storageError: '',
     sessions: new Map(), runs: new Map(), tasks: new Map(), previews: new Map(), interactions: new Map(),
-    seq: 0,
+    activity: null, notices: new Map(), seq: 0,
   };
   const listeners = new Set();
   let queued = false;
@@ -30,6 +30,7 @@ export function createStore(updateRunPreview) {
     state.tasks = new Map(s.tasks.map(x => [x.id, x]));
     state.previews = new Map((s.previews || []).map(x => [x.runId, x]));
     state.interactions = new Map((s.interactions || []).map(x => [x.request.id, x]));
+    state.activity = s.activity || null;
   }
 
   function apply(e) {
@@ -49,6 +50,9 @@ export function createStore(updateRunPreview) {
     }
     if (e.type === 'interaction') state.interactions.set(e.interaction.id, { sessionId: e.sessionId, request: e.interaction });
     if (e.type === 'interaction-end') state.interactions.delete(e.id);
+    if (e.type === 'activity') state.activity = e.activity;
+    // Backend notices that belong to no run (her own time failed, memory files moved): plain system text.
+    if (e.type === 'notice' && !e.runId && e.id) state.notices.set(e.id, e.text);
     notify(e);
   }
 

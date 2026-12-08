@@ -31,11 +31,11 @@ test('a focus registered during a failed review queues the next review without r
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('idle outreach offers a candidate once across turns and backend restarts', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
-  t.mock.method(Math, 'random', () => 0.5);
+test('idle outreach offers a candidate once across turns and backend restarts', async () => {
+  const clock = workClock(), minute = 60_000;
   const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
-  const options = { dataDir, factory, personalMemory: true, companionPrompt: '', notifyCompanion: false };
+  const options = { dataDir, factory, companionPrompt: '', notifyCompanion: false,
+    now: clock.now, random: () => 0, defaultModel: () => ({ provider: 'fake', id: 'fake' }) };
   let work = new WorkService(options);
   const flush = () => new Promise<void>(resolve => setImmediate(resolve));
   try {
@@ -44,19 +44,20 @@ test('idle outreach offers a candidate once across turns and backend restarts', 
     const candidate = work.skills.candidates.stage('new-method', 'fixture', { sessionId: s.id, title: s.title, runIds: [] },
       [{ path: join(dataDir, 'pi', 'skills', 'new-method', 'SKILL.md'), before: null, after: 'fixture' }],
       [], { title: 'new-method', summary: '新的核对方法。' })!;
-    work.startBackground();
-    t.mock.timers.tick(30 * 60_000); await flush();
+    work.setOwnTimeLevel('off');
+    work.reportPresence('here'); clock.tick(work, 0); await flush();
+    assert.equal(work.snapshot().runs.at(-1)?.trigger, 'greeting');
     const first = factory.inputs.filter(item => item.id === main).at(-1)!;
     assert.match(first.text, new RegExp(candidate));
     assert.match(first.text, /新的核对方法/);
     assert.ok(factory.opened.findLast(o => o.id === main)?.speakingFirst);
     factory.finish(main, `[新的核对方法](miku:skill/${candidate})`); await work.wait(main);
-    t.mock.timers.tick(120 * 60_000); await flush();
+    clock.tick(work, 90 * minute); await flush();
     assert.doesNotMatch(factory.inputs.filter(i => i.id === main).at(-1)!.text, new RegExp(candidate));
     factory.finish(main, '聊聊别的'); await work.wait(main);
     await work.close();
-    work = new WorkService(options); work.startBackground();
-    t.mock.timers.tick(30 * 60_000); await flush();
+    work = new WorkService(options);
+    work.reportPresence('here'); clock.tick(work, 180 * minute); await flush();
     assert.equal(factory.inputs.filter(i => i.id === main).length, 3);
     assert.equal(factory.inputs.filter(i => i.text.includes(candidate)).length, 1);
     factory.finish(main, '继续聊天'); await work.wait(main);
@@ -188,7 +189,7 @@ test('workers and user sessions share actual files, including overlapping direct
     for (const id of [a.sessionId, b.sessionId, user.id, nested.id]) { factory.finish(id); await work.wait(id); }
     assert.ok(!('files' in work.snapshot()));
     const db = new DatabaseSync(join(state, 'work.sqlite'), { readOnly: true });
-    try { assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(row => row.name), ['runs', 'schedules', 'sessions', 'tasks']); }
+    try { assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(row => row.name), ['life', 'pending_items', 'runs', 'schedules', 'sessions', 'tasks']); }
     finally { db.close(); }
     assert.equal(existsSync(join(state, 'workspaces')), false);
     assert.equal(existsSync(join(state, 'file-versions')), false);

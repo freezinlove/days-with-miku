@@ -70,6 +70,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   try {
     writeFileSync(join(f.cwd, file), materialFile);
     writeFileSync(join(f.cwd, attachment), 'ATTACHMENT_TEXT');
+    work.reportListening({ file: 'ENVIRONMENT_NOT_IN_SUMMARY.mp3', title: 'Fixture', playing: true });
     await send('DB_INPUT');
     await submit(notice, 'notification');
     for (const legacy of legacyNotices) await submit(legacy, 'notification');
@@ -126,6 +127,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     };
     for (const entry of persisted) {
       if (entry.type === 'custom_message') {
+        if (entry.customType === 'miku-environment') continue;
         const source = entry.customType === 'miku-work-update' ? '工作更新'
           : entry.customType === 'test-extension' ? '我·工具' : '主动开口';
         exactLine(source, source === '主动开口' ? entry.content.split('\n')[0] : entry.content, entry.timestamp);
@@ -143,6 +145,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     assert.ok(body.includes('我·工具] read ' + materialFile.slice(0, 300)));
     assert.ok(!body.includes('NEVER_IN_SUMMARY'));
     assert.ok(!body.includes('OUTREACH_SKILL_SUGGESTION'));
+    assert.ok(!body.includes('ENVIRONMENT_NOT_IN_SUMMARY'));
     assert.ok(!body.includes('RECENT_FOREGROUND'));
     for (const internal of [notice, ...legacyNotices, panel, steeredPanel, '[Miku 主动发言]', 'LEGACY_OUTREACH']) {
       assert.ok(!body.includes('用户] ' + internal));
@@ -154,6 +157,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     work.backgroundTick();
     await until(() => !!work.getSession(id).memoryProgress?.through, 8000);
     assert.ok(review.includes('用户：DB_INPUT'));
+    assert.ok(!review.includes('ENVIRONMENT_NOT_IN_SUMMARY'));
     for (const report of [notice, ...legacyNotices]) {
       assert.ok(review.includes('收到的工作回报：' + report));
       assert.ok(!review.includes('用户：' + report));
@@ -172,7 +176,7 @@ test('personal notes and monthly paths stay fixed until successful idle or Pi th
     if (prompt(input) === contextSummaryPrompt) return answer(response, '已整理旧对话');
     answer(response, usage < 100 ? '收到。' : '保留的近期原文' + long, usage);
   });
-  const notes = join(f.config.dataDir, 'memory'), page = join(notes, '我.md'), notebooks = join(notes, '笔记');
+  const notes = join(f.config.dataDir, 'memory'), page = join(notes, 'self.md'), notebooks = join(notes, 'journal');
   const openWork = () => new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config), companionPrompt: 'fixture companion',
     personalMemory: true, notifyCompanion: false, now: () => Date.now() + offset });
   let work = openWork();

@@ -1,5 +1,6 @@
 // Music: the user's folder through the desktop, one audio element, the top-right row.
-// Song choice happens on the CRT; this module only reports state to whoever draws it.
+// Song choice happens on the CRT; this module only reports state to whoever draws it, and
+// tells the backend what is playing so she knows (memory only there).
 import { escapeHtml as esc } from './markdown.js';
 
 const icon = (id, cls = 'i') => `<svg class="${cls}"><use href="#${id}"/></svg>`;
@@ -9,7 +10,7 @@ export function trackFrom(file) {
   return cut > 0 ? { file, artist: name.slice(0, cut).trim(), title: name.slice(cut + 3).trim() } : { file, artist: '', title: name };
 }
 
-export function createMusic({ desktop, onChange, onOpenCrt }) {
+export function createMusic({ desktop, api, onChange, onOpenCrt }) {
   const row = document.getElementById('music');
   const audio = new Audio();
   let volume = .6;
@@ -17,6 +18,16 @@ export function createMusic({ desktop, onChange, onOpenCrt }) {
   const applyVolume = () => { audio.volume = volume * (playingPreviews.size ? .15 : 1); };
   let tracks = [], index = -1, folder = '';
   const state = () => ({ tracks, index, playing: !audio.paused, progress: audio.duration ? audio.currentTime / audio.duration : 0, folder });
+  let reported = '';
+  function report() {
+    const track = tracks[index];
+    const body = track ? { file: track.file, title: track.title, artist: track.artist || undefined, playing: !audio.paused }
+      : { file: '', title: '', playing: false };
+    const key = JSON.stringify(body);
+    if (key === reported) return;
+    reported = key;
+    api('/listening', body).catch(() => { reported = ''; });
+  }
 
   function render() {
     const track = tracks[index];
@@ -32,7 +43,7 @@ export function createMusic({ desktop, onChange, onOpenCrt }) {
     audio.src = '/music/' + encodeURIComponent(tracks[index].file);
     await audio.play().catch(() => {});
     void desktop.prefs.set({ track: tracks[index].file });
-    render(); onChange(state());
+    render(); onChange(state()); report();
   }
   async function reload() {
     const listing = await desktop.music.list();
@@ -47,7 +58,7 @@ export function createMusic({ desktop, onChange, onOpenCrt }) {
       // Music is on whenever the room opens; only the last song is remembered.
       await audio.play().catch(() => {});
     }
-    render(); onChange(state());
+    render(); onChange(state()); report();
   }
   row.addEventListener('click', event => {
     if (event.target.closest('[data-crt]')) return onOpenCrt();
@@ -57,8 +68,8 @@ export function createMusic({ desktop, onChange, onOpenCrt }) {
     if (m === 'prev') void play(audio.currentTime > 3 ? index : index - 1);
   });
   audio.addEventListener('ended', () => void play(index + 1));
-  audio.addEventListener('play', () => { render(); onChange(state()); });
-  audio.addEventListener('pause', () => { render(); onChange(state()); });
+  audio.addEventListener('play', () => { render(); onChange(state()); report(); });
+  audio.addEventListener('pause', () => { render(); onChange(state()); report(); });
   let tick = 0;
   audio.addEventListener('timeupdate', () => {
     const bar = row.querySelector('.bar i');
@@ -67,6 +78,12 @@ export function createMusic({ desktop, onChange, onOpenCrt }) {
   });
   return {
     reload, play, state,
+    /** Her miku:music/<file> link: plays only when the user clicks it. */
+    async playFile(file) {
+      const i = tracks.findIndex(track => track.file === file);
+      if (i < 0) throw new Error('音乐文件夹里没有 ' + file);
+      await play(i);
+    },
     duck(playing, source = 'panel') {
       if (playing) playingPreviews.add(source); else playingPreviews.delete(source);
       applyVolume();

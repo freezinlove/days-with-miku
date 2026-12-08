@@ -11,6 +11,8 @@ import type { ResourceDetail, ResourceInfo, ResourceItem } from '../protocol.js'
 import { capturePiPackageOutput, checkPiMcp, piResourceHelpers } from './native.js';
 
 const exec = promisify(execFile);
+const webAccessSource = 'npm:pi-web-access@0.48.0';
+const webAccessName = /(?:^|[/\\:])pi-web-access(?:@[^/\\]+|\.git)?\/?$/i;
 const skillFile = 'SKILL.md';
 const skillName = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -90,6 +92,24 @@ export class PiResources {
 
   constructor(config: AppConfig, private changed = () => {}) {
     this.directory = resolve(config.dataDir, 'pi');
+  }
+
+  private get webAccessOptOut() { return resolve(this.directory, '..', 'pi-web-access.uninstalled'); }
+
+  private isWebAccess(item: { source: string; installedPath?: string | null }) {
+    if (webAccessName.test(item.source.replace(/#.*$/, ''))) return true;
+    if (!item.installedPath) return false;
+    try { return jsonObject(join(item.installedPath, 'package.json'), 'Pi 包').name === 'pi-web-access'; }
+    catch { return false; }
+  }
+
+  async ensureWebAccess(failed: (error: unknown) => void) {
+    try {
+      if (existsSync(this.webAccessOptOut)) return;
+      const configured = this.manager().packages.listConfiguredPackages();
+      if (configured.some(item => item.scope === 'user' && this.isWebAccess(item))) return;
+      await this.add(webAccessSource, true, failed);
+    } catch (error) { failed(error); }
   }
 
   extensionDiagnostics(loaded: string[], failed: string[]) {
@@ -321,7 +341,7 @@ export class PiResources {
     }
   }
 
-  async add(input: string, background: boolean): Promise<{ status: 200 | 202; message: string }> {
+  async add(input: string, background: boolean, failed?: (error: unknown) => void): Promise<{ status: 200 | 202; message: string }> {
     let source = input.trim();
     if (!source) throw new Error('请提供资源来源。');
     if (source.startsWith('[')) throw new Error('请使用 MCP JSON 对象，不支持 TOML。');
@@ -348,7 +368,10 @@ export class PiResources {
     if (isPackage && !localSkill && background) {
       this.installs.set(source, undefined);
       this.changed();
-      void this.install(source).then(() => this.installs.delete(source), error => this.installs.set(source, error.message))
+      void this.install(source).then(() => this.installs.delete(source), error => {
+        this.installs.set(source, error.message);
+        failed?.(error);
+      })
         .finally(() => { this.changing = false; this.changed(); });
       return { status: 202, message: '正在安装…' };
     }
@@ -407,6 +430,7 @@ export class PiResources {
         if (registered) {
           const { isLocalPath, parseGitUrl } = await piResourceHelpers();
           const source = registered.source;
+          const webAccess = this.isWebAccess(registered);
           if ((source.startsWith('npm:') || (!isLocalPath(source) && parseGitUrl(source))) && busy())
             throw new Error('有工作正在运行，请结束后再移除。');
           try { await packages.remove(source); } catch (error) { throw packageError(error); }
@@ -414,6 +438,7 @@ export class PiResources {
           latest.packages.removeSourceFromSettings(source);
           await latest.settings.flush();
           this.checkSettings(latest.settings);
+          if (webAccess) writeFileSync(this.webAccessOptOut, 'uninstalled\n', { mode: 0o600 });
         }
         this.installs.delete(visible);
       }

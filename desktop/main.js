@@ -10,6 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { loadConfig } from '../dist/config.js';
 import { closePreview, openPreview, resultOpenPath, servePreview } from './preview.js';
 import { desktopPomodoro } from './pomodoro.js';
+import { desktopPresence } from './presence.js';
 import { events, request } from '../dist/client.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -19,7 +20,7 @@ const config = loadConfig();
 const prefsPath = () => join(app.getPath('userData'), 'desktop.json');
 const audio = new Set(['.mp3', '.ogg', '.flac', '.wav', '.m4a', '.aac', '.opus']);
 const desktopUrl = 'miku://app/web/index.html';
-let pomodoro, mainWindow;
+let pomodoro, presence, mainWindow;
 
 function prefs() {
   try { return JSON.parse(readFileSync(prefsPath(), 'utf8')); } catch { return {}; }
@@ -158,6 +159,7 @@ handle('app:info', async () => ({ dataDir: config.dataDir, version: app.getVersi
 handle('prefs:get', async () => prefs());
 handle('prefs:set', async (_event, value) => savePrefs(value && typeof value === 'object' ? value : {}));
 handle('pomodoro:command', (_event, action, values) => pomodoro.command(action, values));
+handle('presence:visible', (_event, visible) => presence.visible(visible));
 
 function editMenu(window) {
   const page = window.webContents;
@@ -190,13 +192,17 @@ async function open() {
   });
   window.once('ready-to-show', () => window.show());
   pomodoro.bind(window);
+  presence.bind(window);
   let closing = false, detached = false;
   window.on('close', event => {
     if (detached) return;
     event.preventDefault();
     if (closing) return;
     closing = true;
-    void pomodoro.detach().catch(error => console.error('番茄钟关窗保存失败', error.message)).finally(() => {
+    void Promise.all([
+      pomodoro.detach().catch(error => console.error('番茄钟关窗保存失败', error.message)),
+      presence.close(),
+    ]).finally(() => {
       detached = true;
       if (!window.isDestroyed()) window.close();
     });
@@ -223,6 +229,7 @@ app.whenReady().then(async () => {
   serve();
   if (process.platform === 'win32' && !app.isPackaged) app.setAppUserModelId(process.execPath);
   pomodoro = desktopPomodoro((path, body) => request(config.dataDir, path, body, 2500));
+  presence = desktopPresence(state => request(config.dataDir, '/presence', { state }, 2500));
   try { await ensureBackend(); }
   catch (error) { dialog.showErrorBox('Days with Miku', String(error.message ?? error)); }
   await open();

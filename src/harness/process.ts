@@ -86,7 +86,7 @@ class SessionProcess {
       tools: tools?.map(({ execute: _execute, ...tool }) => tool) }, key);
     this.opened = true;
     return {
-      ref, reviewSkills: () => this.request<SkillResource[]>('reviewSkills'), run: (text, attachments) => this.execute('run', text, attachments),
+      ref, reviewSkills: () => this.request<SkillResource[]>('reviewSkills'), run: (text, attachments, environment) => this.execute('run', text, attachments, environment),
       generateTitle: text => this.request<string | undefined>('title', text),
       tidy: () => this.request<boolean>('tidy'),
       cancelMaintenance: () => { void this.request('cancelMaintenance').catch(() => {}); },
@@ -117,7 +117,11 @@ class SessionProcess {
     if (!pid) { this.child.kill(); return; }
     if (process.platform === 'win32') {
       await promisify(execFile)(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
-        .catch(error => { if (this.child.exitCode === null && this.child.signalCode === null) throw error; });
+        .catch(error => {
+          // Windows can deny process-tree enumeration even for an owned child.
+          // Still stop the known Pi process so a blocked extension cannot hang shutdown.
+          if (this.child.exitCode === null && this.child.signalCode === null && !this.child.kill('SIGKILL')) throw error;
+        });
     } else { try { process.kill(-pid, 'SIGKILL'); } catch { this.child.kill('SIGKILL'); } }
     await this.exited;
   }

@@ -9,6 +9,7 @@ import { companionTools, contextMessage, loadCompanionPrompt, type MessageContex
 import { configuredModel, PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
 import { WorkService } from './work/index.js';
 import { deleteConnection, desktopProviders, discoverDraft, recordModelTest, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
+import { Arcade } from './arcade.js';
 import { Pomodoro } from './pomodoro.js';
 import type { ConnectionInfo, DesktopModelRequest, DiscoverRequest, PresetSaveRequest, RelaySaveRequest, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
 
@@ -51,7 +52,7 @@ function acquireLock(path: string): void {
   try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
 }
 
-export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number) {
+export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number, { autoWebAccess = factory instanceof PiFactory } = {}) {
   let activeKey = readApiKey(config);
   const formatError = (error: unknown) => redactError(error, config, activeKey);
   const accounts = new PiAccounts(factory, formatError);
@@ -60,6 +61,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   acquireLock(lockPath);
   let work: WorkService;
   let pomodoro: Pomodoro;
+  let arcade: Arcade;
   const resources = new PiResources(config, () => work.resourcesChanged());
   try {
     work = new WorkService({
@@ -74,7 +76,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       formatError, now,
     });
     work.setCompanionTools(companionTools(work));
-    pomodoro = new Pomodoro(config.dataDir);
+    pomodoro = new Pomodoro(config.dataDir, now, undefined, ({ state, node }) => work.focusChanged(state, node));
+    work.focusChanged(pomodoro.snapshot());
+    arcade = new Arcade(config.dataDir, item => work.arcadeRecord(item), now);
   } catch (error) { unlinkSync(lockPath); throw error; }
   const token = randomBytes(32).toString('hex');
   const streams = new Set<ServerResponse>();
@@ -92,7 +96,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     if (request.headers.origin) return json(response, 403, { error: '此阶段仅接受本机 CLI；Web 接入需显式配置来源' });
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-    if (parts[0] === 'sessions' && parts[1] && work.getSession(parts[1]).skillReview) throw new Error('请通过 Skill 列表查看复盘');
+    if (parts[0] === 'sessions' && parts[1]) {
+      const session = work.getSession(parts[1]);
+      if (session.skillReview) throw new Error('请通过 Skill 列表查看复盘');
+      if (session.ownTime) throw new Error('她自己的时间不在普通会话列表中');
+    }
     if (request.method === 'GET') {
       if (url.pathname === '/skills/sources') return json(response, 200, work.skills.sources());
       if (url.pathname === '/skills') return json(response, 200, { candidates: work.skills.list(), reviews: work.skills.status(),
@@ -100,6 +108,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId });
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
+      if (url.pathname === '/own-time') return json(response, 200, work.ownTimeSettings());
+      if (url.pathname === '/arcade') return json(response, 200, arcade.board());
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
       if (url.pathname === '/resources') return json(response, 200, await resources.list());
       if (parts[0] === 'resources' && parts.length === 2) return json(response, 200, await resources.detail(parts[1]!));
@@ -156,6 +166,10 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, { ok: true } satisfies TypingReceipt);
       }
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
+      if (url.pathname === '/presence') { work.reportPresence(input.state); return json(response, 200, { ok: true }); }
+      if (url.pathname === '/listening') { work.reportListening(input); return json(response, 200, { ok: true }); }
+      if (url.pathname === '/own-time') return json(response, 200, work.setOwnTimeLevel(input.level));
+      if (url.pathname === '/arcade') return json(response, 200, arcade.play(input));
       if (url.pathname === '/connections/discover') {
         return json(response, 200, await discoverDraft(config, input as unknown as DiscoverRequest));
       }
@@ -370,6 +384,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     await work.close();
     await stopped;
     pomodoro.close();
+    arcade.close();
     if (existsSync(connectionPath)) unlinkSync(connectionPath);
     if (existsSync(lockPath)) unlinkSync(lockPath);
   }
@@ -381,8 +396,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     const connection: ConnectionInfo = { port: address.port, token, pid: process.pid };
     writeFileSync(connectionPath, JSON.stringify(connection), { mode: 0o600 });
     work.startBackground();
+    if (autoWebAccess) void resources.ensureWebAccess(error => work.systemNotice('联网扩展没装上，下次启动会再试：' + formatError(error)));
     return { connection, work, close };
-  } catch (error) { pomodoro.close(); await work.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
+  } catch (error) { pomodoro.close(); arcade.close(); await work.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
