@@ -285,7 +285,13 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     float light = facingKey + 0.48 * bias;
     // Preserve the authored ramp, but integrate its sharp step over the screen pixel.
     float lightFootprint = max(mix(0.022, 0.13, collarWeight), fwidth(light) * 1.5);
-    if (base.a * alpha < 0.045) discard;
+    float opacity = base.a * alpha;
+    if (opacity < 0.045) discard;
+    #ifdef PMX_ALPHA_CUTOUT
+      // Covered trim texels are opaque. Writing the mask to the canvas alpha
+      // would brighten their straight RGB when the canvas is composited or exported.
+      opacity = 1.;
+    #endif
     vec3 vNormal = mat3(viewMatrix) * n;
     vec3 sphere = texture2D(sphereMap, vec2(vNormal.x, -vNormal.y) * 0.5 + 0.5).rgb;
     vec3 lit = base.rgb;
@@ -382,7 +388,7 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       // Preserve the PMX highlight pattern; let it appear on the light-facing strands.
       surface += sphere * smoothstep(0.18, 0.84, facingKey) * visibility * keyColor * 0.60;
     }
-    gl_FragColor = vec4(surface, base.a * alpha);` + colorOutput;
+    gl_FragColor = vec4(surface, opacity);` + colorOutput;
 
 const nightMaterialDefines = {
   'hair_shd.png': {PMX_HAIR:1},
@@ -390,12 +396,14 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, softenShirtShadow, refineShoulderShadow}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+  const transparent = !alphaCutout && spec.alpha < 0.98;
   const material = new T.ShaderMaterial({
     defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
-      ...(softenShirtShadow && {SHIRT_FRONT:1}), ...(refineShoulderShadow && {SHOULDER_SHADOW:1})},
+      ...(softenShirtShadow && {SHIRT_FRONT:1}), ...(refineShoulderShadow && {SHOULDER_SHADOW:1}),
+      ...(alphaCutout && {PMX_ALPHA_CUTOUT:1})},
     lights:true, side:spec.double ? T.DoubleSide : T.FrontSide,
-    transparent:spec.alpha < 0.98, depthWrite:spec.alpha >= 0.98,
+    transparent, depthWrite:!transparent,
     uniforms:{
       ...T.UniformsUtils.clone(T.UniformsLib.lights), ...lighting, ...(faceShadowFade && {faceShadowFade}),
       baseMap:{value:maps.get(spec.base)}, shadeMap:{value:maps.get(spec.shd || spec.base)},
