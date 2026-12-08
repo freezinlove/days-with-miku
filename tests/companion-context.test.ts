@@ -38,6 +38,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   const panelWords = 'PANEL_' + '批'.repeat(650) + '_PANEL_END';
   const panel = contextMessage(panelTask, panelContext, panelWords);
   const steeredPanel = contextMessage(panelTask, panelContext, 'STEERED_PANEL');
+  const legacyPanel = '（用户在看任务「作品」，任务 ID：test-task，原 worker 的 sessionId：test-worker。）\n用户原话：LEGACY_PANEL';
   const attachment = 'panel-material.txt';
   const materialFile = 'TOOL_START_' + 'z'.repeat(289) + 'NEVER_IN_SUMMARY';
   const outreachWithSkills = ownTimePrompt + '\n\nOUTREACH_SKILL_SUGGESTION';
@@ -73,6 +74,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await send('DB_INPUT');
     await submit(notice, 'notification');
     for (const legacy of legacyNotices) await submit(legacy, 'notification');
+    await send(legacyPanel);
     await work.send(id, panel, 'followUp', 'user', [join(f.cwd, attachment)], { ...panelContext, title: panelTask.title, text: panelWords });
     offset += 2000; work.backgroundTick();
     await work.wait(id);
@@ -132,7 +134,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
         assert.ok(wireUsers.includes(entry.content));
       } else if (entry.message?.role === 'user') {
         const content = text(entry.message);
-        const legacy = legacyNotices.includes(content), isPanel = content.includes(panel) || content === steeredPanel;
+        const legacy = legacyNotices.includes(content), isPanel = content.includes(panel) || [steeredPanel, legacyPanel].includes(content);
         exactLine(legacy ? '工作更新' : isPanel ? '面板消息' : '用户', content, entry.message.timestamp);
         assert.ok(wireUsers.includes(legacy ? content : '[u' + entry.id + '] ' + content), content.slice(0, 100));
       }

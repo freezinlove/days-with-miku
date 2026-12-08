@@ -9,9 +9,8 @@ export { PersonalNotes, reflectionPrompt, ownTimePrompt, ownTimeWithSkills, cont
 export interface MessageContext { taskId: string; file?: string; step?: number; notes?: string[]; }
 
 // The companion receives the task reference and the user's original words together and forwards them.
-export function contextMessage(task: { id: string; title: string; sessionId?: string }, context: MessageContext, text: string, step?: { tool: string; detail: string }): string {
-  const worker = task.sessionId ? `，原 worker 的 sessionId：${task.sessionId}` : '';
-  const lines = [`（用户在看任务「${task.title}」，任务 ID：${task.id}${worker}。）`];
+export function contextMessage(task: { title: string; sessionId: string }, context: MessageContext, text: string, step?: { tool: string; detail: string }): string {
+  const lines = [`（用户在看任务「${task.title}」，sessionId：${task.sessionId}。）`];
   if (context.file) lines.push('用户引用的文件：' + context.file);
   if (context.step !== undefined && step) lines.push(`引用第 ${context.step + 1} 步：${step.tool} ${step.detail}`.trimEnd());
   if (context.notes?.length) lines.push('成果上的批注：', ...context.notes.map((note, i) => `${i + 1}. ${note || '（没写说明，见截图）'}`));
@@ -53,21 +52,21 @@ export function companionTools(work: WorkService): AppTool[] {
         description: '从近期消息的 [u…] 标记里，选这件事还需要的前几轮用户原话（比如讨论中用户做出的决定），填标记内的 ID。' } }, ['title', 'goal', 'cwd']),
       execute: async args => {
         const input = await workerInput(string(args, 'goal'), args.attachments as string[] | undefined, args.references as string[] | undefined);
-        const { id, sessionId } = work.delegate(string(args, 'title'), input.text, string(args, 'cwd'), { attachments: input.attachments });
-        return { id, sessionId, status: '已经开始做了。做完结果会自己回到这里，那时你再接着往下做' };
+        const { sessionId } = work.delegate(string(args, 'title'), input.text, string(args, 'cwd'), { attachments: input.attachments });
+        return { sessionId, status: '已经开始做了。做完结果会自己回到这里，那时你再接着往下做' };
       },
     },
     {
-      name: 'work_result', description: '查看指定任务的最新结果、工作目录和记录入口。',
-      parameters: schema({ taskId: text }), execute: async args => work.taskResult(string(args, 'taskId')),
+      name: 'work_result', description: '查看任务的最新结果、工作目录和记录入口，使用任务的 sessionId。',
+      parameters: schema({ sessionId: text }), execute: async args => work.taskResult(work.resolveSession(string(args, 'sessionId'))),
     },
     {
-      name: 'work_message', description: '让对话里已有任务的原 worker 接着做追加、纠正、返工或成果批注，使用它的 sessionId。这一轮的用户原话、面板批注和截图由工具自动带上。',
+      name: 'work_message', description: '让对话里已有任务的原 worker 接着做追加、纠正、返工或成果批注，使用任务的 sessionId。这一轮的用户原话、面板批注和截图由工具自动带上。',
       parameters: schema({ sessionId: text, message: text, attachments, references: { type: 'array', items: text,
         description: '从近期消息的 [u…] 标记里，选这件事还需要的前几轮用户原话（比如讨论中用户做出的决定），填标记内的 ID。面板消息只能带给它所属任务的 worker。' },
         mode: { type: 'string', enum: ['steer', 'followUp'], description: 'steer 影响正在进行的执行；followUp 等这一轮做完再接着做。默认 steer。' } }, ['sessionId', 'message']),
       execute: async args => {
-        const id = string(args, 'sessionId');
+        const id = work.resolveSession(string(args, 'sessionId'));
         if (id === work.companionId) throw new Error('此工具用于工作会话，主对话直接回复用户');
         const mode = args.mode;
         if (mode !== undefined && mode !== 'steer' && mode !== 'followUp') throw new Error('未知消息模式');
@@ -76,12 +75,11 @@ export function companionTools(work: WorkService): AppTool[] {
       },
     },
     {
-      name: 'work_stop', description: '请求停止指定工作会话。返回表示已受理，最终状态以工作记录为准。',
+      name: 'work_stop', description: '请求停止任务，使用任务的 sessionId。返回表示已受理，最终状态以工作记录为准。',
       parameters: schema({ sessionId: text }),
       execute: async args => {
-        const id = string(args, 'sessionId');
+        const id = work.resolveSession(string(args, 'sessionId'));
         if (id === work.companionId) throw new Error('此工具只停止工作会话；主对话由用户控制');
-        work.getSession(id);
         void work.stop(id).catch(() => { /* Actual run state remains queryable; acceptance is not completion. */ });
         return { accepted: true, message: '已请求停止；最终状态以工作记录为准' };
       },
@@ -91,7 +89,7 @@ export function companionTools(work: WorkService): AppTool[] {
       parameters: schema({ sessionId: text, view: { type: 'string', enum: ['conversation', 'trace'], description: '普通会话默认 conversation，worker 默认 trace。' }, before: { ...text, description: '使用上次返回的 nextBefore 向前翻页。' },
         offset: { type: 'integer', minimum: 0, description: 'trace 起始字符位置。' }, limit: { type: 'integer', minimum: 1, maximum: 32000, description: '本页 trace 字符数。' } }, ['sessionId']),
       execute: async args => {
-        const id = string(args, 'sessionId');
+        const id = work.resolveSession(string(args, 'sessionId'));
         const session = work.getSession(id);
         if (session.skillReview || session.companionVisible === false) throw new Error('用户已关闭该 session 的主动关注，不通过此工具读取其记录');
         if ((args.view ?? (session.role === 'user' ? 'conversation' : 'trace')) === 'conversation') {
@@ -107,7 +105,7 @@ export function companionTools(work: WorkService): AppTool[] {
       parameters: schema({ action: { type: 'string', enum: ['review','list','diff','approve','reject','undo'] }, sessionId: { ...text, description: 'review 的来源工作会话。' }, id: { ...text, description: '查看差异或处理的候选标识。' }, focus: text }, ['action']),
       execute: async args => {
         if (args.action === 'list') return { candidates: work.skills.list(true), reviews: work.skills.status() };
-        if (args.action === 'review') return work.skills.request(string(args, 'sessionId'), true, args.focus as string | undefined);
+        if (args.action === 'review') return work.skills.request(work.resolveSession(string(args, 'sessionId')), true, args.focus as string | undefined);
         if (args.action === 'diff') return work.skills.diff(string(args,'id'), true);
         if (args.action === 'approve' || args.action === 'reject' || args.action === 'undo') return work.skills.decide(string(args,'id'), args.action, true);
         throw new Error('未知 Skill 操作');
