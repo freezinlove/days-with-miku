@@ -3,12 +3,12 @@ import * as T from 'three';
 // Reuse Three's skinning, morph and shadow chunks for the PMX material pass.
 const vertex = T.ShaderLib.shadow.vertexShader
   .replace('void main()', `varying vec2 authorUv; varying vec3 worldN; varying vec3 worldP;
-    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
+    #if defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
       varying vec3 bindPosition;
     #endif
     void main()`)
   .replace('#include <project_vertex>', `authorUv = uv;
-    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
+    #if defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
       bindPosition = position;
     #endif
     worldP = (modelMatrix * vec4(transformed, 1.)).xyz;
@@ -257,11 +257,8 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   uniform vec3 keyDirection, keyColor, bouncePos, bounceColor, lampPositions[5], lampColors[5], lampAxes[5];
   uniform vec3 windowPos, windowColor;
   uniform float sphereMode, hasShade, alpha;
-  #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
+  #if defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
     varying vec3 bindPosition;
-  #endif
-  #ifdef CHARACTER_FACE
-    uniform float faceShadowFade;
   #endif
   void main() {
     vec2 depthSlope = shadowDepthSlope();
@@ -325,10 +322,6 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     #ifdef CHARACTER_FACE
       // Keep the eyes and expression readable under moving bangs.
       visibility = mix(visibility, 1., 0.25);
-      float mouthAndNose = (1. - smoothstep(.045,.065,abs(bindPosition.x))) *
-        smoothstep(1.347,1.365,bindPosition.y) * (1. - smoothstep(1.409,1.419,bindPosition.y)) *
-        smoothstep(.052,.073,bindPosition.z);
-      visibility = mix(visibility,1.,mouthAndNose*faceShadowFade);
     #endif
     band *= visibility;
     #ifdef SHIRT_FRONT
@@ -389,14 +382,14 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, softenShirtShadow, refineShoulderShadow}) {
+export function characterMaterial(spec, maps, lighting, {isFace, softenShirtShadow, refineShoulderShadow}) {
   const material = new T.ShaderMaterial({
-    defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
+    defines:{...nightMaterialDefines[spec.shd], ...(isFace && {CHARACTER_FACE:1}),
       ...(softenShirtShadow && {SHIRT_FRONT:1}), ...(refineShoulderShadow && {SHOULDER_SHADOW:1})},
     lights:true, side:spec.double ? T.DoubleSide : T.FrontSide,
     transparent:spec.alpha < 0.98, depthWrite:spec.alpha >= 0.98,
     uniforms:{
-      ...T.UniformsUtils.clone(T.UniformsLib.lights), ...lighting, ...(faceShadowFade && {faceShadowFade}),
+      ...T.UniformsUtils.clone(T.UniformsLib.lights), ...lighting,
       baseMap:{value:maps.get(spec.base)}, shadeMap:{value:maps.get(spec.shd || spec.base)},
       biasMap:{value:maps.get(spec.bias || 'shading_hint.png')}, ramp:{value:maps.get('shading_hint.png')},
       toonMap:{value:maps.get(spec.toon || null)}, sphereMap:{value:maps.get(spec.sphere || spec.base)}, sphereMode:{value:spec.sphereMode},

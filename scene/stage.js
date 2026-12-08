@@ -8,7 +8,7 @@ import {createTerminalScreen} from './terminal-screen.js';
 import {powershellRecording} from './powershell-recording.js';
 import {actionRoutes, performancePlayer} from './performance.js';
 import {cameraPlayer} from './camera.js';
-import {bindGreetingCloth, group, loadRoom, matchFufuToRoom} from './room.js';
+import {group, loadRoom, matchFufuToRoom} from './room.js';
 
 function displayGeometry(surface) {
   const geometry = new T.BufferGeometry();
@@ -143,17 +143,14 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     if (!spec.alpha) {mesh.visible=false; continue;}
     const isFace = ['face','face_z','face_z2','face_z2b'].some(name=>specs[name]===spec);
     const {material, depth} = characterMaterial(spec, maps, lighting, {
-      faceShadowFade: isFace ? room.faceShadowFade : null,
+      isFace,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,
     });
-    const hasCloth = mesh.geometry.attributes._greeting?.array.some(v=>v>0);
-    if (hasCloth) { bindGreetingCloth(material,room.cloth); bindGreetingCloth(depth,room.cloth); }
     mesh.material = material; mesh.customDepthMaterial = depth;
     mesh.castShadow = spec.cast; mesh.receiveShadow = spec.receive; mesh.frustumCulled=false;
     if (spec.edge && spec.alpha > 0.9) {
       const edge = new T.SkinnedMesh(mesh.geometry, edgeMaterial(spec));
-      if (hasCloth) bindGreetingCloth(edge.material,room.cloth);
       edge.bind(mesh.skeleton, mesh.bindMatrix);
       edge.position.copy(mesh.position); edge.quaternion.copy(mesh.quaternion); edge.scale.copy(mesh.scale);
       edge.morphTargetInfluences = mesh.morphTargetInfluences;

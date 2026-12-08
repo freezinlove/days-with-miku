@@ -10,12 +10,11 @@ export function group(parent, pos) {
   const node=new T.Group();parent.add(node);if(pos)node.position.copy(pos);return node;
 }
 export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory) {
-  const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages,clothMap]=await Promise.all([
+  const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages]=await Promise.all([
     gltf.loadAsync(directory+'surfaces.glb'),gltf.loadAsync(directory+'performer.glb'),
     gltf.loadAsync(directory+'phone.glb'),json(directory+'performance.json'),json(directory+'radio.json'),
     textures.loadAsync(directory+'radio.png'),textures.loadAsync(directory+'key-print.png'),
     textures.loadAsync(directory+'crt-glass.png'),gltf.loadAsync(directory+'message-bubble.glb'),json(new URL('./message-response.json',import.meta.url)),
-    textures.loadAsync(directory+'greeting-cloth.png'),
   ]);
   const light={value:0}, mats=new Map(),maps=new Map();
   const tex=async name=>{
@@ -113,39 +112,8 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     bubbleTime+=dt;bubbleMixer.update(dt);
     if(bubbleTime>=81/30)bubble.visible=false;
   }
-  clothMap.flipY=false;clothMap.generateMipmaps=false;
-  clothMap.minFilter=clothMap.magFilter=T.NearestFilter;
-  const cloth={clothMap:{value:clothMap},clothScale:{value:new T.Vector3(...meta.cloth.scale)},
-    clothTime:{value:0},clothWeight:{value:0}};
-  const faceShadowFade={value:0};
-  function greeting(frame,weight){
-    faceShadowFade.value=frame?weight:0;
-    const rows=meta.cloth.frames;
-    const t=T.MathUtils.clamp(frame-1,0,rows.length-1);
-    const lo=rows[Math.floor(t)],hi=rows[Math.ceil(t)];
-    cloth.clothTime.value=T.MathUtils.lerp(lo[0],hi[0],t%1);
-    cloth.clothWeight.value=frame?weight*T.MathUtils.lerp(lo[1],hi[1],t%1):0;
-  }
-  return {model,meta,caps,ink,cloth,light,messages,popBubble,tickBubble,bubble,faceShadowFade,crt:tube,
-    props:{phone:phone.scene,base,seat,hinge,phoneHinge,yawn:back,handheld,phonePivot,gamePivot,greeting}};
-}
-
-export function bindGreetingCloth(material,cloth){
-  material.onBeforeCompile=shader=>{
-    Object.assign(shader.uniforms,cloth);
-    shader.vertexShader=`attribute float _greeting;
-      uniform sampler2D clothMap;
-      uniform float clothTime,clothWeight;
-      uniform vec3 clothScale;
-      `+shader.vertexShader.replace('#include <skinning_vertex>',`
-        #include <skinning_vertex>
-        if(clothWeight>0. && _greeting>0.) {
-          ivec2 lo=ivec2(int(_greeting),int(floor(clothTime)));
-          ivec2 hi=ivec2(lo.x,int(ceil(clothTime)));
-          vec3 offset=mix(texelFetch(clothMap,lo,0).rgb,texelFetch(clothMap,hi,0).rgb,fract(clothTime));
-          transformed+=(offset*255.-128.)/127.*clothScale*clothWeight;
-        }`);
-  };
+  return {model,meta,caps,ink,light,messages,popBubble,tickBubble,bubble,crt:tube,
+    props:{phone:phone.scene,base,seat,hinge,phoneHinge,yawn:back,handheld,phonePivot,gamePivot}};
 }
 
 // Fit to the production room's frame 104 in linear light. Apply the small

@@ -100,21 +100,6 @@ if "托腮 · 左颊承重" not in keys.key_blocks:
             key=actor.shape_key_add(name=label,from_mix=False)
             key.data.foreach_set("co",np.ascontiguousarray(rest+delta,np.float32).ravel())
 
-greeting=actions["startup-greeting"]
-cloth=greeting["衣料配套"].all_objects
-lookup=cloth["启动问候 · 衣料顶点对应表"].data.attributes["问候衣料截面索引"]
-indices=np.empty(len(lookup.data),np.int32)
-lookup.data.foreach_get("value",indices)
-assert len(indices)==len(actor.data.vertices)
-attr=actor.data.attributes.new("_greeting","FLOAT","POINT")
-for i in np.flatnonzero(indices):
-    attr.data[int(i)].value=float(indices[i])
-assert attr.data[int(np.argmax(indices))].value==indices.max()
-samples=np.stack([coordinates(key)[:,[0,2,1]] for key in cloth["问候衣料 · 内嵌摆动与接触"].data.shape_keys.key_blocks])
-samples[:,:,2]*=-1
-samples*=actor.matrix_world.to_scale().x
-scale=np.maximum(np.max(abs(samples),axis=(0,1)),1e-6)
-np.save(out/"greeting-cloth.npy",np.rint(samples/scale*127+128).astype(np.uint8))
 owners = {"OBMiku_V4_arm": rig, "KEKey.004": keys, "KEKey": caps.data.shape_keys,
           "KEKey.002": letters.data.shape_keys, "OB视线目标 · 屏幕内的文字": gaze}
 # Isolate the actor and its constraint targets. Room geometry must not be evaluated per pose.
@@ -152,11 +137,6 @@ for obj in (rig, actor, caps, letters):
 bpy.context.view_layer.objects.active = rig
 meta = {"cameras": {}, "clips": {}, "phone": {key: sequence[key] for key in
         ("clips", "prop", "chair", "typing", "entry", "camera", "sequence")}}
-time_curve=greeting.layers[0].strips[0].channelbag(greeting.slots["KEKey.001"]).fcurves[0]
-weight_curve=next(fc for fc in greeting.layers[0].strips[0].channelbag(greeting.slots["OBMiku_V4_mesh"]).fcurves if "接触烘焙" in fc.data_path)
-meta["cloth"]={"scale":scale.tolist(),"frames":[[time_curve.evaluate(f)/10,weight_curve.evaluate(f)]
-    for f in range(1,1+int(greeting.frame_range.y))]}
-
 def nla(owner, action, slot, start=1):
     ad=owner.animation_data_create()
     ad.use_nla=True

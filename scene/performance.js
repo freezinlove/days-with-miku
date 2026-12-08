@@ -133,6 +133,8 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
   let handoff=null;
   function nextHandoff(key){
     const {frames:end,readingFrame,targetPhase}=meta.clips[key];
+    if(key==='startup-greeting')return {at:end-defaults.accessoryBlendFrames,key:'seated-idle',frame:targetPhase,
+      rule:{...defaults,bodyDelay:defaults.accessoryBlendFrames-defaults.bodyBlendFrames}};
     if(targetPhase)return {at:end-defaults.bodyBlendFrames,key:destination,frame:targetPhase};
     if(readingFrame)return {at:readingFrame,key:'phone-reading',rule:edges.pickupToReading,frame:1};
     if(key==='phone-pickup'||key==='phone-putdown'||key==='phone-to-typing'){
@@ -153,8 +155,6 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     if(key==='fall-asleep')return {at:end,key:'sleep-breathing'};
     // The wake Action ends on seated-idle 391. Start both clocks six frames earlier.
     if(key==='wake-up')return {at:end-defaults.bodyBlendFrames,key:'seated-idle',frame:391-defaults.bodyBlendFrames};
-    // Older local packs precede the explicit phase in the published greeting.
-    if(key==='startup-greeting')return {at:end-defaults.bodyBlendFrames,key:'seated-idle',frame:226};
     if(gestures.has(key)){
       // The last authored pose meets beat 4 of typing for the ear and chin
       // gestures, and beat 1 for the yawn. Hands and keycaps share this phase.
@@ -314,8 +314,6 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       props.yawn.position.copy(to.position).multiplyScalar(weight);
       props.yawn.quaternion.identity().slerp(to.quaternion,weight);
     } else {props.yawn.position.set(0,0,0);props.yawn.quaternion.identity();}
-    props.greeting?.(current.key==='startup-greeting'?local(current):previous?.key==='startup-greeting'?local(previous):0,
-      current.key==='startup-greeting'?w:1-w);
     if (previous && w>=.999999 && h>=.999999 && torso>=.999999) {
       if(entryLayer)entryLayer(0,0,0);
       entryLayer=null;previous=null;

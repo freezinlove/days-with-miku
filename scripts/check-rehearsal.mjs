@@ -35,10 +35,26 @@ assert.deepEqual(replyClip.tracks.map(track=>track.name).sort(),
   meta.phone.clips['phone-reply'].mask.map(name=>name+'.quaternion').sort(),'Reply owns only the published thumb rotations');
 const opening=performancePlayer(model,meta,preset,props,()=>{},messages,()=>{},()=>{},{start:'startup-greeting'});
 assert.equal(opening.state().action,'startup-greeting');
-opening.tick(331/30);
-assert.equal(meta.clips['startup-greeting'].targetPhase,226);
+const greeting=meta.clips['startup-greeting'];
+const handoff=greeting.frames-Math.round(preset.bodyAndAccessories.accessories.durationSeconds*30);
+assert.equal(greeting.frames,136);
+assert.equal(greeting.targetPhase,226);
+const seatBones=['下半身','左足首','右足首'].map(name=>model.scene.getObjectByName(name));
+const waveHand=model.scene.getObjectByName('左手首');
+const world=bone=>bone.getWorldPosition(new Vector3());
+opening.tick(0);
+const seated=seatBones.map(world), lap=world(waveHand);
+let waveHeight=0;
+for(let f=1;f<handoff;f++){
+  opening.tick(1/30);
+  for(const [i,bone] of seatBones.entries())
+    assert(world(bone).distanceTo(seated[i])<.004,'The startup greeting must remain seated with planted feet');
+  waveHeight=Math.max(waveHeight,world(waveHand).y-lap.y);
+}
+assert(waveHeight>.22&&waveHeight<.38,'The seated greeting must contain a small raised wave');
 assert.equal(opening.state().action,'seated-idle');
-assert.equal(opening.state().frame,226);
+assert.equal(opening.state().frame,greeting.targetPhase);
+assert(world(waveHand).distanceTo(lap)<.012,'Return the waving hand to the lap before handing over');
 assert(!Object.values(actionRoutes).flat().some(edge=>edge.clip==='startup-greeting'),'The greeting only opens the scene');
 const player=performancePlayer(model,meta,preset,props,key=>cameras.push(key),
   messages,()=>bubbles++,()=>{});

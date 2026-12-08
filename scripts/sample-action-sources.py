@@ -30,7 +30,7 @@ for obj in (rig.parent, rig, gaze):
     scene.collection.objects.link(obj)
 rest = {obj: obj.matrix_basis.copy() for obj in (rig, gaze)}
 camera_basis = Quaternion((1, 0, 0), -pi / 2)
-for key in ("typing", "seated-idle", "headphone-listen", "chin-rest", "recline-and-yawn",
+for key in ("typing", "seated-idle", "startup-greeting", "headphone-listen", "chin-rest", "recline-and-yawn",
             "handheld-pickup", "handheld-play", "handheld-dock", "sleep-breathing"):
     if key == "typing":
         action = typing

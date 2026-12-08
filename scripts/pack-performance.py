@@ -28,7 +28,6 @@ def write_glb(file,g,buffer):
         f.write(struct.pack("<I4s",len(buffer),b"BIN\0")+buffer)
 
 meta=json.loads((motion/"performance.json").read_text("utf8"))
-Image.fromarray(np.load(motion/"greeting-cloth.npy")).save(out/"greeting-cloth.png",optimize=True)
 meta["keyboard"]=json.loads((room/"keyboard.json").read_text("utf8"))
 phone=json.loads((art/"phone-sequence.json").read_text("utf8"))
 meta["phone"]={key:phone[key] for key in ("clips","prop","chair","typing","entry","camera","sequence")}
@@ -87,7 +86,12 @@ for key in meta["clips"]:
                     off=view.get("byteOffset",0)+output.get("byteOffset",0)
                     old=np.frombuffer(buffer,dtype="<f4",offset=off,count=output["count"]).copy().reshape(-1,len(source_names))
                     weights=np.zeros((len(old),len(target_names)),"<f4")
-                    weights[:,[target_names.index(n) for n in source_names]]=old
+                    destination={name:i for i,name in enumerate(target_names)}
+                    for index,name in enumerate(source_names):
+                        if name in destination:
+                            weights[:,destination[name]]=old[:,index]
+                        elif np.any(np.abs(old[:,index])>1e-6):
+                            raise ValueError(f"{key}: cached motion animates missing morph {name}; re-export this clip")
                     buffer.extend(b"\0"*(-len(buffer)%4))
                     output.update(bufferView=len(actor["bufferViews"]),byteOffset=0,count=weights.size)
                     output.pop("min",None);output.pop("max",None)
