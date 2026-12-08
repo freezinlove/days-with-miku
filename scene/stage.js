@@ -129,6 +129,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     lampPositions:{value:areas.map(light=>vec(light.pos))}, lampAxes:{value:areas.map(light=>vec(light.toward))},
     lampColors:{value:areas.map(light=>color(light.color).multiplyScalar(light.power * night.areaFill))},
   };
+  const faceShadowFade = {value:0};
   const meshes = [];
   model.scene.traverse(obj => {if (obj.isMesh) meshes.push(obj);});
   const names = Object.keys(specs);
@@ -143,7 +144,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     if (!spec.alpha) {mesh.visible=false; continue;}
     const isFace = ['face','face_z','face_z2','face_z2b'].some(name=>specs[name]===spec);
     const {material, depth} = characterMaterial(spec, maps, lighting, {
-      isFace,
+      faceShadowFade: isFace ? faceShadowFade : null,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,
     });
@@ -163,7 +164,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
   // Performer and camera. The shared skeleton travels with the swivel seat.
   const cam = cameraPlayer(camera, room.meta.cameras, room.light);
   const player = performancePlayer(model, room.meta, preset, room.props, id=>cam.set(id),
-    room.messages, room.popBubble, room.tickBubble, {start});
+    room.messages, room.popBubble, room.tickBubble, {start, onGreetingWeight:weight=>faceShadowFade.value=weight});
   const actor = model.scene.getObjectByName('Miku_V4_arm');
   if (!actor) throw Error('缺少人物骨架');
   model.scene.updateMatrixWorld(true);

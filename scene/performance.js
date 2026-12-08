@@ -77,7 +77,7 @@ function loopPhaseLayer(mixer, sourceTracks, targetTracks) {
 }
 
 // The startup greeting opens the scene once; no loop leads back into it.
-export function performancePlayer(model, meta, preset, props, onCamera, messages, popBubble, tickBubble, {start='typing'}={}) {
+export function performancePlayer(model, meta, preset, props, onCamera, messages, popBubble, tickBubble, {start='typing', onGreetingWeight}={}) {
   const mixer=new T.AnimationMixer(model.scene);
   const edges=meta.phone.sequence, enter=meta.phone.entry.typing;
   const defaults={bodyBlendFrames:preset.bodyAndAccessories.body.durationSeconds*fps,
@@ -314,6 +314,7 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       props.yawn.position.copy(to.position).multiplyScalar(weight);
       props.yawn.quaternion.identity().slerp(to.quaternion,weight);
     } else {props.yawn.position.set(0,0,0);props.yawn.quaternion.identity();}
+    onGreetingWeight?.(current.key==='startup-greeting' ? w : previous?.key==='startup-greeting' ? 1-w : 0);
     if (previous && w>=.999999 && h>=.999999 && torso>=.999999) {
       if(entryLayer)entryLayer(0,0,0);
       entryLayer=null;previous=null;

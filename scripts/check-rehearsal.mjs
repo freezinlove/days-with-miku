@@ -33,8 +33,11 @@ for (const layer of ['body', 'accessories']) {
 const replyClip=model.animations.find(clip=>clip.name==='phone-reply');
 assert.deepEqual(replyClip.tracks.map(track=>track.name).sort(),
   meta.phone.clips['phone-reply'].mask.map(name=>name+'.quaternion').sort(),'Reply owns only the published thumb rotations');
-const opening=performancePlayer(model,meta,preset,props,()=>{},messages,()=>{},()=>{},{start:'startup-greeting'});
+let faceShadowFade;
+const opening=performancePlayer(model,meta,preset,props,()=>{},messages,()=>{},()=>{},
+  {start:'startup-greeting',onGreetingWeight:weight=>faceShadowFade=weight});
 assert.equal(opening.state().action,'startup-greeting');
+assert.equal(faceShadowFade,1,'The face mask is fully on at the start of the greeting');
 const greeting=meta.clips['startup-greeting'];
 const handoff=greeting.frames-Math.round(preset.bodyAndAccessories.accessories.durationSeconds*30);
 assert.equal(greeting.frames,136);
@@ -55,9 +58,19 @@ assert(waveHeight>.22&&waveHeight<.38,'The seated greeting must contain a small 
 assert.equal(opening.state().action,'seated-idle');
 assert.equal(opening.state().frame,greeting.targetPhase);
 assert(world(waveHand).distanceTo(lap)<.012,'Return the waving hand to the lap before handing over');
+assert.equal(faceShadowFade,1,'The face mask stays on through the greeting');
+const faceFade=[faceShadowFade];
+for(let f=handoff;f<greeting.frames+1;f++){
+  opening.tick(1/30);
+  faceFade.push(faceShadowFade);
+}
+assert(faceFade.some(weight=>weight>0 && weight<1),'The face mask blends out on the handoff');
+assert(faceFade.every((weight,i)=>weight>=0 && (i===0 || weight<=faceFade[i-1])),'The face mask fade is monotonic');
+assert.equal(faceShadowFade,0,'The face mask clears once idle takes over');
 assert(!Object.values(actionRoutes).flat().some(edge=>edge.clip==='startup-greeting'),'The greeting only opens the scene');
 const player=performancePlayer(model,meta,preset,props,key=>cameras.push(key),
-  messages,()=>bubbles++,()=>{});
+  messages,()=>bubbles++,()=>{},{onGreetingWeight:weight=>faceShadowFade=weight});
+assert.equal(faceShadowFade,0,'A stage started without the greeting has no face mask');
 const reactionDelay=messages.bubbleExpandedFrame-1+messages.reactionDelaySeconds*30;
 assert.equal(reactionDelay,23.5);
 const bubble=await glb(messages.bubbleAction);
