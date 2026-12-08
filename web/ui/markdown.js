@@ -16,8 +16,11 @@ function inlineMarkup(text, renderFile) {
       }
       return '\u0000'+(tokens.push(html)-1)+'\u0000';
     });
-  let html = escapeHtml(source);
-  html = html.replace(/(^|[\s(])((?:https?:\/\/)[^\s<)]+)/g, (_, pre, url) => `${pre}<a data-href="${url}">${url}</a>`);
+  const links = source.replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+)/g, (_, pre, url) => {
+    const escaped = escapeHtml(url);
+    return pre + '\u0000' + (tokens.push(`<a data-href="${escaped}">${escaped}</a>`) - 1) + '\u0000';
+  });
+  let html = escapeHtml(links);
   html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
   return html.replace(/\u0000(\d+)\u0000/g, (_, i) => tokens[i]);
 }
