@@ -45,6 +45,7 @@ export class WorkStore {
     return JSON.parse(String(row.body)) as T;
   }
   session(id: string) { return this.record<SessionRecord>('sessions', id); }
+  hasSession(id: string) { return !!this.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id); }
   run(id: string) { return this.record<RunRecord>('runs', id); }
 
   saveSession(value: SessionRecord): void { this.save('sessions', value); }
