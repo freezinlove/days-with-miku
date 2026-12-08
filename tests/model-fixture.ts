@@ -24,7 +24,6 @@ const ownTimeHeading = ownTimeRole.split('\n')[0]!;
 export async function fixture(settings: Packet = {}, respond: (input: Packet, response: ServerResponse) => void = (_input, response) => answer(response, 'FINAL_FIXTURE'),
   contextWindow = 65536, { ownTime = false } = {}) {
   const tmp = temporary(), cwd = tmp.dir('project'), config = loadConfig(tmp.dir('state')), pi = tmp.dir('state/pi');
-  writeFileSync(join(config.dataDir, 'pi-web-access.uninstalled'), 'offline fixture');
   const requests: Packet[] = [];
   const server = createServer((incoming, response) => { void (async () => {
     const chunks: Buffer[] = []; for await (const chunk of incoming) chunks.push(chunk);

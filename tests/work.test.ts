@@ -31,49 +31,6 @@ test('a focus registered during a failed review queues the next review without r
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('a skill change is attached once to her next reply turn, never to a greeting, and not again after restart', async () => {
-  const clock = workClock(), minute = 60_000;
-  const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
-  const options = { dataDir, factory, companionPrompt: '', notifyCompanion: false,
-    now: clock.now, random: () => 0, defaultModel: () => ({ provider: 'fake', id: 'fake' }) };
-  let work = new WorkService(options);
-  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
-  const mainEnvs = () => factory.environments.filter(item => item.id === work.companionId);
-  try {
-    const s = work.createSession('user', '方法来源', tmp.dir('project'));
-    const main = work.companionId;
-    const candidate = work.skills.candidates.stage('new-method', 'fixture', { sessionId: s.id, title: s.title, runIds: [] },
-      [{ path: join(dataDir, 'pi', 'skills', 'new-method', 'SKILL.md'), before: null, after: 'fixture' }],
-      [], { title: '新的核对方法' }, true, true)!;
-    work.setOwnTimeLevel('off');
-    work.reportPresence('here'); clock.tick(work, 0); await flush();
-    assert.equal(work.snapshot().runs.at(-1)?.trigger, 'greeting');
-    assert.doesNotMatch(factory.inputs.filter(item => item.id === main).at(-1)!.text, /新的做法|新的核对方法/);
-    factory.finish(main, '早。'); await work.wait(main);
-
-    await work.send(main, '在吗'); clock.tick(work);
-    await until(() => factory.pending.has(main));
-    assert.match(mainEnvs().at(-1)!.text, /新的做法：「新的核对方法」等对方确认/);
-    assert.doesNotMatch(mainEnvs().at(-1)!.text, new RegExp(candidate));
-    factory.finish(main, '在。'); await work.wait(main);
-
-    await work.send(main, '聊聊别的'); clock.tick(work);
-    await until(() => factory.pending.has(main));
-    assert.doesNotMatch(mainEnvs().at(-1)!.text, /新的核对方法/);
-    factory.finish(main, '好。'); await work.wait(main);
-
-    await work.close();
-    work = new WorkService(options);
-    work.reportPresence('here'); clock.tick(work, 180 * minute); await flush();
-    if (factory.pending.has(main)) { factory.finish(main, '嗨'); await work.wait(main); }
-    await work.send(main, '继续聊天'); clock.tick(work);
-    await until(() => factory.pending.has(main));
-    assert.equal(factory.environments.filter(item => item.text.includes('新的核对方法')).length, 1);
-    assert.equal(factory.inputs.filter(item => item.text.includes('新的核对方法')).length, 0);
-    factory.finish(main, '继续'); await work.wait(main);
-  } finally { await work.close(); tmp.cleanup(); }
-});
-
 test('storage failure releases execution bookkeeping, blocks new work and preserves interruption on restart', async () => {
   const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
   let work = new WorkService({ dataDir, companionPrompt: 'main', factory, notifyCompanion: false });

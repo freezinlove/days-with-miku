@@ -274,6 +274,22 @@ test('musing range, 5–15 minute gap after speaking or a worker report, double-
   } finally { tmp.cleanup(); }
 });
 
+test('the model gets the next local date after midnight and stops being prompted to check after two misses', async () => {
+  const f = life(new Date(2026, 11, 8, 23, 59).getTime());
+  try {
+    f.work.setOwnTimeLevel('off');
+    await f.here();
+    f.tick(90 * min); await f.finishMain();
+    assert.match(f.factory.inputs.at(-1)!.text, /现在 12 月 9 日 01:29/);
+    assert.match(f.factory.inputs.at(-1)!.text, /可以轻轻问一句还在不在/);
+    assert.match(f.factory.opened.at(-1)!.rolePrompt ?? '', /还不睡呀[^。]*一晚最多一次/);
+    f.tick(180 * min); await f.finishMain();
+    const input = f.factory.inputs.at(-1)!.text;
+    assert.match(input, /已经连续 2 次了.*不再问对方在不在/);
+    assert.doesNotMatch(input, /可以轻轻问一句还在不在/);
+  } finally { await f.close(); }
+});
+
 test('pending items survive restart until told or expired, and new arcade records replace only untold records for that game', () => {
   const tmp = temporary(), store = new WorkStore(join(tmp.root, 'work.sqlite'));
   try {
@@ -504,7 +520,8 @@ test('a whole focus gets start, first long rest and end only, with one own-time 
     assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'greeting').length, 1);
     assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'outreach').length, 0);
     assert.equal(f.ownRuns().length, 1);
-    command('end'); f.tick(); await f.finishMain();
+    assert.equal(command('tick').state.phase, undefined, 'the focus finishes naturally');
+    f.tick(); await f.finishMain();
     assert.match(f.factory.inputs.at(-1)!.text, /来看图/);
     assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /小游戏焊点/);
     assert.deepEqual(f.work.snapshot().runs.flatMap(r => r.trigger?.startsWith('focus-') ? [r.trigger] : []), ['focus-start', 'focus-rest', 'focus-end']);

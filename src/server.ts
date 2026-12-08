@@ -52,7 +52,7 @@ function acquireLock(path: string): void {
   try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
 }
 
-export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number, { autoWebAccess = factory instanceof PiFactory } = {}) {
+export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number) {
   let activeKey = readApiKey(config);
   const formatError = (error: unknown) => redactError(error, config, activeKey);
   const accounts = new PiAccounts(factory, formatError);
@@ -62,7 +62,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   let work: WorkService;
   let pomodoro: Pomodoro;
   let arcade: Arcade;
-  const resources = new PiResources(config, () => work.resourcesChanged());
+  const resources = new PiResources(config, () => work.resourcesChanged(), factory instanceof PiFactory && factory.webAccess);
   try {
     work = new WorkService({
       dataDir: config.dataDir,
@@ -396,7 +396,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     const connection: ConnectionInfo = { port: address.port, token, pid: process.pid };
     writeFileSync(connectionPath, JSON.stringify(connection), { mode: 0o600 });
     work.startBackground();
-    if (autoWebAccess) void resources.ensureWebAccess(error => work.systemNotice('联网扩展没装上，下次启动会再试：' + formatError(error)));
     return { connection, work, close };
   } catch (error) { pomodoro.close(); arcade.close(); await work.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
 }
@@ -404,7 +403,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
   try {
-    const app = await startServer(config);
+    const app = await startServer(config, new PiFactory(config, { webAccess: true }));
     console.log(`Days with Miku 后台已启动（PID ${process.pid}，仅本机）。`);
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void app.close(); });
   } catch (error) {

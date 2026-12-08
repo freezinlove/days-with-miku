@@ -26,11 +26,11 @@ process.on('message', message => {
 });
 
 async function dispatch(input: ProcessRequest): Promise<unknown> {
-  const [first, second, third] = input.args;
+  const [first, second, third, webAccess] = input.args;
   if (input.method === 'open') {
     config = first as AppConfig;
-    activeKey = typeof input.args[2] === 'string' ? input.args[2] : undefined;
-    factory ??= new PiSessionFactory(config, activeKey);
+    activeKey = typeof third === 'string' ? third : undefined;
+    factory ??= new PiSessionFactory(config, activeKey, webAccess === true);
     factory.setModelConnection(config.model, activeKey);
     const options = second as Parameters<ExecutionFactory['open']>[0];
     session = await factory.open({ ...options,

@@ -84,7 +84,7 @@ function detailHtml(item) {
   if (status || item.error) lines.push(`<p class="${item.status === 'failed' || item.status === 'missing' ? 'bad' : 'from'}">${esc([status, item.error].filter(Boolean).join('：'))}</p>`);
   // A package's summary repeats its contents, which are listed below.
   if (item.summary && item.kind !== 'package') lines.push(`<p>${esc(item.summary)}</p>`);
-  lines.push(`<p class="from src">来源：<bdi>${esc(item.source)}</bdi></p>`);
+  lines.push(item.builtin ? '<p class="from src">来源：随应用自带，可以停用</p>' : `<p class="from src">来源：<bdi>${esc(item.source)}</bdi></p>`);
   if (item.kind === 'package') {
     const { skills = [], prompts = [], extensions = [] } = item.contents || {};
     const part = (label, names, extra = '') => names.length ? `<div class="sw"><div><b>${label}</b><span>${esc(names.join('、'))}${extra}</span></div></div>` : '';
@@ -109,11 +109,12 @@ function removeNote(item) {
 function footHtml(item) {
   const acts = [];
   if (item.kind === 'skill' && item.editable && item.path) acts.push('<button class="b2" data-edit>用编辑器打开</button>');
-  if (item.kind === 'mcp') {
-    acts.push('<button class="b2" data-check-now>检查连接</button>');
+  if (item.kind === 'mcp') acts.push('<button class="b2" data-check-now>检查连接</button>');
+  // Built-in extensions ship with the app: they can be switched off, not removed.
+  if (item.kind === 'mcp' || item.builtin) {
     acts.push(item.status === 'disabled' ? '<button class="b2" data-act="enable">启用</button>' : '<button class="b2" data-act="disable">停用</button>');
   }
-  acts.push('<button class="b2 danger" data-remove>移除</button>');
+  if (!item.builtin) acts.push('<button class="b2 danger" data-remove>移除</button>');
   return acts.length ? `<div class="wf">${acts.join('')}<small data-note role="status"></small></div>` : '';
 }
 

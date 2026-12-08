@@ -11,7 +11,7 @@ import type { TSchema } from 'typebox';
 import type { AppConfig } from '../config.js';
 import { readApiKey, redactError } from '../config.js';
 import type { ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, ModelPreset } from './index.js';
-import { piNative } from './native.js';
+import { piNative, webAccessExtension, webAccessId } from './native.js';
 import { configurePiDirectory } from './resources.js';
 import { configureModel, registerConnections } from './models.js';
 import { bookPath, connectionKey, readBook } from '../model-connections.js';
@@ -189,7 +189,7 @@ export class PiSessionFactory implements ExecutionFactory {
     activate(options: OpenOptions, model: ReturnType<ModelRuntime['getModel']>): Promise<void>;
   }>();
 
-  constructor(private config: AppConfig, private apiKey = readApiKey(config)) { configurePiDirectory(config.dataDir); }
+  constructor(private config: AppConfig, private apiKey = readApiKey(config), private readonly webAccess = false) { configurePiDirectory(config.dataDir); }
 
   setModelConnection(model: AppConfig['model'], key: string | undefined) {
     if (isDeepStrictEqual(this.config.model, model) && this.apiKey === key) return;
@@ -379,6 +379,8 @@ export class PiSessionFactory implements ExecutionFactory {
     const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: options.ownTime || resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
     const native = await piNative();
     const summarize = companionSummarizer(runtime);
+    const webAccess = this.webAccess && !privateReview;
+    const extensionsWithWeb = webAccess ? [...native.extensions, webAccessExtension] : native.extensions;
     native.http.applyHttpProxySettings(settings.getGlobalSettings().httpProxy);
     native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
     const services = await createAgentSessionServices({
@@ -394,9 +396,9 @@ export class PiSessionFactory implements ExecutionFactory {
               `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
           });
         }] : isMain
-          ? [...native.extensions, companionContext(options.appendPrompt, options.tools, () => notesSnapshot, () => speakingFirst,
+          ? [...extensionsWithWeb, companionContext(options.appendPrompt, options.tools, () => notesSnapshot, () => speakingFirst,
             async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings)]
-          : options.ownTime ? [...native.extensions, studioGuard(options.ownTime.studio, native.resolveToolPath)] : native.extensions,
+          : options.ownTime ? [...extensionsWithWeb, studioGuard(options.ownTime.studio, native.resolveToolPath)] : extensionsWithWeb,
         ...(options.rolePrompt ? { systemPromptOverride:(base: string | undefined) => [options.rolePrompt,base].filter(Boolean).join('\n\n') } : {}),
         ...(isolatedResources ? { noExtensions: true, noPromptTemplates: true,
           systemPromptOverride: () => options.appendPrompt, appendSystemPrompt: [] } : {}),
@@ -414,7 +416,8 @@ export class PiSessionFactory implements ExecutionFactory {
       for (const error of settings.drainErrors()) notice(`Pi 设置无效，已回退：${error.path ?? error.scope}`, 'warning');
       for (const { path, error: detail } of errors) {
         const rel = relative(agentDir, path);
-        const isolated = isAbsolute(path) && ((rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)) || shared.has(path));
+        const isolated = webAccess && path === webAccessId || isAbsolute(path) &&
+          ((rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)) || shared.has(path));
         const name = basename(path);
         failures.push(name);
         if (isolated) {
@@ -426,7 +429,8 @@ export class PiSessionFactory implements ExecutionFactory {
           hardErrors.push(error); notice(error, 'error');
         }
       }
-      const loaded = extensions.filter(item => item.sourceInfo.scope === 'user' && !failed.includes(item.path)).map(item => item.path);
+      const loaded = extensions.filter(item => (item.sourceInfo.scope === 'user' || webAccess && item.path === webAccessId)
+        && !failed.includes(item.path)).map(item => item.path);
       if (loaded.length || failed.length) emit({ type: 'resource-diagnostics', loaded, failed });
       for (const item of warnings ?? []) notice(`扩展包「${basename(item.path)}」需要检查，请核对共享资源与依赖。`, 'warning');
       for (const item of [...resources.getSkills().diagnostics, ...resources.getPrompts().diagnostics]) notice(item.message, 'warning');

@@ -333,7 +333,7 @@ npm run cli -- skills undo <候选ID>
 
 ## Skill、扩展与 MCP
 
-**联网扩展。** 后台第一次启动时会自动安装 Pi 社区扩展 [pi-web-access](https://www.npmjs.com/package/pi-web-access)，让 worker、主对话和她自己的时间能搜索、读网页和看 GitHub 仓库（不开浏览器，不配密钥）。它是第三方代码，以你的用户权限运行。安装失败不影响启动，下次启动再试；在「工具与扩展」卸载后不会再自动安装。主对话也能联网，但她通常会把查资料交给 worker。
+**联网扩展。** 应用自带 Pi 社区扩展 [pi-web-access](https://www.npmjs.com/package/pi-web-access)（随 `npm install` 一起安装，版本固定），让 worker、主对话和她自己的时间能搜索、读网页和看 GitHub 仓库（不开浏览器，不配密钥）。它是第三方代码，以你的用户权限运行。启动时不联网下载；在「工具与扩展」里可以停用和重新启用，不能移除。主对话也能联网，但她通常会把查资料交给 worker。
 
 普通工作 session 与 worker 使用 Pi 原生的项目指令继承：从父目录到当前目录加载，遵守 AGENTS.override.md 优先级与 CLAUDE.md 等兼容规则。主 Agent 的私人目录不继承安装目录的项目规则；共享 Pi 目录中的全局身份指令也不注入普通工作会话。
 
@@ -432,7 +432,7 @@ HTTP 仅监听 127.0.0.1，要求本机连接令牌并拒绝带 Origin 的浏览
 1. 安装锁定依赖、编译应用并运行 `npm test`。默认测试保护个人数据位置、工作目录、任务和消息，覆盖停止、持久化、重启和重复执行。
 2. Windows 上运行 `npm run desktop:check`。真实桌面接入本地模拟模型，发送写文件请求，再引用同一任务修改文件。检查模型实际收到的请求、worker、目录和磁盘内容。
 
-改动具体功能时按[实施指南的模块表](docs/开发实施指南.md#2-模块与数据归属)运行对应测试。例如改番茄钟可运行 `node --import tsx --test tests/pomodoro.test.ts` 和 `npm run desktop:check -- --pomodoro`；改陪伴体验（在场、主动开口、她自己的时间、CRT 游戏）运行 `npm run sim:day` 和 `npm run desktop:check -- --companion`，后者在真实窗口里走一遍并把截图存到 `MIKU_CHECK_SHOTS` 指定的文件夹；改场景运行 `npm run scene:check`。桌面命令需要先构建。类型和模块边界用 `npm run check`，全量模块回归用 `npm run test:all`。涉及布局、缩放或剪贴板时在真实桌面核对改动。模型任务质量另行实测。[验收记录](docs/开发与验收记录.md)
+改动具体功能时按[实施指南的模块表](docs/开发实施指南.md#2-模块与数据归属)运行对应测试。例如改番茄钟可运行 `node --import tsx --test tests/pomodoro.test.ts` 和 `npm run desktop:check -- --pomodoro`；改陪伴体验（在场、主动开口、她自己的时间、CRT 游戏）运行 `npm run desktop:check -- --companion`，它在真实窗口里走一遍并把截图存到 `MIKU_CHECK_SHOTS` 指定的文件夹（未指定时为系统临时目录下的 `miku-check-shots`）；桌面检查通过后删除自己的临时数据目录，失败时保留并打印位置。`npm run test:all` 已包含模拟整天，想单独看整天时间线时再跑 `npm run sim:day`；改场景运行 `npm run scene:check`。桌面命令需要先构建。类型和模块边界用 `npm run check`，全量模块回归用 `npm run test:all`。涉及布局、缩放或剪贴板时在真实桌面核对改动。模型任务质量另行实测。[验收记录](docs/开发与验收记录.md)
 
 主 Agent 使用本地 Markdown 个人记忆。用户数据目录的 `memory/self.md` 写她对自己的认识和眼下的兴趣，`memory/journal/YYYY-MM.md` 按月存放完整手记。旧版本的 `memory/我.md` 和 `memory/笔记/` 在后台启动时原地改名为新名字，内容不动；新旧名字同时存在时不合并，使用新的，并在主对话里提示一次。她自己的时间的小结也会进入回顾，读到的和亲身做过的分开写。日常直接和她交流即可，也可以请她翻笔记、改正理解、忘掉某件事或查主对话原话。累计 10 个完成的用户回合后，独立后台 Pi 读这段对话，用原生文件工具直接改 Markdown。想核对原话时可翻主会话原记录。纠正会在当下对话生效，个人笔记在下一次回顾时整理。主对话安静一小时且窗口用量达到 70% 时，可以提前整理旧上下文。worker 和普通 session 继续使用原生 Pi。参见 [长期记忆与工作区上下文设计](docs/Miku%20长期记忆与工作区上下文设计.md) 和 [开发与验收记录](docs/开发与验收记录.md)。
 

@@ -4,6 +4,17 @@ import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+export const webAccessName = 'web-access';
+export const webAccessId = `builtin:${webAccessName}`;
+export const webAccessExtension: InlineExtension = {
+  name: webAccessName, builtin: true,
+  // The package reads PI_CODING_AGENT_DIR on import. Wait until Pi enables the factory.
+  factory: async pi => {
+    const { default: factory } = await import('pi-web-access/dist/index.js');
+    await factory(pi);
+  },
+};
+
 // Pi 1.5.2's CLI bootstrap and file preprocessing are not public SDK exports.
 // Keep this version-bound compatibility seam here; never fork those implementations.
 function piBase() {

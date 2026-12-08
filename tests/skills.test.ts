@@ -767,7 +767,7 @@ test('review changes only appear once in the main environment, never in own time
     seed('hidden-method', hidden.id);
     seed('pending-method', hidden.id); // A shared proposal with any excluded source stays private.
     const visiblePending = seed('visible-pending', open.id, '周报格式');
-    const others = Array.from({ length: 12 }, (_, i) => 'extra-method-' + i);
+    const others = Array.from({ length: 3 }, (_, i) => 'extra-method-' + i);
     for (const name of others) seed(name);
     seed('direct-method', open.id, undefined, false);
     const privacy = new DatabaseSync(join(tmp.root, 'state/work.sqlite'));
@@ -794,20 +794,21 @@ test('review changes only appear once in the main environment, never in own time
     assert.doesNotMatch(env, /hidden-method|「pending-method」|manual-method|direct-method|rejected-method/);
     assert.equal(factory.inputs.at(-1)!.text, '工作有更新：完成。');
     await db.decide(visiblePending, 'approve');
-    const next = work.submit(main, '接着聊');
+    work.submit(main, '接着聊');
     clock.tick(work);
     await until(() => factory.pending.has(main));
     assert.doesNotMatch(factory.environments.at(-1)!.text, /新的做法/);
-    factory.finish(main, `[做法](miku:skill/${visiblePending})`); await work.wait(main);
-    assert.match(work.getRun(next.id).result!, /miku:skill\//);
+    factory.finish(main, '好。'); await work.wait(main);
     assert.equal(db.details(visiblePending).title, '周报格式');
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('ordinary companion input receives newly staged changes before any reply or link', async () => {
+test('ordinary chat receives skill changes once before replying, never on a greeting or again after restart', async () => {
   const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
   const clock = workClock();
-  const work = new WorkService({ dataDir, companionPrompt: '', factory, now: clock.now });
+  const options = { dataDir, companionPrompt: '', factory, now: clock.now,
+    defaultModel: () => ({ provider: 'fake', id: 'fake' }) };
+  let work = new WorkService(options);
   const db = work.skills.candidates, id = work.companionId;
   try {
     const session = work.createSession('user', '做法来源', tmp.dir('project'));
@@ -815,23 +816,38 @@ test('ordinary companion input receives newly staged changes before any reply or
       { path: join(dataDir, 'pi', 'skills', name, 'SKILL.md'), before: null, after: createSkill(name).content },
     ], [], undefined, true, true)!;
     const first = seed('first-method'), other = seed('other-method');
+    work.setOwnTimeLevel('off');
+    work.reportPresence('here'); clock.tick(work, 0);
+    await until(() => factory.pending.has(id));
+    assert.equal(work.snapshot().runs.at(-1)?.trigger, 'greeting');
+    assert.doesNotMatch(factory.inputs.at(-1)!.text, /新的做法|first-method|other-method/);
+    factory.finish(id, '早。'); await work.wait(id);
+
     const reply = async (text: string, check: (environment: string) => void) => {
       const run = await work.send(id, '说说工作做法');
       clock.tick(work);
       await until(() => factory.pending.has(id));
+      assert.equal(factory.inputs.at(-1)!.text, '说说工作做法');
       check(factory.environments.at(-1)!.text);
       factory.finish(id, text); await work.wait(id);
       assert.equal(work.getRun(run.runId).status, 'returned');
     };
-    await reply('用了某个做法，但没有链接。', env => assert.match(env, /「other-method」等对方确认；「first-method」等对方确认/));
+    await reply('好，说说工作。', env => {
+      assert.match(env, /「first-method」等对方确认/);
+      assert.match(env, /「other-method」等对方确认/);
+      assert.ok(!env.includes(first) && !env.includes(other), 'candidate IDs stay out of the environment');
+    });
     await db.decide(first, 'reject');
     await db.decide(other, 'approve');
-    await reply(`[先前的做法](<miku:skill/${first}>) [未知](miku:skill/not-found)`, env => assert.doesNotMatch(env, /新的做法/));
+    await reply('好。', env => assert.doesNotMatch(env, /新的做法/));
     seed('later-method');
     await reply('接着聊。', env => {
       assert.match(env, /「later-method」等对方确认/);
       assert.doesNotMatch(env, /first-method|other-method/);
     });
+    await work.close();
+    work = new WorkService(options);
+    await reply('继续聊。', env => assert.doesNotMatch(env, /新的做法|first-method|other-method|later-method/));
   } finally { await work.close(); tmp.cleanup(); }
 });
 

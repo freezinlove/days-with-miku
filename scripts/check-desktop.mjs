@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +15,14 @@ app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 // Other windows on the desktop must not hide the check window from the page's visibility.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 process.env.MIKU_HOME = join(profile, 'state');
+
+// A passing check leaves nothing behind; a failing one keeps its profile for inspection.
+// Electron holds the profile until it exits, so a detached helper removes it afterwards.
+function removeAfterExit(dir) {
+  const script = `const {rmSync}=require('node:fs');const t=setInterval(()=>{try{process.kill(${process.pid},0)}catch{clearInterval(t);rmSync(${JSON.stringify(dir)},{recursive:true,force:true,maxRetries:20,retryDelay:500})}},300)`;
+  spawn(process.execPath, ['-e', script], { detached: true, stdio: 'ignore', windowsHide: true,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }).unref();
+}
 
 const deadline = Date.now() + 90000;
 let stage = 'startup';
@@ -32,16 +41,17 @@ app.once('browser-window-created', async (_event, window) => {
       await checkPomodoroFlow(window);
     } else if (process.argv.includes('--companion')) {
       stage = '陪伴：专注、在场、CRT 游戏、她自己的时间、回复等待';
-      await checkCompanionFlow(window, process.env.MIKU_CHECK_SHOTS || join(profile, 'shots'));
+      await checkCompanionFlow(window, process.env.MIKU_CHECK_SHOTS || join(tmpdir(), 'miku-check-shots'));
     } else {
       stage = '选择模型、委托和继续修改文件';
       await checkDesktopWrite(window, profile);
     }
     code = 0;
-  } catch (error) { console.error(stage, error); }
+  } catch (error) { console.error(stage, error); console.error('检查目录保留在 ' + profile); }
   finally {
     await request(process.env.MIKU_HOME, '/shutdown', {}).catch(() => {});
     clearTimeout(timeout);
+    if (code === 0) removeAfterExit(profile);
     app.exit(code);
   }
 });

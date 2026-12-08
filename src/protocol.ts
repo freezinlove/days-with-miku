@@ -94,6 +94,7 @@ export interface ResourceItem {
   status: 'ok' | 'disabled' | 'missing' | 'failed' | 'installing';
   error?: string;
   source: string;
+  builtin?: true;
   editable?: boolean;
   path?: string;
   contents?: { skills: string[]; prompts: string[]; extensions: string[] };

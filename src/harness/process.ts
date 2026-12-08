@@ -77,13 +77,13 @@ class SessionProcess {
     });
   }
 
-  async open(options: OpenOptions, config: AppConfig, key?: string): Promise<ExecutionSession> {
+  async open(options: OpenOptions, config: AppConfig, key: string | undefined, webAccess: boolean): Promise<ExecutionSession> {
     this.config = config;
     this.apiKey = key;
     this.options = options;
     const { onEvent: _onEvent, tools, ...rest } = options;
     const { ref } = await this.request<Pick<ExecutionSession, 'ref'>>('open', config, { ...rest,
-      tools: tools?.map(({ execute: _execute, ...tool }) => tool) }, key);
+      tools: tools?.map(({ execute: _execute, ...tool }) => tool) }, key, webAccess);
     this.opened = true;
     return {
       ref, reviewSkills: () => this.request<SkillResource[]>('reviewSkills'), run: (text, attachments, environment) => this.execute('run', text, attachments, environment),
@@ -140,7 +140,9 @@ export class PiFactory implements ExecutionFactory {
   private readonly sessions = new Map<string, SessionProcess>();
   private readonly catalog: PiSessionFactory;
   private apiKey: string | undefined;
-  constructor(private config: AppConfig) {
+  readonly webAccess: boolean;
+  constructor(private config: AppConfig, { webAccess = false } = {}) {
+    this.webAccess = webAccess;
     this.apiKey = readApiKey(config);
     this.catalog = new PiSessionFactory(config, this.apiKey);
   }
@@ -161,7 +163,7 @@ export class PiFactory implements ExecutionFactory {
       const created = child;
       void child.exited.then(() => { if (this.sessions.get(options.id) === created) this.sessions.delete(options.id); });
     }
-    try { return await child.open(options, this.config, this.apiKey); }
+    try { return await child.open(options, this.config, this.apiKey, this.webAccess); }
     catch (error) { await child.close(); this.sessions.delete(options.id); throw error; }
   }
   async stop(id: string) { await this.sessions.get(id)?.abort(); }

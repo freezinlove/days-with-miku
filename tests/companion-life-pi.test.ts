@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { request } from '../src/client.js';
 import { loadConfig } from '../src/config.js';
+import { PiFactory, PiResources, type HarnessEvent } from '../src/harness/index.js';
 import { PiSessionFactory } from '../src/harness/pi.js';
-import { startServer } from '../src/server.js';
-import { WorkService, type WorkEvent } from '../src/work/index.js';
-import type { ResourceInfo } from '../src/protocol.js';
-import { ControlledFactory, temporary, until, workClock } from './helpers.js';
+import { WorkService } from '../src/work/index.js';
+import { temporary, workClock } from './helpers.js';
 import { answer, fixture, type Packet } from './model-fixture.js';
 
 const tools = ['web_search', 'fetch_content', 'get_search_content', 'source_check'];
@@ -155,47 +154,74 @@ test('Pi studio tool hooks reject disallowed file targets and block bash only af
   } finally { await factory.close(); await f.close(); }
 });
 
-test('backend auto-install uses real Pi resource handling, failure is nonblocking, and removal opts out', async () => {
-  const tmp = temporary(), config = loadConfig(tmp.dir('state')), pi = tmp.dir('state/pi');
-  const marker = join(config.dataDir, 'pi-web-access.uninstalled');
-  const script = join(tmp.root, 'npm.cjs'), attempts = join(tmp.root, 'attempts'), fail = join(tmp.root, 'fail');
-  writeFileSync(fail, '');
-  writeFileSync(join(pi, 'settings.json'), JSON.stringify({ npmCommand: [process.execPath, script] }));
-  writeFileSync(script, [
-    "const fs = require('node:fs'), p = require('node:path');",
-    "const [action, spec, , prefix] = process.argv.slice(2);",
-    "const root = p.join(prefix, 'node_modules', 'pi-web-access');",
-    'if (action === "install") {',
-    '  fs.appendFileSync(' + JSON.stringify(attempts) + ', spec + "\\n");',
-    '  if (fs.existsSync(' + JSON.stringify(fail) + ')) { console.error("ENOTFOUND"); process.exit(1); }',
-    '  fs.mkdirSync(p.join(root,"extensions"), {recursive:true});',
-    '  fs.writeFileSync(p.join(root,"package.json"), JSON.stringify({name:"pi-web-access",version:"0.48.0"}));',
-    '  fs.writeFileSync(p.join(root,"extensions","web.ts"), ' + JSON.stringify(extension) + ');',
-    '} else if (action === "uninstall") fs.rmSync(root, {recursive:true,force:true});',
-  ].join('\n'));
-  const open = () => startServer(config, new ControlledFactory(), undefined, { autoWebAccess: true });
-  let app = await open();
-  const list = () => request<ResourceInfo>(config.dataDir, '/resources');
+test('bundled web tools are opt-in and can be disabled and re-enabled on reload without a model call', async t => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state')), pi = tmp.dir('state/pi'), cwd = tmp.dir('project');
+  const id = 'builtin:web-access', settings = join(pi, 'settings.json');
+  const original = { cacheWarming: 'off', extensions: ['-builtin:codemode'] };
+  writeFileSync(settings, JSON.stringify(original));
+  writeFileSync(join(tmp.dir('state/pi/extensions'), 'probe.ts'), `export default pi => {
+    pi.on('session_start', (_, ctx) => ctx.ui.notify('tool-list:' + JSON.stringify(pi.getActiveTools())));
+  };`);
+
+  // Preload in the real Pi child, before the bundle or its session_start hooks run.
+  const preload = join(tmp.root, 'offline.mjs'), attempts = join(tmp.root, 'network-attempt');
+  writeFileSync(preload, `import { Socket } from 'node:net';
+    import { appendFileSync } from 'node:fs';
+    const block = globalThis.fetch = () => {
+      const error = new Error('Unexpected network request during Pi session startup');
+      appendFileSync(${JSON.stringify(attempts)}, error.stack + '\\n');
+      throw error;
+    };
+    const connect = Socket.prototype.connect;
+    Socket.prototype.connect = function (...args) {
+      const target = Array.isArray(args[0]) ? args[0][0] : args[0];
+      // tsx uses a local named pipe (or Unix socket), not a network connection.
+      if (target?.path || typeof target === 'string' && !Number.isFinite(Number(target))) return connect.apply(this, args);
+      return block();
+    };`);
+  const previous = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = [previous, '--import=' + pathToFileURL(preload).href].filter(Boolean).join(' ');
+  t.after(() => {
+    if (previous === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = previous;
+    tmp.cleanup();
+  });
+  const defaultFactory = new PiFactory(config), factory = new PiFactory(config, { webAccess: true });
+  const resources = new PiResources(config, undefined, factory.webAccess);
+  const rows = async () => (await resources.list()).items.filter(item => item.id === id)
+    .map(({ id, kind, builtin, status }) => ({ id, kind, builtin, status }));
+  let toolList: string[] | undefined;
+  const onEvent = (event: HarnessEvent) => {
+    if (event.type === 'notice' && event.text.startsWith('tool-list:')) toolList = JSON.parse(event.text.slice('tool-list:'.length));
+  };
+  const checkTools = (enabled: boolean) => {
+    assert.ok(toolList, 'the Pi session_start probe did not run');
+    assert.deepEqual(toolList.filter(name => tools.includes(name)).sort(), enabled ? [...tools].sort() : []);
+    toolList = undefined;
+  };
   try {
-    const events: WorkEvent[] = [];
-    app.work.subscribe(event => events.push(event));
-    assert.deepEqual(await request(config.dataDir, '/health'), { status: 'ready', companionId: app.work.companionId });
-    await until(() => events.some(e => e.type === 'notice' && e.text?.includes('联网扩展没装上，下次启动会再试')));
-    assert.equal(events.filter(e => e.text?.includes('联网扩展没装上')).length, 1);
-    await app.close();
-    const { unlinkSync } = await import('node:fs'); unlinkSync(fail);
-    app = await open();
-    const settings = join(pi, 'settings.json');
-    await until(() => readFileSync(settings, 'utf8').includes('npm:pi-web-access@0.48.0'));
-    await app.close(); app = await open();
-    const listed = await list();
-    assert.equal(listed.packages.length, 1);
-    assert.equal(listed.packages[0]!.installed, true);
-    const installed = listed.items.find(item => item.kind === 'package')!;
-    await request(config.dataDir, '/resources', { action: 'remove', id: installed.id });
-    assert.ok(existsSync(marker));
-    await app.close(); app = await open();
-    assert.equal((await list()).packages.length, 0);
-    assert.deepEqual(readFileSync(attempts, 'utf8').trim().split('\n'), ['pi-web-access@0.48.0', 'pi-web-access@0.48.0']);
-  } finally { await app.close(); tmp.cleanup(); }
+    const options = { cwd, rolePrompt: 'fixture role', projectContext: false, onEvent };
+    await defaultFactory.open({ ...options, id: 'default' });
+    checkTools(false);
+    assert.ok(!(await new PiResources(config).list()).items.some(item => item.id === id));
+    const session = await factory.open({ ...options, id: 'opted-in' });
+    checkTools(true);
+    const item = { id, kind: 'package', builtin: true };
+    assert.deepEqual(await rows(), [{ ...item, status: 'ok' }]);
+
+    const savedSettings = () => JSON.parse(readFileSync(settings, 'utf8'));
+    await resources.change('disable', id);
+    assert.deepEqual(savedSettings(), { ...original, extensions: [...original.extensions, '-' + id] });
+    assert.deepEqual(await rows(), [{ ...item, status: 'disabled' }]);
+    await session.run('/reload');
+    checkTools(false);
+
+    await resources.change('enable', id);
+    assert.deepEqual(savedSettings(), original);
+    await session.run('/reload');
+    checkTools(true);
+    await assert.rejects(resources.change('remove', id), /只能停用/);
+    assert.deepEqual(await rows(), [{ ...item, status: 'ok' }]);
+  } finally { await Promise.all([defaultFactory.close(), factory.close()]); }
+  assert.equal(existsSync(attempts) ? readFileSync(attempts, 'utf8') : '', '', 'opening and reloading Pi sessions must not attempt a network request');
 });

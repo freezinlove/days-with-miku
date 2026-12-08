@@ -8,11 +8,10 @@ import { promisify } from 'node:util';
 import { DefaultPackageManager, SettingsManager, loadSkills, parseFrontmatter, type ResolvedPaths } from '@earendil-works/pi-coding-agent';
 import type { AppConfig } from '../config.js';
 import type { ResourceDetail, ResourceInfo, ResourceItem } from '../protocol.js';
-import { capturePiPackageOutput, checkPiMcp, piResourceHelpers } from './native.js';
+import { capturePiPackageOutput, checkPiMcp, piResourceHelpers, webAccessId, webAccessName } from './native.js';
 
 const exec = promisify(execFile);
-const webAccessSource = 'npm:pi-web-access@0.48.0';
-const webAccessName = /(?:^|[/\\:])pi-web-access(?:@[^/\\]+|\.git)?\/?$/i;
+const webAccessExclusion = '-' + webAccessId;
 const skillFile = 'SKILL.md';
 const skillName = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -90,26 +89,17 @@ export class PiResources {
   private readonly installs = new Map<string, string | undefined>();
   private readonly extensionFailures = new Set<string>();
 
-  constructor(config: AppConfig, private changed = () => {}) {
+  constructor(config: AppConfig, private changed = () => {}, private readonly webAccess = false) {
     this.directory = resolve(config.dataDir, 'pi');
   }
 
-  private get webAccessOptOut() { return resolve(this.directory, '..', 'pi-web-access.uninstalled'); }
-
-  private isWebAccess(item: { source: string; installedPath?: string | null }) {
-    if (webAccessName.test(item.source.replace(/#.*$/, ''))) return true;
-    if (!item.installedPath) return false;
-    try { return jsonObject(join(item.installedPath, 'package.json'), 'Pi 包').name === 'pi-web-access'; }
-    catch { return false; }
-  }
-
-  async ensureWebAccess(failed: (error: unknown) => void) {
-    try {
-      if (existsSync(this.webAccessOptOut)) return;
-      const configured = this.manager().packages.listConfiguredPackages();
-      if (configured.some(item => item.scope === 'user' && this.isWebAccess(item))) return;
-      await this.add(webAccessSource, true, failed);
-    } catch (error) { failed(error); }
+  private async setWebAccessEnabled(enabled: boolean) {
+    const { settings } = this.manager();
+    const paths = settings.getGlobalSettings().extensions ?? [];
+    if (enabled === !paths.includes(webAccessExclusion)) return;
+    settings.setExtensionPaths(enabled ? paths.filter(path => path !== webAccessExclusion) : [...paths, webAccessExclusion]);
+    await settings.flush();
+    this.checkSettings(settings);
   }
 
   extensionDiagnostics(loaded: string[], failed: string[]) {
@@ -132,7 +122,8 @@ export class PiResources {
     mkdirSync(this.directory, { recursive: true });
     settings ??= SettingsManager.create(this.directory, this.directory, { projectTrusted: false });
     this.checkSettings(settings);
-    const packages = new DefaultPackageManager({ cwd: this.directory, agentDir: this.directory, settingsManager: settings });
+    const packages = new DefaultPackageManager({ cwd: this.directory, agentDir: this.directory, settingsManager: settings,
+      builtinExtensions: this.webAccess ? [webAccessName] : [] });
     capturePiPackageOutput(packages);
     return { settings, packages };
   }
@@ -194,6 +185,12 @@ export class PiResources {
     const configured = packages.listConfiguredPackages().filter(item => item.scope === 'user');
     const paths = await packages.resolve(async () => 'skip');
     const items = new Map<string, ResourceItem>();
+    if (this.webAccess) {
+      const enabled = paths.extensions.some(item => item.path === webAccessId && item.enabled);
+      items.set(webAccessId, { id: webAccessId, source: webAccessId, name: 'pi-web-access', kind: 'package', builtin: true,
+        status: !enabled ? 'disabled' : this.extensionFailures.has(webAccessId) ? 'failed' : 'ok',
+        summary: '应用内置扩展，提供网页搜索与内容读取。' });
+    }
     for (const { source, installedPath } of configured) {
       const item = this.packageItem(source, !!installedPath, paths);
       items.set(item.id, item);
@@ -395,7 +392,13 @@ export class PiResources {
     if (this.changing) throw new Error('正在修改共享资源，请等操作完成。');
     this.changing = true;
     try {
-      if (!legacy && id.startsWith('mcp:')) {
+      if (id === webAccessId) {
+        if (!this.webAccess) throw new Error('找不到此资源。');
+        if (action === 'remove') throw new Error('联网扩展由应用内置，只能停用，不能移除。');
+        await this.setWebAccessEnabled(action === 'enable');
+        this.changed();
+        return action === 'enable' ? '已启用联网扩展。' : '已停用联网扩展。';
+      } else if (!legacy && id.startsWith('mcp:')) {
         const name = id.slice(4), { settings, servers } = this.mcpSettings(), entry = servers[name];
         if (!Object.hasOwn(servers, name)) throw new Error('找不到此 MCP 服务。');
         if (action === 'remove') delete servers[name];
@@ -430,7 +433,6 @@ export class PiResources {
         if (registered) {
           const { isLocalPath, parseGitUrl } = await piResourceHelpers();
           const source = registered.source;
-          const webAccess = this.isWebAccess(registered);
           if ((source.startsWith('npm:') || (!isLocalPath(source) && parseGitUrl(source))) && busy())
             throw new Error('有工作正在运行，请结束后再移除。');
           try { await packages.remove(source); } catch (error) { throw packageError(error); }
@@ -438,7 +440,6 @@ export class PiResources {
           latest.packages.removeSourceFromSettings(source);
           await latest.settings.flush();
           this.checkSettings(latest.settings);
-          if (webAccess) writeFileSync(this.webAccessOptOut, 'uninstalled\n', { mode: 0o600 });
         }
         this.installs.delete(visible);
       }
