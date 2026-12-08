@@ -64,7 +64,7 @@ export class OwnTime {
     now(): number; random(): number;
     open(session: SessionRecord, onEvent: (event: HarnessEvent) => void): Promise<ExecutionSession>;
     activity(value: ActivityState): void;
-    finished(id: string, at: Date, summary: string, links: string[]): void;
+    finished(id: string, at: Date, summary: string): void;
     errorText(error: unknown): string;
     warn(error: string): void;
     storageError(error: unknown): void;
@@ -154,11 +154,9 @@ export class OwnTime {
       run.endedAt = ended.toISOString();
       run.status = this.closing ? 'interrupted' : run.error !== undefined ? 'failed' : 'returned';
       this.setCooldown();
-      let links: string[] | undefined;
       if (run.status === 'returned') {
         try {
-          links = [...new Set([logSummary(this.studio, ended, run.result ?? ''), ...written])];
-          run.files = links;
+          run.files = [...new Set([logSummary(this.studio, ended, run.result ?? ''), ...written])];
           this.saved.latest = firstSentence(run.result ?? '');
           delete this.saved.errors;
         } catch (error) { run.status = 'failed'; run.error = this.options.errorText(error); }
@@ -169,7 +167,7 @@ export class OwnTime {
       }
       this.store.transaction(() => {
         this.store.saveRun(run);
-        if (links) this.options.finished(run.id, ended, run.result ?? '', links);
+        if (run.status === 'returned') this.options.finished(run.id, ended, run.result ?? '');
         this.save();
       });
       this.activity = { running: false, latest: this.saved.latest };

@@ -68,8 +68,10 @@ export async function checkCompanionFlow(window, shotsDir) {
       ownTimeTurn = false;
       // Keep her at the keyboard long enough to see the step on her monitor.
       await wait(12_000);
-      result = '写了 check-notes/today.md，一页小记，做完了。没什么要说的。';
-    } else if (last?.role === 'user' && text.includes(replyMarker)) result = '收到啦。';
+      result = '写了 check-notes/today.md，一页小记，做完了。';
+    } else if (last?.role === 'user' && text.includes(replyMarker)) {
+      result = `收到啦。\n\n第二条，慢一点出来。\n\n这是[带空格的小记](${join(dir, 'check notes', 'today.md')})`;
+    }
     answer(res, result, ++sequence);
   });
   await new Promise(resolve => relay.listen(0, '127.0.0.1', resolve));
@@ -157,17 +159,22 @@ export async function checkCompanionFlow(window, shotsDir) {
     await until(() => read("!document.querySelector('#input').disabled"), '选好模型');
     await click('[data-nav=close]');
 
-    // ---- 5. her own time: typing, her monitor's terminal, the avatar line; then the screensaver ----
+    // ---- 5. her own time: typing, her monitor, the line over her head; then the screensaver ----
     const idle = async () => (await request(dir, '/snapshot')).runs.every(r => r.status !== 'queued' && r.status !== 'running');
     // Choosing a model lets whatever was waiting go out (the focus end line); it is queued a tick later.
+    // She reaches for the phone herself: no message bubble.
+    let bubbleSeen = false;
+    const watchBubble = setInterval(() => { void read('window.mikuCheck.scene()?.bubble').then(on => { bubbleSeen ||= !!on; }, () => {}); }, 50);
     await wait(3000);
     await until(idle, '先说完等着的话', 30_000);
+    await wait(1500);
+    clearInterval(watchBubble);
+    assert.equal(bubbleSeen, false, '她主动开口拿手机时不弹来信气泡');
     // After a chat she keeps the phone a while; her own time is shown as typing once it is down.
     await until(async () => await idle() && await read("['seated-idle', 'handheld-play', 'sleep-breathing'].includes(window.mikuCheck.scene().action)"),
       '聊完放下手机', 90_000);
     await request(dir, '/own-time', { level: 'normal' });
     await until(async () => (await request(dir, '/snapshot')).activity?.running && (await request(dir, '/snapshot')).activity?.step, '她自己的时间开始并走到第一步', 30_000);
-    await until(() => read("/在写/.test(document.querySelector('.chat-open .now')?.textContent || '')"), '头像悬停行显示当前步骤');
     const seen = [];
     await until(async () => {
       const snapshot = await request(dir, '/snapshot');
@@ -177,33 +184,59 @@ export async function checkCompanionFlow(window, shotsDir) {
       if (seen.at(-1) !== action) seen.push(action);
       return action.startsWith('typing ');
     }, '她自己的时间里在打字').catch(error => { throw Error(`${error.message}（动作依次为 ${seen.join(' → ')}）`); });
-    await wait(1500);
+    assert.equal(await read('window.mikuCheck.scene().monitor'), 'replay', '打字时显示器是 PowerShell');
+    assert.equal(await read("!!document.querySelector('.chat-open .now')"), false, '头像不再有悬停行');
+    // The pointer on her head shows what she is doing; elsewhere nothing.
+    const hover = async at => { page.sendInputEvent({ type: 'mouseMove', x: Math.round(at.x), y: Math.round(at.y) }); await wait(250); };
+    const herNow = "document.querySelector('.her-now.on')?.textContent || ''";
+    const head = await read('window.mikuCheck.head()');
+    assert.ok(head && head.r > 4, '能取到她头部的位置');
+    await hover({ x: head.x + head.r * 4, y: head.y + head.r * 4 });
+    assert.equal(await read(herNow), '', '鼠标不在头上不显示');
+    await hover(head);
+    await until(async () => { await hover(await read('window.mikuCheck.head()')); return /^正在写/.test(await read(herNow)); }, '悬停头部显示她在做什么');
+    console.log('悬停：' + await read(herNow));
+    await wait(1000);
     await shot('own-time-terminal');
     await until(async () => (await request(dir, '/snapshot')).activity?.running === false, '她自己的时间结束', 30_000);
-    await until(() => read("(document.querySelector('.chat-open .now')?.textContent || '').startsWith('写了')"), '头像悬停行显示小结第一句');
+    await until(async () => { await hover(await read('window.mikuCheck.head()')); return await read(herNow) === ''; }, '没在做事时悬停不显示');
+    await hover({ x: 5, y: 5 });
+    await until(() => read("window.mikuCheck.scene().monitor === 'saver'"), '不打字时显示器是屏保', 30_000);
     await wait(1500);
     await shot('own-time-screensaver');
-    console.log('她自己的时间：打字、显示器终端、悬停行、结束后屏保通过。');
+    console.log('她自己的时间：打字、PowerShell、头顶悬停行、结束后屏保通过。');
 
-    // ---- 6. her reply waits for the phone, at most three seconds ----
+    // ---- 6. her reply waits until she holds the phone, then comes out bubble by bubble ----
     await until(idle, '主动开口说完', 30_000);
+    await read("document.querySelector('#chat-open').click()");
     const sent = Date.now();
+    bubbleSeen = false;
+    const watchReply = setInterval(() => { void read('window.mikuCheck.scene()?.bubble').then(on => { bubbleSeen ||= !!on; }, () => {}); }, 50);
     await read(`document.querySelector('#input').value=${JSON.stringify(replyMarker)}; document.querySelector('#send-btn').click()`);
     let returned = 0, shown = 0, action = '';
+    const bubbles = "[...document.querySelectorAll('#stream .m.her .bub.say')].map(b => b.textContent)";
+    const times = [];
     await until(async () => {
       if (!returned) {
         const run = (await request(dir, '/snapshot')).runs.find(r => r.input?.includes?.(replyMarker));
         if (run?.result?.includes('收到啦')) returned = Date.now();
       }
-      if (!shown && await read("document.querySelector('#stream').textContent.includes('收到啦')")) {
-        shown = Date.now(); action = await read('window.mikuCheck.scene().action');
+      const list = await read(bubbles), from = list.findIndex(text => text.includes('收到啦'));
+      if (from >= 0) {
+        const count = list.length - from;
+        if (!shown) { shown = Date.now(); action = await read('window.mikuCheck.scene().action'); }
+        while (times.length < count) times.push(Date.now());
       }
-      return returned && shown;
-    }, '回复出现', 20_000);
+      return returned && times.length >= 3;
+    }, '回复逐条出现', 30_000);
+    clearInterval(watchReply);
     const waited = shown - returned;
-    console.log(`回复：发送后 ${returned - sent} ms 存好，再过 ${waited} ms 显示，此时动作 ${action}`);
-    assert.ok(waited <= 3300, '文字到达后最多再等 3 秒');
-    assert.ok(action === 'phone-reading' || waited >= 2700, '要么她已在看手机，要么等满了 3 秒');
+    console.log(`回复：发送后 ${returned - sent} ms 存好，再过 ${waited} ms 显示，此时动作 ${action}；气泡间隔 ${times[1] - times[0]} / ${times[2] - times[1]} ms`);
+    assert.equal(action, 'phone-reading', '她拿起手机后才显示');
+    assert.equal(bubbleSeen, true, '用户发消息时弹来信气泡');
+    assert.ok(times[1] - times[0] >= 400 && times[2] - times[1] >= 400, '气泡一条一条出来');
+    assert.ok(await read("!!document.querySelector('#stream .ts')"), '有时间分隔');
+    assert.ok(await read("[...document.querySelectorAll('#stream a.lk')].some(a => a.title.includes('check notes'))"), '带空格的路径链接可以点');
     await shot('reply-after-phone');
     console.log('桌面陪伴检查通过。截图在 ' + shotsDir);
   } finally {

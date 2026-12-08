@@ -16,7 +16,7 @@ import { answer, fixture, type Packet } from './model-fixture.js';
 test('shared bad factories are isolated for companion and old/new workers, with a truthful reload and linked notice', { timeout: 30000 }, async () => {
   const f = await fixture({ defaultProjectTrust: 'always' });
   const clock = workClock();
-  const app = await startServer(f.config, undefined, clock.now);
+  const app = await startServer(f.config, undefined, clock.now, { autoWebAccess: false });
   const work = app.work;
   const run = async (id: string, input: string) => {
     const sent = await work.send(id, input);
@@ -131,7 +131,7 @@ test('Pi catalog and session model selection change the real wire request while 
   } } }));
   // No Miku model or API-key configuration: native Pi resources are enough.
   const clock = workClock();
-  let backend = await startServer(config, undefined, clock.now);
+  let backend = await startServer(config, undefined, clock.now, { autoWebAccess: false });
   try {
     const id = backend.work.companionId;
     const catalog = await request<SessionModels>(config.dataDir, `/sessions/${id}/models`);
@@ -151,7 +151,7 @@ test('Pi catalog and session model selection change the real wire request while 
     assert.equal(backend.work.getSession(id).ref, ref);
     await backend.close();
     config.personaPath = defaultPersonaPath;
-    backend = await startServer(config, undefined, clock.now);
+    backend = await startServer(config, undefined, clock.now, { autoWebAccess: false });
     await backend.work.send(id, 'SECOND_MODEL_MESSAGE'); clock.tick(backend.work); await backend.work.wait(id);
     assert.equal(requests.at(-1)?.model, 'beta');
     assert.match(JSON.stringify(requests.at(-1)?.messages), /FIRST_MODEL_MESSAGE/);

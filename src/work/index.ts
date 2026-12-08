@@ -7,7 +7,7 @@ import { workspacePath, WorkspaceManager } from '../workspace/index.js';
 import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
-import { companionRole, environmentLine, focusInput, greetingInput, outreachInput, ownTimePrompt, ownTimeRole, reflectionPrompt, skillNotes, type FocusNode, type PendingItem } from '../companion/index.js';
+import { companionRole, environmentLine, focusInput, greetingInput, outreachInput, ownTimePrompt, ownTimeRole, reflectionPrompt, type FocusNode, type PendingItem } from '../companion/index.js';
 import { WorkMemory } from './personal-memory.js';
 import { Outreach } from './outreach.js';
 import { OwnTime } from './own-time.js';
@@ -27,7 +27,7 @@ interface ActiveRun {
   done: Promise<void>;
   deliveries: Promise<unknown>;
   accepting: boolean;
-  privateInput?: string;
+  privateInput?: (environment: string) => string;
   replyAfterMs?: number;
   userRevision: number;
   shutdown?: boolean;
@@ -85,7 +85,7 @@ export class WorkService {
   private listening?: ListeningRequest;
   private focusState?: PomodoroState;
   private focusNode?: { node: FocusNode; phaseId?: string };
-  private focusOwnTime?: { phaseId: string; first: boolean; ready: boolean };
+  private focusOwnTime?: { phaseId: string; ready: boolean };
   private greeting?: { awayMs: number; firstToday: boolean };
   private chat: { userAt?: number; replyAt?: number };
   private userRevision = 0;
@@ -180,7 +180,7 @@ export class WorkService {
         onEvent,
       }),
       activity: activity => this.emit({ type: 'activity', sessionId: this.companionId, activity }),
-      finished: (id, at, summary, links) => this.outreach.add(id, { kind: 'own-time', at, summary, links }),
+      finished: (id, at, summary) => this.outreach.add(id, { kind: 'own-time', at, summary }),
       errorText: error => options.formatError?.(error) ?? (error instanceof Error ? error.message : String(error)),
       warn: text => this.systemNotice(text),
       storageError: error => this.failStorage(error),
@@ -209,7 +209,7 @@ export class WorkService {
   reportPresence(state: unknown) {
     if (state !== 'here' && state !== 'away') throw new Error('无效的在场状态');
     const greeting = this.presence.report(state, this.now());
-    if (state === 'away') this.greeting = undefined;
+    if (state === 'away' || this.focusState?.phase && !this.focusState.phase.paused) this.greeting = undefined;
     else if (greeting) this.greeting = greeting;
   }
 
@@ -222,28 +222,38 @@ export class WorkService {
 
   ownTimeSettings() { return this.ownTime.settings(); }
   setOwnTimeLevel(level: unknown) { return this.ownTime.setLevel(level); }
-  arcadeRecord(item: Extract<PendingItem, { kind: 'arcade' }>) { this.outreach.add(randomUUID(), item); }
+  arcadeRecord(item: Extract<PendingItem, { kind: 'arcade' }>) {
+    this.store.transaction(() => this.outreach.add(randomUUID(), item));
+  }
 
   focusChanged(state: PomodoroState, node?: PomodoroTransition['node']) {
     this.focusState = state;
+    const phase = state.phase;
+    if (phase && !phase.paused) this.greeting = undefined;
     if (!node) return;
-    this.focusNode = node === 'work' ? undefined : { node, phaseId: state.phase?.id };
-    this.focusOwnTime = state.phase?.kind === 'work' && (node === 'start' || this.ownTime.cooldownPassed(this.now()))
-      ? { phaseId: state.phase.id, first: node === 'start', ready: node === 'work' } : undefined;
+    this.focusNode = node === 'work' || node === 'rest' && phase?.round !== 1 ? undefined : { node, phaseId: phase?.id };
+    if (node === 'start' && phase) this.focusOwnTime = { phaseId: phase.id, ready: false };
+    if (node === 'end') this.focusOwnTime = undefined;
   }
 
-  private environment(replyAfterMs?: number) {
+  private environment(replyAfterMs?: number, mainChat = false) {
     const now = this.now(), phase = this.focusState?.phase;
     this.presence.tick(now);
     const lastHereAt = this.presence.lastHereAt;
     const line = (text: string) => text.replace(/[\r\n]+/g, ' ');
     const song = this.listening, step = this.ownTime.activity.running ? this.ownTime.activity.step : undefined;
-    return environmentLine({
+    const skills = mainChat ? this.skills.candidates.reviewChanges(id => this.skills.allowed(id))
+      .filter(({ id }) => !this.store.life('skill-noted:' + id)) : undefined;
+    const environment = environmentLine({
       now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
       focus: phase && { ...phase, rounds: this.focusState!.settings.rounds },
       listening: song && { ...song, file: line(song.file), title: line(song.title), artist: song.artist && line(song.artist) },
-      ownTime: step && { ...step, detail: step.detail && line(step.detail) }, replyAfterMs,
+      ownTime: step && { ...step, detail: step.detail && line(step.detail) }, replyAfterMs, skills,
     });
+    if (skills?.length) this.store.transaction(() => {
+      for (const { id } of skills) this.store.saveLife('skill-noted:' + id, true);
+    });
+    return environment;
   }
 
   private userMessage() {
@@ -260,47 +270,44 @@ export class WorkService {
     const main = this.getSession(this.companionId);
     const quiet = now - Math.max(this.chat.userAt ?? -Infinity, this.chat.replyAt ?? -Infinity) >= 5 * minute;
     const phase = this.focusState?.phase;
-    const focused = phase?.kind === 'work' && !phase.paused;
+    const focused = phase && !phase.paused;
     const configured = () => main.model ?? this.options.defaultModel?.();
-    // No greeting in the middle of a focus phase: the rest line carries what is waiting.
-    if (focused) this.greeting = undefined;
     if (this.presence.here && (this.focusNode || this.greeting || quiet && !focused)) {
-      const candidates = this.skills.candidates.unmentioned(id => this.skills.allowed(id));
-      const speaking = this.focusNode || this.greeting || this.outreach.eligible(now, this.outreach.hasNew(now, candidates));
+      const next = this.focusNode?.node === 'start' ? undefined : this.outreach.next(now);
+      const speaking = this.focusNode || this.greeting || this.outreach.eligible(now, !!next);
       if (speaking && configured()) {
-        const items = this.outreach.items(now), skills = skillNotes(candidates) || undefined;
-        const environment = this.environment();
+        const item = next?.item;
         if (this.focusNode) {
           const { node, phaseId } = this.focusNode;
+          const todayMs = this.focusState?.todayMs;
           this.focusNode = undefined;
-          this.speak(main, `focus-${node}`, focusInput({ environment, node, todayMs: this.focusState?.todayMs, items, skills }), phaseId);
+          this.speak(main, `focus-${node}`, environment => focusInput({ environment, node, todayMs, item }), next?.id, phaseId);
         } else if (this.greeting) {
           const greeting = this.greeting;
           this.greeting = undefined;
           this.outreach.attempt(true);
-          this.speak(main, 'greeting', greetingInput({ environment, ...greeting, items, skills }));
+          this.speak(main, 'greeting', environment => greetingInput({ environment, ...greeting, item }), next?.id);
         } else {
           const unanswered = this.outreach.unanswered(now);
-          this.store.transaction(() => { this.outreach.offer(now, candidates); this.outreach.attempt(true); });
-          this.speak(main, 'outreach', outreachInput({ environment, items, skills, musing: !items.length && !skills, unanswered }));
+          this.outreach.attempt(true);
+          this.speak(main, 'outreach', environment => outreachInput({ environment, item, unanswered }), next?.id);
         }
         return;
       }
     }
-    const focus = this.focusOwnTime;
-    const early = focused && focus?.phaseId === phase.id;
-    if (this.presence.awayMs(now) >= 90 * minute || this.focusNode?.node === 'start' ||
-        (early ? !focus.ready : !quiet) || !this.ownTime.ready(now, !!(early && focus.first)) ||
+    const early = focused && phase.kind === 'work';
+    if (this.presence.awayMs(now) >= 90 * minute || phase && (!this.focusOwnTime?.ready || focused && !early) ||
+        !early && !quiet || !this.ownTime.ready(now, !!early) ||
         this.store.hasWorkerWork()) return;
     const model = configured();
     if (!model) return;
-    if (early) this.focusOwnTime = undefined;
+    if (phase) this.focusOwnTime = undefined;
     this.ownTime.start(model, main.thinking, this.environment());
   }
 
-  private speak(main: SessionRecord, trigger: ProactiveTrigger, input: string, phaseId?: string) {
+  private speak(main: SessionRecord, trigger: ProactiveTrigger, input: (environment: string) => string, pendingItemId?: string, phaseId?: string) {
     const run: RunRecord = { id: randomUUID(), sessionId: main.id, source: 'review', trigger,
-      input: '', status: 'running', startedAt: '', directives: [] };
+      pendingItemId, input: '', status: 'running', startedAt: '', directives: [] };
     this.startRun(main, run, input, phaseId);
   }
 
@@ -620,7 +627,7 @@ export class WorkService {
     return this.getRun(receipt.runId);
   }
 
-  private startRun(session: SessionRecord, run: RunRecord, privateInput?: string, phaseId?: string): void {
+  private startRun(session: SessionRecord, run: RunRecord, privateInput?: ActiveRun['privateInput'], phaseId?: string): void {
     if (session.role === 'companion') this.memory.interruptTidy();
     run.status = 'running'; run.startedAt = this.timestamp();
     this.store.transaction(() => {
@@ -1051,9 +1058,13 @@ export class WorkService {
         })() : compact ? (async () => {
           if (!active.handle?.compact) throw new Error('当前执行器不支持手动压缩');
           return { text: await active.handle.compact(compact[1]) };
-        })() : active.handle.run(active.privateInput ?? initialInput(run), run.attachments,
-          session.id === this.companionId && (run.source === 'user' || run.source === 'notification')
-            ? this.environment(active.replyAfterMs) : undefined);
+        })() : (() => {
+          const text = initialInput(run);
+          const environment = session.id === this.companionId && text.trim() !== '/reload'
+            ? this.environment(active.replyAfterMs, !active.privateInput) : undefined;
+          return active.privateInput ? active.handle!.run(active.privateInput(environment!))
+            : active.handle!.run(text, run.attachments, environment);
+        })();
         // Observe rejection immediately while queued steering is being delivered.
         // The original promise is still awaited below; failures are not treated as success.
         void pending.catch(() => {});
@@ -1132,14 +1143,7 @@ export class WorkService {
             this.store.saveTask({ ...item, noticePending: false });
           }
         }
-        if (session.role === 'companion' && run.status === 'returned' && run.result) {
-          this.outreach.mention(this.now(), run.result);
-          const links = new Set(Array.from(run.result.matchAll(/\]\(<?miku:skill\/([\w-]+)>?\)/g), match => match[1]));
-          if (links.size) {
-            const ids = this.skills.candidates.unmentioned(() => true).flatMap(({ id }) => links.has(id) ? [id] : []);
-            if (ids.length) this.skills.candidates.markMentioned(ids);
-          }
-        }
+        if (run.status === 'returned' && run.pendingItemId) this.outreach.tell(run.pendingItemId);
       });
       const outreach = isOutreach(run);
       if (session.id === this.companionId && !this.closing) {

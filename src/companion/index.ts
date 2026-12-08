@@ -4,7 +4,7 @@ import type { WorkService } from '../work/index.js';
 export { companionRole, companionToolGuide, loadCompanionPrompt } from './prompt.js';
 export { environmentLine, ownTimeRole, ownTimeInput, outreachInput, greetingInput, focusInput, ownTimeMaterial, stepText, localTime, duration,
   type EnvironmentFacts, type OwnTimeMood, type PendingItem, type FocusNode } from './life.js';
-export { PersonalNotes, reflectionPrompt, ownTimePrompt, ownTimeWithSkills, skillNotes, contextSummaryPrompt, contextSummaryShorten, contextSummaryLimit,
+export { PersonalNotes, reflectionPrompt, ownTimePrompt, contextSummaryPrompt, contextSummaryShorten, contextSummaryLimit,
   contextSummaryInput, contextSummaryNote, contextSummaryFallback, contextSources } from './memory.js';
 
 /** What the desktop attaches when the user speaks about an open task: a quoted step and inline annotations. */

@@ -4,7 +4,7 @@ import type { ServerResponse } from 'node:http';
 import { WorkStore } from '../src/work/store.js';
 import { WorkMemory } from '../src/work/personal-memory.js';
 import { join } from 'node:path';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { PersonalNotes, contextSummaryNote, contextSummaryPrompt, ownTimePrompt, reflectionPrompt } from '../src/companion/index.js';
 import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
@@ -154,9 +154,10 @@ test('the review receives every speaker and delivered report as plain dialogue',
   } finally { await memory.close(); store.close(); tmp.cleanup(); }
 });
 
-test('a detached Pi reads an oversized dialogue and edits Markdown with the four native tools', async () => {
+test('memory review reads outside memory but can write and edit only self.md and monthly notes, with no bash', async () => {
   let step=0, materialPath='';
   const text = 'FIRST\n'+'plain dialogue\n'.repeat(17000)+'LAST';
+  const outsideName = 'outside-notes';
   const f=await fixture({},(input,response)=>{
     const latest=JSON.stringify(input.messages.at(-1));
     switch (++step) {
@@ -172,15 +173,48 @@ test('a detached Pi reads an oversized dialogue and edits Markdown with the four
         return answer(response,{name:'write',args:{path:'self.md',content:'我喜欢黄伞。'}});
       case 3:
         return answer(response,{name:'edit',args:{path:'self.md',edits:[{oldText:'黄伞',newText:'雨声'}]}});
+      case 4:
+        return answer(response,{name:'write',args:{path:join(f.cwd,'journal','2026-12.md'),content:'12 月'}});
+      case 5:
+        return answer(response,{name:'edit',args:{path:'journal/2026-12.md',edits:[{oldText:'12 月',newText:'十二月'}]}});
+      case 6:
+        return answer(response,{name:'write',args:{path:'journal/2026-13.md',content:'not allowed'}});
+      case 7:
+        assert.match(latest,/回顾只能写/);
+        return answer(response,{name:'edit',args:{path:join(f.tmp.root,outsideName,'notes.md'),edits:[{oldText:'outside',newText:'bad'}]}});
+      case 8:
+        assert.match(latest,/回顾只能写/);
+        return answer(response,{name:'write',args:{path:'journal/../self.md',content:'not allowed'}});
+      case 9:
+        assert.match(latest,/回顾只能写/);
+        return answer(response,{name:'write',args:{path:'other.md',content:'not allowed'}});
+      case 10:
+        assert.match(latest,/回顾只能写/);
+        renameSync(join(f.cwd,'journal'),join(f.cwd,'saved-journal'));
+        symlinkSync(join(f.tmp.root,outsideName),join(f.cwd,'journal'),process.platform === 'win32' ? 'junction' : 'dir');
+        return answer(response,{name:'write',args:{path:'journal/2026-11.md',content:'not allowed'}});
+      case 11:
+        assert.match(latest,/回顾只能写/);
+        return answer(response,{name:'bash',args:{command:'echo should-not-run > bash.txt'}});
+      case 12:
+        assert.match(latest,/bash/);
+        return answer(response,'写好了。');
       default: return answer(response,'写好了。');
     }
   });
   const factory=new PiFactory(f.config);
   try {
+    const outside = f.tmp.dir(outsideName);
+    writeFileSync(join(outside,'notes.md'),'outside');
     const review=await factory.open({id:'private-review',cwd:f.cwd,memoryReview:true,projectContext:false,appendPrompt:reflectionPrompt,onEvent:()=>{}});
     assert.equal((await review.run(text)).text,'写好了。');
-    assert.deepEqual(f.requests[0]?.tools?.map((t:{function:{name:string}})=>t.function.name).sort(),['bash','edit','read','write']);
+    assert.equal(step,12);
+    assert.deepEqual(f.requests[0]?.tools?.map((t:{function:{name:string}})=>t.function.name).sort(),['edit','read','write']);
     assert.equal(readFileSync(join(f.cwd,'self.md'),'utf8'),'我喜欢雨声。');
+    assert.equal(readFileSync(join(f.cwd,'saved-journal','2026-12.md'),'utf8'),'十二月');
+    assert.equal(readFileSync(join(outside,'notes.md'),'utf8'),'outside');
+    for (const path of [join(f.cwd,'saved-journal','2026-13.md'),join(outside,'2026-11.md'),join(f.cwd,'other.md'),join(f.cwd,'bash.txt')])
+      assert.ok(!existsSync(path), path);
     assert.ok(!existsSync(materialPath)); assert.ok(!existsSync(join(f.config.dataDir,'sessions','private-review')));
   } finally { await factory.close(); await f.close(); }
 });
@@ -218,7 +252,7 @@ test('ordinary and proactive requests share a byte-identical system and tools wh
   try {
     const main = await factory.open(options);
     await main.run('先聊两句');
-    const outreachText = ownTimePrompt + '\n\n待确认的做法：CACHE_SKILL';
+    const outreachText = ownTimePrompt + '\n\nCACHE_CURRENT_TOPIC';
     await (await factory.open({...options,ref:main.ref,speakingFirst:true})).run(outreachText);
     const [before, outreach, afterRead, afterBlockedWrite] = f.requests;
     assert.ok(before && outreach && afterRead && afterBlockedWrite);

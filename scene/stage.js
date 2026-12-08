@@ -5,6 +5,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {characterMaterial, edgeMaterial} from './materials.js';
 import {nightLighting as night} from './night-lighting.js';
 import {createTerminalScreen} from './terminal-screen.js';
+import {powershellRecording} from './powershell-recording.js';
 import {actionRoutes, performancePlayer} from './performance.js';
 import {cameraPlayer} from './camera.js';
 import {bindGreetingCloth, group, loadRoom, matchFufuToRoom} from './room.js';
@@ -114,7 +115,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
   scene.add(fufu.scene);
   const fufuMixer = new T.AnimationMixer(fufu.scene);
   fufuMixer.clipAction(fufuClip).play();
-  const terminal = info.terminalScreen && createTerminalScreen(displayGeometry(info.terminalScreen), renderer.capabilities);
+  const terminal = info.terminalScreen && createTerminalScreen(displayGeometry(info.terminalScreen), powershellRecording, renderer.capabilities);
   if (terminal) scene.add(terminal.mesh);
 
   const deskAxis = vec(deskLamp.toward);
@@ -161,6 +162,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
   const cam = cameraPlayer(camera, room.meta.cameras, room.light);
   const player = performancePlayer(model, room.meta, preset, room.props, id=>cam.set(id),
     room.messages, room.popBubble, room.tickBubble, {start});
+  const headBone = model.scene.getObjectByName('頭'), headTip = model.scene.getObjectByName('頭先');
   const actor = model.scene.getObjectByName('Miku_V4_arm');
   if (!actor) throw Error('缺少人物骨架');
   model.scene.updateMatrixWorld(true);
@@ -169,6 +171,15 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     player.tick(dt); cam.update(dt*30);
     actorMount.position.copy(room.props.base.position);
     actorMount.quaternion.copy(room.props.seat.quaternion);
+  }
+
+  // Her monitor follows her hands: PowerShell while she types (and in the gestures that return to
+  // typing), the screensaver for everything else.
+  const atKeyboard = new Set(['typing', 'chin-rest', 'headphone-listen', 'recline-and-yawn']);
+  function monitor(ms) {
+    if (!terminal) return;
+    terminal.show(atKeyboard.has(player.state().action) ? 'replay' : 'saver');
+    terminal.advance(ms);
   }
 
   // Render loop. Hidden or inactive stages draw nothing.
@@ -196,7 +207,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     if (last && now-last < frameBudget) return;
     if (last) {
       const dt = Math.min(.15, (now-last)/1000);
-      if (playing) { tick(dt); fufuMixer.update(dt); terminal?.advance(dt*1000); }
+      if (playing) { tick(dt); fufuMixer.update(dt); monitor(dt*1000); }
       else if (moving) cam.update(dt*30);
     }
     last = now; draw(); dirty = false;
@@ -211,8 +222,9 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     renderer, scene, camera, crt:room.crt, radio:room.radio,
     /** Exits available from the current loop. */
     routes: () => actionRoutes[player.state().action] || [],
-    /** Trigger an exit; returns false when the performer is mid-clip or the exit is not legal. */
-    perform: (id, random=false) => player.trigger(id, random),
+    /** Trigger an exit; returns false when the performer is mid-clip or the exit is not legal.
+     *  quiet: an exit into the phone without the message bubble (she picks it up herself). */
+    perform: (id, random=false, quiet=false) => player.trigger(id, random, quiet),
     cancel: () => player.cancel(),
     reply: on => player.setReply(on),
     followPhone: on => player.setFollow(on),
@@ -220,14 +232,22 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     replayCamera: key => cam.replay(key),
     popBubble: () => room.popBubble(),
     restartFufu: () => fufuMixer.setTime(0),
-    state: () => ({...player.state(), camera:cam.state(), bubble:room.bubble.visible}),
+    state: () => ({...player.state(), camera:cam.state(), bubble:room.bubble.visible, monitor:terminal?.mode()}),
     setActive(value) { active = value; last = 0; dirty = true; },
     setPlaying(value) { playing = value; last = 0; dirty = true; },
     setMaxFps(fps) { frameBudget = 1000 / fps - 1; },
     /** Advance deterministically, for checks. */
-    advance(ms) { for (let left=ms/1000; left>1e-7; left-=1/30) tick(Math.min(1/30,left)); draw(); },
+    advance(ms) { for (let left=ms/1000; left>1e-7; left-=1/30) { const dt=Math.min(1/30,left); tick(dt); monitor(dt*1000); } draw(); },
     redraw() { dirty = true; },
-    /** Her desk monitor: terminal lines [{key, text}] in arrival order, or null for the screensaver. */
-    screen(lines) { if (!terminal) return; lines ? terminal.lines(lines) : terminal.saver(); },
+    /** Her head on the page: centre and radius in client pixels, or null when off screen. */
+    head() {
+      if (!headBone || !headTip) return null;
+      const rect = canvas.getBoundingClientRect();
+      const toPage = v => ({x:rect.left + (v.x + 1) / 2 * rect.width, y:rect.top + (1 - v.y) / 2 * rect.height, z:v.z});
+      const base = toPage(headBone.getWorldPosition(new T.Vector3()).project(camera));
+      const tip = toPage(headTip.getWorldPosition(new T.Vector3()).project(camera));
+      if (base.z > 1 || tip.z > 1) return null;
+      return {x:(base.x + tip.x) / 2, y:(base.y + tip.y) / 2, r:Math.hypot(tip.x - base.x, tip.y - base.y) * .9};
+    },
   };
 }

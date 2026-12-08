@@ -14,7 +14,13 @@ interface CandidateDescription { title: string; summary?: string; rationale?: st
 export interface SkillCandidate {
   id: string; name: string; reason: string; status: CandidateStatus; sources: SkillSource[];
   changes: SkillChange[]; createdDirectories?: string[]; checks?: string[]; createdAt: string;
-  title?: string; summary?: string; rationale?: string; mentioned?: boolean; auto?: true; review?: true;
+  title?: string; summary?: string; rationale?: string; auto?: true; review?: true;
+}
+
+function readCandidate(body: unknown): SkillCandidate {
+  // Do not expose the retired flag from saved candidates.
+  const { mentioned: _, ...item } = JSON.parse(String(body)) as SkillCandidate & { mentioned?: boolean };
+  return item;
 }
 
 function replaceFile(path: string, content: string | null) {
@@ -49,28 +55,23 @@ export class Candidates {
   }
   close() { this.db.close(); }
   private all(): SkillCandidate[] {
-    return this.db.prepare('SELECT body FROM candidates ORDER BY rowid DESC').all().map(row => JSON.parse(String(row.body)));
+    return this.db.prepare('SELECT body FROM candidates ORDER BY rowid DESC').all().map(row => readCandidate(row.body));
   }
-  list() { return this.all().map(({ changes, createdDirectories, mentioned, review, ...item }) => ({ ...item, title: item.title ?? item.name, files: changes.map(change => change.path) })); }
-  unmentioned(allowed: (sessionId: string) => boolean) {
-    return this.all().flatMap(({ id, name, title, summary, sources, status, auto, mentioned }) =>
-      !mentioned && (status === 'pending' || (status === 'applied' && auto)) && sources.every(s => allowed(s.sessionId))
-        ? [{ id, title: title ?? name, summary, sources, status }] : []);
+  list() { return this.all().map(({ changes, createdDirectories, review, ...item }) => ({ ...item, title: item.title ?? item.name, files: changes.map(change => change.path) })); }
+  reviewChanges(allowed: (sessionId: string) => boolean) {
+    return this.all().flatMap(({ id, name, title, sources, status, auto, review }) =>
+      review && (status === 'pending' || (status === 'applied' && auto)) && sources.every(s => allowed(s.sessionId))
+        ? [{ id, title: title ?? name, status }] : []);
   }
   // Pi's current loader may predate a skill created in this session. Only add manifests we wrote here.
   autoCreatedFiles(sessionId: string) {
     return new Set(this.all().filter(item => item.status === 'applied' && item.auto && item.sources.some(s => s.sessionId === sessionId))
       .flatMap(item => item.changes.filter(c => c.path === c.main && c.before === null && c.after !== null).map(c => c.path)));
   }
-  markMentioned(ids: string[]) {
-    this.checkpoint(() => {
-      for (const id of ids) this.save({ ...this.find(id), mentioned: true });
-    });
-  }
   private find(id: string): SkillCandidate {
     const row = this.db.prepare('SELECT body FROM candidates WHERE id=?').get(id);
     if (!row) throw new Error('找不到 Skill 候选');
-    return JSON.parse(String(row.body));
+    return readCandidate(row.body);
   }
   summarize(ids: string[]) {
     return ids.map(id => {
@@ -83,7 +84,7 @@ export class Candidates {
     }).join('；');
   }
   details(id: string) {
-    const { changes, createdDirectories, mentioned, review, ...item } = this.find(id);
+    const { changes, createdDirectories, review, ...item } = this.find(id);
     const conflicts: string[] = [];
     if (['pending', 'applied', 'applying', 'reverting'].includes(item.status)) {
       for (const change of changes) {
@@ -107,7 +108,7 @@ export class Candidates {
     changes = changes.filter(change => change.before !== change.after).sort((a,b) => a.path.localeCompare(b.path));
     if (!changes.length) return;
     const rows = deduplicate ? this.db.prepare("SELECT body FROM candidates WHERE json_extract(body,'$.status')='pending' AND json_extract(body,'$.changes[0].path')=?").all(changes[0]!.path) : [];
-    const existing = rows.map(row => JSON.parse(String(row.body)) as SkillCandidate).find(item =>
+    const existing = rows.map(row => readCandidate(row.body)).find(item =>
       !!item.review === review && item.changes.length === changes.length && item.changes.every((c,i) =>
         c.path === changes[i]!.path && c.before === changes[i]!.before && c.after === changes[i]!.after));
     if (existing) {

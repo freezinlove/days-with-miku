@@ -334,22 +334,28 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     // Carry the first second of breathing, then release it by the authored glance at frame 82.
     'sleep-message':{...defaults,bodyBlendFrames:18,referencePhase:1,torsoHold:30,torsoFrames:51},
     'handheld-pickup':{...defaults,bodyBlendFrames:30},'handheld-dock':{...defaults,bodyBlendFrames:12}};
-  function fire(edge) {
+  // quiet: she reaches for the phone herself, so no message bubble and no reaction delay.
+  function fire(edge, quiet=false) {
     const source=current.key;
     scheduled=null;
     destination=edge.to;
     lastExit={source,edge:edge.id,label:edge.label,frame:local(current),period:meta.clips[source].period};
     reply=false;
     if(bases[source]===edge.clip) {
-      popBubble();
       const key=source==='seated-idle' && destination==='phone-reading'?meta.phone.entry.idle.reaction:edge.clip;
-      pendingMessage={key,left:messages.bubbleExpandedFrame-1+messages.reactionDelaySeconds*fps};
+      if(quiet) {
+        if(source==='handheld-play')playPhase=local(current);
+        goto(key,entryRules[key]||defaults);
+      } else {
+        popBubble();
+        pendingMessage={key,left:messages.bubbleExpandedFrame-1+messages.reactionDelaySeconds*fps};
+      }
     } else {
       const key=edge.clip==='phone-putdown' && destination==='seated-idle'?edges.putdownToIdle.clip||edge.clip:edge.clip;
       goto(key,entryRules[edge.clip]||defaults);
     }
   }
-  function trigger(id,random=false) {
+  function trigger(id,random=false,quiet=false) {
     if(!ready())return false;
     const edge=actionRoutes[current.key].find(option=>option.id===id);
     if(!edge)return false;
@@ -359,7 +365,7 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       const wait=(frame-local(current)+period)%period;
       if(wait>1e-7){scheduled={edge,frame,due:current.frame+wait};return true;}
     }
-    fire(edge);
+    fire(edge,quiet);
     return true;
   }
   if(start==='startup-greeting'){current={key:start,frame:1};destination='seated-idle';handoff=nextHandoff(start);}

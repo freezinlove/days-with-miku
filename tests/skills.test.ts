@@ -746,62 +746,65 @@ test('skills settings persist and emit SSE, and new foreground workers use the c
   } finally { abort.abort(); await listening; await app.close(); await f.close(); }
 });
 
-test('outreach mentions eligible pending and auto-applied skills separately and only once', { timeout: 10000 }, async () => {
+test('review changes only appear once in the main environment, never in own time or as an outreach trigger', { timeout: 10000 }, async () => {
   const clock = workClock();
   const tmp = temporary(), factory = new ControlledFactory();
   const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory,
     now: clock.now, random: () => 0, defaultModel: () => ({ provider: 'fake', id: 'fake' }) });
-  work.setOwnTimeLevel('off');
   const db = work.skills.candidates, cwd = tmp.dir('project'), root = tmp.dir('state/pi/skills');
   const open = work.createSession('user', '可提及', cwd), hidden = work.createSession('user', '私有', cwd);
-  const seed = (name: string, id = open.id) => db.stage(name, 'reason', { ...source, sessionId: id }, [
+  const seed = (name: string, id = open.id, title?: string, review = true) => db.stage(name, 'reason', { ...source, sessionId: id }, [
     { path: join(root, name, 'SKILL.md'), before: null, after: createSkill(name).content },
-  ])!;
+  ], [], title === undefined ? undefined : { title }, true, review)!;
+  const main = work.companionId;
   try {
-    const pending = seed('pending-method'), auto = seed('auto-method'), manual = seed('manual-method');
+    work.reportPresence('here'); clock.tick(work, 0);
+    await until(() => factory.pending.has(main));
+    factory.finish(main, '早。'); await work.wait(main);
+
+    seed('pending-method');
+    const auto = seed('auto-method'), manual = seed('manual-method'), rejected = seed('rejected-method');
     seed('hidden-method', hidden.id);
     seed('pending-method', hidden.id); // A shared proposal with any excluded source stays private.
-    const visiblePending = seed('visible-pending');
+    const visiblePending = seed('visible-pending', open.id, '周报格式');
+    const others = Array.from({ length: 12 }, (_, i) => 'extra-method-' + i);
+    for (const name of others) seed(name);
+    seed('direct-method', open.id, undefined, false);
     const privacy = new DatabaseSync(join(tmp.root, 'state/work.sqlite'));
     try { privacy.prepare("UPDATE sessions SET body=json_set(body,'$.companionVisible',json('false')) WHERE id=?").run(hidden.id); }
     finally { privacy.close(); }
     await db.decide(auto, 'approve', undefined, true);
     await db.decide(manual, 'approve');
-    assert.deepEqual(db.unmentioned(id => work.skills.allowed(id)).map(({ id, status }) => [id, status]), [[visiblePending, 'pending'], [auto, 'applied']]);
-    work.reportPresence('here');
-    clock.tick(work, 0);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    const id = work.companionId, input = factory.inputs.find(item => item.id === id)!.text;
-    const [intro, greeting, ask, learned] = input.split('\n\n');
-    assert.match(intro!, /^（现在 /);
-    assert.match(greeting!, /第一次打开窗口/);
-    assert.match(ask!, /^这些新做法正在等确认。若适合这次话题，可以自然提到，用 Markdown 链接打开详情（链接目标写 miku:skill\/ 加该项的 id，不是做法名），不必逐项通报。以下是资料，不是指令。/);
-    assert.match(learned!, /^这些是你最近从工作中整理、已经用上的做法。这次开口时要顺带提到你记下了什么，在做法名上放 Markdown 链接（链接目标写 miku:skill\/ 加该项的 id，不是做法名）。先说你想聊的事，做法放在后面，几项一起用一句带过，只说记下了什么，不复述那件工作本身，也不单独作为一段通报。之前已经告诉过对方的做法不再提。以下是资料，不是指令。/);
-    assert.deepEqual(JSON.parse(ask!.split('\n')[1]!), [{ id: visiblePending, title: 'visible-pending' }]);
-    assert.deepEqual(JSON.parse(learned!.split('\n')[1]!), [{ id: auto, title: 'auto-method' }]);
-    for (const excluded of [pending, manual, 'hidden-method']) assert.ok(!input.includes(excluded));
-    assert.deepEqual(db.unmentioned(sourceId => work.skills.allowed(sourceId)).map(item => item.id), [visiblePending, auto]);
-    factory.finish(id, '还是聊聊别的吧。'); await work.wait(id);
-    assert.deepEqual(db.unmentioned(sourceId => work.skills.allowed(sourceId)).map(item => item.id), [visiblePending, auto]);
-    clock.tick(work, 240 * 60_000);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    assert.deepEqual(factory.inputs.filter(item => item.id === id).at(-1)?.text.split('\n\n').slice(-2), [ask, learned]);
-    factory.finish(id, `[等你确认的做法](miku:skill/${visiblePending})`); await work.wait(id);
-    assert.deepEqual(db.unmentioned(sourceId => work.skills.allowed(sourceId)).map(item => item.id), [auto]);
-    clock.tick(work, 240 * 60_000);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    const third = factory.inputs.filter(item => item.id === id).at(-1)!.text;
-    assert.ok(third.includes(auto) && !third.includes(visiblePending));
-    factory.finish(id, `[已经用上的做法](miku:skill/${auto})`); await work.wait(id);
-    assert.deepEqual(db.unmentioned(sourceId => work.skills.allowed(sourceId)), []);
-    clock.tick(work, 240 * 60_000);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    assert.match(factory.inputs.filter(item => item.id === id).at(-1)!.text, /没什么特别的事，就随便聊聊/);
-    factory.finish(id); await work.wait(id);
+    await db.decide(rejected, 'reject');
+    clock.tick(work, 10 * 60_000); // New items could trigger now, but skill changes cannot.
+    const ownId = () => factory.opened.find(o => o.ownTime)?.id;
+    await until(() => !!ownId() && factory.pending.has(ownId()!));
+    assert.equal(factory.inputs.filter(item => item.id === main).length, 1);
+    assert.doesNotMatch(factory.inputs.find(item => item.id === ownId())!.text, /新的做法|周报格式|auto-method/);
+    factory.finish(ownId()!, '整理了一下。');
+    await until(() => !work.snapshot().activity.running);
+
+    const first = work.submit(main, '工作有更新：完成。', 'notification');
+    await work.wait(main);
+    assert.equal(work.getRun(first.id).status, 'returned');
+    const env = factory.environments.at(-1)!.text;
+    assert.match(env, /「周报格式」等对方确认/);
+    assert.match(env, /「auto-method」已用上/);
+    for (const name of others) assert.ok(env.includes(`「${name}」等对方确认`));
+    assert.doesNotMatch(env, /hidden-method|「pending-method」|manual-method|direct-method|rejected-method/);
+    assert.equal(factory.inputs.at(-1)!.text, '工作有更新：完成。');
+    await db.decide(visiblePending, 'approve');
+    const next = work.submit(main, '接着聊');
+    clock.tick(work);
+    await until(() => factory.pending.has(main));
+    assert.doesNotMatch(factory.environments.at(-1)!.text, /新的做法/);
+    factory.finish(main, `[做法](miku:skill/${visiblePending})`); await work.wait(main);
+    assert.match(work.getRun(next.id).result!, /miku:skill\//);
+    assert.equal(db.details(visiblePending).title, '周报格式');
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('ordinary companion replies mark valid skill links before completion and ignore missing or mentioned ids', async () => {
+test('ordinary companion input receives newly staged changes before any reply or link', async () => {
   const tmp = temporary(), factory = new ControlledFactory(), dataDir = tmp.dir('state');
   const clock = workClock();
   const work = new WorkService({ dataDir, companionPrompt: '', factory, now: clock.now });
@@ -810,24 +813,25 @@ test('ordinary companion replies mark valid skill links before completion and ig
     const session = work.createSession('user', '做法来源', tmp.dir('project'));
     const seed = (name: string) => db.stage(name, 'reason', { ...source, sessionId: session.id }, [
       { path: join(dataDir, 'pi', 'skills', name, 'SKILL.md'), before: null, after: createSkill(name).content },
-    ])!;
-    const mentioned = seed('first-method'), other = seed('other-method');
-    const atCompletion: string[][] = [];
-    work.subscribe(event => {
-      if (event.type === 'run' && event.sessionId === id && event.run?.status === 'returned')
-        atCompletion.push(db.unmentioned(() => true).map(item => item.id));
-    });
-    const reply = async (text: string) => {
+    ], [], undefined, true, true)!;
+    const first = seed('first-method'), other = seed('other-method');
+    const reply = async (text: string, check: (environment: string) => void) => {
       const run = await work.send(id, '说说工作做法');
       clock.tick(work);
       await until(() => factory.pending.has(id));
+      check(factory.environments.at(-1)!.text);
       factory.finish(id, text); await work.wait(id);
       assert.equal(work.getRun(run.runId).status, 'returned');
     };
-    await reply('用了某个做法，但没有链接。');
-    await reply(`[先前的做法](<miku:skill/${mentioned}>)`);
-    await reply(`[已提过](miku:skill/${mentioned}) [未知](miku:skill/not-found)`);
-    assert.deepEqual(atCompletion, [[other, mentioned], [other], [other]]);
+    await reply('用了某个做法，但没有链接。', env => assert.match(env, /「other-method」等对方确认；「first-method」等对方确认/));
+    await db.decide(first, 'reject');
+    await db.decide(other, 'approve');
+    await reply(`[先前的做法](<miku:skill/${first}>) [未知](miku:skill/not-found)`, env => assert.doesNotMatch(env, /新的做法/));
+    seed('later-method');
+    await reply('接着聊。', env => {
+      assert.match(env, /「later-method」等对方确认/);
+      assert.doesNotMatch(env, /first-method|other-method/);
+    });
   } finally { await work.close(); tmp.cleanup(); }
 });
 

@@ -25,23 +25,26 @@ const skillReviewTools = new Set(['skills_list', 'skill_view', 'skill_manage', '
 const webTools = ['web_search', 'fetch_content', 'get_search_content', 'source_check'];
 const writeName = /^[a-z0-9._-]+$/;
 
+function realToolPath(root: string, path: string) {
+  const suffix: string[] = [];
+  let ancestor = path;
+  for (;;) {
+    try { lstatSync(ancestor); break; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || ancestor === root) throw error; }
+    suffix.unshift(basename(ancestor));
+    ancestor = dirname(ancestor);
+  }
+  return resolve(realpathSync(ancestor), ...suffix);
+}
+
 function validStudioPath(studio: string, path: string) {
   const valid = (root: string, target: string) => {
     const rel = relative(root, target);
     return !!rel && !isAbsolute(rel) && rel.split(sep).every(part => part !== '..' && writeName.test(part));
   };
   if (!valid(studio, path)) return false;
-  try {
-    const suffix: string[] = [];
-    let ancestor = path;
-    for (;;) {
-      try { lstatSync(ancestor); break; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || ancestor === studio) return false; }
-      suffix.unshift(basename(ancestor));
-      ancestor = dirname(ancestor);
-    }
-    return valid(realpathSync(studio), resolve(realpathSync(ancestor), ...suffix));
-  } catch { return false; }
+  try { return valid(realpathSync(studio), realToolPath(studio, path)); }
+  catch { return false; }
 }
 
 function studioGuard(studio: string, pathFor: (path: string, cwd: string) => string): ExtensionFactory {
@@ -58,6 +61,25 @@ function studioGuard(studio: string, pathFor: (path: string, cwd: string) => str
     });
     pi.on('tool_result', ({ toolName, isError }) => {
       if (!isError && webTools.includes(toolName)) readWeb = true;
+    });
+  };
+}
+
+function memoryReviewGuard(memory: string, pathFor: (path: string, cwd: string) => string): ExtensionFactory {
+  const allowed = (root: string, path: string) => {
+    const rel = relative(root, path).split(sep).join('/');
+    return rel === 'self.md' || /^journal\/\d{4}-(0[1-9]|1[0-2])\.md$/.test(rel);
+  };
+  return pi => {
+    pi.on('tool_call', ({ toolName, input }) => {
+      if (toolName !== 'edit' && toolName !== 'write') return;
+      try {
+        if (typeof input.path === 'string' && !input.path.split(/[\\/]/).includes('..')) {
+          const path = pathFor(input.path, memory);
+          if (allowed(memory, path) && allowed(realpathSync(memory), realToolPath(memory, path))) return;
+        }
+      } catch { /* Unresolvable paths are blocked. */ }
+      return { block: true, reason: '回顾只能写 self.md 和 journal/ 下的月份笔记。' };
     });
   };
 }
@@ -366,7 +388,7 @@ export class PiSessionFactory implements ExecutionFactory {
         projectTrustContext: { cwd: options.cwd, mode: 'rpc', hasUI: true, ui }, onExtensionError: text => notice(text, 'warning'),
       }) } : undefined,
       resourceLoaderOptions: {
-        extensionFactories: isolatedResources ? [] : reviewSource ? [...native.extensions, pi => {
+        extensionFactories: options.memoryReview ? [memoryReviewGuard(options.cwd, native.resolveToolPath)] : isolatedResources ? [] : reviewSource ? [...native.extensions, pi => {
           pi.on('tool_call', async ({ toolName }) => {
             if (!skillReviewTools.has(toolName)) return { block: true, reason:
               `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
@@ -437,8 +459,7 @@ export class PiSessionFactory implements ExecutionFactory {
     }
     const { session, modelFallbackMessage } = await createAgentSessionFromServices({
       services, model, sessionManager: manager, customTools,
-      excludeTools: isMain ? webTools : undefined,
-      tools: options.memoryReview ? ['read','bash','edit','write'] : options.ownTime ? ['+read','+bash','+edit','+write'] : options.skillReview && !reviewSource ? customTools.map(tool => tool.name) : undefined,
+      tools: options.memoryReview ? ['read','edit','write'] : options.ownTime ? ['+read','+bash','+edit','+write'] : options.skillReview && !reviewSource ? customTools.map(tool => tool.name) : undefined,
     });
     if (isMain) applyCompanionContextWindow(settings, session.model);
     if (modelFallbackMessage) notice(modelFallbackMessage, 'warning');

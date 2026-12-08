@@ -41,6 +41,10 @@ test('Pi saves the hidden environment immediately before user and work-update in
     const sent = await work.send(main, 'EXACT_WORDS');
     clock.tick(work);
     await work.wait(main);
+    const source = work.createSession('user', 'Worker source', f.cwd);
+    work.skills.candidates.stage('new-method', 'fixture', { sessionId: source.id, title: source.title, runIds: [] },
+      [{ path: join(f.pi, 'skills', 'new-method', 'SKILL.md'), before: null, after: 'fixture' }],
+      [], { title: '测试方法' }, true, true);
     work.submit(main, 'WORK_STATUS', 'notification');
     await work.wait(main);
     const ref = work.getSession(main).ref!;
@@ -57,6 +61,8 @@ test('Pi saves the hidden environment immediately before user and work-update in
     assert.match(text(f.requests[0]!.messages.at(-2)), /private-file\.mp3/);
     assert.match(text(f.requests[0]!.messages.at(-1)), /\[u\S+\] EXACT_WORDS/);
     assert.match(text(f.requests[1]!.messages.at(-2)), /private-file\.mp3/);
+    assert.match(hidden[1].content, /新的做法：「测试方法」等对方确认/);
+    assert.doesNotMatch(hidden[0].content, /测试方法/);
     assert.equal(text(f.requests[1]!.messages.at(-1)), 'WORK_STATUS');
     assert.ok(!JSON.stringify(f.requests.map(system)).includes('private-file.mp3'));
     assert.ok(!(await work.history(main)).includes('private-file.mp3'));
@@ -65,8 +71,13 @@ test('Pi saves the hidden environment immediately before user and work-update in
   } finally { await work.close(); await f.close(); }
 });
 
-test('Pi keeps the main tool list and system byte-identical when the web extension appears, but enables its tools in worker and studio', async () => {
-  const f = await fixture();
+test('main chat has web tools like other sessions, with no bash guard, while speaking first stays read-only', async () => {
+  let n = 0;
+  const f = await fixture({}, (_input, response) => {
+    if (++n === 2 || n === 5) return answer(response, { name: 'web_search', args: { query: 'fixture' } });
+    if (n === 3) return answer(response, { name: 'bash', args: { command: 'echo main > main-bash.txt' } });
+    return answer(response, 'ok');
+  });
   const factory = new PiSessionFactory(f.config);
   const mainOptions = { id: 'main', cwd: f.cwd, rolePrompt: 'fixture role', appendPrompt: 'fixture persona',
     projectContext: false, onEvent() {} };
@@ -76,22 +87,26 @@ test('Pi keeps the main tool list and system byte-identical when the web extensi
     addExtension(f.pi);
     await before.run('/reload');
     await before.run('after');
+    await (await factory.open({ ...mainOptions, ref: before.ref, speakingFirst: true })).run('speaking first');
     const studio = f.tmp.dir('state/companion-workspace/studio');
     const own = await factory.open({ id: 'studio', cwd: studio, ownTime: { studio }, projectContext: false, appendPrompt: 'fixture own time', onEvent() {} });
     await own.run('own');
     const worker = await factory.open({ id: 'worker', cwd: f.cwd, onEvent() {} });
     await worker.run('worker');
-    const [first, second, studioRun, workerRun] = f.requests;
-    assert.ok(first && second && studioRun && workerRun);
-    assert.deepEqual(names(first), names(second));
-    assert.deepEqual(system(first), system(second));
+    const [first, second, afterWeb, afterBash, speaking, blocked, studioRun, workerRun] = f.requests;
+    assert.ok(first && second && afterWeb && afterBash && speaking && blocked && studioRun && workerRun);
+    assert.deepEqual(names(first), names(second).filter(name => !tools.includes(name)));
+    assert.deepEqual(names(speaking), names(second));
+    assert.deepEqual(system(speaking), system(second));
     for (const name of tools) {
-      assert.ok(!names(second).includes(name));
+      assert.ok(names(second).includes(name));
       assert.ok(names(studioRun).includes(name));
       assert.ok(names(workerRun).includes(name));
     }
-    assert.doesNotMatch(JSON.stringify(second), /WEB_(?:SNIPPET|GUIDELINE)/);
     assert.match(JSON.stringify(workerRun), /WEB_SNIPPET_web_search/);
+    assert.match(text(afterWeb.messages.at(-1)), /WEB_READ_OK/);
+    assert.match(readFileSync(join(f.cwd, 'main-bash.txt'), 'utf8'), /main/);
+    assert.match(text(blocked.messages.at(-1)), /这次只主动说一句，可以读取资料/);
   } finally { await factory.close(); await f.close(); }
 });
 

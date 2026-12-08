@@ -12,15 +12,20 @@ const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?
 const dots = '<div class="dots"><i></i><i></i><i></i></div>';
 const absolute = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
 const baseName = path => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
-const PEEK_MS = 6000, QUIET_MS = 2000, HOLD_MS = 3000;
-const doing = { write: '在写', edit: '在改', read: '在读', web_search: '在搜', fetch_content: '在看', get_search_content: '在看搜到的', source_check: '在查来源', bash: '在跑命令' };
-/** The avatar's hover line: her own time's current step, or the first line of its last summary. */
-export function activityLine(activity) {
-  if (!activity) return '';
-  if (!activity.running) return activity.latest || '';
-  const step = activity.step;
-  if (!step) return '在做自己的事';
-  return ((doing[step.tool] || '在用 ' + step.tool) + ' ' + (step.detail || '')).trim();
+const PEEK_MS = 6000, QUIET_MS = 2000, HOLD_MAX = 15_000, GAP_MS = 5 * 60_000;
+/** Pause before showing a bubble, as if she were typing it: about half a second plus a little per character. */
+export const paceMs = text => Math.min(2000, 500 + 30 * [...text].length);
+const pad = n => String(n).padStart(2, '0');
+/** A time separator, WeChat style: 21:40, 昨天 21:40, 星期二 21:40, 12月3日 21:40. */
+export function stamp(at, now = Date.now()) {
+  const d = new Date(at), time = pad(d.getHours()) + ':' + pad(d.getMinutes());
+  const day = x => new Date(x).setHours(0, 0, 0, 0);
+  const days = Math.round((day(now) - day(at)) / 86_400_000);
+  if (days <= 0) return time;
+  if (days === 1) return '昨天 ' + time;
+  if (days < 7) return '星期' + '日一二三四五六'[d.getDay()] + ' ' + time;
+  const year = d.getFullYear() === new Date(now).getFullYear() ? '' : d.getFullYear() + '年';
+  return `${year}${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
 }
 
 // A message sent about a task is stored as the companion's input; show only what the user said.
@@ -77,29 +82,45 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
   const nodes = new Map(), thumbs = new Map();
   let context = null, sending = false, pinned = true;
-  // Her new reply waits until the room shows her reading the phone, at most HOLD_MS after it arrives.
+  // Her new reply waits until the room shows her reading the phone. A hidden window shows it at once;
+  // HOLD_MAX only guards against a stuck animation.
   const textSeen = new Map();
   let hold = false, holdTimer = 0;
   function held(run, text) {
     if (!text || /^\s*NO_REPLY\s*$/.test(text)) return false;
     if (!textSeen.has(run.id)) textSeen.set(run.id, primed ? Date.now() : 0);
-    const left = textSeen.get(run.id) + HOLD_MS - Date.now();
-    if (!hold || left <= 0) return false;
+    const left = textSeen.get(run.id) + HOLD_MAX - Date.now();
+    if (!hold || document.hidden || left <= 0) return false;
     clearTimeout(holdTimer);
     holdTimer = setTimeout(() => render(store.state), left + 20);
     return true;
   }
   let expanded = localStorage.getItem('chat-expanded') === 'true';
 
+  // New replies come out one bubble at a time; what was there when the window opened shows at once.
+  const paced = new Map();
+  function reveal(key, parts) {
+    let pace = paced.get(key);
+    if (!pace) paced.set(key, pace = { shown: primed ? 1 : Infinity, timer: 0 });
+    if (pace.shown < parts.length && !pace.timer) {
+      const next = parts[pace.shown];
+      pace.timer = setTimeout(() => { pace.timer = 0; pace.shown++; render(store.state); },
+        paceMs(next.kind === 'sticker' ? '' : (next.title || '') + next.text));
+    }
+    return Math.min(pace.shown, parts.length);
+  }
+
   // ---- transcript ----
   function herReply(list, key, text, done, run) {
     const ctx = run ? deliveryContext(store, run) : {};
     const md = source => bareUrls(markdown(source, chipLinks(ctx.renderFile)));
-    const { parts, pending } = segments(text, done);
+    const { parts: all, pending } = segments(text, done);
+    const parts = all.slice(0, reveal(key, all));
+    const more = parts.length < all.length;
     const bodies = parts.map(part => part.kind === 'sticker' ? '' : md(part.text));
     // Entries into reported work go at the bottom of her last card, or after her last message.
-    const entries = done && run ? ctx.entries() : '';
-    const image = done && run ? ctx.image() : undefined;
+    const entries = done && run && !more ? ctx.entries() : '';
+    const image = done && run && !more ? ctx.image() : undefined;
     const lastCard = parts.findLastIndex(part => part.kind === 'card');
     parts.forEach((part, i) => {
       let html;
@@ -113,7 +134,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       list.push({ key: `${key}/${i}`, her: true, peek: plainLine(part), html: `<div class="av"></div>${html}` });
     });
     if (entries && lastCard < 0) list.push({ key: key + '/entries', her: true, html: `<div class="av"></div><div class="entries">${entries}</div>` });
-    return pending;
+    return { pending, more };
   }
   function items(state) {
     const list = [];
@@ -125,7 +146,12 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     };
     // While she waits for the user to finish, the user's own side shows that they are still typing.
     const userTyping = waitingForUser() && Date.now() - lastTyped < QUIET_MS;
+    let lastAt = -Infinity;
     for (const run of store.companionRuns()) {
+      // A centred time when this turn comes five minutes or more after the one before.
+      const at = Date.parse(run.startedAt) || Date.now();
+      if (at - lastAt >= GAP_MS) list.push({ key: run.id + '/time', time: true, html: esc(stamp(at)) });
+      lastAt = at;
       const preview = store.preview(run.id);
       const liveRun = store.isLive(run);
       const outreachLike = run.source === 'review';
@@ -134,15 +160,18 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       const waiting = held(run, arrived);
       const text = waiting ? '' : arrived;
       const after = Math.min(preview?.after ?? run.replyAfter ?? run.directives.length, run.directives.length);
-      let pending = false;
+      let pending = false, more = false;
       for (let i = 0; i <= run.directives.length; i++) {
         if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i]);
         run.earlierReplies?.forEach((item, n) => {
-          if (Math.min(item.after, run.directives.length) === i) herReply(list, `${run.id}/e${n}`, item.text, true);
+          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true).more || more;
         });
-        if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) pending = herReply(list, run.id + '/out', text, !liveRun || !!preview?.textDone, run);
+        if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) {
+          const shown = herReply(list, run.id + '/out', text, !liveRun || !!preview?.textDone, run);
+          pending = shown.pending; more = shown.more || more;
+        }
       }
-      if (waiting || liveRun && (!text || pending || preview?.textDone) && !outreachLike && !(userTyping && run.status === 'queued')) {
+      if (waiting || more || liveRun && (!text || pending || preview?.textDone) && !outreachLike && !(userTyping && run.status === 'queued')) {
         list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub">${dots}</div>` });
         // Model retries and waits are system facts, shown in plain text.
         if (preview?.activity) list.push({ key: run.id + '/activity', sys: true, html: esc(preview.activity) });
@@ -187,7 +216,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       const html = item.ask ? askHtml(item.ask) : item.html;
       if (!el) { el = document.createElement('div'); nodes.set(item.key, el); }
       // Her consecutive messages share one avatar, shown beside the last of them.
-      el.className = item.sys ? 'sys' : item.me ? 'm me' : 'm her' + (list[i + 1]?.her ? '' : ' tail');
+      el.className = item.time ? 'ts' : item.sys ? 'sys' : item.me ? 'm me' : 'm her' + (list[i + 1]?.her ? '' : ' tail');
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; fillThumb(item.key, el); }
       if (previous ? previous.nextSibling !== el : stream.firstChild !== el) (previous ? previous.after(el) : stream.prepend(el));
       previous = el;
@@ -219,13 +248,16 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
 
   // ---- collapsed: her avatar, an unread count and a one-line peek ----
   const seen = new Set();
-  let primed = false, peeked = null, peekTimer = 0, urgentShown = false, transient = null;
+  let primed = false, peeked = null, peekTimer = 0, urgentShown = false, transient = null, shownUnread = 0;
   function attention(list) {
     // History that was already there when the window opened is not news.
     if (!primed || expanded) for (const item of list) if (item.peek !== undefined || item.urgent) seen.add(item.key);
     primed = true;
     const unread = list.filter(item => item.peek !== undefined && !seen.has(item.key));
     badge.hidden = expanded || !unread.length;
+    // The dot pops when it appears or its count goes up.
+    if (!badge.hidden && unread.length > shownUnread) { badge.classList.remove('bounce'); void badge.offsetWidth; badge.classList.add('bounce'); }
+    shownUnread = badge.hidden ? 0 : unread.length;
     badge.textContent = unread.length > 99 ? '99+' : String(unread.length);
     if (expanded || transient) return expanded && hidePeek();
     // What needs the user stays until it is handled; her newest line shows for a few seconds.
@@ -460,10 +492,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     }, 8000);
   }
 
-  // ---- the avatar's hover line ----
-  const now = document.createElement('span');
-  now.className = 'now'; now.hidden = true;
-  opener.append(now);
+  // A hidden window shows held replies at once.
+  document.addEventListener('visibilitychange', () => render(store.state));
 
   return {
     /** The director's "not reading the phone yet": hold her new bubbles and the peek. */
@@ -471,10 +501,6 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       if (hold === on) return;
       hold = on;
       if (!on) { clearTimeout(holdTimer); render(store.state); }
-    },
-    setActivity(activity) {
-      const text = activityLine(activity);
-      now.textContent = text; now.hidden = !text;
     },
     reference(next) {
       setContext({...next,annotations:context?.taskId === next.taskId ? context.annotations : undefined});

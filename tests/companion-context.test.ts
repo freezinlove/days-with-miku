@@ -40,7 +40,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   const steeredPanel = contextMessage(panelTask, panelContext, 'STEERED_PANEL');
   const attachment = 'panel-material.txt';
   const materialFile = 'TOOL_START_' + 'z'.repeat(289) + 'NEVER_IN_SUMMARY';
-  const outreachWithSkills = ownTimePrompt + '\n\nOUTREACH_SKILL_SUGGESTION';
+  const outreachWithMaterial = ownTimePrompt + '\n\nOUTREACH_PRIVATE_MATERIAL';
   let steering = false, waitingTool: ServerResponse | undefined;
   const f = await fixture({ retry: { enabled: false } }, (input, response) => {
     if (prompt(input) === contextSummaryPrompt) return answer(response, '阈值整理');
@@ -80,7 +80,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await submit(ownTimePrompt, 'review');
     await submit(ownTimePrompt, 'review');
     await submit(ownTimePrompt, 'review');
-    await submit(outreachWithSkills, 'review');
+    await submit(outreachWithMaterial, 'review');
     steering = true;
     await work.send(id, 'READ_FOR_SUMMARY');
     offset += 2000; work.backgroundTick();
@@ -144,7 +144,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     assert.ok(body.includes('我·工具] read ' + join(f.cwd, file)));
     assert.ok(body.includes('我·工具] read ' + materialFile.slice(0, 300)));
     assert.ok(!body.includes('NEVER_IN_SUMMARY'));
-    assert.ok(!body.includes('OUTREACH_SKILL_SUGGESTION'));
+    assert.ok(!body.includes('OUTREACH_PRIVATE_MATERIAL'));
     assert.ok(!body.includes('ENVIRONMENT_NOT_IN_SUMMARY'));
     assert.ok(!body.includes('RECENT_FOREGROUND'));
     for (const internal of [notice, ...legacyNotices, panel, steeredPanel, '[Miku 主动发言]', 'LEGACY_OUTREACH']) {

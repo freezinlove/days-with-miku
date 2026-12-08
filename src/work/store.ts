@@ -57,6 +57,10 @@ export class WorkStore {
   saveLife(id: string, value: unknown) { this.save('life', { id, value }); }
   pendingItems<T>() { return this.list<T>('pending_items'); }
   savePendingItem<T extends { id: string }>(value: T) { this.save('pending_items', value); }
+  deletePendingItem(id: string) { this.db.prepare('DELETE FROM pending_items WHERE id=?').run(id); }
+  tellPendingItem(id: string) {
+    this.db.prepare("UPDATE pending_items SET body=json_set(body,'$.told',json('true')) WHERE id=?").run(id);
+  }
   prunePendingItems(cutoff: number) {
     this.db.prepare("DELETE FROM pending_items WHERE json_extract(body,'$.at')<=?").run(cutoff);
   }

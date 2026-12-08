@@ -44,6 +44,7 @@ export type ProactiveTrigger = 'outreach' | 'greeting' | 'focus-start' | 'focus-
 
 export interface RunRecord {
   trigger?: ProactiveTrigger;
+  pendingItemId?: string;
   /** Entry zero is the initial input; following entries correspond to directives. */
   taskMessages?: (TaskMessage | null)[];
   id: string;

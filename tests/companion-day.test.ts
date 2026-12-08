@@ -23,7 +23,7 @@ const kinds = ['user', 'reply', 'musing', 'items', 'greeting', 'focus-start', 'f
   'worker-report', 'own-start', 'own-end', 'here', 'away', 'pomodoro'] as const;
 type Kind = typeof kinds[number];
 type Entry = { at: number; kind: Kind; detail: string };
-type Turn = { run: RunRecord; at: number; presence: PresenceState; phase?: PomodoroPhase; input?: string; role?: string; offered: string[] };
+type Turn = { run: RunRecord; at: number; presence: PresenceState; phase?: PomodoroPhase; input?: string; role?: string };
 type OwnTurn = { entry: Entry; duringMain: boolean; workers: number; phase?: PomodoroPhase; end?: number; summary?: string };
 
 function stamp(at: number) {
@@ -75,7 +75,7 @@ function day(id: string, random = seededRandom()) {
             utimesSync(file, new Date(now), new Date(now));
             utimesSync(dirname(file), new Date(now), new Date(now));
             options.onEvent({ type: 'tool-end', ...call });
-            const text = `写了 studio/${path}。\n${own.length % 2 ? '没什么要说的' : '外壳多了条有意思的线，想给你看'}`;
+            const text = `写了 studio/${path}。外壳多了条有意思的线，想给你看。`;
             liveOwn.summary = text;
             return { text };
           }
@@ -91,15 +91,12 @@ function day(id: string, random = seededRandom()) {
           }
           if (!options.speakingFirst) return { text: '嗯，我在听' };
 
-          // Use the first link of each pending item, exactly as offered to the model.
-          liveMain.offered = [...input.matchAll(/^  链接：(.+)$/gm)].map(match => match[1]!.split('、')[0]!.replaceAll('\\', '/'));
-          const link = liveMain.offered[0];
           const line = liveMain.run.trigger === 'greeting' ? '你回来啦'
             : liveMain.run.trigger === 'focus-start' ? '那我也开始啦'
             : liveMain.run.trigger === 'focus-rest' ? '歇一会儿吧'
             : liveMain.run.trigger === 'focus-end' ? '今天就到这儿'
             : input.includes('可以轻轻问一句还在不在') ? '嘿，你还在嘛？' : '刚想到一点小事';
-          return { text: link ? `${line} [小记](<${link}>)` : line };
+          return { text: line };
         },
         async steer() { return false; },
         async abort() {
@@ -156,7 +153,7 @@ function day(id: string, random = seededRandom()) {
     }
     if (event.sessionId !== work.companionId) return;
     if (run.status === 'running') {
-      liveMain = { run, at: Date.parse(run.startedAt), presence, phase, offered: [] };
+      liveMain = { run, at: Date.parse(run.startedAt), presence, phase };
       turns.set(run.id, liveMain);
     } else if (liveMain?.run.id === run.id) {
       const turn = liveMain;
@@ -166,11 +163,11 @@ function day(id: string, random = seededRandom()) {
         faults.push(`${stamp(now)} ${run.trigger ?? run.source} returned no line: ${run.error ?? run.status}`);
         return;
       }
-      const kind = run.trigger === 'outreach' ? (turn.offered.length ? 'items' : 'musing')
+      const kind = run.trigger === 'outreach' ? (run.pendingItemId ? 'items' : 'musing')
         : run.trigger ?? (run.source === 'notification' ? 'worker-report' : 'reply');
       const details = [
         run.result.replace(/<[^<>\n]*\/studio\//g, '<studio/'),
-        turn.offered.length ? `offered=${turn.offered.length}` : '',
+        run.pendingItemId ? 'items=1' : '',
         run.trigger === 'outreach' ? `unanswered=${unanswered(turn.input ?? '')}` : '',
       ];
       add(kind, details.filter(Boolean).join(' · '));
@@ -211,21 +208,20 @@ function day(id: string, random = seededRandom()) {
     assert.deepEqual(faults, [], 'the simulated backend must not lose or fail turns');
     assert.equal(liveMain, undefined, 'the companion has an unfinished turn at the end of the simulation');
     assert.ok(contacts().length, 'the scenario did not exercise any companion-initiated speech');
-    const mentioned = new Set<string>();
+    const told = new Set<string>();
     for (const turn of contacts()) {
       assert.ok(turn.input, `${stamp(turn.at)} did not reach the fake model`);
       if (!turn.run.trigger) continue; // a worker result is a delivery, not an unsolicited social turn
       assert.equal(turn.presence, 'here', `${turn.run.trigger} started while away at ${stamp(turn.at)}`);
-      if (turn.phase?.kind === 'work' && !turn.phase.paused) {
-        assert.equal(turn.run.trigger, 'focus-start', `unexpected speech during running focus at ${stamp(turn.at)}`);
+      if (turn.phase && !turn.phase.paused) {
+        assert.ok(turn.run.trigger === 'focus-start' || turn.run.trigger === 'focus-rest' && turn.phase.round === 1,
+          `unexpected speech during running focus at ${stamp(turn.at)}`);
       }
-      for (const link of turn.offered) {
-        assert.ok(!mentioned.has(link), `a previously linked item was offered again at ${stamp(turn.at)}: ${link}`);
-      }
-      const linked = turn.offered[0];
-      if (linked) {
-        assert.ok(turn.run.result?.includes(`(<${linked}>)`), 'the fake must mention one item in Markdown');
-        mentioned.add(linked);
+      const item = turn.run.pendingItemId;
+      assert.equal(Array.from(turn.input.matchAll(/^想跟对方说的这件事：$/gm)).length, Number(!!item));
+      if (item) {
+        assert.ok(!told.has(item), `a handed item was offered again at ${stamp(turn.at)}: ${item}`);
+        told.add(item);
       }
     }
     for (const [i, run] of own.entries()) {
@@ -316,8 +312,8 @@ scenario('02-unanswered', '开着但整天不理她', async d => {
     assert.equal(unanswered(input), i, `${stamp(turn.at)} must tell the model about ${i} unanswered contacts`);
     if (i >= 2) assert.match(input, /不再问对方在不在/, 'after two misses the model must be told to stop checking');
     if (input.includes('可以轻轻问一句还在不在')) checks++;
-    // A fixed midpoint random draw gives a 25-minute minimum and a 67.5-minute musing interval.
-    const need = Math.min(4 * hour, (turn.offered.length ? 25 : 67.5) * minute * 2 ** i);
+    // A fixed midpoint random draw gives a 10-minute minimum and a 67.5-minute musing interval.
+    const need = Math.min(4 * hour, (turn.run.pendingItemId ? 10 : 67.5) * minute * 2 ** i);
     const gap = turn.at - chain[i - 1]!.at;
     assert.ok(gap >= need, `${stamp(turn.at)}: ${i} unanswered, expected ≥${need / minute}min, got ${gap / minute}min`);
     if (need === 4 * hour && gap <= need + second) capSeen = true;
@@ -328,9 +324,8 @@ scenario('02-unanswered', '开着但整天不理她', async d => {
 }, () => 0.5);
 
 scenario('03-away-and-back', '一早打开就离开，晚上才回来', async d => {
-  const oldLink = 'miku:arcade/solder';
-  d.work.arcadeRecord({ kind: 'arcade', at: new Date(start - 3 * 24 * hour - minute),
-    gameName: '焊点', who: 'her', score: 400, beaten: { holder: 'her', score: 300 }, link: oldLink });
+  d.work.arcadeRecord({ kind: 'arcade', at: new Date(start - 3 * 24 * hour - minute), game: 'solder',
+    gameName: '焊点', who: 'her', score: 400, beaten: { holder: 'her', score: 300 } });
   await d.play('03:00', { '08:00': () => d.present('here'), '08:08': d.record, '08:10': () => d.present('away'),
     '20:00': () => d.present('here'), '23:30': () => d.present('away') });
   for (const [away, back] of [['08:10', '20:00'], ['23:30', '03:00']] as const) {
@@ -340,9 +335,11 @@ scenario('03-away-and-back', '一早打开就离开，晚上才回来', async d 
   const greeting = d.contacts().find(turn => turn.at >= local('20:00'));
   assert.equal(greeting?.run.trigger, 'greeting', 'returning after over six hours must first get a greeting');
   assert.match(greeting.input ?? '', /离开了 11 小时 50 分钟/);
-  assert.ok(greeting.offered.includes('miku:arcade/beat') && greeting.offered.some(link => link.includes('/studio/log/')),
-    'the return greeting must get the fresh arcade record and the accumulated own-time summary');
-  assert.ok(d.contacts().every(turn => !turn.input?.includes(oldLink)), 'an arcade record older than three days was offered');
+  assert.match(greeting.input ?? '', /【我自己的时间，12 月 8 日 08:00/, 'the return greeting gets the oldest item: the 08:00 own-time');
+  assert.doesNotMatch(greeting.input ?? '', /小游戏节拍/, 'one item per turn');
+  assert.ok(d.outreach().some(turn => turn.at > greeting.at && turn.input?.includes('小游戏节拍')),
+    'a later outreach must receive the 08:08 arcade record');
+  assert.ok(d.contacts().every(turn => !turn.input?.includes('小游戏焊点')), 'an arcade record older than three days was offered');
 });
 
 scenario('04-after-midnight', '熬夜到凌晨三点', async d => {
@@ -370,14 +367,16 @@ scenario('05-four-focus-rounds', '连续四轮专注，中间乱点跳过和暂�
   });
   const lines = d.contacts().filter(turn => turn.run.trigger?.startsWith('focus-'));
   assert.deepEqual(lines.map(turn => [turn.run.trigger, stamp(turn.at).slice(11)]), [
-    ['focus-start', '10:00:00'], ['focus-rest', '10:28:00'], ['focus-rest', '10:43:00'], ['focus-end', '11:23:00'],
-  ], 'only the initial start, rests that were actually stopped at, and the natural end should get a focus line');
+    ['focus-start', '10:00:00'], ['focus-rest', '10:28:00'], ['focus-end', '11:23:00'],
+  ], 'only the initial start, first rest and natural end should get a focus line');
   assert.deepEqual(d.moves.filter(move => move.at === local('10:58')).map(move => [move.action, move.node]),
     [['skip', 'rest'], ['skip', 'work']], 'both quick skips must really transition; the intermediate rest must not speak');
   assert.ok(!lines.some(turn => turn.at >= local('10:08') && turn.at <= local('10:11')), 'pausing/resuming must not trigger speech');
   const opening = lines[0]!;
-  assert.ok(d.own.some(run => run.phase?.id === opening.phase?.id && run.entry.at >= Date.parse(opening.run.endedAt!)),
-    'the first focus phase must start own-time after the start line has finished');
+  const own = d.own.filter(run => run.phase);
+  assert.equal(own.length, 1, 'a whole focus has at most one own-time run');
+  assert.ok(own[0]!.phase?.id === opening.phase?.id && own[0]!.entry.at >= Date.parse(opening.run.endedAt!),
+    'the focus own-time starts after the start line has finished');
 });
 
 scenario('06-continuous-workers', '白天开着，同时一直有 worker 在跑', async d => {
@@ -420,8 +419,8 @@ scenario('06-continuous-workers', '白天开着，同时一直有 worker 在跑'
   });
   assert.ok(mixed.some(({ prev }) => prev.run.source === 'notification') && mixed.some(({ turn }) => turn.run.source === 'notification'),
     'the day must exercise both orders of worker reports and companion-initiated speech');
-  for (const { prev, turn } of mixed) {
-    assert.ok(turn.at - prev.at >= 20 * minute,
-      `${prev.run.trigger ?? 'worker report'} at ${stamp(prev.at)} and ${turn.run.trigger ?? 'worker report'} at ${stamp(turn.at)} are less than 20 minutes apart`);
+  for (const { prev, turn } of mixed.filter(({ prev, turn }) => prev.run.source === 'notification' && turn.run.trigger === 'outreach')) {
+    assert.ok(turn.at - prev.at >= 5 * minute,
+      `outreach at ${stamp(turn.at)} came less than 5 minutes after the report at ${stamp(prev.at)}`);
   }
 }, () => 0);

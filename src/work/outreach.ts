@@ -1,10 +1,10 @@
-import { isAbsolute, resolve } from 'node:path';
 import type { PendingItem } from '../companion/index.js';
 import type { WorkStore } from './store.js';
 
 const minute = 60_000;
 const expiry = 3 * 24 * 60 * minute;
-type StoredItem = OmitDate<PendingItem> & { id: string; offered?: boolean; mentioned?: boolean };
+// Already-mentioned items from older releases are also told.
+type StoredItem = OmitDate<PendingItem> & { id: string; told?: boolean; mentioned?: boolean };
 type OmitDate<T> = T extends { at: Date } ? Omit<T, 'at'> & { at: number } : never;
 
 interface Timing {
@@ -17,26 +17,6 @@ interface Timing {
   counted?: boolean;
 }
 
-function fileKey(link: string) {
-  const path = link.replace(/[\\/]/g, '/');
-  if (!isAbsolute(path)) return;
-  const key = resolve(path).replaceAll('\\', '/');
-  return process.platform === 'win32' ? key.toLowerCase() : key;
-}
-
-function targets(text: string) {
-  const links = new Set<string>();
-  for (const match of text.matchAll(/\]\(\s*(?:<([^>\r\n]+)>|((?:\\[()]|[^\s()]|\([^()\s]*\))+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g)) {
-    const url = (match[1] ?? match[2]!).replace(/\\([()])/g, '$1');
-    let decoded = url;
-    try { decoded = decodeURIComponent(url); } catch { /* literal percent in a file name */ }
-    links.add(fileKey(decoded) ?? decoded);
-    const literalPath = fileKey(url);
-    if (literalPath) links.add(literalPath);
-  }
-  return links;
-}
-
 /** The one outreach opportunity implied by persisted messages, pending items and the clock. */
 export class Outreach {
   private timing: Timing;
@@ -44,7 +24,7 @@ export class Outreach {
     const gapAt = Math.max(history?.proactiveAt ?? -Infinity, history?.reportAt ?? -Infinity);
     this.timing = store.life<Timing>('outreach') ?? {
       proactiveAt: history?.proactiveAt ?? now, musing: this.draw(45, 90),
-      gapAt: Number.isFinite(gapAt) ? gapAt : now, gap: Number.isFinite(gapAt) ? this.draw(20, 30) : 0,
+      gapAt: Number.isFinite(gapAt) ? gapAt : now, gap: Number.isFinite(gapAt) ? this.draw(5, 15) : 0,
       unanswered: 0, awaitingAt: history?.awaitingAt,
     };
     this.save();
@@ -67,7 +47,7 @@ export class Outreach {
   }
 
   eligible(now: number, hasNew: boolean) {
-    const delay = (ms: number) => Math.min(ms * 2 ** Math.min(4, this.prospectiveUnanswered), 240 * minute);
+    const delay = (ms: number) => Math.min(ms * 2 ** this.prospectiveUnanswered, 240 * minute);
     return now >= this.timing.gapAt + delay(this.timing.gap)
       && (hasNew || now >= this.timing.proactiveAt + delay(this.timing.musing));
   }
@@ -86,7 +66,7 @@ export class Outreach {
 
   finished(now: number, kind: 'contact' | 'focus' | 'report' | 'silent') {
     this.timing.gapAt = now;
-    this.timing.gap = this.draw(20, 30);
+    this.timing.gap = this.draw(5, 15);
     if (kind !== 'report') {
       this.timing.proactiveAt = now;
       this.timing.musing = this.draw(45, 90);
@@ -99,29 +79,18 @@ export class Outreach {
   }
 
   add(id: string, item: PendingItem) {
-    this.store.savePendingItem({ ...item, id, at: item.at.getTime() } satisfies StoredItem);
-  }
-  private pending(now: number) {
-    this.store.prunePendingItems(now - expiry);
-    return this.store.pendingItems<StoredItem>().filter(item => !item.mentioned);
-  }
-  items(now: number): PendingItem[] {
-    return this.pending(now).map(item => ({ ...item, at: new Date(item.at) }));
-  }
-  hasNew(now: number, candidates: readonly { id: string }[]) {
-    return this.pending(now).some(item => !item.offered) || candidates.some(({ id }) => !this.store.life('offered-skill:' + id));
-  }
-  offer(now: number, candidates: readonly { id: string }[]) {
-    for (const item of this.pending(now)) if (!item.offered) this.store.savePendingItem({ ...item, offered: true });
-    for (const { id } of candidates) this.store.saveLife('offered-skill:' + id, true);
-  }
-  mention(now: number, reply: string) {
-    const links = targets(reply);
-    if (!links.size) return;
-    for (const item of this.pending(now)) {
-      if (item.kind === 'arcade' ? links.has(item.link) : item.links.some(path => links.has(fileKey(path) ?? path))) {
-        this.store.savePendingItem({ ...item, mentioned: true });
+    if (item.kind === 'arcade') {
+      for (const old of this.store.pendingItems<StoredItem>()) {
+        if (!old.told && !old.mentioned && old.kind === 'arcade' &&
+            (old.game === undefined ? old.gameName === item.gameName : old.game === item.game)) this.store.deletePendingItem(old.id);
       }
     }
+    this.store.savePendingItem({ ...item, id, at: item.at.getTime() } satisfies StoredItem);
   }
+  next(now: number): { id: string; item: PendingItem } | undefined {
+    this.store.prunePendingItems(now - expiry);
+    const item = this.store.pendingItems<StoredItem>().sort((a, b) => a.at - b.at).find(item => !item.told && !item.mentioned);
+    if (item) return { id: item.id, item: { ...item, at: new Date(item.at) } as PendingItem };
+  }
+  tell(id: string) { this.store.tellPendingItem(id); }
 }

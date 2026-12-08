@@ -37,12 +37,11 @@ export class Director {
    * @param {{now:number, workers:number, companionRunning:boolean, companionStreaming:boolean,
    *   companionRunId?:string, companionSource?:string, outreach?:boolean, userSendAt?:number,
    *   choosingMusic?:boolean, inputBusy:boolean, panelOpen:boolean, hour:number,
-   *   ownTime?:boolean, focusing?:boolean, steps?:{key:string,text:string}[]}} f product facts
-   *   (ownTime: her own time is running; focusing: a focus phase is counting, not paused;
-   *   steps: worker and own-time steps in arrival order)
+   *   ownTime?:boolean, focusing?:boolean}} f product facts
+   *   (ownTime: her own time is running; focusing: a focus phase is counting, not paused)
    * @param {{action:string, ready:boolean, camera:{target:string}}} scene performer state
-   * @returns {{perform?:string, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt',
-   *   holdReply:boolean, herPlay?:boolean, screen:{key:string,text:string}[]|null}}
+   * @returns {{perform?:string, quiet?:boolean, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt',
+   *   holdReply:boolean, herPlay?:boolean}} quiet: she picks up the phone herself, without the message bubble
    */
   step(f, scene) {
     const p = this.prev, now = f.now;
@@ -70,8 +69,8 @@ export class Director {
     }
     this.prev = f;
 
-    // Where she should be. Typing means real work: a worker or her own time is running.
-    const working = f.workers > 0 || !!f.ownTime;
+    // Where she should be. She types while a worker or her own time runs, and through a focus phase.
+    const working = f.workers > 0 || !!f.ownTime || !!f.focusing;
     let want;
     if (this.phone) want = 'phone-reading';
     else if (working) want = 'typing';
@@ -83,7 +82,6 @@ export class Director {
       reply: want === 'phone-reading' && f.companionStreaming, follow: close,
       // Her new reply waits until she is actually reading the phone.
       holdReply: !!this.phone && scene.action !== 'phone-reading',
-      screen: working ? (f.steps || []) : null,
     };
     if (f.panelOpen && scene.camera.target === 'phone') out.shot = 'main';
     else if (close && scene.action === 'phone-reading' && scene.ready && scene.camera.target === 'main') out.shot = 'phone';
@@ -93,6 +91,8 @@ export class Director {
     else if (scene.camera.target === 'crt') out.shot = 'main';
     if (!scene.ready) return out;
     out.perform = this.exit(scene.action, want, now);
+    // Only the user's message arrives as a bubble; when she reaches out or reports, she just picks it up.
+    if (want === 'phone-reading' && out.perform && !this.phone.user) out.quiet = true;
     if (out.perform === 'handheld-dock/seated-idle' && this.playedThrough) out.herPlay = true;
     if (out.perform?.startsWith('handheld-')) this.playedThrough = false;
     if (!f.choosingMusic && out.perform?.startsWith('phone-putdown') && scene.camera.target === 'phone') out.shot = 'main';

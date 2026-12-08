@@ -65,7 +65,7 @@ export class Arcade {
       : who === 'her' && previous !== undefined && score > previous ? { holder: who, score: previous } : undefined;
     const at = new Date(this.now());
     this.db.prepare('INSERT INTO scores(game, who, score, at) VALUES(?, ?, ?, ?)').run(game, who, score, at.toISOString());
-    if (beaten) this.changed({ kind: 'arcade', at, gameName: games[game].name, who, score, beaten, link: 'miku:arcade/' + game });
+    if (beaten) this.changed({ kind: 'arcade', at, game, gameName: games[game].name, who, score, beaten });
     return { board: this.board(), ...(who === 'her' && { her: { game, score } }) };
   }
   close() { this.db.close(); }

@@ -78,12 +78,6 @@ export function createMusic({ desktop, api, onChange, onOpenCrt }) {
   });
   return {
     reload, play, state,
-    /** Her miku:music/<file> link: plays only when the user clicks it. */
-    async playFile(file) {
-      const i = tracks.findIndex(track => track.file === file);
-      if (i < 0) throw new Error('音乐文件夹里没有 ' + file);
-      await play(i);
-    },
     duck(playing, source = 'panel') {
       if (playing) playingPreviews.add(source); else playingPreviews.delete(source);
       applyVolume();
