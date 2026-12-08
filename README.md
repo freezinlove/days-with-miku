@@ -221,7 +221,7 @@ start 启动隐藏的独立后台进程，日志在数据目录下的 server.log
 
 ## 使用
 
-Windows 上如果 worker 在 Bash 里对 Windows 盘符报 `No such file or directory`，在该工具内用 `pwd` 确认实际目录。Pi 自动找到的 Bash 可能是 WSL，它使用 `/mnt/x/…` 一类路径。需要使用 Git Bash 时，在个人 Miku 数据目录的 `pi/settings.json` 中将 `shellPath` 设为本机 Git 的 `bin/bash.exe` 实际路径。
+Windows 上，如果 Pi 只找到 WSL 启动器或没有找到 Bash，Miku 会从 PATH 和常见安装位置查找 Git Bash，仍找不到时改用 PowerShell。要指定自己的 Bash，可在个人 Miku 数据目录的 `pi/settings.json` 中设置 `shellPath`，显式设置优先。
 
 任务详情中的 `Provider finish_reason: content_filter` 表示兼容接口返回了这个结束原因。Pi 将这次执行记录为失败。具体触发原因需要服务商提供诊断信息，此前成功执行的工具操作可以在任务详情中核对。
 

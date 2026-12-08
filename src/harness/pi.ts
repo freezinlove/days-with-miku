@@ -17,6 +17,7 @@ import { configureModel, draftMatches, registerConnections } from './models.js';
 import { bookPath, readBook } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
+import { configureSessionShell } from './shell.js';
 import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, outreachType, promptReview, restoreLegacyOutreachTools, workUpdateType } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
@@ -318,6 +319,7 @@ export class PiSessionFactory implements ExecutionFactory {
       : SessionManager.create(options.cwd, sessionDir);
     const trustStore = new ProjectTrustStore(agentDir), resolveTrust = hasTrustRequiringProjectResources(options.cwd);
     const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
+    const usePowerShell = configureSessionShell(settings);
     const native = await piNative();
     const summarize = companionSummarizer(runtime);
     native.http.applyHttpProxySettings(settings.getGlobalSettings().httpProxy);
@@ -397,9 +399,14 @@ export class PiSessionFactory implements ExecutionFactory {
       writeFileSync(ref, JSON.stringify(manager.getHeader()) + '\n', { flag: 'wx', mode: 0o600 });
       manager.setSessionFile(ref);
     }
+    const powershell = usePowerShell();
     const { session, modelFallbackMessage } = await createAgentSessionFromServices({
       services, model, sessionManager: manager, customTools,
-      tools: options.memoryReview ? ['read','bash','edit','write'] : options.skillReview && !reviewSource ? customTools.map(tool => tool.name) : undefined,
+      tools: options.memoryReview ? ['read', powershell ? 'powershell' : 'bash', 'edit', 'write']
+        : options.skillReview && !reviewSource ? customTools.map(tool => tool.name)
+        : powershell ? ['-bash', '+powershell'] : undefined,
+      // An old transcript or extension must not reactivate the unusable bash tool.
+      excludeTools: powershell && !(options.skillReview && !reviewSource) ? ['bash'] : undefined,
     });
     if (isMain) applyCompanionContextWindow(settings, session.model);
     if (modelFallbackMessage) notice(modelFallbackMessage, 'warning');

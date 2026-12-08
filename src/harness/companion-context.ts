@@ -147,7 +147,8 @@ function legacyWorkUpdate(text: string) {
 function panelMessage(text: string) {
   // Pi's CLI attachment handling prepends <file> blocks to the user text.
   const prompt = text.replace(/^(?:<file name="[^"]+">[\s\S]*?<\/file>\n)+/, '');
-  return /^（用户在看任务「[\s\S]*?」，任务 ID：[^\r\n]+。）(?:\r?\n|$)/.test(prompt);
+  // Older releases named the task ID; current panel messages name only the sessionId.
+  return /^（用户在看任务「[\s\S]*?」，(?:任务 ID|sessionId)：[^\r\n]+。）(?:\r?\n|$)/.test(prompt);
 }
 
 function labelUserMessages(messages: Message[], manager: ExtensionContext['sessionManager']) {

@@ -267,6 +267,14 @@ export class WorkService {
   }
 
   getSession(id: string) { return this.store.session(id); }
+  resolveSession(id: string): string {
+    if (this.store.hasSession(id)) return id;
+    const tasks = this.store.tasks();
+    const task = tasks.find(item => item.id === id);
+    if (task) return task.sessionId;
+    const recent = tasks.slice(-5).reverse().map(item => `「${item.title}」sessionId：${item.sessionId}`);
+    throw new Error([`找不到任务：${id}`, ...recent].join('\n'));
+  }
   private personalContext(history?: string) {
     try { return this.memory.notes.context(history); }
     catch (error) {
@@ -471,7 +479,8 @@ export class WorkService {
   }
 
   taskResult(id: string) {
-    const task = this.store.tasks().find(item => item.id === id);
+    const tasks = this.store.tasks();
+    const task = tasks.find(item => item.id === id) ?? tasks.find(item => item.sessionId === id);
     if (!task) throw new Error('找不到任务');
     const session = this.getSession(task.sessionId);
     return { task, session, run: this.getRun(task.runId), workspace: session.workspaceId ? this.getFiles().get(session.workspaceId) : undefined };
@@ -951,7 +960,7 @@ export class WorkService {
     if (pending.length === 0) return;
     const results = pending.map(task => {
       const run = this.getRun(task.runId);
-      return { id: task.id, title: task.title, status: run.status, result: run.result ?? '', files: run.files, error: run.error };
+      return { sessionId: task.sessionId, title: task.title, status: run.status, result: run.result ?? '', files: run.files, error: run.error };
     });
     this.queueMessage(this.companionId, `工作有更新：${JSON.stringify(results)}。`, 'notification', { notice: {
       taskIds: pending.map(task => task.id),

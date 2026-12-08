@@ -84,11 +84,10 @@ test('desktop reconnect replaces display state and queued messages promoted to s
 });
 
 test('a message about a task carries the reference, quoted step, annotations and the original words', () => {
-  const text = contextMessage({ id: 'task-1', title: '报表按月筛选', sessionId: 'worker-1' }, { taskId: 'task-1', step: 1, notes: ['按钮换蓝色', ''] },
+  const text = contextMessage({ title: '报表按月筛选', sessionId: 'worker-1' }, { taskId: 'task-1', step: 1, notes: ['按钮换蓝色', ''] },
     '文件名用两位月份', { tool: 'bash', detail: 'npm test' });
-  assert.match(text, /报表按月筛选.*task-1/);
-  assert.match(text, /原 worker 的 sessionId：worker-1/);
-  assert.doesNotMatch(text, /work_message/);
+  assert.equal(text.split('\n')[0], '（用户在看任务「报表按月筛选」，sessionId：worker-1。）');
+  assert.doesNotMatch(text, /task-1|work_message/);
   assert.match(text, /引用第 2 步：bash npm test/);
   assert.match(text, /1\. 按钮换蓝色\n2\. （没写说明，见截图）/);
   assert.match(text, /用户原话：文件名用两位月份$/);
@@ -118,7 +117,8 @@ test('desktop routes: task steps, message context, notification task ids and the
     const sent = factory.inputs.findLast(input => input.text.includes('用户原话'))!.text;
     assert.match(sent, /用户引用的文件：月报\.csv/);
     assert.match(sent, /引用第 1 步：bash npm test/);
-    assert.ok(sent.includes(task.id) && sent.includes(task.title));
+    assert.ok(sent.startsWith(`（用户在看任务「${task.title}」，sessionId：${task.sessionId}。）`));
+    assert.ok(!sent.includes(task.id));
     assert.match(sent, /1\. 蓝色\n2\. （没写说明，见截图）/);
     assert.match(sent, /用户原话：文件名用两位月份$/);
     const inputRun = app.work.snapshot().runs.find(run => run.input === sent)!;
