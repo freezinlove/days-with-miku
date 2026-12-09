@@ -17,12 +17,12 @@ function setup(t: TestContext, withNotices = false) {
   return { tmp, factory, clock, options, work, id: work.companionId };
 }
 
-test('idle companion persists a single message immediately and opens no runtime before two seconds', async t => {
+test('idle companion persists a single message immediately and opens no runtime before three seconds', async t => {
   const { work, id, factory, clock } = setup(t);
   const first = await work.send(id, '只说一句');
   assert.equal(first.delivery, 'queued');
   assert.equal(work.getRun(first.runId).input, '只说一句');
-  clock.tick(work, 1999);
+  clock.tick(work, 2999);
   assert.equal(work.getRun(first.runId).status, 'queued');
   assert.deepEqual(factory.opened, []);
   clock.tick(work, 1);
@@ -57,7 +57,7 @@ test('HTTP and SSE publish a three-message batch in order and the execution and 
   assert.equal(run?.mergedDirectives, 2);
   assert.deepEqual([run!.input, ...run!.directives], words);
   assert.equal(snapshot.runs.length, 1);
-  clock.tick(work, 1999); assert.equal(factory.opened.length, 0);
+  clock.tick(work, 2999); assert.equal(factory.opened.length, 0);
   clock.tick(work, 1);
   await until(() => factory.pending.has(id));
   const prompt = words.join('\n\n');
@@ -70,57 +70,112 @@ test('HTTP and SSE publish a three-message batch in order and the execution and 
   assert.deepEqual(await work.companionQuotes(['u12345678']), [{ prompt }]);
 });
 
-test('POST typing is silent on its own and extends the open user batch until the last signal plus two seconds', async t => {
+test('POST typing waits indefinitely on a draft and measures three seconds from the last message, not the clear', async t => {
   const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
   const config = loadConfig(tmp.dir('state'));
   const { work, close } = await startServer(config, factory, clock.now);
   t.after(async () => { await close(); tmp.cleanup(); });
-  const type = () => sendTyping(config.dataDir);
+  const type = (draft: boolean) => sendTyping(config.dataDir, draft);
   const send = (text: string) => request<MessageReceipt>(config.dataDir, '/messages', { text });
   const before = work.snapshot();
-  assert.deepEqual(await type(), { ok: true });
+  assert.deepEqual(await type(true), { ok: true });
   clock.tick(work, 2000);
   assert.deepEqual(work.snapshot(), before);
-  assert.equal(factory.opened.length, 0);
-  await assert.rejects(request(config.dataDir, '/typing', { sessionId: work.companionId }), /空 JSON 对象/);
+  await assert.rejects(request(config.dataDir, '/typing', {}), /draft 必须为布尔值/);
+  await assert.rejects(request(config.dataDir, '/typing', { draft: 'false' }), /draft 必须为布尔值/);
   const first = await send('第一条');
-  for (let i = 0; i < 3; i++) {
-    clock.tick(work, 1000);
-    const seq = work.snapshot().seq;
-    await type();
-    assert.equal(work.snapshot().seq, seq);
-    assert.equal(work.getRun(first.runId).status, 'queued');
-  }
+  clock.tick(work, 2 * 60 * 60_000);
+  assert.equal(factory.opened.length, 0);
+  assert.equal(work.getRun(first.runId).status, 'queued');
   assert.deepEqual(await send('还有一句'), first);
-  clock.tick(work, 1000); await type();
-  clock.tick(work, 1999); assert.equal(factory.opened.length, 0);
+  clock.tick(work, 2000);
+  const seq = work.snapshot().seq;
+  assert.deepEqual(await type(false), { ok: true });
+  assert.equal(work.snapshot().seq, seq);
+  clock.tick(work, 999);
+  assert.equal(factory.opened.length, 0);
   clock.tick(work, 1);
   await until(() => factory.pending.has(work.companionId));
   assert.equal(factory.inputs[0]!.text, '第一条\n\n还有一句');
   factory.finish(work.companionId); await work.wait(work.companionId);
 });
 
-test('typing does not interrupt live steering or delay a rejected steer queued for the next turn', async t => {
+test('the last SSE disconnect clears the draft, but closing one of two streams does not', async t => {
+  const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
+  const config = loadConfig(tmp.dir('state'));
+  const { work, close } = await startServer(config, factory, clock.now);
+  const controllers = [new AbortController(), new AbortController()];
+  const ready = new Set<number>();
+  const streams = controllers.map(({ signal }, i) => events(config.dataDir, event => {
+    if (event.type === 'snapshot') ready.add(i);
+  }, signal));
+  t.after(async () => { controllers.forEach(a => a.abort()); await Promise.all(streams); await close(); tmp.cleanup(); });
+  await until(() => ready.size === 2);
+  await sendTyping(config.dataDir, true);
+  const receipt = await request<MessageReceipt>(config.dataDir, '/messages', { text: '等窗口关闭' });
+  controllers[0]!.abort(); await streams[0];
+  clock.tick(work, 60_000);
+  assert.equal(work.getRun(receipt.runId).status, 'queued');
+  controllers[1]!.abort(); await streams[1];
+  await until(() => { clock.tick(work, 0); return factory.pending.has(work.companionId); });
+  assert.equal(factory.inputs[0]?.text, '等窗口关闭');
+  factory.finish(work.companionId); await work.wait(work.companionId);
+});
+
+test('while the companion replies, ordinary user messages batch for the next turn and honor the draft', async t => {
   const { work, id, factory, clock } = setup(t);
-  const open = factory.open.bind(factory);
-  factory.open = async options => {
-    const handle = await open(options);
-    return { ...handle, steer: async text => text === '收尾新消息' ? false : handle.steer(text) };
-  };
   const first = await work.send(id, '开始');
   clock.tick(work);
   await until(() => factory.pending.has(id));
-  work.typing();
-  assert.deepEqual(await work.send(id, '插话'), { runId: first.runId, delivery: 'steering' });
-  assert.deepEqual(factory.steering, [{ id, text: '插话' }]);
-  assert.deepEqual(work.getRun(first.runId).directives, ['插话']);
-  const next = await work.send(id, '收尾新消息');
+  work.typing(true);
+  const next = await work.send(id, '第一条下一轮消息');
   assert.equal(next.delivery, 'queued');
-  assert.deepEqual(work.getRun(first.runId).directives, ['插话']);
-  assert.equal(factory.inputs.length, 1);
+  assert.deepEqual(await work.send(id, '第二条下一轮消息'), next);
+  assert.deepEqual(work.getRun(first.runId).directives, []);
+  assert.deepEqual(factory.steering, []);
   factory.finish(id);
-  await until(() => factory.inputs.at(-1)?.text === '收尾新消息');
-  assert.equal(work.getRun(next.runId).startedAt, new Date(clock.now()).toISOString());
+  await until(() => work.getRun(first.runId).status === 'returned');
+  clock.tick(work, 20_000);
+  assert.equal(work.getRun(next.runId).status, 'queued');
+  work.typing(false);
+  clock.tick(work, 0);
+  await until(() => factory.pending.has(id));
+  assert.equal(factory.inputs.at(-1)?.text, '第一条下一轮消息\n\n第二条下一轮消息');
+  factory.finish(id); await work.wait(id);
+  assert.equal(factory.inputs.length, 2);
+});
+
+test('explicit steer can promote a queued batch without replaying it, even with a draft', async t => {
+  const { work, id, factory, clock } = setup(t);
+  const first = await work.send(id, '开始');
+  clock.tick(work);
+  await until(() => factory.pending.has(id));
+  work.typing(true);
+  assert.deepEqual(await work.send(id, '显式插话', 'steer'), { runId: first.runId, delivery: 'steering' });
+  const queued = await work.send(id, '排队补充');
+  await work.send(id, '连着补充');
+  assert.deepEqual(await work.send(id, { queuedRunId: queued.runId }, 'steer'), { runId: first.runId, delivery: 'steering' });
+  assert.deepEqual(factory.steering.map(s => s.text), ['显式插话', '排队补充\n\n连着补充']);
+  assert.equal(work.getRun(queued.runId).status, 'steered');
+  factory.finish(id); await work.wait(id);
+  work.typing(false);
+  clock.tick(work);
+  assert.equal(factory.inputs.length, 1);
+});
+
+test('while the companion replies, the next batch still waits three seconds after its last message', async t => {
+  const { work, id, factory, clock } = setup(t);
+  const first = await work.send(id, '开始');
+  clock.tick(work);
+  await until(() => factory.pending.has(id));
+  const next = await work.send(id, '短回复时发来的消息');
+  factory.finish(id);
+  await until(() => work.getRun(first.runId).status === 'returned');
+  clock.tick(work, 2999);
+  assert.equal(work.getRun(next.runId).status, 'queued');
+  clock.tick(work, 1);
+  await until(() => factory.pending.has(id));
+  assert.equal(factory.inputs.at(-1)?.text, '短回复时发来的消息');
   factory.finish(id); await work.wait(id);
 });
 
@@ -136,12 +191,12 @@ test('a completed task queues behind the waiting user turn and ignores typing on
   assert.deepEqual(notice.taskIds, [task.id]);
   assert.equal(notice.reportedRuns?.[task.id], task.runId);
   assert.deepEqual(await work.send(id, '最后一句'), user);
-  clock.tick(work, 1999);
+  clock.tick(work, 2999);
   assert.equal(mainRuns().length, 2);
   assert.equal(factory.inputs.filter(input => input.id === id).length, 0);
   clock.tick(work, 1);
   await until(() => factory.pending.has(id));
-  work.typing();
+  work.typing(true);
   factory.finish(id); await work.wait(id);
   assert.deepEqual(factory.inputs.filter(input => input.id === id).map(input => input.text), ['我先说完\n\n最后一句', notice.input]);
   assert.match(notice.input, /任务结果/);
@@ -174,7 +229,7 @@ test('typing alone delays neither proactive runs nor worker follow-ups', async t
   const { work, id, factory, tmp } = setup(t);
   const worker = work.delegate('工作', '首轮', tmp.dir('project'));
   await until(() => factory.pending.has(worker.sessionId));
-  work.typing();
+  work.typing(true);
   const outreach = work.submit(id, '主动开口', 'review');
   const next = await work.send(worker.sessionId, '原工作下一轮');
   assert.equal(outreach.status, 'running');
@@ -191,7 +246,7 @@ test('closing a waiting batch keeps its messages interrupted and never replays t
   const { work, id, factory, clock, options } = setup(t);
   const receipt = await work.send(id, '等待中的消息');
   await work.send(id, '[表情:委屈]');
-  work.typing();
+  work.typing(true);
   await work.close();
   const reopened = new WorkService(options);
   try {
@@ -201,4 +256,21 @@ test('closing a waiting batch keeps its messages interrupted and never replays t
     assert.deepEqual([run.input, ...run.directives], ['等待中的消息', '[表情:委屈]']);
     assert.equal(factory.opened.length, 0);
   } finally { await reopened.close(); }
+});
+
+test('round 2 #11: clearing a long-held draft releases an overdue message by the next one-second tick', async t => {
+  const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
+  const config = loadConfig(tmp.dir('state'));
+  const { work, close } = await startServer(config, factory, clock.now);
+  t.after(async () => { await close(); tmp.cleanup(); });
+  await sendTyping(config.dataDir, true);
+  const receipt = await request<MessageReceipt>(config.dataDir, '/messages', { text: '等我把草稿清空' });
+  clock.tick(work, 24 * 60 * 60_000);
+  assert.equal(work.getRun(receipt.runId).status, 'queued');
+  assert.deepEqual(factory.opened, []);
+  await sendTyping(config.dataDir, false);
+  clock.tick(work, 1000); // WorkService starts its background poll at this cadence.
+  await until(() => factory.pending.has(work.companionId));
+  assert.equal(factory.inputs[0]?.text, '等我把草稿清空');
+  factory.finish(work.companionId); await work.wait(work.companionId);
 });

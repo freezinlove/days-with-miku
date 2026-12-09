@@ -82,7 +82,8 @@ export type ArcadeRequest = { game: ArcadeGame; score: number } | { herPlay: tru
 export interface ArcadeResult { board: ArcadeBoard; her?: { game: ArcadeGame; score: number } }
 // RunRecord.mergedDirectives counts the leading directives sent with input in the initial prompt.
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord } from './work/index.js';
-/** POST /typing takes an empty object and returns an acknowledgement only. */
+/** POST /typing reports whether the composer contains a draft, only when that changes. */
+export interface TypingRequest { draft: boolean; }
 export interface TypingReceipt { ok: true; }
 export type { ScheduleInput, ScheduleRecord } from './work/index.js';
 export type { WorkspaceState, WorkspaceRecord, RevisionInfo, RevisionDiff, OperationInfo } from './workspace/index.js';

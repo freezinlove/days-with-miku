@@ -61,7 +61,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   const id = work.companionId;
   const send = async (input: string) => {
     await work.send(id, input, 'followUp');
-    offset += 2000; work.backgroundTick();
+    offset += 3000; work.backgroundTick();
     await work.wait(id);
   };
   const submit = async (input: string, source: 'notification' | 'review') => {
@@ -75,7 +75,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await submit(notice, 'notification');
     for (const legacy of legacyNotices) await submit(legacy, 'notification');
     await work.send(id, panel, 'followUp', 'user', [join(f.cwd, attachment)], { ...panelContext, title: panelTask.title, text: panelWords });
-    offset += 2000; work.backgroundTick();
+    offset += 3000; work.backgroundTick();
     await work.wait(id);
     await submit(ownTimePrompt, 'review');
     await submit(ownTimePrompt, 'review');
@@ -83,7 +83,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await submit(outreachWithMaterial, 'review');
     steering = true;
     await work.send(id, 'READ_FOR_SUMMARY');
-    offset += 2000; work.backgroundTick();
+    offset += 3000; work.backgroundTick();
     await until(() => !!waitingTool, 8000);
     // Pi assigns the entry ID to a panel directive delivered during a streaming turn.
     await work.send(id, steeredPanel, 'steer', 'user', undefined, { ...panelContext, title: panelTask.title, text: 'STEERED_PANEL' });
@@ -183,7 +183,7 @@ test('personal notes and monthly paths stay fixed until successful idle or Pi th
   const id = work.companionId;
   const send = async (input: string) => {
     const { runId } = await work.send(id, input);
-    offset += 2000; work.backgroundTick();
+    offset += 3000; work.backgroundTick();
     await work.wait(id);
     assert.equal(work.getRun(runId).status, 'returned');
   };

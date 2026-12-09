@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { Arcade } from '../src/arcade.js';
 import { loadConfig } from '../src/config.js';
 import { request } from '../src/client.js';
@@ -10,7 +11,7 @@ import type { PendingItem } from '../src/companion/index.js';
 import { Pomodoro } from '../src/pomodoro.js';
 import { startServer } from '../src/server.js';
 import { WorkService, type WorkEvent } from '../src/work/index.js';
-import { drawMood } from '../src/work/own-time.js';
+import { drawMood, OwnTime } from '../src/work/own-time.js';
 import { Outreach } from '../src/work/outreach.js';
 import { WorkStore } from '../src/work/store.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
@@ -22,7 +23,7 @@ const arcadeItem = { kind: 'arcade', game: 'solder', gameName: '焊点', who: 'h
   beaten: { holder: 'her', score: 40 } } as const;
 
 function life(start = new Date(2026, 11, 8, 12).getTime(), extra: {
-  personalMemory?: boolean; configured?: () => typeof model | undefined;
+  personalMemory?: boolean; configured?: () => typeof model | undefined; maxWorkers?: number; notifyCompanion?: boolean;
 } = {}) {
   const tmp = temporary(), dataDir = tmp.dir('state'), events: WorkEvent[] = [];
   let time = start;
@@ -31,7 +32,8 @@ function life(start = new Date(2026, 11, 8, 12).getTime(), extra: {
   function open() {
     factory = new ControlledFactory();
     work = new WorkService({ dataDir, factory, companionPrompt: 'fixture persona', personalMemory: extra.personalMemory,
-      defaultModel: extra.configured ?? (() => model), now: () => time, random: () => 0, automaticSkillReviews: false });
+      defaultModel: extra.configured ?? (() => model), now: () => time, random: () => 0, automaticSkillReviews: false,
+      maxWorkers: extra.maxWorkers, notifyCompanion: extra.notifyCompanion });
     work.subscribe(event => events.push(event));
   }
   open();
@@ -46,9 +48,12 @@ function life(start = new Date(2026, 11, 8, 12).getTime(), extra: {
     async here() { work.reportPresence('here'); tick(); await this.finishMain(); },
     async say(text = '用户原话') {
       const r = await work.send(main(), text);
-      tick(2000);
+      tick(3000);
       await this.finishMain();
       return r.runId;
+    },
+    async finishSpeechIfRunning(text = 'NO_REPLY') {
+      if (work.snapshot().runs.some(r => r.sessionId === main() && r.status === 'running')) await this.finishMain(text);
     },
     ownRuns() { return factory.opened.filter(o => o.ownTime); },
     async own() { await until(() => this.ownRuns().some(o => factory.pending.has(o.id))); return this.ownRuns().at(-1)!; },
@@ -91,7 +96,8 @@ test('startup renames old notes in place and emits one persisted plain warning f
 
 test('own-time waits for a model, off/low settings, idle chats, running and queued work', async () => {
   let configured: typeof model | undefined;
-  const f = life(undefined, { configured: () => configured });
+  const start = new Date(2026, 11, 8, 12).getTime();
+  const f = life(start, { configured: () => configured });
   try {
     f.tick(); assert.equal(f.work.snapshot().activity.running, false);
     configured = model;
@@ -112,11 +118,13 @@ test('own-time waits for a model, off/low settings, idle chats, running and queu
     f.tick(); assert.equal(f.ownRuns().length, 0);
     f.factory.finish(ordinary.id); await f.work.wait(ordinary.id);
     await f.say();
-    f.tick(5 * min - 1); assert.equal(f.work.snapshot().activity.running, false);
+    f.tick(3 * hour - (f.now() - start) - 1);
+    assert.equal(f.work.snapshot().activity.running, false);
+    await f.finishSpeechIfRunning();
     f.tick(1); await f.finishOwn();
-    f.tick(119 * min); assert.equal(f.work.snapshot().activity.running, false);
-    if (f.work.snapshot().runs.at(-1)?.status === 'running') await f.finishMain();
-    f.tick(min); await f.finishOwn('低档冷却完成。');
+    f.tick(4 * hour - 1); assert.equal(f.work.snapshot().activity.running, false);
+    await f.finishSpeechIfRunning();
+    f.tick(1); await f.finishOwn('低档冷却完成。');
     assert.equal(f.ownRuns().length, 2);
   } finally { await f.close(); }
 });
@@ -124,7 +132,7 @@ test('own-time waits for a model, off/low settings, idle chats, running and queu
 test('own-time is detached, emits real steps, keeps working while chat and worker start, and publishes a log and links', async () => {
   const f = life();
   try {
-    await f.here(); f.tick();
+    await f.here(); f.tick(hour);
     const own = await f.own();
     const project = f.tmp.dir('state/companion-workspace/studio/walkman');
     const file = join(project, 'notes.md');
@@ -141,20 +149,23 @@ test('own-time is detached, emits real steps, keeps working while chat and worke
     await until(() => f.factory.pending.has(worker.sessionId));
     f.work.reportListening({ file: 'song.flac', title: '歌', artist: '人', playing: false });
     const run = await f.work.send(f.main(), '在做什么？');
-    f.tick(2000);
+    f.tick(3000);
     await until(() => f.factory.pending.has(f.main()));
     assert.equal(f.work.companionInputFor()?.prompt, '在做什么？');
-    await f.work.send(f.main(), '补一句');
-    assert.deepEqual(f.factory.steering.map(s => s.text), ['补一句']);
+    const followup = await f.work.send(f.main(), '补一句');
+    assert.equal(followup.delivery, 'queued');
+    assert.deepEqual(f.factory.steering, []);
     const env = f.factory.environments;
     assert.equal(env.length, 1);
     assert.match(env[0]!.text, /暂停在：人 - 歌（song\.flac）.*磁带/);
     await f.finishMain();
     assert.equal(f.work.getRun(run.runId).input, '在做什么？');
+    f.tick(3000); await f.finishMain();
+    assert.equal(f.work.getRun(followup.runId).status, 'returned');
     assert.equal(f.work.snapshot().activity.running, true);
     f.factory.finish(worker.sessionId); await f.work.wait(worker.sessionId); await f.work.wait(f.main());
     assert.equal(env.at(-1)?.id, f.main());
-    assert.equal(env.length, 2, 'work result also receives a hidden environment');
+    assert.equal(env.length, 3, 'both user turns and the work result receive a hidden environment');
     f.work.reportPresence('away');
     f.tick(90 * min);
     const summary = `最新小结。写了 ${file}。想给你看看我的随身听。`;
@@ -175,7 +186,7 @@ test('own-time is detached, emits real steps, keeps working while chat and worke
     assert.ok(input.includes(file) && input.includes('最新小结') && !input.includes(log));
     assert.equal(f.work.snapshot().runs.at(-1)?.input, '');
     await f.finishMain('[看作品](<' + file.split('\\').join('/') + '>)');
-    f.tick();
+    f.tick(75 * min);
     const next = await f.own();
     const material = f.factory.inputs.find(i => i.id === next.id)!.text;
     assert.match(material, /最新小结[\s\S]*walkman\//);
@@ -190,16 +201,16 @@ test('own-time is detached, emits real steps, keeps working while chat and worke
 test('normal cooldown, clock jumps, errors and interrupted own-time never replay; repeated errors warn once', async () => {
   const f = life();
   try {
-    await f.here(); f.tick();
+    await f.here(); f.tick(hour);
     for (const [i, message] of ['fake key error', 'network broken', 'fake key error'].entries()) {
       const o = await f.own();
       f.factory.pending.get(o.id)!.reject(new Error(message));
       await until(() => !f.work.snapshot().activity.running);
-      f.tick(45 * min - 1);
+      f.tick(2 * hour - 1);
       assert.equal(f.work.snapshot().activity.running, false);
       assert.equal(f.ownRuns().length, i + 1);
       f.tick(1);
-      if (f.work.snapshot().runs.at(-1)?.status === 'running') { await f.finishMain(); f.tick(); }
+      await f.finishSpeechIfRunning(); f.tick();
     }
     const interrupted = await f.own();
     await f.restart();
@@ -216,11 +227,29 @@ test('normal cooldown, clock jumps, errors and interrupted own-time never replay
     f.work.reportPresence('here');
     f.tick(10 * hour);
     await f.finishMain();
-    f.tick(); await f.own(); f.tick(12 * hour);
+    f.tick(5 * min); await f.finishSpeechIfRunning(); f.tick(); await f.own(); f.tick(12 * hour);
     assert.equal(f.ownRuns().length, 1);
     if (f.work.snapshot().runs.at(-1)?.status === 'running') await f.finishMain();
     await f.finishOwn('恢复成功。');
   } finally { await f.close(); }
+});
+
+test('startup own-time cooldown uses its tier and keeps a later persisted deadline', () => {
+  const tmp = temporary(), store = new WorkStore(join(tmp.root, 'work.sqlite'));
+  const now = 5 * hour;
+  try {
+    for (const [level, lo, hi] of [['normal', 1, 2], ['low', 3, 4]] as const) {
+      for (const [sample, deadline] of [[0, now + lo * hour], [1, now + hi * hour], [0, now + 10 * hour]]) {
+        store.saveLife('own-time', { level, next: deadline === now + 10 * hour ? deadline : now - min });
+        const own = new OwnTime(tmp.root, store, {
+          now: () => now, random: () => sample!, open: async () => { throw new Error('unexpected model call'); },
+          activity() {}, finished() {}, errorText: String, warn() {}, storageError() {},
+        });
+        assert.equal(own.ready(deadline! - 1, false), false);
+        assert.equal(own.ready(deadline!, false), true);
+      }
+    }
+  } finally { store.close(); tmp.cleanup(); }
 });
 
 test('own-time mood uses the specified weighted draws', () => {
@@ -238,32 +267,34 @@ test('own-time mood uses the specified weighted draws', () => {
   }
 });
 
-test('musing range, 5–15 minute gap after speaking or a worker report, double-unanswered backoff and reset', () => {
+test('outreach uses one 25–35 minute draw, 45–90 minute musing, and doubles unanswered intervals up to four hours', () => {
   const tmp = temporary();
   try {
     for (const [i, draw] of [0, 0.5, 1].entries()) {
       const store = new WorkStore(join(tmp.root, 'work-' + i + '.sqlite'));
       try {
         const o = new Outreach(store, 0, () => draw);
-        const muse = (45 + 45 * draw) * min, gap = (5 + 10 * draw) * min;
+        const muse = (45 + 45 * draw) * min, gap = (25 + 10 * draw) * min;
+        assert.equal(o.eligible(0, true), true, 'no previous outreach');
         assert.equal(o.eligible(muse - 1, false), false);
         assert.equal(o.eligible(muse, false), true);
         let at = muse;
-        o.finished(at, 'contact');
+        o.finished(at, true, true);
+        o.finished(at + 9 * min, false, false); // a fixed node does not replace the outreach timestamp
         assert.equal(o.eligible(at + gap * 2 - 1, true), false);
         assert.equal(o.eligible(at + gap * 2, true), true);
-        o.finished(at + 9 * min, 'report');
-        assert.equal(o.eligible(at + 9 * min + gap * 2 - 1, true), false);
-        assert.equal(o.eligible(at + 9 * min + gap * 2, true), true);
+        assert.equal(new Outreach(store, at + 10 * min, () => 0).eligible(at + gap * 2 - 1, true), false);
+        at += 9 * min;
+        o.finished(at, true, true);
         for (let misses = 1; misses <= 6; misses++) {
           const wait = Math.min(240 * min, muse * 2 ** misses);
-          const itemWait = Math.min(240 * min, gap * 2 ** misses) + (misses === 1 ? 9 * min : 0);
+          const itemWait = Math.min(240 * min, gap * 2 ** misses);
           assert.equal(o.eligible(at + itemWait - 1, true), false);
           assert.equal(o.eligible(at + itemWait, true), true);
           assert.equal(o.eligible(at + wait - 1, false), false);
           assert.equal(o.eligible(at + wait, false), true);
           assert.deepEqual(o.unanswered(at + wait), { count: misses, sinceMs: wait });
-          o.attempt(true); at += wait; o.finished(at, 'contact');
+          o.attempt(); at += wait; o.finished(at, true, true);
         }
         assert.equal(o.userMessage(at + 10 * min), 10 * min);
         assert.equal(o.userMessage(at + 11 * min), undefined);
@@ -296,13 +327,13 @@ test('pending items survive restart until told or expired, and new arcade record
     const o = new Outreach(store, 0, () => 0);
     o.add('one', { kind: 'own-time', at: new Date(0), summary: 'one' });
     o.add('previously-told', { ...arcadeItem, at: new Date(1) });
-    o.tell('previously-told');
+    store.transaction(() => o.tell('previously-told', 1));
     o.add('old-score', { ...arcadeItem, at: new Date(2) });
     o.add('other-game', { ...arcadeItem, at: new Date(3), game: 'beat' });
     o.add('new-score', { ...arcadeItem, at: new Date(4), score: 60 });
     const reopened = new Outreach(store, 4, () => 0);
     assert.equal(reopened.next(4)?.id, 'one');
-    o.tell('one');
+    store.transaction(() => o.tell('one', 4));
     assert.equal(reopened.next(4)?.id, 'other-game');
     assert.deepEqual(store.pendingItems<{ id: string }>().map(i => i.id), ['one', 'previously-told', 'other-game', 'new-score']);
     assert.equal(o.next(72 * hour + 3)?.id, 'new-score');
@@ -316,8 +347,8 @@ test('every own-time summary is logged and becomes one pending item', async () =
     await f.here();
     const summaries = ['整理了一点。', '看完了。', '画了外壳，试试这个弧线吧。'];
     for (const [i, summary] of summaries.entries()) {
-      if (i) { f.work.reportPresence('away'); f.tick(45 * min); f.work.reportPresence('here'); }
-      else f.tick();
+      f.tick(i ? 2 * hour : hour);
+      await f.finishSpeechIfRunning(); f.tick();
       await f.finishOwn(summary);
       const store = new WorkStore(join(f.dataDir, 'work.sqlite'));
       try {
@@ -325,10 +356,97 @@ test('every own-time summary is logged and becomes one pending item', async () =
         assert.equal(readFileSync(run.files![0]!, 'utf8'), summary);
         assert.equal(store.pendingItems().length, i + 1);
         assert.deepEqual(store.pendingItems<{ id: string }>().find(item => item.id === run.id),
-          { id: run.id, kind: 'own-time', at: f.now(), summary });
+          { id: run.id, kind: 'own-time', at: f.now(), summary, projects: [] });
       } finally { store.close(); }
     }
   } finally { await f.close(); }
+});
+
+test('own-time detects new and changed folders even without write-tool records and skips reading and logs', async () => {
+  const f = life();
+  const store = new WorkStore(join(f.dataDir, 'work.sqlite'));
+  try {
+    const studio = 'state/companion-workspace/studio/';
+    const previous = join(f.tmp.dir(studio + 'existing'), 'song.wav');
+    const fixed = join(f.tmp.dir(studio + 'unchanged'), 'note.md');
+    for (const path of [previous, fixed]) writeFileSync(path, 'before');
+    await f.here(); f.tick(hour);
+    await f.own();
+    const future = new Date(Date.now() + hour);
+    writeFileSync(previous, 'external shell output');
+    utimesSync(previous, future, future);
+    writeFileSync(join(f.tmp.dir(studio + 'new'), 'song.wav'), 'external shell output');
+    writeFileSync(join(f.tmp.dir(studio + 'reading'), 'bookmark.md'), 'note');
+    writeFileSync(join(f.tmp.dir(studio + 'log'), 'other.md'), 'log');
+    await f.finishOwn('第一份小结');
+    const [first] = store.ownTimeRuns();
+    assert.equal(first!.files?.length, 1, 'only the summary log is present in run.files');
+    assert.deepEqual(store.pendingItem<{ projects: unknown }>(first!.id)?.projects,
+      [{ name: 'existing', created: false }, { name: 'new', created: true }]);
+    f.tick();
+    await f.finishMain('NO_REPLY');
+    const material = f.factory.inputs.at(-1)!.text;
+    assert.ok(material.includes('涉及 studio/new/：新做的，我之前没主动跟对方说过。'));
+    assert.ok(material.includes('涉及 studio/existing/：接着做的，我之前没主动跟对方说过。'));
+    for (const name of ['reading', 'log', 'unchanged']) assert.ok(!material.includes('涉及 studio/' + name + '/'));
+    assert.deepEqual(store.life('told-projects'), { existing: f.now(), new: f.now() });
+    f.tick(2 * hour); await f.finishSpeechIfRunning(); f.tick(); await f.own();
+    writeFileSync(join(f.tmp.dir(studio + 'reading'), 'bookmark.md'), 'reading only');
+    await f.finishOwn('只读了资料');
+    assert.deepEqual(store.pendingItem<{ projects: unknown }>(store.ownTimeRuns().at(-1)!.id)?.projects, []);
+    f.tick(50 * min); await f.finishMain('NO_REPLY');
+    assert.match(f.factory.inputs.at(-1)!.text, /只读了资料/);
+    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /涉及 studio/);
+  } finally { store.close(); await f.close(); }
+});
+
+test('the told flag is computed at handoff, and expiry and rollback do not mark projects as told', () => {
+  const tmp = temporary(), store = new WorkStore(join(tmp.root, 'work.sqlite'));
+  try {
+    const o = new Outreach(store, 0, () => 0);
+    o.add('expired', { kind: 'own-time', at: new Date(0), summary: 'old', projects: [{ name: 'expired', created: true }] });
+    const now = 72 * hour;
+    assert.equal(o.next(now), undefined);
+    assert.equal(store.life('told-projects'), undefined);
+    const item = { kind: 'own-time', at: new Date(now), summary: 'same' } as const;
+    o.add('first', { ...item, projects: [{ name: 'same', created: true }] });
+    o.add('next', { ...item, projects: [{ name: 'same', created: false }, { name: 'constructor', created: false }] });
+    assert.throws(() => store.transaction(() => { o.tell('first', now); throw new Error('rollback'); }), /rollback/);
+    const first = o.next(now);
+    assert.deepEqual(first?.item.kind === 'own-time' && first.item.projects, [{ name: 'same', created: true, told: false }]);
+    assert.equal(store.life('told-projects'), undefined);
+    store.transaction(() => o.tell('first', now));
+    const next = o.next(now);
+    assert.deepEqual(next?.item.kind === 'own-time' && next.item.projects,
+      [{ name: 'same', created: false, told: true }, { name: 'constructor', created: false, told: false }]);
+    store.transaction(() => o.tell('next', now + 1));
+    assert.deepEqual(store.life('told-projects'), { same: now, constructor: now + 1 });
+  } finally { store.close(); tmp.cleanup(); }
+});
+
+test('startup backfills mentioned project names only from told legacy own-time items, once', async () => {
+  const tmp = temporary(), dataDir = tmp.dir('state');
+  const store = new WorkStore(join(dataDir, 'work.sqlite'));
+  const studio = join(dataDir, 'companion-workspace', 'studio'), now = new Date(2026, 11, 8, 12).getTime();
+  const at = new Date(now - min).toISOString();
+  store.saveSession({ id: 'own', role: 'worker', ownTime: true, title: 'old', cwd: studio, createdAt: at });
+  const seed = (id: string, mark: 'told' | 'mentioned' | undefined, files: string[]) => {
+    store.saveRun({ id, sessionId: 'own', source: 'review', input: 'old', startedAt: at, endedAt: at, status: 'returned', directives: [], files });
+    store.savePendingItem({ id, kind: 'own-time', summary: 'old', at: now - min, ...(mark && { [mark]: true }) });
+  };
+  seed('a', 'told', [join(studio, 'known', 'nested', 'song.wav'), join(studio, 'log', 'summary.md'),
+    join(studio, 'reading', 'reading.md'), join(dataDir, 'outside', 'song.wav'), join(studio, 'root.md'), 'relative/note.md']);
+  seed('b', 'mentioned', [join(studio, 'another', 'index.html')]);
+  seed('c', undefined, [join(studio, 'unknown', 'index.html')]);
+  const boot = () => new WorkService({ dataDir, companionPrompt: '', factory: new ControlledFactory(), now: () => now });
+  let work = boot();
+  try {
+    assert.deepEqual(store.life('told-projects'), { known: now - min, another: now - min });
+    await work.close();
+    seed('later', 'told', [join(studio, 'not-replayed', 'index.html')]);
+    work = boot();
+    assert.deepEqual(store.life('told-projects'), { known: now - min, another: now - min });
+  } finally { await work.close(); store.close(); tmp.cleanup(); }
 });
 
 test('speaking first hands off one oldest item, retries failures and stops, and consumes silent returns', async () => {
@@ -348,28 +466,33 @@ test('speaking first hands off one oldest item, retries failures and stops, and 
       assert.doesNotMatch(input, exclude);
       return run;
     };
-    const greeting = await started('greeting', /小游戏焊点/, /小游戏节拍/);
-    assert.ok(greeting.pendingItemId);
+    const greeting = await started('greeting', /招呼/, /小游戏/);
+    assert.equal(greeting.pendingItemId, undefined);
     f.factory.pending.get(main)!.reject(new Error('fixture failure'));
     await f.work.wait(main);
     assert.equal(f.work.getRun(greeting.id).status, 'failed');
-    f.tick(5 * min - 1); assert.equal(f.work.snapshot().runs.length, 1);
-    f.tick(1);
+    f.tick();
     const stopped = await started('outreach', /小游戏焊点/, /小游戏节拍/);
-    assert.equal(stopped.pendingItemId, greeting.pendingItemId);
+    assert.ok(stopped.pendingItemId);
     await f.work.stop(main);
     assert.equal(f.work.getRun(stopped.id).status, 'stopped');
-    f.tick(5 * min);
+    f.tick(25 * min - 1); assert.equal(f.work.snapshot().runs.length, 2);
+    f.tick(1);
+    const failed = await started('outreach', /小游戏焊点/, /小游戏节拍/);
+    f.factory.pending.get(main)!.reject(new Error('outreach failed'));
+    await f.work.wait(main);
+    assert.equal(f.work.getRun(failed.id).status, 'failed');
+    f.tick(25 * min);
     const noReply = await started('outreach', /小游戏焊点/, /小游戏节拍/);
-    assert.equal(noReply.pendingItemId, greeting.pendingItemId);
+    assert.equal(noReply.pendingItemId, stopped.pendingItemId);
     await f.finishMain('NO_REPLY');
     assert.equal(f.work.getRun(noReply.id).result, '');
-    await f.restart(); f.work.reportPresence('here'); f.tick(5 * min);
+    await f.restart(); f.work.reportPresence('here'); f.tick(25 * min);
     const empty = await started('outreach', /小游戏节拍/, /小游戏焊点/);
-    assert.ok(empty.pendingItemId && empty.pendingItemId !== greeting.pendingItemId);
+    assert.ok(empty.pendingItemId && empty.pendingItemId !== stopped.pendingItemId);
     await f.finishMain('');
     assert.equal(f.work.getRun(empty.id).status, 'returned');
-    f.tick(45 * min - 1); assert.equal(f.work.snapshot().runs.length, 4);
+    f.tick(45 * min - 1); assert.equal(f.work.snapshot().runs.length, 5);
     f.tick(1);
     const musing = await started('outreach', /没什么特别的事/, /小游戏/);
     assert.equal(musing.pendingItemId, undefined);
@@ -391,7 +514,7 @@ test('presence uses the local 05:00 day boundary, greets after six hours and dro
     assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'greeting');
     f.work.reportPresence('away'); f.tick(6 * hour);
     const msg = await f.work.send(f.main(), '先回我');
-    f.tick(2000); await until(() => f.factory.pending.has(f.main()));
+    f.tick(3000); await until(() => f.factory.pending.has(f.main()));
     f.work.reportPresence('here'); f.tick();
     assert.equal(f.work.snapshot().runs.at(-1)?.id, msg.runId);
     f.work.reportPresence('away');
@@ -406,7 +529,7 @@ test('presence uses the local 05:00 day boundary, greets after six hours and dro
   } finally { await f.close(); }
 });
 
-test('outreach gates on presence, chat, interactions, worker reports and unpaused focus; first delayed reply is private', async () => {
+test('outreach waits for presence, interactions and every focus phase; delayed reply stays private', async () => {
   const f = life();
   const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
   const command = (action: string, extra = {}) => timer.command({ action, owner: 'window', phaseId: timer.snapshot().phase?.id, ...extra });
@@ -427,7 +550,7 @@ test('outreach gates on presence, chat, interactions, worker reports and unpause
     f.work.arcadeRecord({ kind: 'arcade', at: new Date(f.now()), game: 'solder', gameName: '焊点', who: 'user', score: 300,
       beaten: { holder: 'her', score: 200 } });
     const events = f.factory.opened.findLast(o => o.id === f.main())!.onEvent;
-    f.tick(5 * min - 1);
+    f.tick(3 * min - 1);
     assert.equal(f.work.snapshot().runs.at(-1)?.source, 'notification');
     events({ type: 'interaction', interaction: { kind: 'confirm', id: 'open', title: 'confirm' } });
     f.tick(1);
@@ -438,16 +561,70 @@ test('outreach gates on presence, chat, interactions, worker reports and unpause
     assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'focus-start');
     command('pause');
     f.tick();
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'focus-start');
+    command('skip'); f.tick(); await f.finishMain();
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'focus-rest');
+    f.tick(20 * min);
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'focus-rest');
+    command('end'); f.tick(); await f.finishMain();
+    f.tick(3 * min - 1);
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'focus-end');
+    f.tick(1);
     assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'outreach');
     assert.equal(f.factory.opened.findLast(o => o.id === f.main())?.speakingFirst, true);
     await f.finishMain('成绩真不错。');
-    command('skip'); f.tick(); await f.finishMain();
-    assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'focus-rest');
-    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /小游戏焊点/);
+    assert.match(f.factory.inputs.at(-1)!.text, /小游戏焊点/);
   } finally { timer.close(); await f.close(); }
 });
 
-test('coming back during a running focus phase gets no greeting; the rest line carries what waits', async () => {
+test('outreach is blocked by queued or active workers even with worker notifications disabled', async () => {
+  for (const maxWorkers of [0, 1]) {
+    const f = life(undefined, { maxWorkers, notifyCompanion: false });
+    try {
+      f.work.setOwnTimeLevel('off');
+      await f.here();
+      const task = f.work.delegate('w', 'work', f.tmp.dir('project'));
+      assert.equal(f.work.getRun(task.runId).status, maxWorkers ? 'running' : 'queued');
+      f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+      f.tick(4 * min);
+      assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'outreach').length, 0);
+      if (maxWorkers) {
+        await until(() => f.factory.pending.has(task.sessionId));
+        f.factory.finish(task.sessionId); await f.work.wait(task.sessionId);
+      } else f.work.cancelQueued(task.sessionId, task.runId);
+      f.tick();
+      assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'outreach');
+      await f.finishMain();
+    } finally { await f.close(); }
+  }
+});
+
+test('outreach waits three minutes after a user message or a worker report but reports do not reset the item interval', async () => {
+  const f = life();
+  try {
+    f.work.setOwnTimeLevel('off');
+    await f.here();
+    const main = f.main();
+    await f.work.send(main, '我的话'); f.tick(3000);
+    await f.finishMain(''); // isolate the user timestamp
+    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.tick(3 * min - 3001);
+    assert.equal(f.work.snapshot().runs.some(r => r.trigger === 'outreach'), false);
+    f.tick(1); await f.finishMain('NO_REPLY');
+    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.tick(24 * min);
+    const worker = f.work.delegate('w', 'work', f.tmp.dir('project'));
+    await until(() => f.factory.pending.has(worker.sessionId));
+    f.factory.finish(worker.sessionId); await f.work.wait(worker.sessionId); await f.work.wait(main);
+    f.tick(3 * min - 1);
+    assert.equal(f.work.snapshot().runs.at(-1)?.source, 'notification');
+    f.tick(1);
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'outreach');
+    await f.finishMain();
+  } finally { await f.close(); }
+});
+
+test('coming back during a running focus phase gets no greeting', async () => {
   const f = life();
   const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
   const command = (action: string, extra = {}) => timer.command({ action, owner: 'window', phaseId: timer.snapshot().phase?.id, ...extra });
@@ -467,24 +644,27 @@ test('coming back during a running focus phase gets no greeting; the rest line c
   } finally { timer.close(); await f.close(); }
 });
 
-test('focus start waits for its line, bypasses recent chat/cooldown once, and skips undispatched nodes', async () => {
+test('a focus session starts her own time right after its first line, bypassing chat and cooldown', async () => {
   const f = life(), transitions: (string | undefined)[] = [];
   const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => { transitions.push(c.node); f.work.focusChanged(c.state, c.node); });
   const command = (action: string, extra = {}) => timer.command({ action, owner: 'window', phaseId: timer.snapshot().phase?.id, ...extra });
   try {
-    await f.here(); f.tick();
+    await f.here(); f.tick(hour);
     await f.finishOwn('before focus');
     await f.say();
-    command('attach'); command('start', { settings: { work: 2, rest: 1, rounds: 2 } });
+    command('attach'); command('start', { settings: { work: 60, rest: 1, rounds: 2 } });
     f.tick();
     assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'focus-start');
     assert.equal(f.work.snapshot().activity.running, false);
-    await f.finishMain();
+    await f.finishMain('NO_REPLY');
     f.tick(); await f.finishOwn('during focus');
+    const store = new WorkStore(join(f.dataDir, 'work.sqlite'));
+    try { assert.equal(store.life<{ next: number }>('own-time')?.next, f.now() + 2 * hour); }
+    finally { store.close(); }
     assert.equal(f.ownRuns().length, 2);
     command('pause'); command('resume');
     assert.deepEqual(transitions.slice(-2), [undefined, undefined]);
-    const msg = await f.work.send(f.main(), '在专注时问一句'); f.tick(2000);
+    const msg = await f.work.send(f.main(), '在专注时问一句'); f.tick(3000);
     await until(() => f.factory.pending.has(f.main()));
     command('skip'); command('skip'); command('end');
     assert.deepEqual(transitions.slice(-3), ['rest', 'work', 'end']);
@@ -495,13 +675,15 @@ test('focus start waits for its line, bypasses recent chat/cooldown once, and sk
   } finally { timer.close(); await f.close(); }
 });
 
-test('a whole focus gets start, first long rest and end only, with one own-time run and no unsolicited chat', async () => {
+test('only outreach carries pending items, never a greeting or any fixed focus line', async () => {
   const f = life();
   const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
   const command = (action: string, extra = {}) => timer.command({ action, owner: 'window', phaseId: timer.snapshot().phase?.id, ...extra });
   try {
-    await f.here();
     f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    await f.here();
+    assert.equal(f.work.getRun(f.work.snapshot().runs.at(-1)!.id).pendingItemId, undefined);
+    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /小游戏/);
     command('attach'); command('start', { settings: { work: 99, rounds: 3, longEnabled: true, longEvery: 1, longRest: 99 } });
     f.tick(); await f.finishMain();
     assert.equal(f.work.snapshot().runs.at(-1)?.pendingItemId, undefined);
@@ -509,8 +691,8 @@ test('a whole focus gets start, first long rest and end only, with one own-time 
     f.tick(); await f.finishOwn('画了图，来看图。');
     command('skip'); f.tick(); await f.finishMain('NO_REPLY');
     assert.equal(timer.snapshot().phase?.kind, 'longRest');
-    assert.match(f.factory.inputs.at(-1)!.text, /小游戏焊点/);
-    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /来看图/);
+    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /小游戏焊点|来看图/);
+    assert.equal(f.work.snapshot().runs.at(-1)?.pendingItemId, undefined);
     f.tick(46 * min);
     assert.equal(f.ownRuns().length, 1);
     command('skip'); f.tick();
@@ -522,9 +704,13 @@ test('a whole focus gets start, first long rest and end only, with one own-time 
     assert.equal(f.ownRuns().length, 1);
     assert.equal(command('tick').state.phase, undefined, 'the focus finishes naturally');
     f.tick(); await f.finishMain();
-    assert.match(f.factory.inputs.at(-1)!.text, /来看图/);
-    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /小游戏焊点/);
+    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /来看图|小游戏焊点/);
+    assert.equal(f.work.snapshot().runs.at(-1)?.pendingItemId, undefined);
     assert.deepEqual(f.work.snapshot().runs.flatMap(r => r.trigger?.startsWith('focus-') ? [r.trigger] : []), ['focus-start', 'focus-rest', 'focus-end']);
+    f.tick(3 * min); await f.finishMain();
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'outreach');
+    assert.match(f.factory.inputs.at(-1)!.text, /小游戏焊点/);
+    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /来看图/);
   } finally { timer.close(); await f.close(); }
 });
 
@@ -597,12 +783,14 @@ test('corrupt arcade and own-time settings fall back to empty, and HTTP routes v
 test('three own-time summaries trigger review with chronological dialogue and separately persisted cursors', async () => {
   const f = life(undefined, { personalMemory: true });
   try {
-    await f.here(); f.tick();
+    await f.here(); f.tick(hour);
+    await setImmediate(); f.tick(); // give the existing idle compaction check time to settle
     await f.finishOwn('第一件作品');
     await f.say('在第一与第二件之间');
     for (const summary of ['第二件作品', '第三件作品']) {
-      f.tick(45 * min);
-      if (f.work.snapshot().runs.at(-1)?.status === 'running') await f.finishMain('NO_REPLY');
+      f.tick(2 * hour);
+      await setImmediate(); f.tick();
+      await f.finishSpeechIfRunning();
       f.tick();
       await f.finishOwn(summary);
     }
@@ -620,4 +808,144 @@ test('three own-time summaries trigger review with chronological dialogue and se
     f.tick(min);
     assert.equal(f.factory.opened.filter(o => o.memoryReview).length, 1);
   } finally { await f.close(); }
+});
+
+test('round 2 #3: only outreach advances the pending-item interval across fixed speech and greetings', async () => {
+  const f = life();
+  const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
+  const command = (action: string, extra = {}) => timer.command({ action, owner: 'window', phaseId: timer.snapshot().phase?.id, ...extra });
+  const store = new WorkStore(join(f.dataDir, 'work.sqlite'));
+  try {
+    f.work.setOwnTimeLevel('off');
+    await f.here();
+    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.tick(3 * min); await f.finishMain('NO_REPLY');
+    const at = f.now();
+    assert.equal(store.life<{ outreachAt: number }>('outreach')?.outreachAt, at);
+    command('attach'); command('start', { settings: { work: 99, rest: 99, rounds: 2 } });
+    f.tick(); await f.finishMain('专注开始。');
+    assert.equal(store.life<{ outreachAt: number }>('outreach')?.outreachAt, at);
+    command('skip'); f.tick(); await f.finishMain('休息一下。');
+    assert.equal(store.life<{ outreachAt: number }>('outreach')?.outreachAt, at);
+    command('end'); f.tick(); await f.finishMain('专注结束。');
+    assert.equal(store.life<{ outreachAt: number }>('outreach')?.outreachAt, at);
+    f.work.reportPresence('away');
+    f.tick(6 * hour);
+    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.tick(); // Present is the only missing condition.
+    assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'outreach').length, 1);
+    f.work.reportPresence('here');
+    f.tick(); await f.finishMain('回来啦。');
+    assert.equal(store.life<{ outreachAt: number }>('outreach')?.outreachAt, at);
+    f.tick(3 * min - 1);
+    assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'outreach').length, 1);
+    f.tick(1);
+    assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'outreach').length, 2);
+    await f.finishMain();
+  } finally { store.close(); timer.close(); await f.close(); }
+});
+
+test('round 2 #6: both follow-up cooldown ranges are anchored to the actual end', async () => {
+  const tmp = temporary(), now = 5 * hour;
+  try {
+    for (const [level, lower] of [['normal', 2], ['low', 4]] as const) {
+      for (const draw of [0, 0.5, 1]) {
+        let clock = now;
+        const store = new WorkStore(join(tmp.root, level + '-' + draw + '.sqlite'));
+        const factory = new ControlledFactory();
+        let ended = false;
+        store.saveLife('own-time', { level });
+        const own = new OwnTime(tmp.root, store, {
+          now: () => clock, random: () => draw,
+          open: (session, onEvent) => factory.open({ id: session.id, cwd: session.cwd, onEvent }),
+          activity: value => { ended ||= !value.running; },
+          finished() {}, errorText: String, warn() {}, storageError(error) { throw error; },
+        });
+        try {
+          own.start(model, undefined, '');
+          await until(() => factory.pending.size === 1);
+          clock += 11 * min;
+          factory.finish(factory.opened[0]!.id);
+          await until(() => ended);
+          const untilAt = clock + lower * (1 + draw) * hour;
+          assert.equal(store.life<{ next: number }>('own-time')?.next, untilAt);
+          assert.equal(own.ready(untilAt - 1, false), false);
+          assert.equal(own.ready(untilAt, false), true);
+        } finally { await own.close(); store.close(); }
+      }
+    }
+  } finally { tmp.cleanup(); }
+});
+
+test('round 2 #6: a focus session has at most one own-time run; rest, pause and a worker hold it back', async () => {
+  const f = life(undefined, { notifyCompanion: false });
+  const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
+  const command = (action: string, extra = {}) => timer.command({ action, owner: 'window', phaseId: timer.snapshot().phase?.id, ...extra });
+  try {
+    await f.here();
+    const worker = f.work.delegate('w', 'work', f.tmp.dir('project'));
+    await until(() => f.factory.pending.has(worker.sessionId));
+    command('attach'); command('start', { settings: { work: 99, rest: 99, rounds: 3 } });
+    f.tick(); await f.finishMain('NO_REPLY');
+    f.tick(); assert.equal(f.work.snapshot().activity.running, false, 'worker blocks a focus start');
+    command('pause');
+    f.factory.finish(worker.sessionId); await f.work.wait(worker.sessionId);
+    f.tick(); assert.equal(f.work.snapshot().activity.running, false, 'pause blocks after worker returns');
+    command('resume'); f.tick(); await f.finishOwn('work 1');
+    f.tick(30 * min);
+    assert.equal(f.work.snapshot().activity.running, false, 'no second start in the same work phase');
+    command('skip'); f.tick(); f.tick(30 * min);
+    assert.equal(f.work.snapshot().activity.running, false, 'no start in rest');
+    command('skip'); f.tick(); f.tick(30 * min);
+    assert.equal(f.work.snapshot().activity.running, false, 'no second run in a later work round');
+    assert.equal(f.ownRuns().length, 1);
+    command('end'); f.tick(); await f.finishMain('NO_REPLY');
+    command('start', { settings: { work: 99, rest: 99, rounds: 3 } });
+    f.tick(); await f.finishMain('NO_REPLY');
+    f.tick(); await f.finishOwn('next session');
+    assert.equal(f.ownRuns().length, 2, 'a new focus session has its own run');
+  } finally { timer.close(); await f.close(); }
+});
+
+test("round 2 #6: her own time still running when focus starts is that session's one run", async () => {
+  const f = life();
+  const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
+  const command = (action: string, extra = {}) => timer.command({ action, owner: 'window', phaseId: timer.snapshot().phase?.id, ...extra });
+  try {
+    await f.here(); f.tick(hour);
+    assert.equal(f.work.snapshot().activity.running, true, 'her own time started before focus');
+    command('attach'); command('start', { settings: { work: 99, rest: 99, rounds: 3 } });
+    f.tick(); await f.finishOwn('before focus');
+    f.tick(); await f.finishMain('NO_REPLY');
+    for (const step of ['work', 'rest', 'work']) {
+      f.tick(30 * min);
+      assert.equal(f.work.snapshot().activity.running, false, 'no own-time run in the ' + step + ' phase');
+      command('skip'); f.tick();
+    }
+    assert.equal(f.ownRuns().length, 1);
+  } finally { timer.close(); await f.close(); }
+});
+
+test('round 2 #4: the real outreach completion rolls back the item mark when saving project mentions fails', async () => {
+  const f = life();
+  const path = join(f.dataDir, 'work.sqlite');
+  const store = new WorkStore(path), db = new DatabaseSync(path);
+  try {
+    await f.here();
+    f.tick(hour); await f.own();
+    writeFileSync(join(f.tmp.dir('state/companion-workspace/studio/project-one'), 'index.html'), '<p>new</p>');
+    await f.finishOwn('做了一个网页。');
+    const previous = store.life('told-projects');
+    db.exec("CREATE TRIGGER fail_project_mention BEFORE INSERT ON life WHEN NEW.id='told-projects' BEGIN SELECT RAISE(ABORT,'round2 test fault'); END");
+    f.tick();
+    await until(() => f.factory.pending.has(f.main()));
+    const run = f.work.snapshot().runs.findLast(r => r.trigger === 'outreach')!;
+    assert.ok(run.pendingItemId);
+    f.factory.finish(f.main(), '打来给你看。');
+    await until(() => !!f.work.snapshot().storageError);
+    assert.match(f.work.snapshot().storageError!, /round2 test fault/);
+    assert.equal(store.run(run.id).status, 'running', 'the failed completion was not persisted');
+    assert.equal(store.pendingItem<{ told?: boolean }>(run.pendingItemId)?.told, undefined, 'no partial told mark');
+    assert.deepEqual(store.life('told-projects'), previous);
+  } finally { db.close(); store.close(); await f.close(); }
 });

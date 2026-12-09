@@ -6,10 +6,10 @@ import type { ArcadeBoard, ArcadeGame, ArcadeResult, ArcadeScore } from './proto
 import type { PendingItem } from './companion/index.js';
 
 const games = {
-  beat: { name: '节拍', lo: 1500, hi: 4500, step: 60 },
-  solder: { name: '焊点', lo: 300, hi: 1400, step: 25 },
-  'tape-run': { name: '磁带跑', lo: 120, hi: 600, step: 10 },
-} satisfies Record<ArcadeGame, { name: string; lo: number; hi: number; step: number }>;
+  beat: { name: '节拍', lo: 1500, hi: 4500, step: 60, starter: 40 },
+  solder: { name: '焊点', lo: 300, hi: 1400, step: 25, starter: 15 },
+  'tape-run': { name: '磁带跑', lo: 120, hi: 600, step: 10, starter: 15 },
+} satisfies Record<ArcadeGame, { name: string; lo: number; hi: number; step: number; starter: number }>;
 const ids = Object.keys(games) as ArcadeGame[];
 type Player = 'user' | 'her';
 type RecordChange = Extract<PendingItem, { kind: 'arcade' }>;
@@ -38,8 +38,9 @@ export class Arcade {
     this.db = open(join(dir, 'arcade.sqlite'));
   }
   private scores(game: ArcadeGame, who: Player, limit: number): ArcadeScore[] {
-    return this.db.prepare('SELECT score, at FROM scores WHERE game=? AND who=? ORDER BY score DESC, at, id LIMIT ?')
+    const scores = this.db.prepare('SELECT score, at FROM scores WHERE game=? AND who=? ORDER BY score DESC, at, id LIMIT ?')
       .all(game, who, limit).map(row => ({ score: Number(row.score), at: String(row.at) }));
+    return scores.length || who === 'user' ? scores : [{ score: games[game].starter, at: new Date(0).toISOString() }];
   }
   board(): ArcadeBoard {
     return { games: ids.map(id => ({ id, you: this.scores(id, 'user', 5), her: this.scores(id, 'her', 5) })) };

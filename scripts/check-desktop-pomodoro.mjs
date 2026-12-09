@@ -19,8 +19,10 @@ function actions(window) {
 
 /** The rail button opens a small popover: start, the ring and tip, typing through focus, pause,
  *  resume and end; long rest and reminders in settings. `shot(name)` saves a screenshot. */
-export async function checkPomodoroFlow(window, shot = async () => {}) {
+export async function checkPomodoroFlow(window, shot = async () => {}, realInput) {
   const a = actions(window);
+  if (realInput) a.click = realInput.click;
+  const dismiss = realInput ? realInput.escape : () => a.read("document.querySelector('#focus-pop').hidePopover()");
   const open = "document.querySelector('#focus-pop').matches(':popover-open')";
   await a.until("!!document.querySelector('.focus-btn')");
   // A fresh profile has no model, so startup opens settings once its checks finish; let that land first.
@@ -70,7 +72,7 @@ export async function checkPomodoroFlow(window, shot = async () => {}) {
   assert.equal(resumed.id, running.id);
   assert.equal(resumed.paused, false);
   // Close the popover: the countdown stays on the CRT and the ring keeps going.
-  await a.read("document.querySelector('#focus-pop').hidePopover()");
+  await dismiss();
   await wait(1200);
   await shot('pomodoro-crt-countdown');
 
@@ -81,14 +83,14 @@ export async function checkPomodoroFlow(window, shot = async () => {}) {
   await a.until("!!document.querySelector('[data-focus-set=sound]')");
   assert.equal(await a.read("document.querySelector('[data-focus-set=longRest]').disabled"), true, '进行中不能改长休息');
   const sound = (await status()).settings.sound;
-  await a.read("document.querySelector('[data-focus-set=sound]').click()");
+  await a.click('[data-focus-set=sound]');
   const deadline = Date.now() + 5000;
   while ((await status()).settings.sound === sound) {
     if (Date.now() > deadline) throw Error('设置页的阶段提示音没有生效');
     await wait(50);
   }
   await shot('pomodoro-settings');
-  await a.read("document.querySelector('[data-focus-set=sound]').click()");
+  await a.click('[data-focus-set=sound]');
   await a.click('[data-nav=close]');
 
   await a.click('.focus-btn');
@@ -96,6 +98,6 @@ export async function checkPomodoroFlow(window, shot = async () => {}) {
   await a.click('[data-focus=end]');
   await a.until("!document.querySelector('.focus-btn').classList.contains('timing') && document.querySelector('.focus-btn .tip').textContent === '番茄钟'");
   assert.equal((await status()).phase, undefined);
-  await a.read("document.querySelector('#focus-pop').hidePopover()");
+  await dismiss();
   console.log('番茄钟：小弹层、开始、倒计时与外圈、专注时打字、暂停、继续、CRT 倒计时、设置页提醒和结束通过。');
 }

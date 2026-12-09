@@ -1,0 +1,3 @@
+playlist mp3 entries: 10
+music mp3 files: 10
+removed title absent from both sources

@@ -229,7 +229,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
   work.setCompanionTools(companionTools(work));
   try {
     const main = work.submit(work.companionId, 'DELEGATE_FIXTURE');
-    now += 2000; work.backgroundTick();
+    now += 3000; work.backgroundTick();
     await until(() => workerWaiting || work.getRun(main.id).status === 'failed', 15000);
     await work.wait(work.companionId);
     assert.equal(work.getRun(main.id).status, 'returned', work.getRun(main.id).error);
@@ -260,7 +260,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.ok(!workerRequest.tools?.some(tool => /work_delegate|memory/.test(tool.function.name)));
     // The main session can finish a new conversation turn while its worker waits.
     const conversation = await work.send(work.companionId, 'CHAT_WHILE_WORKER_RUNS');
-    now += 2000; work.backgroundTick();
+    now += 3000; work.backgroundTick();
     await work.wait(work.companionId);
     assert.equal(work.getRun(conversation.runId).status, 'returned');
     assert.equal(work.taskResult(task.id).run.status, 'running');
@@ -285,7 +285,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.ok(followUpRequest);
     assert.match(JSON.stringify(followUpRequest.messages), /real Pi tool execution/);
     const scheduleRequest = await work.send(work.companionId, 'SCHEDULE_FIXTURE');
-    now += 2000; work.backgroundTick();
+    now += 3000; work.backgroundTick();
     await work.wait(work.companionId);
     assert.equal(work.getRun(scheduleRequest.runId).status, 'returned');
     assert.equal(work.listSchedules().length, 1);

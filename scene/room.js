@@ -1,5 +1,6 @@
 import * as T from 'three';
 import {surfaceMaterial} from './materials.js';
+import {createSpeaker,isSpeakerPart} from './speaker.js';
 
 async function json(url) {
   const r=await fetch(url);
@@ -27,6 +28,7 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
   };
   const parts={};
   const brushes=[];
+  const speaker=createSpeaker(scene);
   room.scene.traverse(mesh=>{if(mesh.isMesh)brushes.push(mesh);});
   await Promise.all(brushes.map(async mesh=>{
     const {page,board,part}=mesh.userData;
@@ -34,13 +36,13 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
       mesh.material=new T.MeshBasicMaterial({map:await tex('outside-'+mesh.userData.exterior+'.webp'),side:T.DoubleSide});
       return;
     }
-    const chair=['back','seat','base'].includes(part);
-    const matKey=[page,board,chair].join('-');
+    const chair=['back','seat','base'].includes(part), cone=isSpeakerPart(part);
+    const matKey=[page,board,chair,cone].join('-');
     if (!mats.has(matKey)) mats.set(matKey,(async ()=>{
       const [base,boardDelta,chairMap]=await Promise.all([
         tex('surface-'+page+'.webp'),board && tex('board-delta-'+page+'.png'),chair && tex('chair-shadow.webp'),
       ]);
-      return surfaceMaterial({base,boardDelta,chairMap,boardPower:light,shadowDepthRange});
+      return surfaceMaterial({base,boardDelta,chairMap,boardPower:light,shadowDepthRange,speaker:cone&&speaker.material});
     })());
     mesh.material=await mats.get(matKey);
     mesh.receiveShadow=!part.startsWith('城区')&&part!=='sky';
@@ -121,7 +123,7 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     cloth.clothTime.value=T.MathUtils.lerp(lo[0],hi[0],t%1);
     cloth.clothWeight.value=frame?weight*T.MathUtils.lerp(lo[1],hi[1],t%1):0;
   }
-  return {model,meta,caps,ink,cloth,light,messages,popBubble,tickBubble,bubble,faceShadowFade,crt:tube,
+  return {model,meta,caps,ink,cloth,light,messages,popBubble,tickBubble,bubble,faceShadowFade,speaker,crt:tube,
     props:{phone:phone.scene,base,seat,hinge,phoneHinge,yawn:back,handheld,phonePivot,gamePivot,greeting}};
 }
 

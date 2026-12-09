@@ -169,7 +169,7 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     await until(() => !!worker, 12000);
     if (!userFirst) answer(worker!, 'PRIVATE_RESULT');
     await until(() => !!main && screen(app!).includes('先前的答复。'), 10000);
-    terminal.send('补充一句，用蓝色');
+    terminal.send('/steer 补充一句，用蓝色');
     await until(() => app!.state.latest()?.directives.includes('补充一句，用蓝色') === true);
     if (userFirst) {
       answer(worker!, 'PRIVATE_RESULT');

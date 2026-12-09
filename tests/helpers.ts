@@ -53,7 +53,7 @@ export function workClock() {
   let time = Date.now();
   return {
     now: () => time,
-    tick(work: { backgroundTick(): void }, ms = 2000) { time += ms; work.backgroundTick(); },
+    tick(work: { backgroundTick(): void }, ms = 3000) { time += ms; work.backgroundTick(); },
   };
 }
 

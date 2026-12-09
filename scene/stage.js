@@ -168,7 +168,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
   model.scene.updateMatrixWorld(true);
   const actorMount = group(model.scene); actorMount.attach(actor);
   function tick(dt) {
-    player.tick(dt); cam.update(dt*30);
+    player.tick(dt); cam.update(dt*30); room.speaker.tick(dt);
     actorMount.position.copy(room.props.base.position);
     actorMount.quaternion.copy(room.props.seat.quaternion);
   }
@@ -231,6 +231,8 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     shot: id => cam.set(id),
     replayCamera: key => cam.replay(key),
     popBubble: () => room.popBubble(),
+    /** Music at the desk speaker: loudness and beat, 0..1 each; 0, 0 when nothing plays. */
+    speaker: (loud, beat) => room.speaker.level(loud, beat),
     restartFufu: () => fufuMixer.setTime(0),
     state: () => ({...player.state(), camera:cam.state(), bubble:room.bubble.visible, monitor:terminal?.mode()}),
     setActive(value) { active = value; last = 0; dirty = true; },

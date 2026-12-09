@@ -12,7 +12,7 @@ const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?
 const dots = '<div class="dots"><i></i><i></i><i></i></div>';
 const absolute = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
 const baseName = path => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
-const PEEK_MS = 6000, QUIET_MS = 2000, HOLD_MAX = 15_000, GAP_MS = 5 * 60_000;
+const PEEK_MS = 6000, HOLD_MAX = 15_000, GAP_MS = 5 * 60_000;
 /** Pause before showing a bubble, as if she were typing it: about half a second plus a little per character. */
 export const paceMs = text => Math.min(2000, 500 + 30 * [...text].length);
 const pad = n => String(n).padStart(2, '0');
@@ -59,13 +59,22 @@ function withPathChips(text) {
   return html + esc(text.slice(last));
 }
 
+// A relative link in her reply points into her own working directory.
+export function resolveHere(target, cwd) {
+  if (!cwd || absolute.test(target) || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) return target;
+  const sep = cwd.includes('\\') ? '\\' : '/';
+  return cwd.replace(/[\\/]+$/, '') + sep + target.replace(/^\.[\\/]/, '').replace(/[\\/]/g, sep);
+}
+
 // Links in her messages are chips: local files open in the panel, web links show their domain.
-function chipLinks(renderFile) {
-  return (label, href, embed) => {
-    const delivered = renderFile?.(label, href, embed);
+function chipLinks(renderFile, cwd) {
+  return (label, rawHref, embed) => {
+    const delivered = renderFile?.(label, rawHref, embed);
     if (delivered !== undefined || embed === undefined || embed) return delivered;
-    let target = href;
-    try { target = decodeURIComponent(href); } catch { /* Literal filename. */ }
+    let target = rawHref;
+    try { target = decodeURIComponent(rawHref); } catch { /* Literal filename. */ }
+    target = resolveHere(target, cwd);
+    const href = target === rawHref || !absolute.test(target) ? rawHref : target;
     if (absolute.test(target)) return `<a class="lk" data-href="${esc(href)}" title="${esc(target)}">${icon('file')}${esc(label || baseName(target))}</a>`;
     if (/^https?:\/\//i.test(href)) return `<a class="lk" data-href="${esc(href)}" title="${esc(href)}">${esc(label || domain(href))}</a>`;
   };
@@ -111,9 +120,10 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   }
 
   // ---- transcript ----
-  function herReply(list, key, text, done, run) {
+  function herReply(list, key, text, done, run, at) {
     const ctx = run ? deliveryContext(store, run) : {};
-    const md = source => bareUrls(markdown(source, chipLinks(ctx.renderFile)));
+    const cwd = store.state.sessions.get(store.state.companionId)?.cwd;
+    const md = source => bareUrls(markdown(source, chipLinks(ctx.renderFile, cwd)));
     const { parts: all, pending } = segments(text, done);
     const parts = all.slice(0, reveal(key, all));
     const more = parts.length < all.length;
@@ -131,46 +141,50 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
         const thumb = own && image ? `<button class="thumb" data-task="${esc(image.taskId)}" data-run="${esc(image.runId || '')}" data-file="${esc(image.file)}" aria-label="查看 ${esc(image.file)}"></button>` : '';
         html = `<div class="card">${thumb}<div class="card-hd">${esc(part.title)}</div><div class="card-bd md">${bodies[i]}</div>${own && entries ? `<div class="card-acts">${entries}</div>` : ''}</div>`;
       }
-      list.push({ key: `${key}/${i}`, her: true, peek: plainLine(part), html: `<div class="av"></div>${html}` });
+      list.push({ key: `${key}/${i}`, her: true, at, peek: plainLine(part), html: `<div class="av"></div>${html}` });
     });
-    if (entries && lastCard < 0) list.push({ key: key + '/entries', her: true, html: `<div class="av"></div><div class="entries">${entries}</div>` });
+    if (entries && lastCard < 0) list.push({ key: key + '/entries', her: true, at, html: `<div class="av"></div><div class="entries">${entries}</div>` });
     return { pending, more };
   }
+  // When a message first showed: its record time for history, the moment it appeared for new ones.
+  const shownAt = new Map();
+  const seenAt = (key, recorded) => {
+    if (!shownAt.has(key)) shownAt.set(key, primed ? Date.now() : recorded || Date.now());
+    return shownAt.get(key);
+  };
   function items(state) {
     const list = [];
-    const user = (key, input, message) => {
+    const user = (key, input, message, recorded) => {
       const words = userWords(input, message);
       const tag = !words.ref && stickerTag(words.text || '');
-      list.push({ key, me: true, html: tag ? stickerHtml(tag) :
-        `<div class="bub">${words.ref ? `<span class="rf">${words.ref}</span>` : ''}${withPathChips(words.text || '（看一下这些批注）')}</div>` });
+      list.push({ key, me: true, at: seenAt(key, recorded), html: `<div class="av you"></div>` + (tag ? stickerHtml(tag) :
+        `<div class="bub">${words.ref ? `<span class="rf">${words.ref}</span>` : ''}${withPathChips(words.text || '（看一下这些批注）')}</div>`) });
     };
-    // While she waits for the user to finish, the user's own side shows that they are still typing.
-    const userTyping = waitingForUser() && Date.now() - lastTyped < QUIET_MS;
-    let lastAt = -Infinity;
+    // After a message has gone, text in the box means the user is writing the next one: she waits, and says so.
+    const userTyping = waitingForUser() && draft;
+    revealing = false;
     for (const run of store.companionRuns()) {
-      // A centred time when this turn comes five minutes or more after the one before.
-      const at = Date.parse(run.startedAt) || Date.now();
-      if (at - lastAt >= GAP_MS) list.push({ key: run.id + '/time', time: true, html: esc(stamp(at)) });
-      lastAt = at;
+      const started = Date.parse(run.startedAt) || 0;
       const preview = store.preview(run.id);
       const liveRun = store.isLive(run);
       const outreachLike = run.source === 'review';
-      if (run.source === 'user') user(run.id + '/in', run.input, run.taskMessages?.[0]);
+      if (run.source === 'user') user(run.id + '/in', run.input, run.taskMessages?.[0], started);
       const arrived = liveRun ? (outreachLike ? '' : preview?.text) : run.result;
       const waiting = held(run, arrived);
       const text = waiting ? '' : arrived;
       const after = Math.min(preview?.after ?? run.replyAfter ?? run.directives.length, run.directives.length);
       let pending = false, more = false;
       for (let i = 0; i <= run.directives.length; i++) {
-        if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i]);
+        if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i], started);
         run.earlierReplies?.forEach((item, n) => {
-          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true).more || more;
+          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, undefined, seenAt(`${run.id}/e${n}`, started)).more || more;
         });
         if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) {
-          const shown = herReply(list, run.id + '/out', text, !liveRun || !!preview?.textDone, run);
+          const shown = herReply(list, run.id + '/out', text, !liveRun || !!preview?.textDone, run, seenAt(run.id + '/out', Date.parse(run.endedAt) || started));
           pending = shown.pending; more = shown.more || more;
         }
       }
+      if (waiting || more) revealing = true;
       if (waiting || more || liveRun && (!text || pending || preview?.textDone) && !outreachLike && !(userTyping && run.status === 'queued')) {
         list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub">${dots}</div>` });
         // Model retries and waits are system facts, shown in plain text.
@@ -190,11 +204,22 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
         text: run.error ? '出错了：' + firstLine : failure,
         html: run.error ? `<span title="${esc(run.error)}">${esc('出错了：' + firstLine)}</span>${fix}` : esc(failure) });
     }
-    if (userTyping) list.push({ key: 'me/typing', me: true, html: `<div class="bub">${dots}</div>` });
+    if (userTyping) list.push({ key: 'me/typing', me: true, html: `<div class="av you"></div><div class="bub">${dots}</div>` });
+    stampTimes(list);
     for (const [id, text] of state.notices) list.push({ key: 'notice/' + id, sys: true, urgent: true, text, html: esc(text) });
     if (state.storageError) list.push({ key: 'storage-error', sys: true, urgent: true, text: state.storageError, html: esc(state.storageError) });
     for (const [id, { sessionId, request }] of state.interactions) list.push({ key: 'ask/' + id, sys: true, urgent: true, text: request.title, ask: { id, sessionId, request } });
     return list;
+  }
+  // A centred time goes with the first message, from either side, that shows five minutes or more after the one before.
+  function stampTimes(list) {
+    let lastAt = -Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (item.at === undefined) continue;
+      if (item.at - lastAt >= GAP_MS) { list.splice(i, 0, { key: item.key + '/time', time: true, html: esc(stamp(item.at)) }); i++; }
+      lastAt = item.at;
+    }
   }
   function askHtml({ id, sessionId, request }) {
     const title = sessionId === store.state.companionId ? undefined : store.tasks().find(t => t.sessionId === sessionId)?.title;
@@ -216,12 +241,11 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       const html = item.ask ? askHtml(item.ask) : item.html;
       if (!el) { el = document.createElement('div'); nodes.set(item.key, el); }
       // Her consecutive messages share one avatar, shown beside the last of them.
-      el.className = item.time ? 'ts' : item.sys ? 'sys' : item.me ? 'm me' : 'm her' + (list[i + 1]?.her ? '' : ' tail');
+      el.className = item.time ? 'ts' : item.sys ? 'sys' : item.me ? 'm me' + (list[i + 1]?.me ? '' : ' tail') : 'm her' + (list[i + 1]?.her ? '' : ' tail');
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; fillThumb(item.key, el); }
       if (previous ? previous.nextSibling !== el : stream.firstChild !== el) (previous ? previous.after(el) : stream.prepend(el));
       previous = el;
     });
-    typingShown = nodes.has('me/typing');
     attention(list);
     if (pinned) stream.scrollTop = stream.scrollHeight;
   }
@@ -296,12 +320,18 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   // Clicking the room outside the conversation puts it away; the side rail and panels do not.
   $('stage').addEventListener('pointerdown', () => { if (expanded) setExpanded(false); });
 
+  // Only the user scrolling up unpins the view; scrolls caused by layout (the box growing) never do.
+  let layoutAt = 0;
+  const layoutMoved = () => Date.now() - layoutAt < 250;
   stream.addEventListener('scroll', () => {
     if (!expanded) return;
-    pinned = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 4;
+    const bottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 4;
+    if (bottom) pinned = true;
+    else if (!layoutMoved()) pinned = false;
+    else stream.scrollTop = stream.scrollHeight;
     latest.hidden = pinned;
   });
-  new ResizeObserver(() => { if (pinned) stream.scrollTop = stream.scrollHeight; }).observe(stream);
+  new ResizeObserver(() => { layoutAt = Date.now(); if (pinned) stream.scrollTop = stream.scrollHeight; }).observe(stream);
   latest.onclick = () => { pinned = true; stream.scrollTop = stream.scrollHeight; latest.hidden = true; };
 
   stream.addEventListener('click', async event => {
@@ -320,17 +350,25 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     }
   });
 
-  // ---- typing: content changes in the box, sent about once a second ----
-  let lastTyped = 0, lastSignal = 0, typingTimer = 0, typingShown = false;
-  const waitingForUser = () => store.companionRuns().some(run => run.source === 'user' && run.status === 'queued');
-  function typed() {
-    lastTyped = Date.now();
-    if (lastTyped - lastSignal >= 1000) { lastSignal = lastTyped; api('/typing', {}).catch(() => {}); }
-    if (!typingShown && waitingForUser()) render(store.state);
-    clearTimeout(typingTimer);
-    typingTimer = setTimeout(() => render(store.state), QUIET_MS + 50);
+  // ---- draft: whether the box holds text. While it does, she waits for the message to be sent. ----
+  let draft = false, revealing = false;
+  // She is waiting on the user: a sent message is queued for her and she is not in the middle of a turn.
+  const waitingForUser = () => {
+    const runs = store.companionRuns();
+    return runs.some(run => run.source === 'user' && run.status === 'queued') && !runs.some(run => run.status === 'running');
+  };
+  function syncDraft(force = false) {
+    const next = !!input.value.trim();
+    if (next === draft && !force) return;
+    draft = next;
+    api('/typing', { draft }).catch(() => {});
+    render(store.state);
   }
-  store.subscribe(render);
+  store.subscribe((state, events = []) => {
+    // A new connection may be a restarted backend: tell it again.
+    if (events.some(event => event.type === 'snapshot')) syncDraft(true);
+    render(state, events);
+  });
   layout();
   render(store.state);
 
@@ -380,9 +418,16 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     if (next) setExpanded(true);
     for (const notify of contextListeners) notify();
   }
-  function autosize() { if (!expanded) return; input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, innerHeight * .2) + 'px'; }
-  input.addEventListener('input', () => { autosize(); typed(); });
-  input.addEventListener('compositionupdate', typed);
+  function autosize() {
+    if (!expanded) return;
+    const stick = pinned;
+    layoutAt = Date.now();
+    input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, innerHeight * .2) + 'px';
+    latest.style.bottom = comp.offsetHeight + 16 + 'px';
+    if (stick) { pinned = true; stream.scrollTop = stream.scrollHeight; }
+  }
+  // Writing keeps the newest messages in view.
+  input.addEventListener('input', () => { pinned = true; latest.hidden = true; autosize(); syncDraft(); });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send(); }
   });
@@ -394,7 +439,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     const before = input.value.slice(0, start), text = (before && !/\s$/.test(before) ? ' ' : '') + path + ' ';
     input.value = before + text + input.value.slice(end);
     input.selectionStart = input.selectionEnd = start + text.length;
-    autosize(); input.focus(); typed();
+    autosize(); input.focus(); syncDraft();
   }
   function addPaths(items) {
     for (const item of items) item.directory ? insertPath(item.path) : attachments.push({ path: item.path });
@@ -465,6 +510,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       if (ctx?.taskId) body.text = text;
       await api('/messages', body);
       if (input.value.startsWith(original)) { input.value = input.value.slice(original.length); autosize(); }
+      syncDraft();
       attachments = attachments.filter(file => !submitted.includes(file));
       for (const {draft,marks} of groups) draft.consume(marks);
       if (context === ctx) {
@@ -508,6 +554,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     updateAnnotation, context: () => context, system,
     onContextChange(fn) { contextListeners.add(fn); return () => contextListeners.delete(fn); },
     busy: () => !!input.value.trim(),
+    /** Her reply still has bubbles waiting to show (paced or held). */
+    revealing: () => revealing,
     focus: () => { setExpanded(true); input.focus(); },
     setEnabled(on, placeholder) {
       input.disabled = !on; comp.classList.toggle('disabled', !on);

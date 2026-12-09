@@ -15,11 +15,13 @@ import { createMusic } from '../ui/music.js';
 import { createPomodoro } from '../ui/pomodoro.js';
 import { createHerNow } from '../ui/her-now.js';
 import { games } from '../games/index.js';
+import { applyAvatar } from '../ui/avatar.js';
 
 const desktop = window.miku;
 const api = (path, body) => desktop.request(path, body);
 const $ = id => document.getElementById(id);
 const store = createStore(updateRunPreview);
+applyAvatar();
 let userSendAt = 0, pendingSkills = false;
 
 async function start() {
@@ -53,6 +55,8 @@ async function start() {
   const models = modelSettings({ store, api, onAvailability: ready => chat.setEnabled(ready, '先在设置里选好 Miku 用的模型') });
   chat.setEnabled(false, '正在读取模型设置…');
   const music = createMusic({ desktop, api, onChange: state => crt?.update(state), onOpenCrt: () => openCrt('radio') });
+  // The desk speaker in the room follows the music.
+  setInterval(() => { if (!stage) return; const { loud, beat } = music.level(); stage.speaker(loud, beat); }, 50);
   const annotate = createAnnotator({ chat, desktop });
   let focus = null;
   const pomodoro = createPomodoro({ desktop: desktop.pomodoro, onState: state => {
@@ -70,15 +74,28 @@ async function start() {
     onChange: top => {
       if (top) choosingMusic = false;
       if (top?.kind === 'skills' || top?.kind === 'skill') { localStorage.setItem('skills-seen-at', String(Date.now())); skillDot(); }
+      if (top?.kind === 'tasks' || top?.kind === 'task') localStorage.setItem('tasks-seen-at', String(Date.now()));
       renderRail(); stage?.setMaxFps(top ? 30 : 60);
     },
   });
 
   // ---- right rail ----
+  // 任务: a red dot for a task that started or finished since the list was last opened; a turning ring while any runs.
+  if (!localStorage.getItem('tasks-seen-at')) localStorage.setItem('tasks-seen-at', String(Date.now()));
+  function taskSignals() {
+    const seenAt = Number(localStorage.getItem('tasks-seen-at'));
+    const tasks = store.tasks();
+    return { busy: tasks.some(task => store.isLive(task.run)),
+      fresh: tasks.some(task => Math.max(Date.parse(task.run.startedAt) || 0, Date.parse(task.run.endedAt) || 0) > seenAt) };
+  }
+  let railKey = '';
   function renderRail() {
-    const kind = nav.current()?.kind;
+    const kind = nav.current()?.kind, tasksOpen = kind === 'tasks' || kind === 'task';
+    if (tasksOpen) localStorage.setItem('tasks-seen-at', String(Date.now()));
+    const { busy, fresh } = taskSignals();
+    railKey = [kind, busy, fresh && !tasksOpen, pendingSkills].join('|');
     $('rail-actions').innerHTML = `
-      <button class="rb ${kind === 'tasks' || kind === 'task' ? 'on' : ''}" data-open="tasks">${icon('list')}<span class="tip">任务</span></button>
+      <button class="rb ${tasksOpen ? 'on' : ''}" data-open="tasks">${icon('list')}${busy ? '<span class="ring"></span>' : ''}${fresh && !tasksOpen ? '<span class="dot red"></span>' : ''}<span class="tip">任务</span></button>
       <button class="rb ${kind === 'skills' || kind === 'skill' ? 'on' : ''}" data-open="skills">${icon('book')}${pendingSkills ? '<span class="dot"></span>' : ''}<span class="tip">做法</span></button>`;
     $('rail-low').innerHTML = `
       <button class="rb dim" data-open="hide">${icon('eye')}<span class="tip">只看她</span></button>
@@ -133,14 +150,17 @@ async function start() {
   }
   function leaveCrt() { choosingMusic = false; }
   $('back-scene').onclick = leaveCrt;
+  // The CRT shows its list once the camera has arrived; leaving switches it back at once.
+  let crtMode = 'now';
   function syncShot() {
-    const target = stage.state().camera.target;
-    if (target === shot) return;
-    shot = target;
+    const camera = stage.state().camera;
+    const mode = camera.target === 'crt' && camera.arrived ? 'list' : 'now';
+    if (mode !== crtMode) { crtMode = mode; crt.update({ mode }); }
+    if (camera.target === shot) return;
+    shot = camera.target;
     document.body.dataset.shot = shot;
     hint.hidden = true;
     $('back-scene').hidden = shot !== 'crt';
-    crt.update({ mode: shot === 'crt' ? 'list' : 'now' });
   }
 
   // ---- pointer on the room: the CRT opens radio and games; in the CRT shot tabs, songs and games ----
@@ -199,9 +219,9 @@ async function start() {
     const out = director.step({
       now: Date.now(), workers: store.activeWorkers(),
       companionRunning: !!run, companionStreaming: !!run && !!store.preview(run.id)?.text,
-      companionRunId: run?.id, companionSource: run?.source, outreach: run?.source === 'review',
-      choosingMusic, userSendAt, inputBusy: chat.busy(), panelOpen: !!nav.current(), hour: new Date().getHours(),
-      ownTime: !!store.state.activity?.running, focusing: focus?.kind === 'work' && !focus.paused,
+      companionRunId: run?.id, companionSource: run?.source, companionTrigger: run?.trigger, outreach: run?.source === 'review',
+      revealing: chat.revealing(), choosingMusic, userSendAt, inputBusy: chat.busy(), panelOpen: !!nav.current(), hour: new Date().getHours(),
+      ownTime: !!store.state.activity?.running, focusing: focus?.kind === 'work' && !focus.paused, pomodoro: !!focus,
     }, scene);
     stage.followPhone(out.follow);
     stage.reply(out.reply);
@@ -222,6 +242,8 @@ async function start() {
   // ---- connection and first use ----
   store.subscribe((state, events = []) => {
     document.body.classList.toggle('offline', !state.connected);
+    const kind = nav.current()?.kind, { busy, fresh } = taskSignals();
+    if ([kind, busy, fresh && kind !== 'tasks' && kind !== 'task', pendingSkills].join('|') !== railKey) renderRail();
     // The backend announces candidate changes; a fresh snapshot (reconnect) may hide one.
     if (events.some(event => event.type === 'skills' || event.type === 'snapshot')) void refreshSkills();
   });

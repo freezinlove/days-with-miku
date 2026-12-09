@@ -776,7 +776,10 @@ test('review changes only appear once in the main environment, never in own time
     await db.decide(auto, 'approve', undefined, true);
     await db.decide(manual, 'approve');
     await db.decide(rejected, 'reject');
-    clock.tick(work, 10 * 60_000); // New items could trigger now, but skill changes cannot.
+    clock.tick(work, 10 * 60_000); // Skill changes cannot trigger outreach.
+    assert.equal(work.snapshot().runs.some(run => run.trigger === 'outreach'), false);
+    assert.equal(work.snapshot().activity.running, false);
+    clock.tick(work, 50 * 60_000); // Own time first becomes due an hour after startup.
     const ownId = () => factory.opened.find(o => o.ownTime)?.id;
     await until(() => !!ownId() && factory.pending.has(ownId()!));
     assert.equal(factory.inputs.filter(item => item.id === main).length, 1);

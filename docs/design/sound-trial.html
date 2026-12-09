@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>按钮音效试听</title>
+<style>
+  body{margin:0;padding:2.4rem;background:#141a2b;color:#ece5d6;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+  h1{font-weight:500;font-size:1.4rem;margin:0 0 .3rem}
+  p{color:#a9a294;margin:.2rem 0 1.6rem;max-width:46rem}
+  table{border-collapse:separate;border-spacing:.6rem .5rem}
+  th{font-weight:500;color:#a9a294;text-align:left;padding:0 .4rem}
+  td:first-child{color:#ece5d6;padding-right:1rem;white-space:nowrap}
+  button{background:#232b44;color:#ece5d6;border:1px solid #3a4466;border-radius:.6rem;padding:.45rem 1.1rem;font:inherit;cursor:pointer}
+  button:hover{background:#2d3757}
+  button:active{transform:scale(.97)}
+  .vol{margin:0 0 1.4rem;display:flex;gap:.8rem;align-items:center;color:#a9a294}
+  small{color:#7d7768}
+</style>
+<h1>按钮音效试听</h1>
+<p>全部用 Web Audio 现场合成，不用任何现成音效文件。三套风格各一列：A 短促清脆（接近 Switch 的“咔哒”感）、B 圆润柔和、C 玻璃质感。点一下就是那个按钮在应用里会发出的声音。挑一列，或者按行混搭告诉我。</p>
+<div class="vol">音量 <input type="range" min="0" max="100" value="50" id="vol"> <small>应用里会跟着音乐音量的比例走</small></div>
+<table id="grid"><tr><th></th><th>A 清脆</th><th>B 柔和</th><th>C 玻璃</th></tr></table>
+<script>
+const ctx = new AudioContext();
+const master = ctx.createGain(); master.gain.value = .5; master.connect(ctx.destination);
+document.getElementById('vol').oninput = e => master.gain.value = e.target.value / 100;
+
+// One tone: frequency glide, attack, decay, wave shape.
+function tone({ f, to = f, at = 0, dur = .06, gain = .3, type = 'sine', attack = .002 }) {
+  const t = ctx.currentTime + at, o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(to, t + dur);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + attack); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(g).connect(master); o.start(t); o.stop(t + dur + .02);
+}
+// A short filtered noise tick: the "material" of a click.
+function tick({ at = 0, dur = .012, gain = .25, freq = 4000, q = 1.5 }) {
+  const t = ctx.currentTime + at, n = Math.ceil(ctx.sampleRate * dur), buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 3;
+  const s = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  s.buffer = buf; bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = q; g.gain.value = gain;
+  s.connect(bp).connect(g).connect(master); s.start(t);
+}
+
+const styles = {
+  A: {
+    点按: () => { tick({ freq: 5200, gain: .35 }); tone({ f: 2100, to: 1900, dur: .035, gain: .12, type: 'triangle' }); },
+    打开面板: () => { tick({ freq: 4200 }); tone({ f: 990, dur: .05, gain: .16, type: 'triangle' }); tone({ f: 1480, at: .045, dur: .07, gain: .14, type: 'triangle' }); },
+    关闭面板: () => { tick({ freq: 3600 }); tone({ f: 1320, dur: .045, gain: .14, type: 'triangle' }); tone({ f: 880, at: .04, dur: .07, gain: .12, type: 'triangle' }); },
+    开关打开: () => { tick({ freq: 6000, gain: .3 }); tone({ f: 1600, to: 2200, dur: .05, gain: .12, type: 'square', attack: .001 }); },
+    开关关闭: () => { tick({ freq: 3000, gain: .3 }); tone({ f: 1500, to: 1000, dur: .05, gain: .1, type: 'square', attack: .001 }); },
+    发送消息: () => { tick({ freq: 4800, gain: .25 }); tone({ f: 700, to: 1700, dur: .09, gain: .14, type: 'triangle' }); },
+    做不了: () => { tick({ freq: 900, gain: .35, q: .8 }); tone({ f: 220, to: 180, dur: .08, gain: .18, type: 'triangle' }); },
+  },
+  B: {
+    点按: () => tone({ f: 1100, to: 900, dur: .07, gain: .22, attack: .004 }),
+    打开面板: () => { tone({ f: 660, dur: .09, gain: .18, attack: .006 }); tone({ f: 990, at: .06, dur: .12, gain: .16, attack: .006 }); },
+    关闭面板: () => { tone({ f: 990, dur: .08, gain: .16, attack: .006 }); tone({ f: 660, at: .055, dur: .12, gain: .14, attack: .006 }); },
+    开关打开: () => tone({ f: 700, to: 1250, dur: .1, gain: .2, attack: .005 }),
+    开关关闭: () => tone({ f: 1100, to: 650, dur: .1, gain: .18, attack: .005 }),
+    发送消息: () => { tone({ f: 500, to: 1400, dur: .12, gain: .18, attack: .008 }); tone({ f: 1760, at: .09, dur: .08, gain: .08 }); },
+    做不了: () => tone({ f: 260, to: 200, dur: .14, gain: .22, attack: .005 }),
+  },
+  C: {
+    点按: () => { tone({ f: 3136, dur: .09, gain: .09 }); tone({ f: 4699, dur: .05, gain: .04 }); },
+    打开面板: () => { tone({ f: 2093, dur: .14, gain: .08 }); tone({ f: 3136, at: .05, dur: .16, gain: .07 }); tone({ f: 4186, at: .1, dur: .2, gain: .05 }); },
+    关闭面板: () => { tone({ f: 4186, dur: .1, gain: .06 }); tone({ f: 3136, at: .05, dur: .12, gain: .06 }); tone({ f: 2093, at: .1, dur: .18, gain: .06 }); },
+    开关打开: () => { tone({ f: 2637, dur: .08, gain: .07 }); tone({ f: 3951, at: .04, dur: .14, gain: .06 }); },
+    开关关闭: () => { tone({ f: 3951, dur: .08, gain: .06 }); tone({ f: 2637, at: .04, dur: .14, gain: .06 }); },
+    发送消息: () => { tone({ f: 1568, to: 3136, dur: .12, gain: .07 }); tone({ f: 5274, at: .1, dur: .18, gain: .04 }); },
+    做不了: () => { tone({ f: 466, dur: .12, gain: .1, type: 'triangle' }); tone({ f: 494, dur: .12, gain: .1, type: 'triangle' }); },
+  },
+};
+
+const grid = document.getElementById('grid');
+for (const name of Object.keys(styles.A)) {
+  const row = grid.insertRow();
+  row.insertCell().textContent = name;
+  for (const style of ['A', 'B', 'C']) {
+    const b = document.createElement('button');
+    b.textContent = '▶ ' + style;
+    b.onclick = () => { void ctx.resume(); styles[style][name](); };
+    row.insertCell().append(b);
+  }
+}
+</script>

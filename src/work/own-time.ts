@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { ownTimeInput, type OwnTimeMood } from '../companion/index.js';
+import { ownTimeInput, type ItemProject, type OwnTimeMood } from '../companion/index.js';
 import type { ExecutionSession, HarnessEvent, ModelSelection } from '../harness/index.js';
 import type { ActivityState, OwnTimeLevel, OwnTimeSettings } from '../protocol.js';
 import type { WorkStore } from './store.js';
@@ -25,11 +25,13 @@ function newest(path: string): number {
   return time;
 }
 
+export function isStudioProject(name: string) { return name !== 'log' && name !== 'reading'; }
+
 function works(studio: string) {
   return readdirSync(studio, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && !['log', 'reading'].includes(entry.name))
-    .map(({ name }) => ({ name, modified: new Date(newest(join(studio, name))) }))
-    .sort((a, b) => +b.modified - +a.modified || a.name.localeCompare(b.name));
+    .filter(entry => entry.isDirectory() && isStudioProject(entry.name))
+    .map(({ name }) => ({ name, modified: newest(join(studio, name)) }))
+    .sort((a, b) => b.modified - a.modified || a.name.localeCompare(b.name));
 }
 
 function logSummary(studio: string, at: Date, summary: string) {
@@ -56,6 +58,7 @@ export class OwnTime {
   readonly studio: string;
   activity: ActivityState;
   private saved: Saved;
+  private startup?: { at: number; sample: number; previousNext?: number };
   private job?: Promise<void>;
   private handle?: ExecutionSession;
   private closing = false;
@@ -64,11 +67,11 @@ export class OwnTime {
     now(): number; random(): number;
     open(session: SessionRecord, onEvent: (event: HarnessEvent) => void): Promise<ExecutionSession>;
     activity(value: ActivityState): void;
-    finished(id: string, at: Date, summary: string): void;
+    finished(id: string, at: Date, summary: string, projects: Omit<ItemProject, 'told'>[]): void;
     errorText(error: unknown): string;
     warn(error: string): void;
     storageError(error: unknown): void;
-  }, interrupted: boolean) {
+  }) {
     this.studio = resolve(dir, 'companion-workspace', 'studio');
     const saved = store.life<Saved>('own-time');
     this.saved = {
@@ -78,30 +81,36 @@ export class OwnTime {
       errors: Array.isArray(saved?.errors) ? saved.errors.filter(error => typeof error === 'string') : undefined,
     };
     this.activity = { running: false, latest: this.saved.latest };
-    if (interrupted) { this.setCooldown(); this.save(); }
+    this.startup = { at: options.now(), sample: options.random(), previousNext: this.saved.next };
+    this.setStartupCooldown();
+    this.save();
   }
 
   settings(): OwnTimeSettings { return { level: this.saved.level }; }
   setLevel(level: unknown) {
     if (level !== 'off' && level !== 'low' && level !== 'normal') throw new Error('无效的自己的时间档位');
     this.saved.level = level;
+    this.setStartupCooldown();
     this.save();
     return this.settings();
   }
 
   get running() { return !!this.job; }
-  cooldownPassed(now: number) { return now >= (this.saved.next ?? -Infinity); }
-  ready(now: number, ignoreCooldown: boolean) {
-    return !this.running && this.saved.level !== 'off' && (ignoreCooldown || this.cooldownPassed(now));
+  /** focused: a focus session's one run, which does not wait for the cooldown. */
+  ready(now: number, focused: boolean) {
+    return !this.running && this.saved.level !== 'off' && (focused || now >= (this.saved.next ?? -Infinity));
   }
 
   private save() { this.store.saveLife('own-time', this.saved); }
-  private setCooldown() {
-    const [min, max] = this.saved.level === 'low' ? [120, 240] : [45, 90];
-    this.saved.next = this.options.now() + (min + (max - min) * this.options.random()) * minute;
+  private setStartupCooldown() {
+    if (!this.startup || this.saved.level === 'off') return;
+    const { at, sample, previousNext } = this.startup;
+    const min = this.saved.level === 'low' ? 180 : 60;
+    this.saved.next = Math.max(previousNext ?? -Infinity, at + (min + 60 * sample) * minute);
   }
 
   start(model: ModelSelection, thinking: string | undefined, environment: string) {
+    this.startup = undefined;
     this.job = Promise.resolve().then(() => this.run(model, thinking, environment))
       .catch(error => {
         this.activity = { running: false, latest: this.saved.latest };
@@ -120,6 +129,7 @@ export class OwnTime {
     const written = new Set<string>();
     const paths = new Map<string, string>();
     let warning: string | undefined;
+    let before: ReturnType<typeof works> = [];
     const onEvent = (event: HarnessEvent) => {
       if (this.closing) return;
       if (event.type === 'tool-start') {
@@ -139,9 +149,10 @@ export class OwnTime {
     try {
       if (this.closing) return;
       mkdirSync(this.studio, { recursive: true });
-      const folders = works(this.studio);
+      before = works(this.studio);
       const summaries = this.store.ownTimeRuns(undefined, 3).map(r => ({ at: new Date(r.endedAt!), text: r.result ?? '' }));
-      run.input = ownTimeInput({ environment, mood: drawMood(folders.length > 0, this.options.random()), summaries, works: folders });
+      run.input = ownTimeInput({ environment, mood: drawMood(before.length > 0, this.options.random()), summaries,
+        works: before.map(({ name, modified }) => ({ name, modified: new Date(modified) })) });
       this.store.saveRun(run);
       this.handle = await this.options.open(session, onEvent);
       this.store.saveSession({ ...session, ref: this.handle.ref });
@@ -153,9 +164,14 @@ export class OwnTime {
       const ended = new Date(this.options.now());
       run.endedAt = ended.toISOString();
       run.status = this.closing ? 'interrupted' : run.error !== undefined ? 'failed' : 'returned';
-      this.setCooldown();
+      const min = this.saved.level === 'low' ? 240 : 120;
+      this.saved.next = ended.getTime() + min * (1 + this.options.random()) * minute;
+      let projects: Omit<ItemProject, 'told'>[] = [];
       if (run.status === 'returned') {
         try {
+          const previous = new Map(before.map(({ name, modified }) => [name, modified]));
+          projects = works(this.studio).filter(({ name, modified }) => previous.get(name) !== modified)
+            .map(({ name }) => ({ name, created: !previous.has(name) }));
           run.files = [...new Set([logSummary(this.studio, ended, run.result ?? ''), ...written])];
           this.saved.latest = firstSentence(run.result ?? '');
           delete this.saved.errors;
@@ -167,7 +183,7 @@ export class OwnTime {
       }
       this.store.transaction(() => {
         this.store.saveRun(run);
-        if (run.status === 'returned') this.options.finished(run.id, ended, run.result ?? '');
+        if (run.status === 'returned') this.options.finished(run.id, ended, run.result ?? '', projects);
         this.save();
       });
       this.activity = { running: false, latest: this.saved.latest };

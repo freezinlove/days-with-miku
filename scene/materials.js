@@ -53,12 +53,14 @@ const receiverVisibility = `
 
 // Surface light is baked in object space. Shadow lookup uses the deformed
 // world position so the same receiver works on the swivel chair and key morphs.
-export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboard, printMask, inkColor, shadowDepthRange}) {
+// speaker: {cone, push} uniforms from scene/speaker.js; the woofer cone swells with the beat.
+export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboard, printMask, inkColor, shadowDepthRange, speaker}) {
   const defines = {};
   if (chairMap) Object.assign(defines, {CHAIR_SHADOW:1, USE_UV1:1});
   if (boardDelta) defines.BOARD_LIGHT = 1;
   if (keyboard) defines.KEY_SURFACE = 1;
   if (printMask) defines.KEY_INK = 1;
+  if (speaker) defines.SPEAKER_CONE = 1;
   return new T.ShaderMaterial({
     lights:true, side:T.DoubleSide, defines,
     transparent:!!printMask, depthWrite:!printMask, forceSinglePass:true,
@@ -67,6 +69,7 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
       ...T.UniformsUtils.clone(T.UniformsLib.lights), base:{value:base},
       shadowDepthRange:{value:shadowDepthRange}, chairMap:{value:chairMap},
       boardDelta:{value:boardDelta}, boardPower, keyboard:{value:keyboard}, printMask:{value:printMask}, inkColor:{value:inkColor},
+      speakerCone:speaker?.cone ?? {value:null}, speakerPush:speaker?.push ?? {value:null},
     },
     vertexShader:T.ShaderLib.shadow.vertexShader
       .replace('void main()', `varying vec2 surfaceUv;
@@ -75,6 +78,10 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
         #endif
         #ifdef KEY_SURFACE
           uniform vec4 keyboard;
+        #endif
+        #ifdef SPEAKER_CONE
+          uniform vec4 speakerCone, speakerPush;
+          varying float coneGlow;
         #endif
         void main()`)
       .replace('#include <begin_vertex>', `
@@ -86,7 +93,14 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
         #ifdef CHAIR_SHADOW
           chairUv = uv1;
         #endif
-        #include <begin_vertex>`)
+        #include <begin_vertex>
+        #ifdef SPEAKER_CONE
+          // Room meshes sit in room coordinates, so the offset applies to the vertex directly.
+          vec3 fromCone = (modelMatrix * vec4(transformed, 1.)).xyz - speakerCone.xyz;
+          float held = 1. - smoothstep(.65, 1., length(fromCone) / speakerCone.w);
+          transformed += (fromCone * .12 + speakerPush.xyz * .004) * speakerPush.w * held;
+          coneGlow = speakerPush.w * held;
+        #endif`)
       .replace('#include <shadowmap_vertex>', `
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
           vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * worldPosition;
@@ -106,6 +120,9 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
         uniform sampler2D printMask;
         uniform vec3 inkColor;
       #endif
+      #ifdef SPEAKER_CONE
+        varying float coneGlow;
+      #endif
       void main() {
         #ifdef KEY_INK
           float alpha = texture2D(printMask, surfaceUv).a;
@@ -124,6 +141,9 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
           vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, visibility);
         #else
           vec3 shaded = lit * visibility;
+        #endif
+        #ifdef SPEAKER_CONE
+          shaded *= 1. + coneGlow * .35;
         #endif
         gl_FragColor = vec4(shaded, alpha);` + colorOutput,
   });

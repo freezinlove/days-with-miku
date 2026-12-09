@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import type { ConnectionInfo, ServerEvent, TypingReceipt } from './protocol.js';
+import type { ConnectionInfo, ServerEvent, TypingReceipt, TypingRequest } from './protocol.js';
 
 export function connection(dataDir: string): ConnectionInfo {
   try { return JSON.parse(readFileSync(resolve(dataDir, 'server.json'), 'utf8')); }
@@ -30,8 +30,8 @@ export async function request<T = unknown>(dataDir: string, path: string, body?:
   return result;
 }
 
-export function sendTyping(dataDir: string): Promise<TypingReceipt> {
-  return request<TypingReceipt>(dataDir, '/typing', {});
+export function sendTyping(dataDir: string, draft: boolean): Promise<TypingReceipt> {
+  return request<TypingReceipt>(dataDir, '/typing', { draft } satisfies TypingRequest);
 }
 
 export async function events(dataDir: string, receive: (event: ServerEvent) => void, signal: AbortSignal,

@@ -13,7 +13,7 @@ export function trackFrom(file) {
 export function createMusic({ desktop, api, onChange, onOpenCrt }) {
   const row = document.getElementById('music');
   const audio = new Audio();
-  let volume = .6;
+  let volume = .3;
   const playingPreviews = new Set();
   const applyVolume = () => { audio.volume = volume * (playingPreviews.size ? .15 : 1); };
   let tracks = [], index = -1, folder = '';
@@ -50,7 +50,7 @@ export function createMusic({ desktop, api, onChange, onOpenCrt }) {
     folder = listing.folder;
     tracks = listing.files.map(trackFrom);
     const prefs = await desktop.prefs.get();
-    volume = prefs.volume ?? .6; applyVolume();
+    volume = prefs.volume ?? .3; applyVolume();
     const remembered = tracks.findIndex(t => t.file === prefs.track);
     index = tracks.length ? Math.max(0, remembered) : -1;
     if (index >= 0) {
@@ -71,13 +71,44 @@ export function createMusic({ desktop, api, onChange, onOpenCrt }) {
   audio.addEventListener('play', () => { render(); onChange(state()); report(); });
   audio.addEventListener('pause', () => { render(); onChange(state()); report(); });
   let tick = 0;
+  // Loudness for the desk speaker in the room: an analyser on the same element. Once connected, the
+  // element plays through this graph, so it is made on the first play (the window allows autoplay).
+  let analyser, bins, peak = .05, bassAverage = 0, lastBeat = 0;
+  audio.addEventListener('play', () => {
+    if (!analyser) {
+      try {
+        const context = new AudioContext();
+        analyser = context.createAnalyser();
+        analyser.fftSize = 1024; analyser.smoothingTimeConstant = .5;
+        context.createMediaElementSource(audio).connect(analyser);
+        analyser.connect(context.destination);
+        bins = new Uint8Array(analyser.frequencyBinCount);
+        audio.addEventListener('play', () => void context.resume());
+      } catch { analyser = null; }
+    }
+  }, { once: true });
+  /** {loud, beat}, each 0..1; loudness follows the track's own peak so quiet songs still move. */
+  function level() {
+    if (!analyser || audio.paused) return { loud: 0, beat: 0 };
+    analyser.getByteFrequencyData(bins);
+    const mean = (from, to) => { let sum = 0; for (let i = from; i < to; i++) sum += bins[i]; return sum / (to - from) / 255; };
+    const all = mean(1, 200), bass = mean(1, 8);
+    peak = Math.max(all, peak * .998, .05);
+    let beat = 0;
+    const now = performance.now();
+    if (bassAverage && bass > bassAverage * 1.25 && bass > .2 && now - lastBeat > 180) {
+      beat = Math.min(1, (bass / bassAverage - 1) * 2.5); lastBeat = now;
+    }
+    bassAverage = bassAverage ? bassAverage * .88 + bass * .12 : bass;
+    return { loud: Math.min(1, all / peak), beat };
+  }
   audio.addEventListener('timeupdate', () => {
     const bar = row.querySelector('.bar i');
     if (bar) bar.style.width = (state().progress * 100).toFixed(2) + '%';
     if (Date.now() - tick > 2000) { tick = Date.now(); onChange(state()); }
   });
   return {
-    reload, play, state,
+    reload, play, state, level,
     duck(playing, source = 'panel') {
       if (playing) playingPreviews.add(source); else playingPreviews.delete(source);
       applyVolume();

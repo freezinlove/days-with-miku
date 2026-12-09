@@ -122,7 +122,7 @@ export function createTerminalScreen(geometry, recording, capabilities) {
         #include <colorspace_fragment>
       }`,
   });
-  const saver = createSaver(capabilities);
+  const saver = createSaver();
   const mesh = new T.Mesh(geometry, material);
   mesh.name = 'PowerShell display';
   let time = 0, frame = 0, mode = 'replay';
@@ -147,48 +147,28 @@ export function createTerminalScreen(geometry, recording, capabilities) {
     }};
 }
 
-// A slow drifting clock over faint stars: plainly moving from across the room, nothing to read.
-function createSaver(capabilities) {
-  const canvas = document.createElement('canvas');
-  canvas.width = width / 2; canvas.height = height;
-  const g = canvas.getContext('2d');
-  g.scale(.5, 1);
-  const texture = new T.CanvasTexture(canvas);
-  texture.colorSpace = T.SRGBColorSpace;
-  texture.anisotropy = Math.min(8, capabilities.getMaxAnisotropy());
+// A warm night gradient that slowly flows across the whole glass: the camera only sees a corner
+// of this screen, so every part of it carries colour and moves. Nothing to read.
+function createSaver() {
+  const uniforms = { time: { value: 0 } };
   const material = new T.ShaderMaterial({
-    side: T.DoubleSide, uniforms: { screen: { value: texture } },
+    side: T.DoubleSide, uniforms,
     vertexShader: `varying vec2 screenUv;
       void main() { screenUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
     fragmentShader: `varying vec2 screenUv;
-      uniform sampler2D screen;
+      uniform float time;
       void main() {
-        gl_FragColor = vec4(texture2D(screen, screenUv).rgb * 0.84 + vec3(0.006, 0.009, 0.014), 1.);
+        vec2 p = screenUv;
+        float t = time * .035;
+        float a = sin(p.x * 2.1 + t * 1.3 + sin(p.y * 1.7 - t) * 1.2) * .5 + .5;
+        float b = sin(p.y * 2.6 - t * 1.1 + sin(p.x * 1.3 + t * .7) * 1.4) * .5 + .5;
+        vec3 night = vec3(.045, .05, .13), plum = vec3(.24, .11, .29), ember = vec3(.74, .38, .22), sea = vec3(.08, .30, .34);
+        vec3 c = mix(night, plum, a);
+        c = mix(c, ember, smoothstep(.5, 1., b) * .5);
+        c = mix(c, sea, smoothstep(.55, 1., a * (1. - b)) * .4);
+        gl_FragColor = vec4(c * .84 + vec3(.006, .009, .014), 1.);
         #include <colorspace_fragment>
       }`,
   });
-  const stars = Array.from({ length: 60 }, (_, i) => ({ x: (i * 977) % width, y: (i * 613) % height, s: 1 + (i % 3) }));
-  let time = 0, drawnAt = -Infinity;
-  function draw() {
-    g.fillStyle = '#05070b'; g.fillRect(0, 0, width, height);
-    const t = time / 1000;
-    for (const star of stars) {
-      g.globalAlpha = .25 + .2 * Math.sin(t * .7 + star.x);
-      g.fillStyle = '#8fb8c8';
-      g.fillRect((star.x + t * 6 * star.s) % width, star.y, star.s * 2, star.s * 2);
-    }
-    g.globalAlpha = 1;
-    const now = new Date(), text = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
-    g.font = '500 120px "Cascadia Mono", Consolas, monospace';
-    const w = g.measureText(text).width, rangeX = width - w - 80, rangeY = height - 200;
-    const bounce = (v, range) => { const p = v % (2 * range); return p < range ? p : 2 * range - p; };
-    g.fillStyle = '#39c5bb';
-    g.fillText(text, 40 + bounce(t * 22, rangeX), 160 + bounce(t * 14, rangeY));
-    texture.needsUpdate = true;
-  }
-  draw();
-  return { material, advance(milliseconds) {
-    time += milliseconds;
-    if (time - drawnAt >= 100) { drawnAt = time; draw(); }
-  } };
+  return { material, advance(milliseconds) { uniforms.time.value += milliseconds / 1000; } };
 }

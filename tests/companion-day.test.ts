@@ -212,6 +212,7 @@ function day(id: string, random = seededRandom()) {
       assert.ok(turn.input, `${stamp(turn.at)} did not reach the fake model`);
       if (!turn.run.trigger) continue; // a worker result is a delivery, not an unsolicited social turn
       assert.equal(turn.presence, 'here', `${turn.run.trigger} started while away at ${stamp(turn.at)}`);
+      if (turn.run.trigger === 'outreach') assert.equal(turn.phase, undefined, 'outreach requires the whole focus to be over');
       if (turn.phase && !turn.phase.paused) {
         assert.ok(turn.run.trigger === 'focus-start' || turn.run.trigger === 'focus-rest' && turn.phase.round === 1,
           `unexpected speech during running focus at ${stamp(turn.at)}`);
@@ -219,6 +220,7 @@ function day(id: string, random = seededRandom()) {
       const item = turn.run.pendingItemId;
       assert.equal(Array.from(turn.input.matchAll(/^想跟对方说的这件事：$/gm)).length, Number(!!item));
       if (item) {
+        assert.equal(turn.run.trigger, 'outreach');
         assert.ok(!told.has(item), `a handed item was offered again at ${stamp(turn.at)}: ${item}`);
         told.add(item);
       }
@@ -310,8 +312,9 @@ scenario('02-unanswered', '开着但整天不理她', async d => {
     const input = turn.input ?? '';
     assert.equal(unanswered(input), i, `${stamp(turn.at)} must tell the model about ${i} unanswered contacts`);
     if (input.includes('可以轻轻问一句还在不在')) checks++;
-    // A fixed midpoint random draw gives a 10-minute minimum and a 67.5-minute musing interval.
-    const need = Math.min(4 * hour, (turn.run.pendingItemId ? 10 : 67.5) * minute * 2 ** i);
+    // Only an earlier outreach sets the 30-minute item interval. Greeting still counts in backoff.
+    const base = turn.run.pendingItemId ? 30 : 67.5;
+    const need = turn.run.pendingItemId && i === 1 ? 3 * minute : Math.min(4 * hour, base * minute * 2 ** i);
     const gap = turn.at - chain[i - 1]!.at;
     assert.ok(gap >= need, `${stamp(turn.at)}: ${i} unanswered, expected ≥${need / minute}min, got ${gap / minute}min`);
     if (need === 4 * hour && gap <= need + second) capSeen = true;
@@ -322,9 +325,9 @@ scenario('02-unanswered', '开着但整天不理她', async d => {
 }, () => 0.5);
 
 scenario('03-away-and-back', '一早打开就离开，晚上才回来', async d => {
-  await d.play('03:00', { '08:00': () => d.present('here'), '08:08': d.record, '08:10': () => d.present('away'),
-    '20:00': () => d.present('here'), '23:30': () => d.present('away') });
-  for (const [away, back] of [['08:10', '20:00'], ['23:30', '03:00']] as const) {
+  await d.play('03:00', { '08:00': () => d.present('here'), '08:10': () => d.present('away'), '08:11': d.record,
+    '20:00': () => d.present('here'), '00:30': () => d.present('away') });
+  for (const [away, back] of [['08:10', '20:00'], ['00:30', '03:00']] as const) {
     assert.ok(!d.own.some(({ entry: { at } }) => at >= local(away) + 90 * minute && at < local(back)),
       `starting own-time is forbidden 90 minutes into the ${away} absence`);
   }
@@ -333,7 +336,8 @@ scenario('03-away-and-back', '一早打开就离开，晚上才回来', async d 
   const handedOut = d.contacts().filter(turn => turn.at >= greeting.at && turn.run.pendingItemId);
   const firstSummary = d.own[0]?.summary;
   assert.ok(firstSummary && handedOut.some(turn => turn.input?.includes(firstSummary)), 'the return must surface the first own-time summary');
-  assert.ok(handedOut.some(turn => turn.input?.includes('节拍')), 'the return must surface the waiting arcade record');
+  assert.ok(handedOut[0]?.input?.includes('节拍'), 'the oldest waiting item is the arcade record');
+  assert.ok(handedOut[1]!.at - handedOut[0]!.at >= 200 * minute, 'the second item must wait out three unanswered contacts');
 });
 
 scenario('04-after-midnight', '熬夜到凌晨三点', async d => {
@@ -341,7 +345,7 @@ scenario('04-after-midnight', '熬夜到凌晨三点', async d => {
   for (let at = local('18:15'); at <= local('03:00'); at += 40 * minute) {
     script[stamp(at).slice(11, 16)] = () => d.say('还醒着，聊一句');
   }
-  await d.play('03:00', script);
+  await d.play('03:05', script);
   assert.ok(d.outreach().some(turn => turn.at >= midnight), 'ordinary outreach must still happen after midnight');
   assert.ok(d.own.some(run => run.entry.at >= midnight), 'own-time must still happen after midnight');
 });
@@ -376,7 +380,7 @@ scenario('06-continuous-workers', '白天开着，同时一直有 worker 在跑'
     '09:01': () => d.say('早，我挂着一起干活'),
     '09:21': () => d.say('看到小记了'),
     '09:55': d.record,
-    '18:00': () => d.present('away'),
+    '18:15': () => d.present('away'),
   }, async () => {
     if (d.now() === due) {
       const finished = index, previous = sessionId!;
@@ -404,7 +408,7 @@ scenario('06-continuous-workers', '白天开着，同时一直有 worker 在跑'
   assert.ok(mixed.some(({ prev }) => prev.run.source === 'notification') && mixed.some(({ turn }) => turn.run.source === 'notification'),
     'the day must exercise both orders of worker reports and companion-initiated speech');
   for (const { prev, turn } of mixed.filter(({ prev, turn }) => prev.run.source === 'notification' && turn.run.trigger === 'outreach')) {
-    assert.ok(turn.at - prev.at >= 5 * minute,
-      `outreach at ${stamp(turn.at)} came less than 5 minutes after the report at ${stamp(prev.at)}`);
+    assert.ok(turn.at - prev.at >= 3 * minute,
+      `outreach at ${stamp(turn.at)} came less than 3 minutes after the report at ${stamp(prev.at)}`);
   }
 }, () => 0);

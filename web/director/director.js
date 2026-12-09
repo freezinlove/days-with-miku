@@ -3,10 +3,10 @@
 // legal exit when the performer is ready. Single commands are never queued.
 
 const MIN = 60_000;
-/** @type {{quietChat:number, afterDelegation:number, idleBeforeActivity:[number, number], handheld:[number, number], sleep:[number, number], gesture:[number, number]}} */
+/** @type {{quietChat:number, afterOwn:number, afterFocusStart:number, afterDelegation:number, idleBeforeActivity:[number, number], handheld:[number, number], sleep:[number, number], gesture:[number, number]}} */
 export const timing = {
-  // Phone
-  quietChat: 40_000, afterDelegation: 2_000,
+  // Phone: how long she holds it after her last bubble shows (a chat with the user, a turn she started, the focus start)
+  quietChat: 18_000, afterOwn: 5_000, afterFocusStart: 2_000, afterDelegation: 2_000,
   // Idle life
   idleBeforeActivity: [4 * MIN, 10 * MIN], handheld: [6 * MIN, 15 * MIN], sleep: [10 * MIN, 30 * MIN],
   // Typing gestures
@@ -26,7 +26,7 @@ export function sleepChance(hour) {
 export class Director {
   constructor({ random = Math.random } = {}) {
     this.random = random;
-    this.phone = null;            // {user, since, last, delegated, endAt}
+    this.phone = null;            // {user, since, last, delegated, trigger?}
     this.prev = {};               // previous facts, for edge detection
     this.idleSince = null; this.activity = null; this.nextGesture = null;
     this.playedThrough = false;   // the handheld ran its full time, uninterrupted
@@ -35,46 +35,51 @@ export class Director {
 
   /**
    * @param {{now:number, workers:number, companionRunning:boolean, companionStreaming:boolean,
-   *   companionRunId?:string, companionSource?:string, outreach?:boolean, userSendAt?:number,
-   *   choosingMusic?:boolean, inputBusy:boolean, panelOpen:boolean, hour:number,
-   *   ownTime?:boolean, focusing?:boolean}} f product facts
-   *   (ownTime: her own time is running; focusing: a focus phase is counting, not paused)
+   *   companionRunId?:string, companionSource?:string, companionTrigger?:string, outreach?:boolean, userSendAt?:number,
+   *   revealing?:boolean, choosingMusic?:boolean, inputBusy:boolean, panelOpen:boolean, hour:number,
+   *   ownTime?:boolean, focusing?:boolean, pomodoro?:boolean}} f product facts
+   *   (revealing: her reply still has bubbles to show; ownTime: her own time is running;
+   *   focusing: a focus phase is counting, not paused; pomodoro: a focus set is on, rests included)
    * @param {{action:string, ready:boolean, camera:{target:string}}} scene performer state
    * @returns {{perform?:string, quiet?:boolean, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt',
    *   holdReply:boolean, herPlay?:boolean}} quiet: she picks up the phone herself, without the message bubble
    */
   step(f, scene) {
     const p = this.prev, now = f.now;
-    // A message from the user: she picks up the phone only when no worker is running.
-    if (f.userSendAt && f.userSendAt !== p.userSendAt) {
-      if (this.phone) { this.phone.user = true; this.phone.last = now; this.phone.endAt = null; }
-      else if (f.workers === 0) this.phone = { user: true, since: now, last: now, delegated: false, endAt: null };
+    // She types while a worker or her own time runs, and through a focus phase.
+    const working = f.workers > 0 || !!f.ownTime || !!f.focusing;
+    // A message from the user: she picks up the phone only when she is not at the keyboard.
+    if (f.userSendAt && f.userSendAt !== p.userSendAt && !working) {
+      if (this.phone) { this.phone.user = true; this.phone.last = now; this.phone.delegated = false; }
+      else this.phone = { user: true, since: now, last: now, delegated: false };
     }
     // She reports the last finished work, or reaches out on her own: phone, without the close-up.
     if (f.companionRunning && f.companionRunId !== p.companionRunId && !this.phone && f.workers === 0
       && (f.companionSource === 'notification' || f.outreach)) {
-      this.phone = { user: false, since: now, last: now, delegated: false, endAt: null };
+      this.phone = { user: false, since: now, last: now, delegated: false, trigger: f.companionTrigger };
     }
     if (this.phone) {
-      if (f.companionRunning) { this.phone.last = now; this.phone.endAt = null; this.phone.workersAtRun ??= f.workers; }
+      // The hold counts from her last bubble on screen, not from the end of the turn.
+      const speaking = f.companionRunning || !!f.revealing;
+      if (speaking) this.phone.last = now;
+      if (f.companionRunning) this.phone.workersAtRun ??= f.workers;
       if (p.companionRunning && !f.companionRunning) {
         this.phone.last = now;
-        // This turn handed work to a worker: put the phone down and go type.
-        if (f.workers > (this.phone.workersAtRun ?? 0)) this.phone.endAt = now + timing.afterDelegation;
+        // This turn handed work to a worker: put the phone down soon and go type.
+        if (f.workers > (this.phone.workersAtRun ?? 0)) this.phone.delegated = true;
         this.phone.workersAtRun = undefined;
       }
-      if (f.inputBusy) this.phone.last = now;
-      const end = this.phone.endAt ?? (f.companionRunning ? Infinity : this.phone.last + timing.quietChat);
+      if (f.inputBusy && !this.phone.delegated) this.phone.last = now;
+      const hold = this.phone.delegated ? timing.afterDelegation : this.phone.user ? timing.quietChat
+        : this.phone.trigger === 'focus-start' ? timing.afterFocusStart : timing.afterOwn;
+      const end = speaking ? Infinity : this.phone.last + hold;
       if (now >= end) this.phone = null;
     }
     this.prev = f;
-
-    // Where she should be. She types while a worker or her own time runs, and through a focus phase.
-    const working = f.workers > 0 || !!f.ownTime || !!f.focusing;
     let want;
     if (this.phone) want = 'phone-reading';
     else if (working) want = 'typing';
-    else want = this.idleLife(now, f.hour, scene.action, !!f.focusing);
+    else want = this.idleLife(now, f.hour, scene.action, !!(f.focusing || f.pomodoro));
     if (want !== 'seated-idle' && want !== 'handheld-play' && want !== 'sleep-breathing') { this.idleSince = null; this.activity = null; this.playedThrough = false; }
 
     const close = !!this.phone?.user && !f.panelOpen && !f.choosingMusic;
@@ -100,7 +105,7 @@ export class Director {
   }
 
   // Seated idle, then now and then the handheld or a nap; each lasts a random while.
-  // While the user focuses she stays with them: no handheld, no nap.
+  // Through a focus set, rests included, she stays with the user: no handheld, no nap.
   idleLife(now, hour, action, focusing) {
     this.idleSince ??= now;
     if (focusing && this.activity && this.activity.kind !== 'seated-idle') this.activity = null;

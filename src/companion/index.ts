@@ -3,7 +3,7 @@ import type { AppTool } from '../harness/index.js';
 import type { WorkService } from '../work/index.js';
 export { companionRole, companionToolGuide, loadCompanionPrompt } from './prompt.js';
 export { environmentLine, ownTimeRole, ownTimeInput, outreachInput, greetingInput, focusInput, ownTimeMaterial, stepText, localTime, duration,
-  type EnvironmentFacts, type OwnTimeMood, type PendingItem, type FocusNode } from './life.js';
+  type EnvironmentFacts, type OwnTimeMood, type PendingItem, type ItemProject, type FocusNode } from './life.js';
 export { PersonalNotes, reflectionPrompt, ownTimePrompt, contextSummaryPrompt, contextSummaryShorten, contextSummaryLimit,
   contextSummaryInput, contextSummaryNote, contextSummaryFallback, contextSources } from './memory.js';
 

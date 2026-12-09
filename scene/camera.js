@@ -9,7 +9,20 @@ export function pose(rows, frame, object) {
   object.quaternion.copy(poseA.fromArray(a,3)).slerp(poseB.fromArray(b,3),w);
 }
 
-export function cameraPlayer(camera, routes, light) {
+// Baked routes can open and close on frames where the camera stands still; played as is, a click
+// seems to do nothing for a moment. Drop those held frames, keep the eased motion.
+const still = (a, b, span) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]) < span * .002 &&
+  Math.abs(a[3]*b[3] + a[4]*b[4] + a[5]*b[5] + a[6]*b[6]) > Math.cos(T.MathUtils.degToRad(.02));
+export function trimRoute({poses, light, ...rest}) {
+  const last = poses.length - 1, span = Math.hypot(...[0, 1, 2].map(i => poses[last][i] - poses[0][i]));
+  let from = 0, to = last;
+  while (from < last && still(poses[from + 1], poses[0], span)) from++;
+  while (to > from && still(poses[to - 1], poses[last], span)) to--;
+  return {...rest, poses: poses.slice(from, to + 1), light: light?.length === poses.length ? light.slice(from, to + 1) : light};
+}
+
+export function cameraPlayer(camera, baked, light) {
+  const routes = Object.fromEntries(Object.entries(baked).map(([name, route]) => [name, trimRoute(route)]));
   let target='main', route=null, frame=1, dest='main';
   let next=null;
   function update(frames) {
@@ -44,6 +57,6 @@ export function cameraPlayer(camera, routes, light) {
     }
   }
   return {set(which){target=which;next=null;}, replay,update,moving:()=>!!next||inTransit(),
-    state:()=>({target,route,frame:Math.round(frame)})};
+    state:()=>({target,route,frame:Math.round(frame),arrived:!next&&!inTransit()})};
 }
 

@@ -1,0 +1,13 @@
+✔ round 2 #17: real baked routes trim the CRT and achievements holds without shifting light (14.1359ms)
+ℹ camera-crt 114 -> 55 indices 9..63
+ℹ camera-achievements 114 -> 55 indices 9..63
+ℹ phone-camera-in 75 -> 73 indices 1..73
+ℹ phone-camera-out 65 -> 63 indices 1..63
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 467.6373

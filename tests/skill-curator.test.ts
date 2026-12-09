@@ -75,7 +75,7 @@ test('Pi skill usage and review provenance reach the shared HTTP library', { tim
     request<SkillEntry>(data, `/skills/library/${encodeURIComponent(name)}/${action}`, body);
   const turn = async (id: string, input: string) => {
     const receipt = await work.send(id, input);
-    if (id === work.companionId) { now += 2000; work.backgroundTick(); }
+    if (id === work.companionId) { now += 3000; work.backgroundTick(); }
     await work.wait(id);
     assert.equal(work.getRun(receipt.runId).status, 'returned', work.getRun(receipt.runId).error);
   };
@@ -245,7 +245,7 @@ test('Curator waits for all work and first eligible tick only seeds; linked dirs
       db.prepare('INSERT INTO skill_activity (name,path,managed,managedAt) VALUES (?,?,1,?)').run(name, path, iso(epoch - 31 * day));
     }
     await work.send(work.companionId, 'busy');
-    now += 2000; work.backgroundTick();
+    now += 3000; work.backgroundTick();
     await until(() => factory.pending.has(work.companionId));
     now += 3 * hour;
     work.backgroundTick();

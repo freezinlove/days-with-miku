@@ -1,0 +1,77 @@
+
+> days-with-miku@0.1.0 desktop:check
+> electron scripts/check-desktop.mjs --companion
+
+
+截图 docs\acceptance\companion-round2\pomodoro-popover-idle.png
+截图 docs\acceptance\companion-round2\pomodoro-popover-running.png
+截图 docs\acceptance\companion-round2\pomodoro-crt-countdown.png
+截图 docs\acceptance\companion-round2\pomodoro-settings.png
+番茄钟：小弹层、开始、倒计时与外圈、专注时打字、暂停、继续、CRT 倒计时、设置页提醒和结束通过。
+截图 docs\acceptance\companion-round2\r2-legacy-focus.png
+legacy-focus 通过
+在场 minimize 5025 ms
+在场 restore 5035 ms
+在场 lock 5002 ms
+在场 unlock 5006 ms
+在场 suspend 1 ms
+在场 resume 5009 ms
+截图 docs\acceptance\companion-round2\r2-legacy-presence.png
+legacy-presence 通过
+截图 docs\acceptance\companion-round2\r2-26-fresh-volume.png
+截图 docs\acceptance\companion-round2\r2-26.png
+26 通过
+截图 docs\acceptance\companion-round2\r2-28-bundled-playlist.png
+28 10 titles; removed title absent from playlist, listing and files
+截图 docs\acceptance\companion-round2\r2-28.png
+28 通过
+截图 docs\acceptance\companion-round2\r2-17-before.png
+17 click → camera frame > 1: 46 ms (polling upper bound)
+截图 docs\acceptance\companion-round2\r2-17-arrived-list.png
+截图 docs\acceptance\companion-round2\r2-17.png
+17 通过
+截图 docs\acceptance\companion-round2\r2-25-confirm-toggle.png
+截图 docs\acceptance\companion-round2\r2-25.png
+25 通过
+截图 docs\acceptance\companion-round2\r2-13-unsent.png
+截图 docs\acceptance\companion-round2\r2-11-13-draft.png
+截图 docs\acceptance\companion-round2\r2-13-running.png
+11/13 {"continued":1,"beforeSend":false,"waiting":true,"held":true,"afterWait":3,"clearToRequest":93,"afterClear":4,"running":false}
+截图 docs\acceptance\companion-round2\r2-11.png
+11 通过
+截图 docs\acceptance\companion-round2\r2-13.png
+13 通过
+截图 docs\acceptance\companion-round2\r2-12-queued.png
+截图 docs\acceptance\companion-round2\r2-12.png
+12 通过
+截图 docs\acceptance\companion-round2\r2-19-multiline-pinned.png
+截图 docs\acceptance\companion-round2\r2-19-overlay.png
+截图 docs\acceptance\companion-round2\r2-19.png
+19 通过
+截图 docs\acceptance\companion-round2\r2-20-user-time.png
+截图 docs\acceptance\companion-round2\r2-20.png
+20 通过
+截图 docs\acceptance\companion-round2\r2-21-default.png
+截图 docs\acceptance\companion-round2\r2-21-image.png
+截图 docs\acceptance\companion-round2\r2-21.png
+21 通过
+18 worker {"elapsed":2389,"initial":"phone","line":"R2 worker：正在写 worker.md"}
+截图 docs\acceptance\companion-round2\r2-18-worker.png
+18-worker 通过
+截图 docs\acceptance\companion-round2\r2-24-running.png
+截图 docs\acceptance\companion-round2\r2-24-unread.png
+截图 docs\acceptance\companion-round2\r2-24-read.png
+截图 docs\acceptance\companion-round2\r2-24.png
+24 通过
+截图 docs\acceptance\companion-round2\r2-18-own-hover.png
+截图 docs\acceptance\companion-round2\r2-18-idle.png
+截图 docs\acceptance\companion-round2\r2-18-own.png
+18-own 通过
+截图 docs\acceptance\companion-round2\r2-22-saver-a.png
+截图 docs\acceptance\companion-round2\r2-22-saver-b.png
+截图 docs\acceptance\companion-round2\r2-22.png
+22 通过
+截图 docs\acceptance\companion-round2\r2-23-playing-notes.png
+23 loud while playing: 0.5164742195402157
+截图 docs\acceptance\companion-round2\r2-23.png
+23 通过

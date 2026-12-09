@@ -1,0 +1,15 @@
+(node:308) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ idle companion persists a single message immediately and opens no runtime before three seconds (75.5538ms)
+✔ HTTP and SSE publish a three-message batch in order and the execution and quote see all three at once (220.9797ms)
+✔ POST typing waits indefinitely on a draft and measures three seconds from the last message, not the clear (111.7153ms)
+✔ the last SSE disconnect clears the draft, but closing one of two streams does not (135.0299ms)
+✔ round 2 #11: clearing a long-held draft releases an overdue message by the next one-second tick (114.84ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3541.5789

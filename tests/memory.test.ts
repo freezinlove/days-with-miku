@@ -43,7 +43,7 @@ test('background review reads the complete interval and finishes alongside new i
   const options = {dataDir:tmp.root,companionPrompt:'test',personalMemory:true,now:()=>now,factory};
   let work = new WorkService(options);
   const say = async (text = '聊两句') => {
-    await work.send(work.companionId,text); now+=2000; work.backgroundTick(); await work.wait(work.companionId);
+    await work.send(work.companionId,text); now+=3000; work.backgroundTick(); await work.wait(work.companionId);
   };
   const tick = () => { now+=61000; work.backgroundTick(); };
   try {
@@ -325,7 +325,8 @@ test('old read-only outreach transcripts recover prior or configured tools when 
 
 test('a user message during a proactive reply runs separately even when the reply fails', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({ dataDir:tmp.root, companionPrompt:'persona', personalMemory:true, factory });
+  let now = Date.now();
+  const work = new WorkService({ dataDir:tmp.root, companionPrompt:'persona', personalMemory:true, factory, now: () => now });
   const id = work.companionId;
   try {
     for (const fails of [false, true]) {
@@ -339,6 +340,8 @@ test('a user message during a proactive reply runs separately even when the repl
       assert.deepEqual(factory.steering, []);
       if (fails) factory.pending.get(id)!.reject(new Error('fixture outreach failed'));
       else factory.finish(id, '主动开口');
+      await work.wait(id);
+      now += 3000; work.backgroundTick();
       await until(() => factory.inputs.at(-1)?.text === words);
       assert.equal(factory.opened.at(-1)?.speakingFirst, false);
       assert.equal(work.getRun(outreach.id).status, fails ? 'failed' : 'returned');

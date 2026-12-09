@@ -28,16 +28,15 @@ export function skillsPanel({ api, store }) {
     render(el, _params, nav) {
       let closed = false, saving = false, loadId = 0, approval, archiveOpen = false;
       el.innerHTML = header({ title: '做法' }) + `<div class="wb"><div data-review></div>
-        <div class="skill-settings" hidden><label><input type="checkbox" aria-describedby="skill-approval-note">她整理的做法先给我确认</label>
-        <div id="skill-approval-note" class="from"></div><div class="bad" role="status"></div></div>
+        <div class="skill-settings" hidden><label><span>她整理的做法先给我确认</span><input type="checkbox" role="switch" class="toggle"></label>
+        <div class="bad" role="status"></div></div>
         <div data-skill-list><div class="empty">正在读取…</div></div><div data-archived></div></div>`;
       const archivedList = el.querySelector('[data-archived]');
       const review = el.querySelector('[data-review]'), list = el.querySelector('[data-skill-list]');
       const settings = el.querySelector('.skill-settings'), checkbox = settings.querySelector('input');
-      const note = settings.querySelector('.from'), errorLine = settings.querySelector('.bad');
+      const errorLine = settings.querySelector('.bad');
       function showApproval(value) {
         approval = checkbox.checked = value;
-        note.textContent = value ? '打开时，她整理的做法要你确认后才生效。' : '关闭时，她整理的做法会直接生效，随时可以恢复原来的。';
         settings.hidden = false;
       }
       async function load() {

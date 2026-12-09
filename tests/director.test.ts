@@ -156,3 +156,70 @@ test('her reply is held until she is reading the phone; no hold while workers ke
   out = e.step({ ...base, now: 1, userSendAt: 1, workers: 1 }, ready('typing'));
   assert.equal(out.holdReply, false);
 });
+
+// 第二轮修订 #14：手机放下的时机从最后一个气泡显示出来算起。
+test('the phone stays up while bubbles are still showing, then goes down after the hold for that kind of turn', () => {
+  const own = new Director({ random: () => .5 });
+  own.step({ ...base, now: 0, companionRunning: true, companionRunId: 'o1', companionSource: 'review', companionTrigger: 'outreach', outreach: true }, ready('seated-idle'));
+  own.step({ ...base, now: 1000, companionRunId: 'o1', revealing: true }, ready('phone-reading'));
+  let out = own.step({ ...base, now: 9000, companionRunId: 'o1', revealing: true }, ready('phone-reading'));
+  assert.equal(out.perform, undefined, 'Still showing her bubbles');
+  out = own.step({ ...base, now: 9100, companionRunId: 'o1' }, ready('phone-reading'));
+  out = own.step({ ...base, now: 9000 + timing.afterOwn - 1, companionRunId: 'o1' }, ready('phone-reading'));
+  assert.equal(out.perform, undefined);
+  out = own.step({ ...base, now: 9000 + timing.afterOwn, companionRunId: 'o1' }, ready('phone-reading'));
+  assert.equal(out.perform, 'phone-putdown/seated-idle', 'A turn she started: down about 5 s after the last bubble');
+
+  const start = new Director({ random: () => .5 });
+  start.step({ ...base, now: 0, companionRunning: true, companionRunId: 'f1', companionSource: 'review', companionTrigger: 'focus-start', outreach: true }, ready('seated-idle'));
+  start.step({ ...base, now: 1000, companionRunId: 'f1', focusing: true }, ready('phone-reading'));
+  out = start.step({ ...base, now: 1000 + timing.afterFocusStart, companionRunId: 'f1', focusing: true }, ready('phone-reading'));
+  assert.equal(out.perform, 'phone-putdown/typing', 'Focus start: down about 2 s after her line, straight to typing');
+
+  const chat = new Director({ random: () => .5 });
+  chat.step({ ...base, now: 0, userSendAt: 1 }, ready('seated-idle'));
+  chat.step({ ...base, now: 100, userSendAt: 1, companionRunning: true, companionRunId: 'u1', companionSource: 'user' }, ready('phone-reading', 'phone'));
+  chat.step({ ...base, now: 200, userSendAt: 1, companionRunId: 'u1' }, ready('phone-reading', 'phone'));
+  out = chat.step({ ...base, now: 200 + timing.quietChat - 1, userSendAt: 1, companionRunId: 'u1', inputBusy: true }, ready('phone-reading', 'phone'));
+  out = chat.step({ ...base, now: 200 + timing.quietChat + 10, userSendAt: 1, companionRunId: 'u1', inputBusy: true }, ready('phone-reading', 'phone'));
+  assert.equal(out.perform, undefined, 'Text in the box keeps the phone up');
+  assert(timing.quietChat >= 15_000 && timing.quietChat <= 20_000);
+  assert.equal(timing.afterOwn, 5000);
+  assert.equal(timing.afterFocusStart, 2000);
+  const lastBusy = 200 + timing.quietChat + 10;
+  out = chat.step({ ...base, now: lastBusy + timing.quietChat - 1, userSendAt: 1, companionRunId: 'u1' }, ready('phone-reading', 'phone'));
+  assert.equal(out.perform, undefined, 'Clearing the draft does not drop the phone early');
+  out = chat.step({ ...base, now: lastBusy + timing.quietChat, userSendAt: 1, companionRunId: 'u1' }, ready('phone-reading', 'phone'));
+  assert.equal(out.perform, 'phone-putdown/seated-idle');
+  assert.equal(out.shot, 'main');
+});
+
+// 第二轮修订 #15：她在敲键盘时，用户发消息也不拿手机、不换镜头。
+test('a user message while she types (worker, own time or a focus phase) keeps her at the keyboard', () => {
+  for (const facts of [{ workers: 1 }, { ownTime: true }, { focusing: true }]) {
+    const d = new Director({ random: () => .5 });
+    let out = d.step({ ...base, ...facts, now: 0, userSendAt: 1 }, ready('typing'));
+    assert.notEqual(out.perform, 'phone-pickup/phone-reading', JSON.stringify(facts));
+    out = d.step({ ...base, ...facts, now: 100, userSendAt: 1, companionRunning: true, companionRunId: 'u1', companionSource: 'user', companionStreaming: true }, ready('typing'));
+    assert.notEqual(out.perform, 'phone-pickup/phone-reading', JSON.stringify(facts));
+    assert.deepEqual([out.follow, out.holdReply, out.shot], [false, false, undefined], 'No close-up, no held reply: ' + JSON.stringify(facts));
+  }
+  // A rest is not a focus phase: the ordinary rules are back.
+  const rest = new Director({ random: () => .5 });
+  const out = rest.step({ ...base, pomodoro: true, now: 0, userSendAt: 1 }, ready('seated-idle'));
+  assert.equal(out.perform, 'idle-message/phone-reading');
+});
+
+// 第二轮修订 #16：番茄钟休息时，闲坐不转去玩掌机和打盹。
+test('seated idle in a focus rest never turns into the handheld or a nap', () => {
+  const d = new Director({ random: () => .01 });
+  let out;
+  for (let now = 0; now < 60 * 60_000; now += 30_000) {
+    out = d.step({ ...base, pomodoro: true, now, hour: 23 }, ready('seated-idle'));
+    assert.equal(out.perform, undefined, 'at ' + now);
+  }
+  const after = new Director({ random: () => .01 });
+  let moved;
+  for (let now = 0; now < 60 * 60_000 && !moved; now += 30_000) moved = after.step({ ...base, now, hour: 23 }, ready('seated-idle')).perform;
+  assert(moved, 'Outside a focus set the idle life goes on');
+});

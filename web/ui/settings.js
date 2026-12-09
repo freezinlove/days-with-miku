@@ -3,8 +3,9 @@ import { escapeHtml as esc } from './markdown.js';
 import { header } from './panel.js';
 import { connectionForm } from './connections.js';
 import { mountResources } from './resources.js';
+import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
 
-const pages = [['model', '模型'], ['ext', '工具与扩展'], ['persona', '人格'], ['sound', '声音'], ['focus', '番茄钟'], ['data', '数据'], ['about', '关于']];
+const pages = [['model', '模型'], ['ext', '工具与扩展'], ['persona', '人格'], ['me', '我'], ['sound', '声音'], ['focus', '番茄钟'], ['data', '数据'], ['about', '关于']];
 
 export function settingsPanel({ api, desktop, music, models, store, pomodoro }) {
   return {
@@ -40,10 +41,16 @@ export function settingsPanel({ api, desktop, music, models, store, pomodoro }) 
             <small>${persona.active ? '' : '改动在下次启动后台时生效。'}${persona.custom ? '这是改过的版本。' : '这是默认档案。'}</small></div>
             <div class="row" style="display:flex;gap:1.2rem"><button class="b1" data-save-persona>保存</button>${persona.custom ? '<button class="b2" data-reset-persona>恢复默认</button>' : ''}<span data-note class="ok"></span></div>`;
         },
+        me() {
+          pg.innerHTML = `<div class="fld"><label>我的头像</label>
+            <div class="row" style="display:flex;align-items:center;gap:1rem"><div class="av you" style="width:3.4rem;height:3.4rem"></div>
+            <button class="b2" data-pick-avatar>选择图片…</button>${hasAvatar() ? '<button class="b2" data-clear-avatar>恢复默认</button>' : ''}</div>
+            <input type="file" accept="image/*" data-avatar-file hidden><p class="bad" data-note></p></div>`;
+        },
         async sound() {
           const prefs = await desktop.prefs.get();
           const listing = await desktop.music.list();
-          pg.innerHTML = `<label class="rng"><span style="text-align:left;color:inherit">音乐</span><input type="range" min="0" max="100" value="${Math.round((prefs.volume ?? .6) * 100)}" data-volume><span>${Math.round((prefs.volume ?? .6) * 100)}</span></label>
+          pg.innerHTML = `<label class="rng"><span style="text-align:left;color:inherit">音乐</span><input type="range" min="0" max="100" value="${Math.round((prefs.volume ?? .3) * 100)}" data-volume><span>${Math.round((prefs.volume ?? .3) * 100)}</span></label>
             <div class="fld"><label>音乐文件夹</label><div class="row"><input readonly value="${esc(listing.folder)}"><button class="b2" data-folder>更换…</button></div><small>${listing.files.length} 首。CRT 上的歌单来自这里</small></div>`;
         },
         // Long rest and reminders; minutes and rounds are set in the focus popover.
@@ -85,6 +92,8 @@ export function settingsPanel({ api, desktop, music, models, store, pomodoro }) 
           if (t.hasAttribute('data-save-persona')) { await api('/persona', { text: pg.querySelector('[data-persona]').value }); return current() && show('persona'); }
           if (t.hasAttribute('data-reset-persona')) { await api('/persona', { reset: true }); return current() && show('persona'); }
           if (t.hasAttribute('data-folder')) { await desktop.music.choose(); await music.reload(); return current() && show('sound'); }
+          if (t.hasAttribute('data-pick-avatar')) return pg.querySelector('[data-avatar-file]').click();
+          if (t.hasAttribute('data-clear-avatar')) { clearAvatar(); return show('me'); }
           if (t.hasAttribute('data-open-data')) return await desktop.shell.open(pg.dataset.dir);
           if (t.dataset.url) return await desktop.shell.open(t.dataset.url);
         } catch (error) {
@@ -93,6 +102,11 @@ export function settingsPanel({ api, desktop, music, models, store, pomodoro }) 
         }
       };
       el.onchange = event => {
+        if (event.target.matches('[data-avatar-file]')) {
+          const file = event.target.files?.[0];
+          if (file) void setAvatar(file).then(() => show('me'), error => { pg.querySelector('[data-note]').textContent = '这张图片读不了：' + error.message; });
+          return;
+        }
         const input = event.target.closest('[data-focus-set]');
         if (!input || page !== 'focus') return;
         if (input.type === 'number' && !input.checkValidity()) return;

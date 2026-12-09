@@ -1,0 +1,6 @@
+
+> days-with-miku@0.1.0 check
+> tsc -p tsconfig.check.json && node scripts/check-boundaries.mjs
+
+Module boundaries checked (51 source files).
+Desktop layers checked (46 files).

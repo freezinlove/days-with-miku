@@ -164,9 +164,9 @@ test('workers and user sessions share actual files, including overlapping direct
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('a user message arriving during notification startup stays a user turn if Pi has already finished', async () => {
-  const tmp = temporary(), factory = new ControlledFactory();
-  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory });
+test('a user message arriving during notification startup is queued as a separate user turn', async () => {
+  const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, now: clock.now });
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const open = factory.open.bind(factory);
@@ -182,6 +182,8 @@ test('a user message arriving during notification startup stays a user turn if P
     assert.equal(work.snapshot().runs.at(-1)?.source, 'notification');
     await work.send(work.companionId, '我接着说');
     release();
+    await work.wait(work.companionId);
+    clock.tick(work);
     await until(() => factory.pending.has(work.companionId));
     const followup = work.snapshot().runs.find(run => run.input === '我接着说')!;
     assert.equal(followup.source, 'user');

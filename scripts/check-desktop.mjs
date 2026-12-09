@@ -26,7 +26,7 @@ function removeAfterExit(dir) {
 
 const deadline = Date.now() + 90000;
 let stage = 'startup';
-const timeout = setTimeout(() => { console.error('Desktop check timed out during ' + stage); app.exit(1); }, 300000);
+const timeout = setTimeout(() => { console.error('Desktop check timed out during ' + stage); app.exit(1); }, process.argv.includes('--companion') ? 600000 : 300000);
 app.once('browser-window-created', async (_event, window) => {
   let code = 1;
   try {

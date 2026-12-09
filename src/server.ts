@@ -154,15 +154,20 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         const unsubscribe = work.subscribe(write);
         const heartbeat = setInterval(() => { if (!response.write(': alive\n\n')) response.destroy(); }, 20000);
         heartbeat.unref();
-        response.on('close', () => { unsubscribe(); clearInterval(heartbeat); streams.delete(response); });
+        response.on('close', () => {
+          unsubscribe();
+          clearInterval(heartbeat);
+          streams.delete(response);
+          if (!streams.size) work.typing(false);
+        });
         return;
       }
     }
     if (request.method === 'POST') {
       const input = await body(request);
       if (url.pathname === '/typing') {
-        if (Object.keys(input).length) throw new Error('请求必须是空 JSON 对象');
-        work.typing();
+        if (typeof input.draft !== 'boolean') throw new Error('draft 必须为布尔值');
+        work.typing(input.draft);
         return json(response, 200, { ok: true } satisfies TypingReceipt);
       }
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
