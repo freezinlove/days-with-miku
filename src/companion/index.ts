@@ -50,7 +50,7 @@ export function companionTools(work: WorkService): AppTool[] {
   return [
     {
       name: 'work_delegate',
-      description: '开一个新的 worker 去做一件新的事。worker 能跑命令、改文件，也能联网搜索和读网页。goal 写成完整说明；这一轮的用户原话和附件由工具自动带上。',
+      description: '开一个新的 worker 去做一件新的事。worker 能跑命令、改文件，也能联网搜索和读网页。这一轮的用户原话和附件由工具自动带上。',
       parameters: schema({ title: text, goal: text, cwd: directory, attachments, references: { type: 'array', items: text,
         description: '从近期消息的 [u…] 标记里，选这件事还需要的前几轮用户原话（比如讨论中用户做出的决定），填标记内的 ID。' } }, ['title', 'goal', 'cwd']),
       execute: async args => {
