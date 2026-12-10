@@ -51,7 +51,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     loadRoom(scene, gltf, textures, displayGeometry, renderer.capabilities.getMaxAnisotropy(), shadowFar-shadowNear, assets, {boardLighting:!daylight}),
   ]);
   const tickClouds = lightingMode==='daylight' && info.daylightClouds
-    ? await addDaylightClouds(scene,textures,assets) : null;
+    ? await addDaylightClouds(scene,textures,assets,info.daylightClouds) : null;
   const model = room.model;
   const fileNames = new Set(['shading_hint.png']);
   for (const spec of Object.values(specs)) {

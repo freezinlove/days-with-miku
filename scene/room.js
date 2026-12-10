@@ -10,20 +10,44 @@ export function group(parent, pos) {
   const node=new T.Group();parent.add(node);if(pos)node.position.copy(pos);return node;
 }
 
-export async function addDaylightClouds(scene,textures,directory) {
+export async function addDaylightClouds(scene,textures,directory,variant) {
   const map=await textures.loadAsync(directory+'daylight-clouds.webp');
   map.colorSpace=T.SRGBColorSpace;
   map.wrapS=T.RepeatWrapping;
   // Put the translucent layer behind the city and in front of the baked sky.
   const distance=3520;
-  const geometry=new T.PlaneGeometry(distance*2.15,distance*.38);
+  const bank=variant==='bank';
+  const geometry=new T.PlaneGeometry(distance*2.15,distance*(bank ? .62 : .38));
   const material=new T.MeshBasicMaterial({map,transparent:true,depthWrite:false,alphaTest:.004});
+  const phase={value:0};
+  if (bank) {
+    material.onBeforeCompile=shader=>{
+      shader.uniforms.cloudPhase=phase;
+      shader.fragmentShader=shader.fragmentShader
+        .replace('#include <common>','#include <common>\nuniform float cloudPhase;')
+        .replace('#include <map_fragment>',`
+          // Deform the same atlas at three scales so parts of the crest can rise
+          // and dissolve independently while the rest of the bank drifts.
+          vec2 cloudUv = vMapUv;
+          float azimuth = cloudUv.x * 6.28318530718;
+          cloudUv.x += .008 * sin(5.0 * azimuth + 10.0 * cloudUv.y - 9.0 * cloudPhase);
+          cloudUv.y += .016 * sin(3.0 * azimuth - 7.0 * cloudPhase)
+                     + .010 * sin(7.0 * azimuth + 11.0 * cloudPhase)
+                     + .004 * sin(15.0 * azimuth - 17.0 * cloudPhase);
+          ${T.ShaderChunk.map_fragment.replace('vMapUv','cloudUv')}
+        `);
+    };
+  }
   const clouds=new T.Mesh(geometry,material);
   clouds.name='Daylight clouds';
-  clouds.position.set(-.71*distance,.205*distance,-.70*distance);
+  clouds.position.set(-.71*distance,distance*(bank ? .085 : .205),-.70*distance);
   clouds.lookAt(0,clouds.position.y,0);
   scene.add(clouds);
-  return dt=>{map.offset.x=(map.offset.x+1-dt*.0015)%1;};
+  const drift=bank ? .0011 : .0015;
+  return dt=>{
+    map.offset.x=(map.offset.x+1-dt*drift)%1;
+    phase.value=(phase.value+dt*(2*Math.PI/240))%(2*Math.PI);
+  };
 }
 
 export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true}={}) {

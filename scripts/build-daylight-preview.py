@@ -63,11 +63,11 @@ def main():
     # their positions for sampling but contribute zero light.
     original["lights"]=[lights.get(light["name"],{**light,"power":0}) for light in original["lights"]]
     if opt.lighting=="daylight":
-        with Image.open(room/"cloud-color.png") as color, Image.open(room/"cloud-opacity.png") as opacity:
+        with Image.open(room/"cloud-bank-color.png") as color, Image.open(room/"cloud-bank-opacity.png") as opacity:
             clouds=color.convert("RGBA")
             clouds.putalpha(opacity.getchannel("R"))
             clouds.save(dst/"daylight-clouds.webp",quality=93,alpha_quality=100,method=4)
-        original["daylightClouds"]=True
+        original["daylightClouds"]="bank"
     (dst/"room.json").write_text(json.dumps(original,ensure_ascii=False),"utf8")
     for name in lock["files"]:
         if name.startswith(("surface-","outside-")) or name=="chair-shadow.webp":
