@@ -81,13 +81,14 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, dayli
   const center = new T.Vector3(0, 1, 0);
   const directionTo = (light,point=center) => vec(light.pos).sub(point).normalize();
   const keyDirectionAt = point => daylight
-    ? directionTo(windowLight,point).multiplyScalar(.78).addScaledVector(directionTo(screen,point),.22).normalize()
+    ? directionTo(windowLight,point)
     : directionTo(screen,point).multiplyScalar(night.screenDirection)
     .addScaledVector(directionTo(deskLamp,point), night.deskDirection)
     .addScaledVector(vec(face.toward), night.faceDirection).normalize();
   const keyDirection = keyDirectionAt(center);
   // The desk lamp sets the lit band's warmth; screen spill softens its amber.
-  const keyColor = daylight ? color([.66,.70,.74]) : color(deskLamp.color).lerp(color(screen.color), night.screenTint)
+  const keyColor = daylight ? color(windowLight.color).lerp(color([.96,.94,.89]),.64).multiplyScalar(.82)
+    : color(deskLamp.color).lerp(color(screen.color), night.screenTint)
     .lerp(color(face.color), night.faceTint).multiplyScalar(night.keyIntensity);
   const key = new T.DirectionalLight(keyColor);
   key.target.position.copy(center);
@@ -122,14 +123,16 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, dayli
   if (terminal) scene.add(terminal.mesh);
 
   const deskAxis = vec(deskLamp.toward);
-  const bouncePos = vec(deskLamp.pos);
-  bouncePos.addScaledVector(deskAxis, (0.74 - bouncePos.y) / deskAxis.y);
+  const deskBouncePos = vec(deskLamp.pos);
+  deskBouncePos.addScaledVector(deskAxis, (0.74 - deskBouncePos.y) / deskAxis.y);
+  // The daytime lobe stands for reflected window light from the desk and the wall in front.
+  const bouncePos = daylight ? new T.Vector3(kx, surfaceHeight + .24, -ky + .24) : deskBouncePos;
   const lighting = {
     shadowDepthRange:{value:shadowFar-shadowNear},
     keyDirection:{value:keyDirection}, keyColor:{value:keyColor}, bouncePos:{value:bouncePos},
-    bounceColor:{value:color(deskLamp.color).multiplyScalar(daylight ? 0 : deskLamp.power * night.deskBounce)},
-    ambientColor:{value:color(daylight ? [.34,.36,.39] : [.145,.165,.235])},
-    shadeLift:{value:daylight ? .28 : 0},
+    bounceColor:{value:daylight ? color([.17,.15,.125]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
+    ambientColor:{value:color(daylight ? [.315,.33,.344] : [.145,.165,.235])},
+    shadeLift:{value:daylight ? .24 : 0},
     skinBounceColor:{value:color(daylight ? [0,0,0] : [.18,.055,.018])},
     windowPos:{value:vec(windowLight.pos)}, windowColor:{value:color(windowLight.color)},
     lampPositions:{value:areas.map(light=>vec(light.pos))}, lampAxes:{value:areas.map(light=>vec(light.toward))},
@@ -151,7 +154,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, dayli
     const isFace = ['face','face_z','face_z2','face_z2b'].some(name=>specs[name]===spec);
     const {material, depth} = characterMaterial(spec, maps, lighting, {
       faceShadowFade: isFace ? faceShadowFade : null,
-      daylightFace: daylight && isFace,
+      daylight,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,
       alphaCutout: spec === specs.sode_tr,

@@ -303,6 +303,11 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     shade = mix(shade, lit, shadeLift);
     float rampLod = log2(lightFootprint * float(textureSize(ramp, 0).x));
     float band = textureLod(ramp, vec2(clamp(light, 0., 1.), 0.5), rampLod).r;
+    #if defined(DAYLIGHT_WINDOW) && defined(PMX_SKIN)
+      // The window covers a wide angle. Keep the authored colour band with a broader edge.
+      float skyWrap = smoothstep(-0.70, 0.72, facingKey + 0.18 * bias);
+      band = mix(skyWrap, band, 0.28);
+    #endif
     #ifdef PMX_HAIR
       band = mix(band, smoothstep(-0.16, 0.59, light), 0.42);
     #endif
@@ -330,21 +335,26 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       float grazingLight = 1. - smoothstep(0.70, 0.82, facingKey);
       visibility *= 1. - 0.78 * neckContact * grazingLight;
     #endif
-    #ifdef DAYLIGHT_FACE
-      // A broad window gives a continuous cheek rolloff as the head turns.
-      float windowFacing = dot(n, normalize(windowPos - worldP));
-      band = smoothstep(-0.68, 0.82, windowFacing + 0.07 * bias);
-      shade = mix(shade, lit, 0.78);
-      // Soften cast shadows on the cheeks and keep some contact under the bangs.
-      float fringe = smoothstep(1.405, 1.484, bindPosition.y);
-      visibility = mix(1., visibility, mix(0.12, 0.46, fringe));
-    #elif defined(CHARACTER_FACE)
-      // Keep the eyes and expression readable under moving bangs.
-      visibility = mix(visibility, 1., 0.25);
+    #if defined(DAYLIGHT_WINDOW) && defined(PMX_SKIN)
+      float shadowStrength = 0.58;
+      #ifdef CHARACTER_FACE
+        float fringe = smoothstep(1.405, 1.480, bindPosition.y);
+        shadowStrength = mix(0.42, 0.73, fringe);
+      #endif
+      visibility = mix(1., visibility, shadowStrength);
+    #endif
+    #ifdef CHARACTER_FACE
+      #ifndef DAYLIGHT_WINDOW
+        // Keep the eyes and expression readable under moving bangs.
+        visibility = mix(visibility, 1., 0.25);
+      #endif
       // The original nose and mouth mask follows the skinned face in bind space.
       float mouthAndNose = (1. - smoothstep(.045, .065, abs(bindPosition.x))) *
         smoothstep(1.347, 1.365, bindPosition.y) * (1. - smoothstep(1.409, 1.419, bindPosition.y)) *
         smoothstep(.052, .073, bindPosition.z);
+      #ifdef DAYLIGHT_WINDOW
+        mouthAndNose *= 0.56;
+      #endif
       visibility = mix(visibility, 1., mouthAndNose * faceShadowFade);
     #endif
     band *= visibility;
@@ -371,13 +381,16 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       float facing = max(dot(toLamp, lampAxes[i]), 0.);
       fill += lampColors[i] * max(dot(n, toLamp), 0.) * facing / (0.14 + dist2);
     }
-    // A small patch of warm reflected light under the chin and at the keyboard.
     vec3 toDesk = bouncePos - worldP;
-    fill += bounceColor * max(dot(n, normalize(toDesk)), 0.) / (0.09 + dot(toDesk,toDesk));
     vec3 pigment = mix(shade, lit, band);
     vec3 irradiance = ambientColor + band * keyColor * (0.62 + 0.38 * max(facingKey, 0.));
-    #ifdef DAYLIGHT_FACE
-      irradiance = ambientColor + vec3(0.15, 0.139, 0.123) + band * keyColor * 0.40;
+    #ifdef DAYLIGHT_WINDOW
+      // The broad room reflection is independent of direct window occlusion.
+      float roomFacing = smoothstep(-0.54, 0.71, dot(n, normalize(toDesk)));
+      irradiance += bounceColor * mix(0.24, 1., roomFacing);
+    #else
+      // The night desk lamp leaves a smaller warm pool near the keyboard.
+      fill += bounceColor * max(dot(n, normalize(toDesk)), 0.) / (0.09 + dot(toDesk,toDesk));
     #endif
     irradiance += fill * mix(0.55, 1., visibility);
     #ifdef PMX_SKIN
@@ -396,12 +409,10 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       irradiance += windowColor * windowFace * (0.06 + 0.22 * grazing * grazing);
     #endif
     vec3 surface = pigment * irradiance;
-    #ifndef DAYLIGHT_FACE
     if (sphereMode > 1.5) {
       // Preserve the PMX highlight pattern; let it appear on the light-facing strands.
       surface += sphere * smoothstep(0.18, 0.84, facingKey) * visibility * keyColor * 0.60;
     }
-    #endif
     gl_FragColor = vec4(surface, opacity);` + colorOutput;
 
 const nightMaterialDefines = {
@@ -410,11 +421,11 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylightFace, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
   const material = new T.ShaderMaterial({
     defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
-      ...(daylightFace && {DAYLIGHT_FACE:1}),
+      ...(daylight && {DAYLIGHT_WINDOW:1}),
       ...(softenShirtShadow && {SHIRT_FRONT:1}), ...(refineShoulderShadow && {SHOULDER_SHADOW:1}),
       ...(alphaCutout && {PMX_ALPHA_CUTOUT:1})},
     lights:true, side:spec.double ? T.DoubleSide : T.FrontSide,
