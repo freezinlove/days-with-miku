@@ -10,7 +10,7 @@ export function group(parent, pos) {
   const node=new T.Group();parent.add(node);if(pos)node.position.copy(pos);return node;
 }
 
-export async function addDaylightClouds(scene,textures,directory,variant) {
+export async function addDaylightClouds(scene,textures,directory,variant,layered) {
   const map=await textures.loadAsync(directory+'daylight-clouds.webp');
   map.colorSpace=T.SRGBColorSpace;
   map.wrapS=T.RepeatWrapping;
@@ -40,6 +40,7 @@ export async function addDaylightClouds(scene,textures,directory,variant) {
   }
   const clouds=new T.Mesh(geometry,material);
   clouds.name='Daylight clouds';
+  if (layered) clouds.renderOrder=-2;
   clouds.position.set(-.71*distance,distance*(bank ? .085 : .205),-.70*distance);
   clouds.lookAt(0,clouds.position.y,0);
   scene.add(clouds);
@@ -50,12 +51,63 @@ export async function addDaylightClouds(scene,textures,directory,variant) {
   };
 }
 
-export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true}={}) {
-  const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages]=await Promise.all([
+function projectExterior(positions,origin,depth) {
+  for(let i=0;i<positions.count;i++){
+    const x=positions.getX(i)-origin[0], y=positions.getY(i)-origin[1], z=positions.getZ(i)-origin[2];
+    const scale=(depth?.[i]??4000)/Math.max(Math.abs(x),Math.abs(y),Math.abs(z));
+    positions.setXYZ(i,origin[0]+x*scale,origin[1]+y*scale,origin[2]+z*scale);
+  }
+}
+
+async function layerExterior(mesh,tex,exterior) {
+  const index=mesh.userData.exterior;
+  const tile=exterior.tiles[index];
+  const source=mesh.geometry;
+  const [skyMap,cityMap]=await Promise.all([
+    tex(`daylight-sky-${index}.webp`),tile && tex(`daylight-city-${index}.webp`),
+  ]);
+  const cityPosition=source.getAttribute('position');
+  const width=Math.round(Math.sqrt(cityPosition.count));
+  if (tile) {
+    const relief=source.clone();
+    projectExterior(relief.getAttribute('position'),exterior.origin,tile.depth);
+    relief.boundingBox=null;
+    relief.boundingSphere=null;
+    const indices=new Uint16Array(tile.cells.length*6);
+    const row=width-1;
+    tile.cells.forEach((cell,i)=>{
+      const corner=Math.floor(cell/row)*width+cell%row;
+      indices.set([corner,corner+width,corner+1,corner+1,corner+width,corner+width+1],i*6);
+    });
+    relief.setIndex(new T.BufferAttribute(indices,1));
+    // Draw coverage over the cloud. Indoor meshes still occlude both layers.
+    const city=new T.Mesh(relief,new T.MeshBasicMaterial({
+      map:cityMap,side:T.DoubleSide,transparent:true,depthWrite:false,alphaTest:.003,forceSinglePass:true,
+    }));
+    city.name=`Daylight city ${index}`;
+    city.renderOrder=-1;
+    mesh.parent.add(city);
+  }
+  const corners=[0,width-1,cityPosition.count-width,cityPosition.count-1];
+  const positions=new T.Float32BufferAttribute(corners.flatMap(i=>[
+    cityPosition.getX(i),cityPosition.getY(i),cityPosition.getZ(i),
+  ]),3);
+  projectExterior(positions,exterior.origin);
+  const skyGeometry=new T.BufferGeometry();
+  skyGeometry.setAttribute('position',positions);
+  skyGeometry.setAttribute('uv',new T.Float32BufferAttribute([0,0,1,0,0,1,1,1],2));
+  skyGeometry.setIndex([0,2,1,1,2,3]);
+  mesh.geometry=skyGeometry;
+  mesh.material=new T.MeshBasicMaterial({map:skyMap,side:T.DoubleSide});
+}
+
+export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true,layeredDaylightExterior=false}={}) {
+  const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages,exterior]=await Promise.all([
     gltf.loadAsync(directory+'surfaces.glb'),gltf.loadAsync(directory+'performer.glb'),
     gltf.loadAsync(directory+'phone.glb'),json(directory+'performance.json'),json(directory+'radio.json'),
     textures.loadAsync(directory+'radio.png'),textures.loadAsync(directory+'key-print.png'),
     textures.loadAsync(directory+'crt-glass.png'),gltf.loadAsync(directory+'message-bubble.glb'),json(new URL('./message-response.json',import.meta.url)),
+    layeredDaylightExterior && json(directory+'daylight-exterior.json'),
   ]);
   const light={value:0}, mats=new Map(),maps=new Map();
   const tex=async name=>{
@@ -72,7 +124,8 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     const {page,part}=mesh.userData;
     const board=boardLighting && mesh.userData.board;
     if (part==='sky') {
-      mesh.material=new T.MeshBasicMaterial({map:await tex('outside-'+mesh.userData.exterior+'.webp'),side:T.DoubleSide});
+      if (exterior) await layerExterior(mesh,tex,exterior);
+      else mesh.material=new T.MeshBasicMaterial({map:await tex('outside-'+mesh.userData.exterior+'.webp'),side:T.DoubleSide});
       return;
     }
     if (page === undefined && mesh.material.transparent) {

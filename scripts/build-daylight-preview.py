@@ -8,6 +8,7 @@ import sys
 
 import numpy as np
 from PIL import Image
+from scipy.ndimage import distance_transform_edt
 
 ROOT=Path(__file__).resolve().parents[1]
 ART=ROOT/"animation"
@@ -31,6 +32,45 @@ def verify_layout(day, night):
                 raise ValueError(f"Preview UV or geometry does not match the approved room: {filename}")
 
 
+def pack_daylight_exterior(room, output):
+    origin=json.loads((room/"exterior.json").read_text("utf8"))["origin"]
+    relief=[]
+    for index in range(6):
+        with Image.open(room/f"daylight-sky-{index}.png") as sky:
+            sky.resize((512,512),Image.Resampling.LANCZOS).save(output/f"daylight-sky-{index}.webp",quality=96,method=4)
+        with Image.open(room/f"daylight-city-{index}.png") as capture:
+            city=np.array(capture)
+        alpha=city[:,:,3]
+        if not alpha.any():
+            relief.append(None)
+            continue
+
+        with np.load(room/f"outside-{index}.npz") as projection:
+            vertices=projection["v"]
+        width=int(round(len(vertices)**.5))
+        intervals=width-1
+        size=len(alpha)
+        step=size//intervals
+        sample=np.minimum(np.arange(width)*step,size-1)
+        depth=np.max(np.abs(vertices-origin),axis=1).reshape(width,width)
+        on_building=alpha[np.ix_(sample,sample)]>=128
+        if not on_building.any():
+            raise ValueError(f"Daylight city tile {index} has no depth samples")
+        nearest=distance_transform_edt(~on_building,return_distances=False,return_indices=True)
+        depth=depth[tuple(nearest)]
+        active=alpha.reshape(intervals,step,intervals,step).max(axis=(1,3))>0
+        relief.append({"depth":np.rint(depth).astype(int).ravel().tolist(),"cells":np.flatnonzero(active).tolist()})
+
+        # Give transparent edge samples their neighbouring building colour, keeping
+        # the renderer's coverage intact through texture filtering and mipmaps.
+        nearest=distance_transform_edt(alpha==0,return_distances=False,return_indices=True)
+        city[:,:,:3]=city[tuple(nearest)][:,:,:3]
+        Image.fromarray(city).save(output/f"daylight-city-{index}.webp",quality=95,alpha_quality=100,method=4,exact=True)
+    (output/"daylight-exterior.json").write_text(json.dumps({
+        "origin":[origin[0],origin[2],-origin[1]],"tiles":relief,
+    },separators=(",",":")),"utf8")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blender",required=True)
@@ -50,6 +90,7 @@ def main():
         capture(opt.blender,"settings",settings,opt.lighting)
         if opt.lighting=="daylight":
             capture(opt.blender,"clouds",room,opt.lighting)
+            capture(opt.blender,"exterior-layers",room,opt.lighting)
         subprocess.run([sys.executable,str(ROOT/"scripts/bake-room-atlas.py"),str(room),str(atlas)],check=True)
     verify_layout(room,opt.reference_room.resolve())
     lock=json.loads((ROOT/"scene-assets.lock.json").read_text("utf8"))
@@ -68,6 +109,8 @@ def main():
             clouds.putalpha(opacity.getchannel("R"))
             clouds.save(dst/"daylight-clouds.webp",quality=93,alpha_quality=100,method=4)
         original["daylightClouds"]="bank"
+        pack_daylight_exterior(room,dst)
+        original["layeredDaylightExterior"]=True
     (dst/"room.json").write_text(json.dumps(original,ensure_ascii=False),"utf8")
     for name in lock["files"]:
         if name.startswith(("surface-","outside-")) or name=="chair-shadow.webp":

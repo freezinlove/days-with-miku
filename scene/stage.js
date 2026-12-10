@@ -46,12 +46,14 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   const textures = new T.TextureLoader();
   const gltf = new GLTFLoader();
   const shadowNear = 0.3, shadowFar = 5;
+  const roomInfo=json('room.json');
   const [info, specs, preset, fufu, room] = await Promise.all([
-    json('room.json'), json('materials.json'), json('transitions.json'), gltf.loadAsync(assets + 'fufu-idle.glb'),
-    loadRoom(scene, gltf, textures, displayGeometry, renderer.capabilities.getMaxAnisotropy(), shadowFar-shadowNear, assets, {boardLighting:!daylight}),
+    roomInfo, json('materials.json'), json('transitions.json'), gltf.loadAsync(assets + 'fufu-idle.glb'),
+    roomInfo.then(data=>loadRoom(scene,gltf,textures,displayGeometry,renderer.capabilities.getMaxAnisotropy(),
+      shadowFar-shadowNear,assets,{boardLighting:!daylight,layeredDaylightExterior:lightingMode==='daylight'&&data.layeredDaylightExterior})),
   ]);
   const tickClouds = lightingMode==='daylight' && info.daylightClouds
-    ? await addDaylightClouds(scene,textures,assets,info.daylightClouds) : null;
+    ? await addDaylightClouds(scene,textures,assets,info.daylightClouds,info.layeredDaylightExterior) : null;
   const model = room.model;
   const fileNames = new Set(['shading_hint.png']);
   for (const spec of Object.values(specs)) {
