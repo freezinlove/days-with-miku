@@ -340,7 +340,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     const evidence = await factory.readEvidence(work.getSession(scheduled.session.id).ref!, scheduledRun.evidence!);
     assert.ok(JSON.stringify(evidence).includes('Wrote result.txt through the real Pi tool.'));
     assert.ok(!JSON.stringify(evidence).includes('miku-work-update'));
-    assert.match(workPrompt!, /完成通知会带回最后的答复[\s\S]*已经告诉过用户的不再重复/);
+    assert.match(workPrompt!, /用 work_result 看一次就回答[\s\S]*已经告诉过用户的不再重复/);
     const user = work.createSession('user', 'cancellation', tmp.dir('independent'));
     const cancelled = work.submit(user.id, 'BLOCK_FIXTURE');
     await until(() => blocking, 10000);

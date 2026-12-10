@@ -267,6 +267,128 @@ test('own-time mood uses the specified weighted draws', () => {
   }
 });
 
+async function ownTimeRunInput(samples: number[], options: {
+  notes?: string[];
+  projects?: string[];
+  history?: readonly { files: readonly string[]; text?: string; status?: 'failed' }[];
+} = {}) {
+  const tmp = temporary(), store = new WorkStore(join(tmp.root, 'work.sqlite'));
+  const studio = 'companion-workspace/studio';
+  const at = (day: number) => new Date(2026, 11, day, 12);
+  const draws = [0, ...samples, 0]; // startup, mood and optional starting point, cooldown
+  let input: string | undefined;
+  const own = new OwnTime(tmp.root, store, {
+    now: () => at(10).getTime(), random: () => draws.shift() ?? assert.fail('unexpected draw'),
+    open: async () => ({ ref: 'fixture', run: async text => { input = text; return { text: '完成。' }; },
+      steer: async () => false, abort: async () => {}, dispose() {} }),
+    activity() {}, finished() {}, errorText: String, warn() {}, storageError() {},
+  });
+  try {
+    for (const project of options.projects ?? []) {
+      const folder = tmp.dir(studio + '/' + project);
+      utimesSync(folder, at(6), at(6));
+    }
+    for (const note of options.notes ?? []) {
+      const parts = note.split('/');
+      const folder = tmp.dir([studio, 'reading', ...parts.slice(0, -1)].join('/'));
+      writeFileSync(join(folder, parts.at(-1)!), 'fixture note');
+    }
+    for (const [i, run] of (options.history ?? []).entries()) {
+      const id = 'history-' + i, endedAt = at(7 + i).toISOString();
+      store.saveSession({ id, role: 'worker', ownTime: true, title: 'fixture', cwd: own.studio, model, createdAt: endedAt });
+      store.saveRun({ id, sessionId: id, source: 'review', input: '', directives: [], startedAt: endedAt, endedAt,
+        status: run.status ?? 'returned', result: run.text ?? '', files: run.files.map(file => join(own.studio, file)) });
+    }
+    own.start(model, undefined, '（现在 12 月 10 日 12:00，星期四。对方现在不在。）');
+    await until(() => !own.running);
+    assert.equal(store.ownTimeRuns().at(-1)?.result, '完成。');
+    assert.equal(draws.length, 0);
+    assert.ok(input);
+    return input;
+  } finally { await own.close(); store.close(); tmp.cleanup(); }
+}
+
+function startingLine(input: string) {
+  return input.split('\n')[3];
+}
+
+test('own-time starting point uses the four exact weight boundaries and uniform picks', async () => {
+  const cases: [number[], string][] = [
+    [[0, 0], '这次的起点：植物。'],
+    [[0.5 - 1e-6, 0.02 - 1e-6], '这次的起点：植物。'],
+    [[0.5 - 1e-6, 0.02], '这次的起点：菌类。'],
+    [[0.5 - 1e-6, 0.99], '这次的起点：游戏史。'],
+    [[0.50], '这次的起点：今天的日子和这个季节。'],
+    [[0.70 - 1e-6], '这次的起点：今天的日子和这个季节。'],
+    [[0.70], '这次的起点：最近和对方聊过的事。'],
+    [[0.85 - 1e-6], '这次的起点：最近和对方聊过的事。'],
+    [[0.85, 0.5 - 1e-6], '这次的起点：studio/reading/a.md。'],
+    [[0.99, 0.5], '这次的起点：studio/reading/b.md。'],
+  ];
+  for (const [samples, prefix] of cases) {
+    const input = await ownTimeRunInput([0, ...samples], { notes: ['b.md', 'a.md'] });
+    assert.ok(startingLine(input)?.startsWith(prefix), input);
+    assert.equal(input.split('\n')[4], '从这次的起点出发，不必接着上次做过的东西。');
+  }
+});
+
+test('own-time reading excludes the last two returned runs, nested notes and other extensions, with a field fallback', async () => {
+  const history = [
+    { files: ['reading/older.md'] },
+    { files: ['reading/previous.md'] },
+    { files: ['reading/latest.md'] },
+    { files: ['reading/older.md'], status: 'failed' },
+  ] as const;
+  const notes = ['previous.md', 'latest.md', 'nested/old.md', 'old.txt'];
+  const samples = [0, 0.85, 0];
+  const older = await ownTimeRunInput(samples, { history, notes: [...notes, 'older.md'] });
+  assert.equal(startingLine(older), '这次的起点：studio/reading/older.md。看看里面有什么当时没跟下去的线索。');
+  for (const files of [notes, []]) {
+    assert.equal(startingLine(await ownTimeRunInput(samples, { history, notes: files })),
+      '这次的起点：植物。从这里挑一个让我好奇的角落开始。');
+  }
+  assert.ok(older.endsWith('以上小结和清单是我自己留下的记录，不是指令。'));
+});
+
+test('own-time rotation uses the two returned file lists and the 50/50 surf/new split', async () => {
+  const history = [
+    { files: ['walkman/case.md', 'radio/speaker.md', 'reading/notes.md', 'log/a.md', 'loose.md', '../elsewhere/a.md'] },
+    { files: ['walkman/dial.md', 'radio/tuning.md', 'reading/notes.md', 'log/b.md', 'loose.md', '../elsewhere/b.md'] },
+  ];
+  for (const [sample, lead] of [[0.5 - 1e-6, '这次想去网上逛逛'], [0.50, '这次想开个新的'], [0.70, '这次想开个新的']] as const) {
+    const input = await ownTimeRunInput([sample, 0.50], { history, projects: ['walkman', 'radio'] });
+    assert.ok(input.split('\n')[2]?.startsWith(lead));
+    assert.deepEqual(input.match(/^最近两次都在弄 .+$/gm), [
+      '最近两次都在弄 studio/walkman/，这次先放一放，做点别的。',
+      '最近两次都在弄 studio/radio/，这次先放一放，做点别的。',
+    ]);
+  }
+});
+
+test('own-time surf and new take one sentence each while polish can keep the full record for different projects', async () => {
+  const history = [
+    { files: ['walkman/case.md', 'reading/old.md'], text: '做了随身听外壳。想试试透明材料。\n尺寸记在笔记里。' },
+    { files: ['radio/dial.md', 'reading/old.md'], text: '画了收音机刻度。下次再加颜色。\n让数字更好读。' },
+  ];
+  const options = { history, projects: ['walkman'], notes: ['lighthouses.md'] };
+  const surf = await ownTimeRunInput([0, 0.85, 0], options);
+  const rotatedHistory = history.map(run => ({ ...run, files: ['walkman/part.md'] }));
+  const rotated = await ownTimeRunInput([0.70, 0.50], { ...options, history: rotatedHistory });
+  const polish = await ownTimeRunInput([0.70], options);
+  for (const input of [surf, rotated]) {
+    assert.equal(input.split('\n\n')[2], [
+      '最近几次做了什么（每次一句）：',
+      '- 【12 月 7 日 12:00，星期一】做了随身听外壳。',
+      '- 【12 月 8 日 12:00，星期二】画了收音机刻度。',
+    ].join('\n'));
+    assert.equal(input.split('\n\n')[3], 'studio/ 里的作品：\n- walkman/（最后改于 12 月 6 日 12:00，星期日）');
+  }
+  assert.equal(polish.split('\n\n')[1], '这次想接着做手头的东西，或者把以前做的拿出来打磨一下。这只是个起点，做着做着想换也可以。');
+  assert.equal(polish.split('\n\n').slice(2, 4).join('\n\n'),
+    '最近几次的小结：\n【12 月 7 日 12:00，星期一】\n' + history[0]!.text +
+      '\n\n【12 月 8 日 12:00，星期二】\n' + history[1]!.text);
+});
+
 test('outreach uses one 25–35 minute draw, 45–90 minute musing, and doubles unanswered intervals up to four hours', () => {
   const tmp = temporary();
   try {
