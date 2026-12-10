@@ -24,3 +24,4 @@ body[data-rehearsal] label,body[data-rehearsal] output,#phase{font-size:12px;col
 @media(min-width:1000px){body[data-rehearsal]{--controls-height:116px}}
 @media(max-width:720px){body[data-rehearsal]{--controls-height:215px}body[data-rehearsal] footer{padding-inline:5px}#route-map{column-gap:8px}}
 @media(max-height:500px){body[data-rehearsal]{--controls-height:126px}body[data-rehearsal] footer{font-size:12px}}
+body[data-rehearsal][data-capture]{grid-template-rows:minmax(0,1fr)}

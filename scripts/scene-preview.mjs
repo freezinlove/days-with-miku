@@ -6,8 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { sceneAssets } from './scene-assets.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const approved = await sceneAssets();
+const daylight = process.env.MIKU_DAYLIGHT_ASSETS;
 const mounts = [
-  ['/assets/', await sceneAssets()],
+  ...(daylight ? [['/day-assets/',daylight]] : []),
+  ['/assets/', approved],
   ['/three/', 'node_modules/three/build'],
   ['/addons/', 'node_modules/three/examples/jsm'],
   ['/', 'scene'],
@@ -23,11 +26,22 @@ createServer(async (request, response) => {
     const path = decodeURIComponent(url.pathname);
     const [prefix, dir] = mounts.find(([start]) => path.startsWith(start));
     const base = resolve(root, dir);
-    const file = resolve(base, path.slice(prefix.length) || 'index.html');
+    const relative = path.slice(prefix.length) || 'index.html';
+    let file = resolve(base, relative);
     if (!file.startsWith(base + sep) || !['GET', 'HEAD'].includes(request.method)) {
       response.writeHead(403).end(); return;
     }
-    const info = await stat(file);
+    let info;
+    try {
+      info = await stat(file);
+    } catch (error) {
+      // The daylight overlay supplies only lighting-dependent resources.
+      if (prefix !== '/day-assets/' || error.code !== 'ENOENT') throw error;
+      const shared = resolve(approved);
+      file = resolve(shared, relative);
+      if (!file.startsWith(shared + sep)) { response.writeHead(403).end(); return; }
+      info = await stat(file);
+    }
     if (!info.isFile() || !types[extname(file)]) { response.writeHead(404).end(); return; }
     const headers = { 'Content-Type': types[extname(file)], 'Content-Length': info.size,
       'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };

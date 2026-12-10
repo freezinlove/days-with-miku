@@ -9,7 +9,7 @@ async function json(url) {
 export function group(parent, pos) {
   const node=new T.Group();parent.add(node);if(pos)node.position.copy(pos);return node;
 }
-export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory) {
+export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true}={}) {
   const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages]=await Promise.all([
     gltf.loadAsync(directory+'surfaces.glb'),gltf.loadAsync(directory+'performer.glb'),
     gltf.loadAsync(directory+'phone.glb'),json(directory+'performance.json'),json(directory+'radio.json'),
@@ -28,7 +28,8 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
   const brushes=[];
   room.scene.traverse(mesh=>{if(mesh.isMesh)brushes.push(mesh);});
   await Promise.all(brushes.map(async mesh=>{
-    const {page,board,part}=mesh.userData;
+    const {page,part}=mesh.userData;
+    const board=boardLighting && mesh.userData.board;
     if (part==='sky') {
       mesh.material=new T.MeshBasicMaterial({map:await tex('outside-'+mesh.userData.exterior+'.webp'),side:T.DoubleSide});
       return;

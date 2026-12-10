@@ -256,7 +256,8 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   uniform sampler2D baseMap, shadeMap, biasMap, sphereMap, toonMap, ramp;
   uniform vec3 keyDirection, keyColor, bouncePos, bounceColor, lampPositions[5], lampColors[5], lampAxes[5];
   uniform vec3 windowPos, windowColor;
-  uniform float sphereMode, hasShade, alpha;
+  uniform vec3 ambientColor, skinBounceColor;
+  uniform float sphereMode, hasShade, alpha, shadeLift;
   #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
     varying vec3 bindPosition;
   #endif
@@ -299,6 +300,7 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     if (sphereMode > 0.5 && sphereMode < 1.5) {
       lit *= sphere; shade *= sphere;
     }
+    shade = mix(shade, lit, shadeLift);
     float rampLod = log2(lightFootprint * float(textureSize(ramp, 0).x));
     float band = textureLod(ramp, vec2(clamp(light, 0., 1.), 0.5), rampLod).r;
     #ifdef PMX_HAIR
@@ -364,14 +366,13 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     // A small patch of warm reflected light under the chin and at the keyboard.
     vec3 toDesk = bouncePos - worldP;
     fill += bounceColor * max(dot(n, normalize(toDesk)), 0.) / (0.09 + dot(toDesk,toDesk));
-    vec3 ambient = vec3(0.145, 0.165, 0.235);
     vec3 pigment = mix(shade, lit, band);
-    vec3 irradiance = ambient + band * keyColor * (0.62 + 0.38 * max(facingKey, 0.));
+    vec3 irradiance = ambientColor + band * keyColor * (0.62 + 0.38 * max(facingKey, 0.));
     irradiance += fill * mix(0.55, 1., visibility);
     #ifdef PMX_SKIN
       // Skin scatters the desk's warm bounce into the shadow transition.
       float wrap = 0.5 + 0.5 * dot(n, normalize(toDesk));
-      irradiance += vec3(0.18, 0.055, 0.018) * wrap / (0.8 + dot(toDesk,toDesk));
+      irradiance += skinBounceColor * wrap / (0.8 + dot(toDesk,toDesk));
     #endif
     #ifdef PMX_EYE
       irradiance += vec3(0.12, 0.14, 0.15);

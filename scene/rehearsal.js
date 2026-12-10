@@ -4,9 +4,25 @@ import {createStage} from './stage.js';
 
 const status = document.querySelector('[role=status]');
 const field = id => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+const daylight = query.get('lighting') === 'daylight';
+const capture = daylight && query.has('capture');
 
 async function start() {
-  const stage = await createStage(document.querySelector('canvas'));
+  const canvas = document.querySelector('canvas');
+  if (daylight) {
+    document.title = '白天试演 · Days with Miku';
+    canvas.setAttribute('aria-label','Miku 白天房间实时试演');
+  }
+  if (capture) document.body.dataset.capture = '';
+  const stage = await createStage(canvas, daylight ? {assets:'/day-assets/',daylight:true} : {});
+  if (capture) {
+    stage.setPlaying(false);
+    stage.followPhone(true);
+    window.daylightReview={stage,canvas};
+    status.hidden=true;
+    return;
+  }
   const options = field('actor-options'), library = field('clip-library');
   const timing = field('exit-timing'), timingByLoop = new Map();
   const phase = field('phase'), lastExit = field('last-exit'), reply = field('reply');
@@ -81,4 +97,7 @@ async function start() {
   document.querySelector('footer').hidden = false;
   status.hidden = true;
 }
-start().catch(error => { status.hidden = false; status.textContent = '载入失败 · ' + error.message; console.error(error); });
+start().catch(error => {
+  if (capture) window.daylightReviewError = error.message;
+  status.hidden = false; status.textContent = '载入失败 · ' + error.message; console.error(error);
+});
