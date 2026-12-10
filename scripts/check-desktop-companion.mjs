@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
-import { app, powerMonitor } from 'electron';
+import { app, dialog, powerMonitor } from 'electron';
 import { request } from '../dist/client.js';
 import { checkPomodoroFlow } from './check-desktop-pomodoro.mjs';
 
@@ -567,6 +567,27 @@ export async function checkCompanionFlow(window, shotsDir) {
         await wait(2300);
         assert.equal(await read('window.r2Obs.notes'), paused, '暂停后不出新音符');
       } finally { page.debugger.detach(); }
+    });
+
+    await item('attach-10', async () => {
+      // The chat box takes at most ten attachments; extra picks are left out with a plain notice.
+      const folder = join(data, 'attach-check');
+      mkdirSync(folder, { recursive: true });
+      const files = Array.from({ length: 12 }, (_, i) => { const file = join(folder, `a${i + 1}.txt`); writeFileSync(file, 'x'); return file; });
+      const original = dialog.showOpenDialog;
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: files });
+      try {
+        await chat();
+        await click('#attach-btn'); await click('[data-pick="file"]');
+        await until(has('#stream .sys', '一次最多 10 个附件，多出的 2 个没有加上'), '超出 10 个的提示');
+        const names = await read('document.querySelector("[data-clear-files]")?.previousElementSibling?.textContent || ""');
+        assert.equal(names.split('、').length, 10, '只加上 10 个');
+        assert.ok(names.includes('a10.txt') && !names.includes('a11.txt'), '加上的是前 10 个');
+        await shot('attach-10-full');
+        await click('[data-clear-files]');
+        // The row hides when empty; its last contents stay in the hidden element.
+        await until('!document.querySelector("[data-clear-files]")?.checkVisibility()', '附件已清空');
+      } finally { dialog.showOpenDialog = original; }
     });
 
     assert.deepEqual({ failed, blocked }, { failed: [], blocked: [] });

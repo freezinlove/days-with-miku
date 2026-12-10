@@ -373,6 +373,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   render(store.state);
 
   // ---- composer ----
+  const maxAttachments = 10;
   let attachments = [];
   function renderContext() {
     ctxRow.hidden = !context && !attachments.length;
@@ -442,8 +443,15 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     autosize(); input.focus(); syncDraft();
   }
   function addPaths(items) {
-    for (const item of items) item.directory ? insertPath(item.path) : attachments.push({ path: item.path });
+    let skipped = 0;
+    for (const item of items) {
+      if (item.directory) insertPath(item.path);
+      else if (attachments.some(file => file.path === item.path)) continue;
+      else if (attachments.length < maxAttachments) attachments.push({ path: item.path });
+      else skipped++;
+    }
     renderContext();
+    if (skipped) system(`一次最多 ${maxAttachments} 个附件，多出的 ${skipped} 个没有加上。`);
   }
   const menu = $('attach-menu'), picker = $('sticker-pick');
   const place = (pop, anchor, width) => pop.addEventListener('toggle', event => {

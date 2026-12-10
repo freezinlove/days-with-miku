@@ -22,6 +22,12 @@ function piBase() {
   return import.meta.resolve('@earendil-works/pi-coding-agent');
 }
 
+export async function loadPhoton(): Promise<typeof import('@silvia-odwyer/photon-node') | null> {
+  // Share Pi's lazy loader and its packaged WASM lookup.
+  const photon = await import(new URL('./utils/photon.js', piBase()).href);
+  return photon.loadPhoton();
+}
+
 /** Match the original prompt behind Pi's native @file prefix without reading the files again. */
 export function matchQuoteInput(text: string, inputs: Pick<ReadonlySet<string>, 'has'>) {
   if (text.startsWith('<file name="')) {

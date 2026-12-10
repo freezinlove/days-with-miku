@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import {
   buildSessionContext, convertToLlm, createAgentSessionFromServices, createAgentSessionServices, DefaultPackageManager, hasTrustRequiringProjectResources, ProjectTrustStore,
-  loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition, type ExtensionFactory,
+  loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition, type ExtensionFactory, type InlineExtension,
 } from '@earendil-works/pi-coding-agent';
 import type { TSchema } from 'typebox';
 import type { AppConfig } from '../config.js';
@@ -17,6 +17,7 @@ import { configureModel, registerConnections } from './models.js';
 import { bookPath, connectionKey, readBook } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
+import { compressImages, media } from './media.js';
 import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, environmentType, outreachType, promptReview, restoreLegacyOutreachTools, workUpdateType } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
@@ -381,6 +382,17 @@ export class PiSessionFactory implements ExecutionFactory {
     const summarize = companionSummarizer(runtime);
     const webAccess = this.webAccess && !privateReview;
     const extensionsWithWeb = webAccess ? [...native.extensions, webAccessExtension] : native.extensions;
+    const extensionFactories: (ExtensionFactory | InlineExtension)[] = options.memoryReview
+      ? [memoryReviewGuard(options.cwd, native.resolveToolPath)] : isolatedResources ? [] : reviewSource ? [...native.extensions, pi => {
+        pi.on('tool_call', async ({ toolName }) => {
+          if (!skillReviewTools.has(toolName)) return { block: true, reason:
+            `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
+        });
+      }] : isMain
+        ? [...extensionsWithWeb, companionContext(options.appendPrompt, options.tools, () => notesSnapshot, () => speakingFirst,
+          async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings)]
+        : options.ownTime ? [...extensionsWithWeb, studioGuard(options.ownTime.studio, native.resolveToolPath)] : [...extensionsWithWeb];
+    if (options.memoryReview || !isolatedResources) extensionFactories.push(media);
     native.http.applyHttpProxySettings(settings.getGlobalSettings().httpProxy);
     native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
     const services = await createAgentSessionServices({
@@ -390,15 +402,7 @@ export class PiSessionFactory implements ExecutionFactory {
         projectTrustContext: { cwd: options.cwd, mode: 'rpc', hasUI: true, ui }, onExtensionError: text => notice(text, 'warning'),
       }) } : undefined,
       resourceLoaderOptions: {
-        extensionFactories: options.memoryReview ? [memoryReviewGuard(options.cwd, native.resolveToolPath)] : isolatedResources ? [] : reviewSource ? [...native.extensions, pi => {
-          pi.on('tool_call', async ({ toolName }) => {
-            if (!skillReviewTools.has(toolName)) return { block: true, reason:
-              `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
-          });
-        }] : isMain
-          ? [...extensionsWithWeb, companionContext(options.appendPrompt, options.tools, () => notesSnapshot, () => speakingFirst,
-            async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings)]
-          : options.ownTime ? [...extensionsWithWeb, studioGuard(options.ownTime.studio, native.resolveToolPath)] : extensionsWithWeb,
+        extensionFactories,
         ...(options.rolePrompt ? { systemPromptOverride:(base: string | undefined) => [options.rolePrompt,base].filter(Boolean).join('\n\n') } : {}),
         ...(isolatedResources ? { noExtensions: true, noPromptTemplates: true,
           systemPromptOverride: () => options.appendPrompt, appendSystemPrompt: [] } : {}),
@@ -601,7 +605,8 @@ export class PiSessionFactory implements ExecutionFactory {
         if (!(await stat(path)).isFile()) throw new Error(`附件不是普通文件：${path}`);
       }
       // As in CLI @file input, AgentSession applies the selected model's image limits.
-      return native.files.processFileArguments(attachments, { autoResizeImages: false });
+      const files = await native.files.processFileArguments(attachments, { autoResizeImages: false });
+      return { text: files.text, images: await compressImages(files.images) };
     };
     const maintenance = isMain ? companionMaintenance(session, native.prepareCompaction, summarize, () => running, refreshNotes) : undefined;
     const handle: ExecutionSession = {
