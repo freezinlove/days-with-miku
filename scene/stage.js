@@ -8,7 +8,7 @@ import {createTerminalScreen} from './terminal-screen.js';
 import {powershellRecording} from './powershell-recording.js';
 import {actionRoutes, performancePlayer} from './performance.js';
 import {cameraPlayer} from './camera.js';
-import {group, loadRoom, matchFufuToRoom} from './room.js';
+import {addDaylightClouds, group, loadRoom, matchFufuToRoom} from './room.js';
 
 function displayGeometry(surface) {
   const geometry = new T.BufferGeometry();
@@ -50,6 +50,8 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     json('room.json'), json('materials.json'), json('transitions.json'), gltf.loadAsync(assets + 'fufu-idle.glb'),
     loadRoom(scene, gltf, textures, displayGeometry, renderer.capabilities.getMaxAnisotropy(), shadowFar-shadowNear, assets, {boardLighting:!daylight}),
   ]);
+  const tickClouds = lightingMode==='daylight' && info.daylightClouds
+    ? await addDaylightClouds(scene,textures,assets) : null;
   const model = room.model;
   const fileNames = new Set(['shading_hint.png']);
   for (const spec of Object.values(specs)) {
@@ -185,6 +187,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   const actorMount = group(model.scene); actorMount.attach(actor);
   function tick(dt) {
     player.tick(dt); cam.update(dt*30);
+    tickClouds?.(dt);
     actorMount.position.copy(room.props.base.position);
     actorMount.quaternion.copy(room.props.seat.quaternion);
     fufuMixer.update(dt);

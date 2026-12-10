@@ -48,6 +48,8 @@ def main():
         capture(opt.blender,"room",room,opt.lighting)
         capture(opt.blender,"exterior",room,opt.lighting)
         capture(opt.blender,"settings",settings,opt.lighting)
+        if opt.lighting=="daylight":
+            capture(opt.blender,"clouds",room,opt.lighting)
         subprocess.run([sys.executable,str(ROOT/"scripts/bake-room-atlas.py"),str(room),str(atlas)],check=True)
     verify_layout(room,opt.reference_room.resolve())
     lock=json.loads((ROOT/"scene-assets.lock.json").read_text("utf8"))
@@ -60,6 +62,12 @@ def main():
     # The shader keeps the same five area-light slots. Disabled lamps retain
     # their positions for sampling but contribute zero light.
     original["lights"]=[lights.get(light["name"],{**light,"power":0}) for light in original["lights"]]
+    if opt.lighting=="daylight":
+        with Image.open(room/"cloud-color.png") as color, Image.open(room/"cloud-opacity.png") as opacity:
+            clouds=color.convert("RGBA")
+            clouds.putalpha(opacity.getchannel("R"))
+            clouds.save(dst/"daylight-clouds.webp",quality=93,alpha_quality=100,method=4)
+        original["daylightClouds"]=True
     (dst/"room.json").write_text(json.dumps(original,ensure_ascii=False),"utf8")
     for name in lock["files"]:
         if name.startswith(("surface-","outside-")) or name=="chair-shadow.webp":

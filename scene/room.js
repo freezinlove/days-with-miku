@@ -9,6 +9,23 @@ async function json(url) {
 export function group(parent, pos) {
   const node=new T.Group();parent.add(node);if(pos)node.position.copy(pos);return node;
 }
+
+export async function addDaylightClouds(scene,textures,directory) {
+  const map=await textures.loadAsync(directory+'daylight-clouds.webp');
+  map.colorSpace=T.SRGBColorSpace;
+  map.wrapS=T.RepeatWrapping;
+  // Put the translucent layer behind the city and in front of the baked sky.
+  const distance=3520;
+  const geometry=new T.PlaneGeometry(distance*2.15,distance*.38);
+  const material=new T.MeshBasicMaterial({map,transparent:true,depthWrite:false,alphaTest:.004});
+  const clouds=new T.Mesh(geometry,material);
+  clouds.name='Daylight clouds';
+  clouds.position.set(-.71*distance,.205*distance,-.70*distance);
+  clouds.lookAt(0,clouds.position.y,0);
+  scene.add(clouds);
+  return dt=>{map.offset.x=(map.offset.x+1-dt*.0015)%1;};
+}
+
 export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true}={}) {
   const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages]=await Promise.all([
     gltf.loadAsync(directory+'surfaces.glb'),gltf.loadAsync(directory+'performer.glb'),
