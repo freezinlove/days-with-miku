@@ -324,7 +324,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     const delivery = work.snapshot().runs.findLast(run => run.source === 'notification')!;
     const scheduledRun = work.taskResult(scheduled.task.id).run;
     assert.equal(scheduledRun.input, `这是定时任务「${scheduled.task.title}」，${work.listSchedules()[0]!.when}。\n\n用户的原话（设定时说的）：\nSCHEDULE_FIXTURE\n\nMiku 的交代：\nWRITE_FIXTURE`);
-    const expected = `任务结束：「${scheduled.task.title}」（taskId: ${scheduled.task.id}）\n状态：完成\n用 write/edit 改过的文件：result.txt\n交付的文件：result.txt\n答复：\nWrote result.txt through the real Pi tool.`;
+    const expected = `任务结束：「${scheduled.task.title}」（taskId: ${scheduled.task.id}）\n状态：已回复\n轮次：第 1 轮（交出去是第 1 轮，之后每发一次加一轮）\n用 write/edit 改过的文件：result.txt\n交付的文件：result.txt\n答复：\nWrote result.txt through the real Pi tool.`;
     assert.deepEqual(completion.messages.findLast(message => message.role === 'user')?.content, [{ type: 'text', text: expected }]);
     assert.deepEqual([delivery.source, delivery.status, delivery.input, delivery.result, delivery.reportedRuns],
       ['notification', 'returned', expected, 'Worker delivery received.', { [scheduled.task.id]: scheduledRun.id }]);

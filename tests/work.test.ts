@@ -215,7 +215,7 @@ test('completed workers deliver full final replies in one idle-time notice witho
     const notices = factory.inputs.filter(input => input.text.startsWith('任务结束：'));
     assert.equal(notices.length, 1);
     assert.equal(notices[0]!.text,
-      `任务结束：「first」（taskId: ${first.id}）\n状态：完成\n答复：\n${finalReply}\n\n任务结束：「second」（taskId: ${second.id}）\n状态：完成\n答复：\nanother detail`);
+      `任务结束：「first」（taskId: ${first.id}）\n状态：已回复\n轮次：第 1 轮（交出去是第 1 轮，之后每发一次加一轮）\n答复：\n${finalReply}\n\n任务结束：「second」（taskId: ${second.id}）\n状态：已回复\n轮次：第 1 轮（交出去是第 1 轮，之后每发一次加一轮）\n答复：\nanother detail`);
     assert.doesNotMatch(notices[0]!.text, /PRIVATE_INTERMEDIATE_TEXT|PRIVATE_TOOL_TRACE|do first/);
     assert.equal(work.taskResult(first.id).run.result, finalReply);
     assert.equal(work.snapshot().runs.find(run => run.source === 'notification')!.input, notices[0]!.text);
@@ -245,10 +245,10 @@ test('worker failures and empty replies report their actual state without manufa
     await until(() => work.snapshot().tasks.every(task => !task.noticePending));
     const notice = factory.inputs.find(item => item.text.startsWith('任务结束：'))!;
     assert.equal(notice.text, [
-      `任务结束：「failed」（taskId: ${failed.id}）\n状态：失败\n出错：provider failed`,
-      `任务结束：「empty」（taskId: ${empty.id}）\n状态：完成`,
-      `任务结束：「stopped」（taskId: ${stopped.id}）\n状态：已停止`,
-      `任务结束：「queued」（taskId: ${queued.id}）\n状态：已停止`,
+      `任务结束：「failed」（taskId: ${failed.id}）\n状态：失败\n轮次：第 1 轮（交出去是第 1 轮，之后每发一次加一轮）\n出错：provider failed`,
+      `任务结束：「empty」（taskId: ${empty.id}）\n状态：已回复\n轮次：第 1 轮（交出去是第 1 轮，之后每发一次加一轮）`,
+      `任务结束：「stopped」（taskId: ${stopped.id}）\n状态：已停止\n轮次：第 1 轮（交出去是第 1 轮，之后每发一次加一轮）`,
+      `任务结束：「queued」（taskId: ${queued.id}）\n状态：已停止\n轮次：第 1 轮（交出去是第 1 轮，之后每发一次加一轮）`,
     ].join('\n\n'));
   } finally { await work.close(); tmp.cleanup(); }
 });
@@ -479,7 +479,7 @@ test('main task tools expose task IDs, status summaries, and apply existing hist
     assert.equal(await tool('task_status').execute({}), '对话里还没有任务。');
     const missing = cwd + '-missing';
     await assert.rejects(tool('task_start').execute({ cwd: missing, title: '核对', brief: '看结果' }),
-      { message: `目录不存在：${missing}。问用户项目在哪。` });
+      { message: `目录不存在：${missing}` });
     const research = join(work.getSession(work.companionId).cwd, 'research');
     assert.ok(existsSync(research));
     await assert.rejects(tool('task_start').execute({ cwd: research, title: '核对' }), /brief 必须为非空文本/);
@@ -510,7 +510,7 @@ test('main task tools expose task IDs, status summaries, and apply existing hist
     factory.finish(task.sessionId, '核对完成');
     await work.wait(task.sessionId);
     assert.equal(await tool('task_status').execute({ taskId: task.id }),
-      '核对：已完成，已做 12 分钟。用 write/edit 改过的文件：check.txt。答复：核对完成');
+      '核对：已回复，已做 12 分钟。用 write/edit 改过的文件：check.txt。答复：核对完成');
     const review = tool('skill_review');
     await assert.rejects(review.execute({ action: 'review', taskId: task.sessionId }), missingTask);
     assert.deepEqual(await review.execute({ action: 'review', taskId: task.id, focus: '以后都核对' }), { taskId: task.id, status: 'running' });

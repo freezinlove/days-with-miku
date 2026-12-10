@@ -15,7 +15,7 @@ test('task_schedule manages recurring work using brief and conditional fields', 
     await assert.rejects(tool.execute({ action: 'create', ...args, brief: undefined }), /brief/);
     await assert.rejects(tool.execute({ action: 'update', ...args }), /id/);
     const missing = args.cwd + '-missing';
-    await assert.rejects(tool.execute({ ...args, action: 'create', cwd: missing }), { message: `目录不存在：${missing}。问用户项目在哪。` });
+    await assert.rejects(tool.execute({ ...args, action: 'create', cwd: missing }), { message: `目录不存在：${missing}` });
     const created = await tool.execute({ action: 'create', ...args });
     const [job] = work.listSchedules();
     assert.ok(job);

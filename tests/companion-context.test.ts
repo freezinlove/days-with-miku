@@ -104,7 +104,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   let trigger = false, offset = 0, review = '';
   const file = 'summary-material.txt';
   const notice = 'TYPED_NOTICE_' + '报'.repeat(650) + '_REPORT_END';
-  const noticePrefixes = ['工作有更新：LEGACY_FIRST', '后台工作有更新：LEGACY_SECOND', '任务结束：「Fixture」（taskId: notice）\n状态：完成'];
+  const noticePrefixes = ['工作有更新：LEGACY_FIRST', '后台工作有更新：LEGACY_SECOND', '任务结束：「Fixture」（taskId: notice）\n状态：已回复'];
   const panelTask = { id: 'test-task', title: '作品', sessionId: 'test-worker' };
   const panelContext = { taskId: panelTask.id };
   const panelWords = 'PANEL_' + '批'.repeat(650) + '_PANEL_END';

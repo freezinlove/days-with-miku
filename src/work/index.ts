@@ -1359,7 +1359,8 @@ export class WorkService {
       const changes = await this.taskSteps(task.id, run.id).then(result => result.changes, () => []);
       const status = run.status === 'returned' ? '已回复' : run.status === 'stopped' ? '已停止' : '失败';
       // Rounds are counted by the system so the companion never has to count her own sends.
-      const round = this.store.runs().filter(other => other.sessionId === task.sessionId && other.startedAt && other.startedAt <= run.startedAt).length;
+      const runs = this.store.runs().filter(other => other.sessionId === task.sessionId);
+      const round = runs.slice(0, runs.findIndex(other => other.id === run.id) + 1).filter(other => other.startedAt || other.id === run.id).length;
       const lines = [taskEndPrefix + `「${task.title}」（taskId: ${task.id}）`, '状态：' + status, `轮次：第 ${round} 轮（交出去是第 1 轮，之后每发一次加一轮）`];
       if (changes.length) lines.push(changedFilesLabel + changes.map(change => change.path).join('、'));
       if (run.files?.length) lines.push('交付的文件：' + run.files.join('、'));
