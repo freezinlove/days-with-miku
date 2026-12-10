@@ -40,19 +40,22 @@ assert.equal(opening.state().action,'startup-greeting');
 assert.equal(faceShadowFade,1,'The face mask is fully on at the start of the greeting');
 const greeting=meta.clips['startup-greeting'];
 const handoff=greeting.frames-Math.round(preset.bodyAndAccessories.accessories.durationSeconds*30);
-assert.equal(greeting.frames,136);
+assert.equal(greeting.frames,154);
+assert.equal(handoff,139);
 assert.equal(greeting.targetPhase,226);
 const seatBones=['下半身','左足首','右足首'].map(name=>model.scene.getObjectByName(name));
-const waveHand=model.scene.getObjectByName('左手首');
+const waveHand=model.scene.getObjectByName('右手首');
+const supportHand=model.scene.getObjectByName('左手首');
 const world=bone=>bone.getWorldPosition(new Vector3());
 opening.tick(0);
-const seated=seatBones.map(world), lap=world(waveHand);
+const seated=seatBones.map(world), lap=world(waveHand), support=world(supportHand);
 let waveHeight=0;
 for(let f=1;f<handoff;f++){
   opening.tick(1/30);
   for(const [i,bone] of seatBones.entries())
     assert(world(bone).distanceTo(seated[i])<.004,'The startup greeting must remain seated with planted feet');
   waveHeight=Math.max(waveHeight,world(waveHand).y-lap.y);
+  assert(world(supportHand).y-support.y<.10,'The left hand stays near the lap during the right-hand wave');
 }
 assert(waveHeight>.22&&waveHeight<.38,'The seated greeting must contain a small raised wave');
 assert.equal(opening.state().action,'seated-idle');

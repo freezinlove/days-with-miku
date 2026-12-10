@@ -50,12 +50,16 @@ for key in ("typing", "seated-idle", "startup-greeting", "headphone-listen", "ch
             ad.action, ad.action_slot = action, slot
     end = int(action.frame_range.y)
     frames = range(1, end + 1) if key.startswith("handheld-") else sorted({1, 2, 7, 16, (end + 1) // 2, end - 1, end})
+    samples = probes
+    if key == "startup-greeting":
+        frames = range(1, end + 1)
+        samples = (*probes, "頭", "左目D", "右目D")
     rows = result["bones"][key] = {}
     for f in frames:
         scene.frame_set(f)
         bones = rig.evaluated_get(bpy.context.evaluated_depsgraph_get()).pose.bones
         rows[f] = {}
-        for name in probes:
+        for name in samples:
             bone = bones[name]
             relative = bone.parent.matrix.inverted() @ bone.matrix
             p, q, _ = relative.decompose()
