@@ -36,6 +36,7 @@ def main():
     parser.add_argument("--blender",required=True)
     parser.add_argument("--reference-room",type=Path,required=True,help="The room intermediate directory from the approved bundle build")
     parser.add_argument("--work",type=Path,required=True)
+    parser.add_argument("--output",type=Path,default=ROOT/"scene-assets/daylight-preview",help="Destination for the local preview overlay")
     parser.add_argument("--reuse-captures",action="store_true",help="Assemble from completed captures and UV bake in the work directory")
     opt=parser.parse_args()
     work=opt.work.resolve()
@@ -50,8 +51,8 @@ def main():
     verify_layout(room,opt.reference_room.resolve())
     lock=json.loads((ROOT/"scene-assets.lock.json").read_text("utf8"))
     night=ROOT/"scene-assets"/lock["bundle"]
-    dst=ROOT/"scene-assets/daylight-preview"
-    dst.mkdir(exist_ok=True)
+    dst=opt.output.resolve()
+    dst.mkdir(exist_ok=True,parents=True)
     original=json.loads((night/"room.json").read_text("utf8"))
     day=json.loads((settings/"room.json").read_text("utf8"))
     lights={light["name"]:light for light in day["lights"]}

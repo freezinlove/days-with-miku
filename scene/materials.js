@@ -330,7 +330,15 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       float grazingLight = 1. - smoothstep(0.70, 0.82, facingKey);
       visibility *= 1. - 0.78 * neckContact * grazingLight;
     #endif
-    #ifdef CHARACTER_FACE
+    #ifdef DAYLIGHT_FACE
+      // A broad window gives a continuous cheek rolloff as the head turns.
+      float windowFacing = dot(n, normalize(windowPos - worldP));
+      band = smoothstep(-0.68, 0.82, windowFacing + 0.07 * bias);
+      shade = mix(shade, lit, 0.78);
+      // Soften cast shadows on the cheeks and keep some contact under the bangs.
+      float fringe = smoothstep(1.405, 1.484, bindPosition.y);
+      visibility = mix(1., visibility, mix(0.12, 0.46, fringe));
+    #elif defined(CHARACTER_FACE)
       // Keep the eyes and expression readable under moving bangs.
       visibility = mix(visibility, 1., 0.25);
       // The original nose and mouth mask follows the skinned face in bind space.
@@ -368,6 +376,9 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     fill += bounceColor * max(dot(n, normalize(toDesk)), 0.) / (0.09 + dot(toDesk,toDesk));
     vec3 pigment = mix(shade, lit, band);
     vec3 irradiance = ambientColor + band * keyColor * (0.62 + 0.38 * max(facingKey, 0.));
+    #ifdef DAYLIGHT_FACE
+      irradiance = ambientColor + vec3(0.15, 0.139, 0.123) + band * keyColor * 0.40;
+    #endif
     irradiance += fill * mix(0.55, 1., visibility);
     #ifdef PMX_SKIN
       // Skin scatters the desk's warm bounce into the shadow transition.
@@ -385,10 +396,12 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       irradiance += windowColor * windowFace * (0.06 + 0.22 * grazing * grazing);
     #endif
     vec3 surface = pigment * irradiance;
+    #ifndef DAYLIGHT_FACE
     if (sphereMode > 1.5) {
       // Preserve the PMX highlight pattern; let it appear on the light-facing strands.
       surface += sphere * smoothstep(0.18, 0.84, facingKey) * visibility * keyColor * 0.60;
     }
+    #endif
     gl_FragColor = vec4(surface, opacity);` + colorOutput;
 
 const nightMaterialDefines = {
@@ -397,10 +410,11 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylightFace, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
   const material = new T.ShaderMaterial({
     defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
+      ...(daylightFace && {DAYLIGHT_FACE:1}),
       ...(softenShirtShadow && {SHIRT_FRONT:1}), ...(refineShoulderShadow && {SHOULDER_SHADOW:1}),
       ...(alphaCutout && {PMX_ALPHA_CUTOUT:1})},
     lights:true, side:spec.double ? T.DoubleSide : T.FrontSide,
