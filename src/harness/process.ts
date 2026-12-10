@@ -120,7 +120,10 @@ class SessionProcess {
         .catch(error => {
           // Windows can deny process-tree enumeration even for an owned child.
           // Still stop the known Pi process so a blocked extension cannot hang shutdown.
-          if (this.child.exitCode === null && this.child.signalCode === null && !this.child.kill('SIGKILL')) throw error;
+          if (this.child.exitCode !== null || this.child.signalCode !== null || this.child.kill('SIGKILL')) return;
+          // Both can fail when Pi has already exited and Node has not delivered its exit event yet.
+          try { process.kill(pid, 0); } catch { return; }
+          throw error;
         });
     } else { try { process.kill(-pid, 'SIGKILL'); } catch { this.child.kill('SIGKILL'); } }
     await this.exited;
@@ -177,8 +180,9 @@ export class PiFactory implements ExecutionFactory {
   }
   readHistory(ref: string) { return readFile(ref, 'utf8'); }
   readEvidence(...args: Parameters<PiSessionFactory['readEvidence']>) { return this.catalog.readEvidence(...args); }
+  readChat(ref: string) { return this.catalog.readChat(ref); }
   readEntries(ref: string, displayWorkUpdates?: boolean) { return this.catalog.readEntries(ref, displayWorkUpdates); }
-  readSteps(ref: string) { return this.catalog.readSteps(ref); }
+  readSteps(...args: Parameters<NonNullable<ExecutionFactory['readSteps']>>) { return this.catalog.readSteps(...args); }
   getModelPresets() { return this.catalog.getModelPresets(); }
   checkModel(model: AppConfig['model']) { return this.catalog.checkModel(model); }
 }

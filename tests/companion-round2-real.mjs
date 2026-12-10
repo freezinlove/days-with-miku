@@ -152,7 +152,7 @@ try {
         if (s.id === work.companionId) {
           const env = h.find(e => e.customType === 'miku-environment' && JSON.stringify(e).includes('对方在放'));
           if (env) print('environment-line', env.content ?? env.message?.content);
-          print('delegate-calls', toolCalls(h).filter(t => t.name === 'work_delegate').map(t => t.arguments));
+          print('delegate-calls', toolCalls(h).filter(t => t.name === 'task_start').map(t => t.arguments));
         }
       } catch { /* This estimate cannot count requests without a persisted response. */ }
     }

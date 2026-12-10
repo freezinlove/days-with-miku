@@ -83,7 +83,10 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
       const fetchSteps = async () => {
         const current = ++request;
         try {
-          const value = await api(`/tasks/${encodeURIComponent(id)}/steps`);
+          const task = currentTask();
+          const run = task && !live.has(task.run.status) ? task.runId : undefined;
+          const query = run ? '?runId=' + encodeURIComponent(run) : '';
+          const value = await api(`/tasks/${encodeURIComponent(id)}/steps${query}`);
           if (closed || current !== request) return;
           steps = value; loaded = true; draw();
         } catch (error) {

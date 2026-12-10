@@ -50,11 +50,11 @@ export async function checkDesktopWrite(window, profile) {
     const user = typeof last?.content === 'string' ? last.content : (last?.content ?? []).map(part => part.text ?? '').join('\n');
     const tool = (name, args) => ({ name, args });
     let result = '写入验收回执';
-    if (last?.role === 'user' && user.includes('write-check.txt') && user.includes('first') && tools.includes('work_delegate')) {
-      result = tool('work_delegate', { title: '写入链路验收', goal: first, cwd });
-    } else if (last?.role === 'user' && user.includes(second) && tools.includes('work_message')) {
+    if (last?.role === 'user' && user.includes('write-check.txt') && user.includes('first') && tools.includes('task_start')) {
+      result = tool('task_start', { title: '写入链路验收', brief: first, cwd });
+    } else if (last?.role === 'user' && user.includes(second) && tools.includes('task_send')) {
       referencedWorker = Boolean(worker && user.includes(worker));
-      result = tool('work_message', { sessionId: worker, message: second });
+      result = tool('task_send', { taskId: worker, message: second });
     } else if (last?.role === 'user' && user.includes('write-check.txt') && user.includes('first') && tools.includes('write')) {
       result = tool('write', { path: 'write-check.txt', content: 'first' });
     } else if (last?.role === 'user' && user.includes(second) && tools.includes('edit')) {
@@ -129,7 +129,7 @@ export async function checkDesktopWrite(window, profile) {
     const before = await request(dir, '/snapshot');
     const task = before.tasks.find(t => t.title === '写入链路验收');
     assert.ok(task);
-    worker = task.sessionId;
+    worker = task.id;
     const session = before.sessions.find(s => s.id === worker);
     assert.equal(session.cwd, cwd);
     assert.deepEqual(session.model, { provider, id: 'writer' });

@@ -84,11 +84,12 @@ test('desktop reconnect replaces display state and queued messages promoted to s
 });
 
 test('a message about a task carries the reference, quoted step, annotations and the original words', () => {
-  const text = contextMessage({ id: 'task-1', title: '报表按月筛选', sessionId: 'worker-1' }, { taskId: 'task-1', step: 1, notes: ['按钮换蓝色', ''] },
+  const task = { id: 'task-1', title: '报表按月筛选', sessionId: 'worker-1' };
+  const text = contextMessage(task, { taskId: 'task-1', step: 1, notes: ['按钮换蓝色', ''] },
     '文件名用两位月份', { tool: 'bash', detail: 'npm test' });
   assert.match(text, /报表按月筛选.*task-1/);
-  assert.match(text, /原 worker 的 sessionId：worker-1/);
-  assert.doesNotMatch(text, /work_message/);
+  assert.match(text, /taskId：task-1/);
+  assert.doesNotMatch(text, /sessionId|worker-1/);
   assert.match(text, /引用第 2 步：bash npm test/);
   assert.match(text, /1\. 按钮换蓝色\n2\. （没写说明，见截图）/);
   assert.match(text, /用户原话：文件名用两位月份$/);
@@ -121,6 +122,7 @@ test('desktop routes: task steps, message context, notification task ids and the
     assert.match(sent, /用户引用的文件：月报\.csv/);
     assert.match(sent, /引用第 1 步：bash npm test/);
     assert.ok(sent.includes(task.id) && sent.includes(task.title));
+    assert.ok(!sent.includes(task.sessionId));
     assert.match(sent, /1\. 蓝色\n2\. （没写说明，见截图）/);
     assert.match(sent, /用户原话：文件名用两位月份$/);
     const inputRun = app.work.snapshot().runs.find(run => run.input === sent)!;
@@ -135,14 +137,14 @@ test('desktop routes: task steps, message context, notification task ids and the
     factory.finish(app.work.companionId); await app.work.wait(app.work.companionId);
     clock.tick(app.work);
     await until(() => factory.inputs.at(-1)?.text.includes('用户原话：保持不变') === true);
-    const forward = companionTools(app.work).find(tool => tool.name === 'work_message')!;
-    await forward.execute({ sessionId: task.sessionId, message: '修改报表' });
+    const forward = companionTools(app.work).find(tool => tool.name === 'task_send')!;
+    await forward.execute({ taskId: task.id, message: '修改报表' });
     const delivered = app.work.taskResult(task.id).run;
     assert.deepEqual(delivered.attachments, [attachment]);
     assert.match(delivered.input, /保留留白/);
-    assert.match(delivered.input, /用户原话：用户原话：保持不变$/);
+    assert.match(delivered.input, /^用户的原话：\n用户原话：保持不变\n\nMiku 的交代：\n修改报表/);
     const unrelated = app.work.delegate('另一件事', '检查', tmp.dir('other'));
-    assert.equal(app.work.companionInputFor(unrelated.sessionId), undefined);
+    assert.equal(app.work.companionInputFor(unrelated.id), undefined);
 
     const original = await request<{ text: string; custom: boolean }>(config.dataDir, '/persona');
     assert.equal(original.custom, false);

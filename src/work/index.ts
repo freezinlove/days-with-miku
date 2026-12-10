@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { clampModelThinking, matchQuoteInput, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
+import { clampModelThinking, companionInputIndex, companionUserLabel, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
 import { updateRunPreview } from '../preview.js';
 import { workspacePath, WorkspaceManager } from '../workspace/index.js';
 import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
-import { companionRole, environmentLine, focusInput, greetingInput, outreachInput, ownTimePrompt, ownTimeRole, reflectionPrompt, type FocusNode, type PendingItem } from '../companion/index.js';
+import { companionRole, environmentLine, focusInput, greetingInput, outreachInput, outreachOpening, ownTimeRole, reflectionPrompt, taskEndPrefix, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode, type PendingItem } from '../companion/index.js';
 import { WorkMemory } from './personal-memory.js';
 import { Outreach } from './outreach.js';
 import { OwnTime } from './own-time.js';
@@ -55,7 +55,7 @@ interface WorkOptions {
 }
 
 function isOutreach(run?: RunRecord) {
-  return run?.source === 'review' && (!!run.trigger || run.input === ownTimePrompt || run.input.startsWith(ownTimePrompt + '\n\n'));
+  return run?.source === 'review' && (!!run.trigger || run.input === outreachOpening || run.input.startsWith(outreachOpening + '\n\n'));
 }
 
 const replyWaitMs = 3000;
@@ -63,6 +63,17 @@ const minute = 60_000;
 
 function initialInput(run: RunRecord): string {
   return run.mergedDirectives ? [run.input, ...run.directives.slice(0, run.mergedDirectives)].join('\n\n') : run.input;
+}
+
+interface CompanionInput { prompt: string; attachments?: string[]; context?: string; }
+
+function panelInput(prompt: string, panel: TaskMessage): CompanionInput {
+  const suffix = panel.text.trim() ? '用户原话：' + panel.text : '用户没有另外说话。';
+  const context = prompt.endsWith('\n' + suffix) ? prompt.slice(0, -suffix.length - 1) : prompt;
+  const headerEnd = context.indexOf('\n');
+  const header = context.slice(0, headerEnd < 0 ? undefined : headerEnd);
+  return { prompt: panel.text, attachments: panel.attachments,
+    context: header.replace(/，原 worker 的 sessionId：[^\r\n]+(?=。）)/, '') + (headerEnd < 0 ? '' : context.slice(headerEnd)) };
 }
 
 function canMergeInput(text: string, attachments?: string[], message?: TaskMessage | null): boolean {
@@ -97,6 +108,8 @@ export class WorkService {
   private readonly fileJobs = new Set<Promise<unknown>>();
   private pendingModelChange?: () => void;
   private readonly active = new Map<string, ActiveRun>();
+  private readonly idleWorkers = new Map<string, { handle: ExecutionSession; endedAt: string }>();
+  private readonly evictingWorkers = new Map<string, Promise<void>>();
   private readonly waitingUserRuns = new Set<string>();
   private draft = false;
   private readonly listeners = new Set<(event: WorkEvent) => void>();
@@ -104,6 +117,7 @@ export class WorkService {
   private seq = 0;
   private closing = false;
   private pumping = false;
+  private notificationReading?: Promise<void>;
   private storageError?: string;
   private readonly interactions = new Map<string, { sessionId: string; request: Interaction }>();
   private timer?: ReturnType<typeof setInterval>;
@@ -140,7 +154,7 @@ export class WorkService {
     });
     const existing = this.store.sessions().find(session => session.role === 'companion');
     const cwd = resolve(options.dataDir, 'companion-workspace');
-    mkdirSync(cwd, { recursive: true });
+    mkdirSync(resolve(existing?.cwd ?? cwd, 'research'), { recursive: true });
     this.companionId = existing?.id ?? this.createSession('companion', 'Miku', cwd).id;
     const now = this.now(), random = options.random ?? Math.random;
     this.presence = new Presence(this.store, now);
@@ -359,7 +373,14 @@ export class WorkService {
     if (!active && this.store.runs().some(run => run.sessionId === sessionId && run.status === 'queued')) throw new Error('会话正在排队，请等待开始后再查看执行设置');
     const handle = active?.handle ?? await this.openSession(record);
     if (!handle.inspect) throw new Error('当前执行器不支持会话设置与历史');
-    return handle.inspect();
+    try { return await handle.inspect(); }
+    finally {
+      if (record.role === 'worker' && !record.skillReview && !active && !this.active.has(sessionId) && !this.closing) {
+        const endedAt = this.store.runs().findLast(run => run.sessionId === sessionId && run.startedAt && run.endedAt)?.endedAt ?? '';
+        this.idleWorkers.set(sessionId, { handle, endedAt });
+        this.trimIdleWorkers();
+      }
+    }
   }
 
   async entries(sessionId: string, displayWorkUpdates = true) {
@@ -382,9 +403,11 @@ export class WorkService {
     else handle?.answer?.(id, value);
   }
 
-  private openSession(session: SessionRecord, review?: SkillReview, reviewSource?: Parameters<ExecutionFactory['open']>[0]['reviewSource']) {
+  private openSession(session: SessionRecord, review?: SkillReview, reviewSource?: Parameters<ExecutionFactory['open']>[0]['reviewSource']): Promise<ExecutionSession> {
     if (session.ownTime) throw new Error('她自己的时间仅保留运行记录');
     if (session.skillReview && !review) throw new Error('后台复盘只通过 Skill 入口查看');
+    const eviction = this.evictingWorkers.get(session.id);
+    if (eviction) return eviction.then(() => this.openSession(session, review, reviewSource));
     const active = this.active.get(session.id);
     if (review && !reviewSource) return this.options.factory.open({ id: session.id, cwd: session.cwd, model: session.model,
       thinking: session.thinking, ref: session.ref, projectContext: false, skillReview: true, reviewUsage: active?.record.reviewUsage,
@@ -396,7 +419,8 @@ export class WorkService {
       ...(role === 'companion' ? {
         rolePrompt: companionRole,
         speakingFirst: isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
-        personalContext: this.options.personalMemory ? this.personalContext(session.ref) : undefined,
+        personalContext: this.options.personalMemory ? this.personalContext() : undefined,
+        companionInputs: this.companionQuoteInputs().map(({ prompt, attachments }) => ({ prompt, attachments })),
         projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
       } : this.foregroundOptions(session, role, review)),
       ...(reviewSource ? { skillReview: true, reviewUsage: active?.record.reviewUsage, reviewSource } : {}),
@@ -412,7 +436,10 @@ export class WorkService {
     if (role === 'worker') tools.push(this.fileDeliveryTool(session));
     const collaboration = (skills ? foregroundSkillGuidance(skills.writeApproval) + '\n只有用户明确要求直接编辑技能文件时才用通用文件工具修改它。\n' : '') +
       '除非用户明确要求隔离，否则直接使用指定目录，不自行建立副本或 worktree。当前工作目录可能被其他会话同时使用。修改前核对相关文件，保留非本任务的已有修改；发现外部变化时重新读取并调整，无法协调时报告具体问题。不要覆盖或撤销他人的工作。';
-    return { projectContext: true, appendPrompt: collaboration + (role === 'worker' ? '\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : ''), tools };
+    const workerPrompt = role === 'worker' ? '\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : '';
+    const report = role === 'worker' && !review
+      ? '\n你最后一条回复会交给 Miku 转告用户。写清做了什么、改了哪些文件（包括用命令生成或修改的）、确认到哪一步、还有什么没做完或需要用户定。' : '';
+    return { projectContext: true, appendPrompt: collaboration + workerPrompt + report, tools };
   }
 
   private fileDeliveryTool(session: SessionRecord): AppTool {
@@ -442,8 +469,8 @@ export class WorkService {
   }
 
   getSession(id: string) { return this.store.session(id); }
-  private personalContext(history?: string) {
-    try { return this.memory.notes.context(history); }
+  private personalContext() {
+    try { return this.memory.notes.context(); }
     catch (error) {
       this.emit({type:'notice',level:'warning',sessionId:this.companionId,text:this.options.formatError?.(error) ?? String(error)});
       return '';
@@ -568,6 +595,21 @@ export class WorkService {
     return working.length < (this.options.maxWorkers ?? 4);
   }
 
+  private trimIdleWorkers() {
+    if (this.closing || this.idleWorkers.size <= (this.options.maxWorkers ?? 4)) return;
+    const queued = new Set(this.store.runs().filter(run => run.status === 'queued').map(run => run.sessionId));
+    const idle = [...this.idleWorkers].filter(([id]) => !this.active.has(id) && !queued.has(id))
+      .sort((a, b) => a[1].endedAt.localeCompare(b[1].endedAt));
+    for (const [id, { handle }] of idle.slice(0, Math.max(0, idle.length - (this.options.maxWorkers ?? 4)))) {
+      this.idleWorkers.delete(id);
+      const closing = Promise.resolve().then(() => handle.dispose()).catch(error => {
+        if (!this.closing) this.emit({ type: 'notice', level: 'warning', sessionId: id,
+          text: this.options.formatError?.(error) ?? String(error) });
+      }).finally(() => { this.evictingWorkers.delete(id); });
+      this.evictingWorkers.set(id, closing);
+    }
+  }
+
   get modelChangePending() { return !!this.pendingModelChange; }
 
   setModelWhenIdle(change: (() => void) | undefined) {
@@ -639,6 +681,7 @@ export class WorkService {
     const active: ActiveRun = { record: run, abort: new AbortController(), pending: [], done: Promise.resolve(),
       deliveries: Promise.resolve(), accepting: true, privateInput, replyAfterMs: this.firstReplies.get(run.id), userRevision: this.userRevision, preview: { runId: run.id, text: '' } };
     const sessionId = session.id;
+    this.idleWorkers.delete(sessionId);
     this.active.set(sessionId, active);
     this.firstReplies.delete(run.id);
     active.done = Promise.resolve().then(() => this.execute(session, active)).catch(error => {
@@ -693,23 +736,53 @@ export class WorkService {
     return { task, session, run: this.getRun(task.runId), workspace: session.workspaceId ? this.getFiles().get(session.workspaceId) : undefined };
   }
 
-  /** Display steps and file changes of a task's worker, read from its Pi session. */
-  async taskSteps(id: string) {
-    const task = this.store.tasks().find(item => item.id === id);
-    if (!task) throw new Error('找不到任务');
-    const ref = this.getSession(task.sessionId).ref;
-    return ref && this.options.factory.readSteps ? this.options.factory.readSteps(ref) : { steps: [], changes: [] };
+  private canReadTask(task: TaskRecord) {
+    const session = this.getSession(task.sessionId);
+    return task.parentSessionId === this.companionId && !session.skillReview && !session.ownTime && session.companionVisible !== false;
   }
 
-  /** Attach only the current user input. Task-panel material is scoped to its original worker. */
-  companionInputFor(workerId?: string) {
-    const run = this.active.get(this.companionId)?.record;
-    if (!run) return;
+  companionTasks() {
+    const runs = this.store.runs();
+    return this.store.tasks().filter(task => this.canReadTask(task)).map(task => ({
+      task, run: this.getRun(task.runId), startedAt: runs.find(run => run.sessionId === task.sessionId && run.startedAt)?.startedAt,
+    }));
+  }
+
+  companionTask(id: string) {
+    const task = this.store.tasks().find(item => item.id === id);
+    if (!task || !this.canReadTask(task)) throw new Error('没有这个任务；用 task_status 不带 taskId 可以列出对话里的任务。');
+    const run = this.getRun(task.runId);
+    return { task, run,
+      elapsed: run.startedAt ? (run.endedAt ? Date.parse(run.endedAt) : this.now()) - Date.parse(run.startedAt) : undefined,
+      preview: this.active.get(task.sessionId)?.preview,
+      reply: run.result || this.store.runs().findLast(item => item.sessionId === task.sessionId && item.result)?.result,
+    };
+  }
+
+  /** Read worker steps and file changes from either the session or a specific run. */
+  async taskSteps(id: string, runId?: string) {
+    const task = this.store.tasks().find(item => item.id === id);
+    if (!task) throw new Error('找不到任务');
+    const run = runId === undefined ? undefined : this.getRun(runId);
+    if (run && run.sessionId !== task.sessionId) throw new Error('运行不属于此任务');
+    const ref = this.getSession(task.sessionId).ref;
+    if (!ref || !this.options.factory.readSteps || (run && !run.startedAt)) return { steps: [], changes: [] };
+    const range = run && (run.evidence ?? { startedAt: run.startedAt, endedAt: run.endedAt ?? this.timestamp() });
+    return this.options.factory.readSteps(ref, { range });
+  }
+
+  /** Attach only the current user input. Task-panel material is scoped to its original task. */
+  companionInputFor(taskId?: string): CompanionInput | undefined {
+    const active = this.active.get(this.companionId);
+    if (!active) return;
+    const run = active.record;
     const index = run.directives.length;
     if (!index && run.source !== 'user') return;
+    const initial = index <= (run.mergedDirectives ?? 0);
+    const prompt = initial ? initialInput(run) : run.directives[index - 1]!;
     const message = run.taskMessages?.[index];
-    if (message && !this.store.tasks().some(task => task.id === message.taskId && task.sessionId === workerId)) return;
-    return { prompt: index <= (run.mergedDirectives ?? 0) ? initialInput(run) : run.directives[index - 1]!, attachments: message?.attachments };
+    if (message) return message.taskId === taskId ? panelInput(prompt, message) : undefined;
+    return { prompt, attachments: initial ? run.attachments : run.directiveAttachments?.[index - 1] ?? undefined };
   }
 
   private companionQuoteInputs() {
@@ -718,35 +791,114 @@ export class WorkService {
     if (active) runs.push(active);
     return runs.flatMap(run =>
       [run.source === 'user' ? initialInput(run) : '', ...run.directives]
-        .map((prompt, index) => ({ prompt, panel: run.taskMessages?.[index] }))
+        .map((prompt, index) => {
+          const panel = run.taskMessages?.[index];
+          const attachments = index === 0 ? run.attachments : run.directiveAttachments?.[index - 1] ?? panel?.attachments;
+          return { prompt, panel, attachments };
+        })
         .filter(({ prompt }, index) => (index === 0 || index > (run.mergedDirectives ?? 0)) && prompt.trim()));
   }
 
-  async companionQuotes(references: readonly string[], workerId?: string) {
+  async searchCompanionChat({ query, from, to, limit = 20 }: { query?: string; from?: string; to?: string; limit?: number }) {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('limit 必须为正整数。');
+    for (const date of [from, to]) if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date))
+      throw new Error('日期格式为 YYYY-MM-DD。');
+    const ref = this.getSession(this.companionId).ref;
+    const history = ref && await this.options.factory.readChat?.(ref) || [];
+    const inputs = companionInputIndex(this.companionQuoteInputs());
+    const runs = this.store.memoryRuns(this.companionId);
+    const notices = new Map(runs.filter(run => run.source === 'notification').map(run => [run.input, run]));
+    const tasks = this.store.tasks();
+    const visible = new Set(tasks.filter(task => this.canReadTask(task)).map(task => task.id));
+    const excluded = new Set(this.store.sessions().filter(session => session.companionVisible === false).map(session => session.id));
+    for (const task of tasks) if (!visible.has(task.id)) {
+      excluded.add(task.id);
+      excluded.add(task.sessionId);
+      excluded.add(task.runId);
+    }
+    if (excluded.size) for (const run of this.store.runs()) if (excluded.has(run.sessionId)) excluded.add(run.id);
+
+    const words = query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+    const matches: { at: string; line: string }[] = [];
+    let excludedTurn = false;
+    for (const entry of history) {
+      let text = entry.text;
+      let label: string;
+      let prefix = '';
+      if (entry.role === 'user') {
+        const match = inputs.match(text);
+        const panel = (match?.input ?? match?.latest)?.panel;
+        excludedTurn = !!panel && !visible.has(panel.taskId);
+        if (!match || excludedTurn) continue;
+        text = panel ? panel.text : match.prompt;
+        prefix = companionUserLabel(entry.id, match.input?.attachments);
+        label = '用户：';
+      } else if (entry.role === 'notification') {
+        const notice = notices.get(text);
+        const taskIds = [...notice?.taskIds ?? [], ...Object.keys(notice?.reportedRuns ?? {})];
+        excludedTurn = taskIds.some(id => !visible.has(id)) || [...excluded].some(id => text.includes(id));
+        if (excludedTurn) continue;
+        label = '';
+      } else {
+        if (excludedTurn) continue;
+        label = '我：';
+      }
+      const date = new Date(entry.at);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const day = pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+      const ymd = date.getFullYear() + '-' + day;
+      if ((from && ymd < from) || (to && ymd > to)) continue;
+      const oneLine = (value: string) => value.replace(/\s+/g, ' ').trim();
+      const body = oneLine(text);
+      const lower = body.toLowerCase();
+      if (!body || !words.every(word => lower.includes(word))) continue;
+      const firstMatch = words.length ? Math.min(...words.map(word => lower.indexOf(word))) : 0;
+      const start = Math.max(0, firstMatch - 80);
+      const end = firstMatch + Math.max(0, ...words.map(word => word.length)) + 80;
+      // Keep the notice header (and taskId) even if the hit is inside its reply.
+      const head = entry.role === 'notification' ? oneLine(text.split(/\r?\n/, 1)[0]!) : '';
+      const snippetStart = Math.max(start, head.length);
+      const snippetEnd = Math.max(end, snippetStart);
+      const snippet = head + (head && snippetStart === head.length ? '' : head ? ' …' : start ? '…' : '');
+      matches.push({ at: entry.at, line: prefix + day + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) +
+        ' ' + label + snippet + body.slice(snippetStart, snippetEnd) + (snippetEnd < body.length ? '…' : '') });
+    }
+    matches.sort((a, b) => a.at.localeCompare(b.at));
+    const lines = matches.slice(-limit).map(match => match.line);
+    if (matches.length > limit) lines.push(`还有 ${matches.length - limit} 条，缩小日期范围或换个词再找`);
+    return lines.join('\n') || '没找到。';
+  }
+
+  async companionQuotes(references: readonly string[], taskId?: string): Promise<CompanionInput[]> {
     if (!references.length) return [];
     const inputs = this.companionQuoteInputs();
-    const eligible = new Set(inputs.map(({ prompt }) => prompt));
+    const index = companionInputIndex(inputs);
     const entries = await this.entries(this.companionId, false);
     const quotes = new Map(entries.filter(entry => entry.role === 'user')
       .map(entry => [`u${entry.id}`, entry.text]));
-    return [...new Set(references)].map(reference => {
+    const quoteId = (reference: string) => reference.replace(/^\[(u[^\]]+?)(?: · 附件：[^\r\n]*)?\]$/, '$1');
+    return [...new Set(references.map(quoteId))].map(reference => {
       const text = quotes.get(reference);
-      const match = text === undefined ? undefined : matchQuoteInput(text, eligible);
+      const match = text === undefined ? undefined : index.match(text);
       if (!match) throw new Error(`找不到可引用的用户原话：${reference}`);
       const { prompt, paths } = match;
       const panels = inputs.flatMap(input => input.prompt === prompt && input.panel ? [input.panel] : []);
-      if (!panels.length) return { prompt };
-      if (!workerId) throw new Error(`不能在 work_delegate 中引用任务面板消息：${reference}。请用 work_message 发给原 worker。`);
-      if (!this.store.tasks().some(task => task.id === panels[0]!.taskId && task.sessionId === workerId)) {
-        throw new Error(`不能引用其他任务的面板消息：${reference}。只能发给原 worker。`);
+      if (!panels.length) {
+        const attachments = match.input?.attachments;
+        return attachments?.length ? { prompt, attachments } : { prompt };
+      }
+      if (!taskId) throw new Error(`不能在 task_start 中引用任务面板消息：${reference}。请用 task_send 发给原任务。`);
+      if (panels[0]!.taskId !== taskId) {
+        throw new Error(`不能引用其他任务的面板消息：${reference}。只能发给原任务。`);
       }
       // Identical panel text can accompany different screenshots. Use the paths recorded by Pi.
+      if (!this.canReadTask(this.taskResult(taskId).task)) throw new Error(`找不到可引用的用户原话：${reference}`);
       const panel = panels.length === 1 ? panels[0] : panels.find(({ attachments }) => {
         const resolved = new Set(attachments?.map(path => resolve(path)));
         return resolved.size === paths.size && [...resolved].every(path => paths.has(path));
       });
       if (!panel) throw new Error(`无法确认这条面板消息的附件：${reference}`);
-      return { prompt, attachments: panel.attachments };
+      return panelInput(prompt, panel);
     });
   }
 
@@ -799,6 +951,7 @@ export class WorkService {
       if (!active.accepting) return enqueue();
       const index = active.record.directives.length;
       active.record.directives.push(text);
+      if (sessionId === this.companionId && attachments?.length) (active.record.directiveAttachments ??= [])[index] = attachments;
       if (message) (active.record.taskMessages ??= [null])[index + 1] = message;
       this.touchSession(sessionId);
       this.store.transaction(() => {
@@ -818,6 +971,7 @@ export class WorkService {
         removed = true;
         if (active.record.directives[index] === text) {
           active.record.directives.splice(index, 1);
+          active.record.directiveAttachments?.splice(index, 1);
           active.record.taskMessages?.splice(index + 1, 1);
         }
         this.store.saveRun(active.record);
@@ -901,13 +1055,18 @@ export class WorkService {
   }
 
   private endQueued(sessionId: string, status: 'stopped' | 'interrupted', reason: string): void {
+    const task = this.store.tasks().find(item => item.sessionId === sessionId);
     for (const run of this.store.runs().filter(item => item.sessionId === sessionId && item.status === 'queued')) {
       run.status = status; run.error = reason; run.endedAt = new Date().toISOString();
-      this.store.saveRun(run);
+      this.store.transaction(() => {
+        this.store.saveRun(run);
+        if (task?.runId === run.id) this.store.saveTask({ ...task, noticePending: true });
+      });
       this.waitingUserRuns.delete(run.id);
       this.firstReplies.delete(run.id);
       this.emit({ type: 'run', sessionId, runId: run.id });
     }
+    this.trimIdleWorkers();
   }
 
   async stop(sessionId: string): Promise<void> {
@@ -915,7 +1074,11 @@ export class WorkService {
     if (this.storageError) { await this.options.factory.stop?.(sessionId); return; }
     this.endQueued(sessionId, 'stopped', '排队消息未执行；已随本次停止取消，可按需重新发送。');
     const active = this.active.get(sessionId);
-    if (!active) { this.applyPendingModel(); return; }
+    if (!active) {
+      this.applyPendingModel();
+      this.drainNotifications();
+      return;
+    }
     active.record.stopRequested = true;
     this.store.saveRun(active.record);
     this.emit({ type: 'run', sessionId, runId: active.record.id });
@@ -1074,6 +1237,7 @@ export class WorkService {
         for (const { text, source, queuedId, attachments, message, index } of active.pending) {
           if (!await active.handle.steer(text, attachments)) {
             run.directives.splice(index - removed, 1);
+            run.directiveAttachments?.splice(index - removed, 1);
             run.taskMessages?.splice(index - removed + 1, 1);
             removed++;
             this.store.saveRun(run);
@@ -1123,7 +1287,6 @@ export class WorkService {
         try { await active.handle?.dispose(); }
         catch (error) { run.notices = [...run.notices ?? [], { level: 'warning', text: this.options.formatError?.(error) ?? String(error) }]; }
       }
-      // The factory retains idle session runtimes and tool connections across turns.
       run.endedAt = this.timestamp();
       if (active.preview.after !== undefined && active.preview.after < run.directives.length) run.replyAfter = active.preview.after;
       if (review && active.yielding && !this.closing && !run.stopRequested) {
@@ -1155,6 +1318,8 @@ export class WorkService {
         }
       }
       this.active.delete(session.id);
+      if (session.role === 'worker' && !review && active.handle && !this.closing)
+        this.idleWorkers.set(session.id, { handle: active.handle, endedAt: run.endedAt! });
       for (const [id, item] of this.interactions) if (item.sessionId === session.id) this.interactions.delete(id);
       this.emit({ type: 'run', sessionId: session.id, runId: run.id });
       if (review) this.skills.candidates.changed();
@@ -1162,6 +1327,7 @@ export class WorkService {
         this.endQueued(session.id, 'interrupted', '前一轮未正常完成，排队消息未执行；核对记录后显式继续。');
       }
       this.pumpQueue();
+      this.trimIdleWorkers();
       if (!this.closing && !this.storageError) {
         if (source && run.status !== 'queued') this.skills.afterDelivery(source.sourceId, run.status === 'returned');
         else if (run.status === 'returned' && session.role !== 'companion') {
@@ -1172,7 +1338,7 @@ export class WorkService {
     }
   }
 
-  private drainNotifications(): void {
+  private pendingNotifications() {
     if (this.options.notifyCompanion === false || this.active.has(this.companionId) || this.closing || this.storageError) return;
     const lastNotice = this.store.runs().findLast(run => run.source === 'notification');
     const lastUser = this.store.runs().findLast(run => run.sessionId === this.companionId && run.source === 'user');
@@ -1180,21 +1346,47 @@ export class WorkService {
     if (lastNotice?.status === 'stopped' && (!lastUser || lastUser.startedAt <= (lastNotice.startedAt || lastNotice.endedAt || ''))) return;
     // Retry delivery using the existing notification run, never replay worker work.
     if (lastNotice?.status === 'failed' && this.now() - Date.parse(lastNotice.endedAt ?? lastNotice.startedAt) < 60000) return;
-    const pending = this.store.tasks().filter(task => task.noticePending && !this.active.has(task.sessionId)
-      && !this.store.runs().some(run => run.sessionId === task.sessionId && run.status === 'queued'));
-    if (pending.length === 0) return;
-    const results = pending.map(task => {
+    const queued = new Set(this.store.runs().filter(run => run.status === 'queued').map(run => run.sessionId));
+    return this.store.tasks().filter(task => task.noticePending && !this.active.has(task.sessionId) && !queued.has(task.sessionId));
+  }
+
+  private drainNotifications(): void {
+    if (this.notificationReading) return;
+    const pending = this.pendingNotifications();
+    if (!pending?.length) return;
+    this.notificationReading = Promise.all(pending.map(async task => {
       const run = this.getRun(task.runId);
-      return { id: task.id, title: task.title, status: run.status, result: run.result ?? '', files: run.files, error: run.error };
+      const changes = await this.taskSteps(task.id, run.id).then(result => result.changes, () => []);
+      const status = run.status === 'returned' ? '已回复' : run.status === 'stopped' ? '已停止' : '失败';
+      // Rounds are counted by the system so the companion never has to count her own sends.
+      const round = this.store.runs().filter(other => other.sessionId === task.sessionId && other.startedAt && other.startedAt <= run.startedAt).length;
+      const lines = [taskEndPrefix + `「${task.title}」（taskId: ${task.id}）`, '状态：' + status, `轮次：第 ${round} 轮（交出去是第 1 轮，之后每发一次加一轮）`];
+      if (changes.length) lines.push(changedFilesLabel + changes.map(change => change.path).join('、'));
+      if (run.files?.length) lines.push('交付的文件：' + run.files.join('、'));
+      if (status === '失败' && run.error) lines.push('出错：' + run.error);
+      if (run.result) lines.push('答复：\n' + run.result);
+      return [task.runId, lines.join('\n')] as const;
+    })).then(blocks => {
+      // A user message or another turn of the worker may have started while reading Pi history.
+      const results = new Map(blocks);
+      const current = this.pendingNotifications()?.filter(task => results.has(task.runId));
+      if (!current?.length) return;
+      this.queueMessage(this.companionId, current.map(task => results.get(task.runId)!).join('\n\n'), 'notification', { notice: {
+        taskIds: current.map(task => task.id),
+        reportedRuns: Object.fromEntries(current.map(task => [task.id, task.runId])),
+      } });
+    }).catch(error => { if (!this.closing) this.failStorage(error); }).finally(() => {
+      this.notificationReading = undefined;
+      this.drainNotifications();
     });
-    this.queueMessage(this.companionId, `工作有更新：${JSON.stringify(results)}。`, 'notification', { notice: {
-      taskIds: pending.map(task => task.id),
-      reportedRuns: Object.fromEntries(pending.map(task => [task.id, task.runId])),
-    } });
   }
 
   async wait(sessionId: string): Promise<void> {
-    while (this.active.has(sessionId)) await this.active.get(sessionId)!.done;
+    for (;;) {
+      const pending = this.active.get(sessionId)?.done ?? (sessionId === this.companionId ? this.notificationReading : undefined);
+      if (!pending) return;
+      await pending;
+    }
   }
 
   private touchSession(id: string): void {
@@ -1208,7 +1400,8 @@ export class WorkService {
     if (this.closing) throw new Error('后台正在关闭');
     const old = id ? this.getSchedule(id) : undefined;
     const prepared = prepareSchedule(input, this.now());
-    const job = { ...old, ...prepared, id: old?.id ?? randomUUID(), enabled: old?.enabled ?? true, lastError: undefined };
+    const userWords = input.userWords?.trim() ? input.userWords : old?.userWords;
+    const job = { ...old, ...prepared, userWords, id: old?.id ?? randomUUID(), enabled: old?.enabled ?? true, lastError: undefined };
     this.store.saveSchedule(job); return job;
   }
 
@@ -1264,7 +1457,10 @@ export class WorkService {
       try {
         const nextRunAt = nextSchedule(job.when, job.timezone, now);
         const advanced = { ...job, nextRunAt, enabled: nextRunAt !== undefined };
-        this.createWorker(job.title, job.goal, job.cwd, {}, advanced);
+        const input = [`这是定时任务「${job.title}」，${job.when}。`,
+          job.userWords && scheduledUserWords + '\n' + job.userWords,
+          workerBackground + '\n' + job.goal].filter(Boolean).join('\n\n');
+        this.createWorker(job.title, input, job.cwd, {}, advanced);
       } catch (error) {
         this.store.saveSchedule({ ...job, enabled: false, lastError: this.options.formatError?.(error)
           ?? (error instanceof Error ? error.message : String(error)) });
@@ -1325,6 +1521,7 @@ export class WorkService {
     for (const active of running) { active.shutdown = true; active.abort.abort(); }
     for (const active of running) void active.handle?.abort().catch(() => {});
     try {
+      await Promise.allSettled(this.evictingWorkers.values());
       await this.options.factory.close();
       await Promise.all([memoryStopped, ownTimeStopped]);
       await Promise.allSettled(running.map(active => active.done));

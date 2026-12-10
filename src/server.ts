@@ -122,7 +122,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/deliveries') return json(response, 200, work.listWorkspaces());
       if (parts[0] === 'revisions' && parts[1] && parts[2] === 'diff') return json(response, 200, await work.revisionDiff(parts[1]));
       if (parts[0] === 'runs' && parts[1]) return json(response, 200, work.getRun(parts[1]));
-      if (parts[0] === 'tasks' && parts[1] && parts[2] === 'steps') return json(response, 200, await work.taskSteps(parts[1]));
+      if (parts[0] === 'tasks' && parts[1] && parts[2] === 'steps') return json(response, 200, await work.taskSteps(parts[1], url.searchParams.get('runId') ?? undefined));
       if (parts[0] === 'tasks' && parts[1]) return json(response, 200, work.taskResult(parts[1]));
       if (url.pathname === '/persona') return json(response, 200, persona());
       if (url.pathname === '/model-config') return json(response, 200, await modelSettings());

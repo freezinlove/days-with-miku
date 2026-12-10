@@ -86,7 +86,7 @@ test('pending worker results are delivered after restart without unrelated user 
   const open = deliveryFactory.open.bind(deliveryFactory);
   deliveryFactory.open = async options => {
     const session = await open(options);
-    return { ...session, run: text => text.startsWith('工作有更新') && ++attempts === 1 ? Promise.reject(new Error('notice transport failed')) : session.run(text) };
+    return { ...session, run: text => text.startsWith('任务结束：') && ++attempts === 1 ? Promise.reject(new Error('notice transport failed')) : session.run(text) };
   };
   work = new WorkService({ dataDir, companionPrompt: 'main', factory: deliveryFactory, now: () => now });
   try {
@@ -130,7 +130,7 @@ test('two workers do not block conversation; steering and stopping are session-s
     assert.ok(!child.appendPrompt?.includes('main identity'));
     assert.deepEqual(child.tools?.map(t => t.name), ['skills_list','skill_view','skill_manage','work_deliver']);
     assert.ok(main.appendPrompt?.includes('main identity'));
-    assert.ok(main.tools?.some(tool => tool.name === 'work_delegate'));
+    assert.ok(main.tools?.some(tool => tool.name === 'task_start'));
   } finally { await work.close(); tmp.cleanup(); }
 });
 
@@ -209,15 +209,13 @@ test('completed workers deliver full final replies in one idle-time notice witho
     factory.finish(first.sessionId, finalReply);
     factory.finish(second.sessionId, 'another detail');
     await work.wait(first.sessionId); await work.wait(second.sessionId);
-    assert.equal(factory.inputs.filter(input => input.text.startsWith('工作有更新')).length, 0);
+    assert.equal(factory.inputs.filter(input => input.text.startsWith('任务结束：')).length, 0);
     factory.finish(work.companionId); await work.wait(work.companionId);
     await until(() => work.snapshot().tasks.every(task => !task.noticePending));
-    const notices = factory.inputs.filter(input => input.text.startsWith('工作有更新'));
+    const notices = factory.inputs.filter(input => input.text.startsWith('任务结束：'));
     assert.equal(notices.length, 1);
-    const payload = JSON.parse(notices[0]!.text.slice('工作有更新：'.length, -1));
-    assert.equal(payload.find((item: { id: string }) => item.id === first.id).result, finalReply);
-    assert.equal(payload.find((item: { id: string }) => item.id === second.id).result, 'another detail');
-    assert.ok(payload.every((item: { status: string }) => item.status === 'returned'));
+    assert.equal(notices[0]!.text,
+      `任务结束：「first」（taskId: ${first.id}）\n状态：完成\n答复：\n${finalReply}\n\n任务结束：「second」（taskId: ${second.id}）\n状态：完成\n答复：\nanother detail`);
     assert.doesNotMatch(notices[0]!.text, /PRIVATE_INTERMEDIATE_TEXT|PRIVATE_TOOL_TRACE|do first/);
     assert.equal(work.taskResult(first.id).run.result, finalReply);
     assert.equal(work.snapshot().runs.find(run => run.source === 'notification')!.input, notices[0]!.text);
@@ -227,24 +225,31 @@ test('completed workers deliver full final replies in one idle-time notice witho
 test('worker failures and empty replies report their actual state without manufacturing a conclusion', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
   const clock = workClock();
-  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, now: clock.now });
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, now: clock.now, maxWorkers: 3 });
   try {
     const failed = work.delegate('failed', 'check', tmp.dir('project'));
     const empty = work.delegate('empty', 'check', tmp.dir('project'));
+    const stopped = work.delegate('stopped', 'check', tmp.dir('project'));
+    const queued = work.delegate('queued', 'check', tmp.dir('project'));
     work.submit(work.companionId, 'busy');
     clock.tick(work);
-    await until(() => factory.pending.size === 3);
+    await until(() => factory.pending.size === 4);
+    assert.equal(work.taskResult(queued.id).run.status, 'queued');
+    const stop = companionTools(work).find(tool => tool.name === 'task_stop')!;
+    await stop.execute({ taskId: queued.id });
+    await work.stop(stopped.sessionId);
     factory.pending.get(failed.sessionId)!.reject(new Error('provider failed'));
     factory.finish(empty.sessionId, '');
     await work.wait(failed.sessionId); await work.wait(empty.sessionId);
     factory.finish(work.companionId); await work.wait(work.companionId);
     await until(() => work.snapshot().tasks.every(task => !task.noticePending));
-    const notice = factory.inputs.find(item => item.text.startsWith('工作有更新：'))!;
-    const payload = JSON.parse(notice.text.slice('工作有更新：'.length, -1));
-    assert.equal(payload.find((item: { id: string }) => item.id === failed.id).error, 'provider failed');
-    assert.equal(payload.find((item: { id: string }) => item.id === failed.id).status, 'failed');
-    assert.equal(payload.find((item: { id: string }) => item.id === empty.id).result, '');
-    assert.equal(payload.find((item: { id: string }) => item.id === empty.id).status, 'returned');
+    const notice = factory.inputs.find(item => item.text.startsWith('任务结束：'))!;
+    assert.equal(notice.text, [
+      `任务结束：「failed」（taskId: ${failed.id}）\n状态：失败\n出错：provider failed`,
+      `任务结束：「empty」（taskId: ${empty.id}）\n状态：完成`,
+      `任务结束：「stopped」（taskId: ${stopped.id}）\n状态：已停止`,
+      `任务结束：「queued」（taskId: ${queued.id}）\n状态：已停止`,
+    ].join('\n\n'));
   } finally { await work.close(); tmp.cleanup(); }
 });
 
@@ -370,21 +375,156 @@ test('one message entry steers, queues FIFO, and continues completed workers in 
     await until(() => factory.inputs.length === 3);
     assert.equal(factory.inputs[2]!.text, 'third');
     factory.finish(task.sessionId); await work.wait(task.sessionId);
-    const tool = companionTools(work).find(tool => tool.name === 'work_message')!;
-    await tool.execute({ sessionId: task.sessionId, message: 'fourth: adjust the result' });
+    const tool = companionTools(work).find(tool => tool.name === 'task_send')!;
+    assert.equal(await tool.execute({ taskId: task.id, message: 'fourth: adjust the result' }), '已发给：work。');
     await until(() => factory.inputs.length === 4);
-    assert.equal(factory.inputs[3]!.text, 'fourth: adjust the result');
+    assert.equal(factory.inputs[3]!.text, 'Miku 的交代：\nfourth: adjust the result');
     assert.equal(factory.opened.at(-1)!.ref, ref);
     assert.equal(work.snapshot().tasks.length, 1);
-    await tool.execute({ sessionId: task.sessionId, message: 'main chooses immediate steering' });
-    assert.equal(factory.steering.at(-1)!.text, 'main chooses immediate steering');
-    await tool.execute({ sessionId: task.sessionId, message: 'main chooses next turn', mode: 'followUp' });
-    assert.equal(factory.steering.at(-1)!.text, 'main chooses immediate steering');
+    await tool.execute({ taskId: task.id, message: 'main chooses immediate steering' });
+    assert.equal(factory.steering.at(-1)!.text, 'Miku 的交代：\nmain chooses immediate steering');
+    await tool.execute({ taskId: task.id, message: 'main chooses next turn', when: 'after' });
+    assert.equal(factory.steering.at(-1)!.text, 'Miku 的交代：\nmain chooses immediate steering');
     factory.finish(task.sessionId);
     await until(() => factory.inputs.length === 5);
-    assert.equal(factory.inputs[4]!.text, 'main chooses next turn');
+    assert.equal(factory.inputs[4]!.text, 'Miku 的交代：\nmain chooses next turn');
     factory.finish(task.sessionId); await work.wait(task.sessionId);
     assert.equal(work.taskResult(task.id).run.result, 'controlled result');
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('companion task tools reject missing attachments and directories before starting or sending', async () => {
+  const tmp = temporary(), factory = new ControlledFactory(), cwd = tmp.dir('project');
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, notifyCompanion: false });
+  const tools = companionTools(work);
+  const start = tools.find(tool => tool.name === 'task_start')!;
+  const send = tools.find(tool => tool.name === 'task_send')!;
+  const plan = join(work.getSession(work.companionId).cwd, 'plan.md');
+  const modelPath = plan.replaceAll('\\', '/');
+  const invalid = [join(cwd, 'missing.md'), cwd, join(cwd, 'also-missing.md')];
+  const error = { message: invalid.map(path => '找不到文件：' + path).join('\n') };
+  try {
+    writeFileSync(plan, '# Plan');
+    const args = { title: '核对', brief: '按方案执行', cwd };
+    await assert.rejects(start.execute({ ...args, attachments: [...invalid, modelPath] }), error);
+    assert.equal(work.snapshot().tasks.length, 0);
+    assert.equal(work.snapshot().runs.length, 0);
+
+    await start.execute({ ...args, attachments: [modelPath] });
+    const [task] = work.snapshot().tasks;
+    assert.ok(task);
+    assert.deepEqual(work.getRun(task.runId).attachments, [modelPath]);
+    await until(() => factory.pending.has(task.sessionId));
+
+    const followUp = { taskId: task.id, message: '再看方案' };
+    for (const when of ['now', 'after']) {
+      await assert.rejects(send.execute({ ...followUp, when, attachments: invalid }), error);
+    }
+    assert.equal(work.snapshot().tasks.length, 1);
+    assert.equal(work.snapshot().runs.length, 1);
+    assert.deepEqual(work.getRun(task.runId).directives, []);
+    assert.deepEqual(factory.steering, []);
+
+    assert.equal(await send.execute({ ...followUp, when: 'after', attachments: [modelPath] }), '已发给：核对。');
+    const next = work.snapshot().runs.find(run => run.id !== task.runId)!;
+    assert.equal(next.sessionId, task.sessionId);
+    assert.equal(next.status, 'queued');
+    assert.deepEqual(next.attachments, [modelPath]);
+    factory.finish(task.sessionId);
+    await until(() => factory.inputs.length === 2);
+    factory.finish(task.sessionId); await work.wait(task.sessionId);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('companion task tools leave current and quoted user attachments unchecked', async () => {
+  const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
+  const cwd = tmp.dir('project');
+  const quoted = join(cwd, 'old.md'), current = join(cwd, 'current.md');
+  Object.assign(factory, {
+    readEntries: async () => [{ role: 'user', id: 'older', text: '之前的材料' }],
+  });
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, now: clock.now, notifyCompanion: false });
+  const tools = companionTools(work);
+  try {
+    await work.send(work.companionId, '之前的材料', 'followUp', 'user', [quoted]);
+    clock.tick(work);
+    await until(() => factory.pending.has(work.companionId));
+    factory.finish(work.companionId); await work.wait(work.companionId);
+    await work.send(work.companionId, '这次的材料', 'followUp', 'user', [current]);
+    clock.tick(work);
+    await until(() => factory.pending.has(work.companionId));
+
+    const quotes = ['[uolder]'];
+    await tools.find(tool => tool.name === 'task_start')!.execute({ title: '核对', brief: '参考资料', cwd, quotes });
+    const task = work.snapshot().tasks[0]!;
+    assert.deepEqual(work.getRun(task.runId).attachments, [current, quoted]);
+    await tools.find(tool => tool.name === 'task_send')!.execute({ taskId: task.id, message: '再检查', when: 'after', quotes });
+    const next = work.snapshot().runs.find(run => run.sessionId === task.sessionId && run.id !== task.runId)!;
+    assert.deepEqual(next.attachments, [current, quoted]);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('main task tools expose task IDs, status summaries, and apply existing history privacy', async () => {
+  const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
+  const dataDir = tmp.dir('state'), cwd = tmp.dir('project');
+  const work = new WorkService({ dataDir, companionPrompt: '', factory, now: clock.now, notifyCompanion: false });
+  const tools = companionTools(work);
+  const tool = (name: string) => tools.find(tool => tool.name === name)!;
+  const trace = Array.from({ length: 23 }, (_, i) => ({ tool: 'bash', detail: 'test step ' + i }));
+  factory.readSteps = async (_ref, options) => ({
+    steps: options?.range ? trace.slice(-1) : trace, changes: [{ kind: 'write', path: 'check.txt' }],
+  });
+  try {
+    assert.deepEqual(tools.map(tool => tool.name), ['task_start', 'task_send', 'task_status', 'task_stop', 'task_schedule', 'chat_search', 'skill_review']);
+    assert.equal(await tool('task_status').execute({}), '对话里还没有任务。');
+    const missing = cwd + '-missing';
+    await assert.rejects(tool('task_start').execute({ cwd: missing, title: '核对', brief: '看结果' }),
+      { message: `目录不存在：${missing}。问用户项目在哪。` });
+    const research = join(work.getSession(work.companionId).cwd, 'research');
+    assert.ok(existsSync(research));
+    await assert.rejects(tool('task_start').execute({ cwd: research, title: '核对' }), /brief 必须为非空文本/);
+    await assert.rejects(tool('task_start').execute({ cwd: research, title: '核对', brief: '  ' }), /brief 必须为非空文本/);
+    assert.equal(work.listTasks().length, 0);
+    const receipt = await tool('task_start').execute({ cwd: research, title: '核对', brief: '看结果' });
+    const task = work.snapshot().tasks[0]!;
+    assert.equal(receipt, `已开始：核对（${task.id}）。做完会通知你。`);
+    const listing = String(await tool('task_status').execute({}));
+    for (const value of [task.id, task.title, '进行中', '开始时间']) assert.ok(listing.includes(value));
+    assert.ok(!listing.includes(task.sessionId));
+    await until(() => factory.pending.has(task.sessionId));
+    assert.equal(factory.inputs.at(-1)?.text, 'Miku 的交代：\n看结果');
+    assert.deepEqual(Object.keys(tool('task_status').parameters.properties as object), ['taskId']);
+    assert.deepEqual((await work.taskSteps(task.id)).steps, trace);
+    const missingTask = { message: '没有这个任务；用 task_status 不带 taskId 可以列出对话里的任务。' };
+    await assert.rejects(tool('task_status').execute({ taskId: task.sessionId }), missingTask);
+    await assert.rejects(tool('task_stop').execute({ taskId: 'missing' }), missingTask);
+    await assert.rejects(tool('task_send').execute({ sessionId: task.sessionId, message: '旧参数' }), /taskId/);
+    await assert.rejects(tool('task_send').execute({ taskId: task.id }), /message 必须为非空文本/);
+    await assert.rejects(tool('task_send').execute({ taskId: task.id, message: '  ' }), /message 必须为非空文本/);
+    assert.equal(await tool('task_stop').execute({ taskId: task.id }), '已请求停止：核对。');
+    await work.wait(task.sessionId);
+    assert.equal(work.taskResult(task.id).run.status, 'stopped');
+    await tool('task_send').execute({ taskId: task.id, when: 'after', message: '继续核对' });
+    await until(() => factory.pending.has(task.sessionId));
+    clock.tick(work, 12 * 60_000);
+    factory.finish(task.sessionId, '核对完成');
+    await work.wait(task.sessionId);
+    assert.equal(await tool('task_status').execute({ taskId: task.id }),
+      '核对：已完成，已做 12 分钟。用 write/edit 改过的文件：check.txt。答复：核对完成');
+    const review = tool('skill_review');
+    await assert.rejects(review.execute({ action: 'review', taskId: task.sessionId }), missingTask);
+    assert.deepEqual(await review.execute({ action: 'review', taskId: task.id, focus: '以后都核对' }), { taskId: task.id, status: 'running' });
+    await until(() => factory.opened.some(options => options.skillReview));
+    const reviewOptions = factory.opened.find(options => options.skillReview)!;
+    assert.doesNotMatch(reviewOptions.appendPrompt ?? '', /你最后一条回复会交给 Miku/);
+    await assert.rejects(tool('task_status').execute({ taskId: reviewOptions.id }), missingTask);
+    const ordinary = work.createSession('user', '旧会话', cwd);
+    await assert.rejects(tool('task_status').execute({ taskId: ordinary.id }), missingTask);
+    const disk = new WorkStore(join(dataDir, 'work.sqlite'));
+    try { disk.saveSession({ ...work.getSession(task.sessionId), companionVisible: false }); }
+    finally { disk.close(); }
+    await assert.rejects(tool('task_status').execute({ taskId: task.id }), missingTask);
+    assert.equal(await tool('task_status').execute({}), '对话里还没有任务。');
   } finally { await work.close(); tmp.cleanup(); }
 });
 
@@ -520,4 +660,110 @@ test('a promoted message falling past the execution boundary keeps its original 
     assert.equal(work.getRun(queued.runId).status, 'returned');
     assert.equal(work.snapshot().runs[0]!.directives.length, 0);
   } finally { release(); await work.close(); tmp.cleanup(); }
+});
+
+test('task_status lists 20 recent tasks with running tasks first', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt:'', factory, maxWorkers:1, notifyCompanion:false });
+  try {
+    const cwd = tmp.dir('project');
+    const tasks = Array.from({ length: 22 }, (_, i) => work.delegate('任务 ' + i, '检查', cwd));
+    const status = companionTools(work).find(tool => tool.name === 'task_status')!;
+    const listing = String(await status.execute({})).split('\n');
+    assert.equal(listing.length, 20);
+    assert.ok(listing[0]!.includes(tasks[0]!.id));
+    assert.match(listing[0]!, /进行中，开始时间：/);
+    for (const [i, task] of tasks.slice(3).reverse().entries()) assert.ok(listing[i+1]!.includes(task.id));
+    assert.ok(!listing.some(row => row.includes(tasks[1]!.id) || row.includes(tasks[2]!.id)));
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('the idle worker limit evicts by last completion, skipping queued and running workers', async () => {
+  const tmp = temporary(), clock = workClock(), factory = new ControlledFactory();
+  const open = factory.open.bind(factory), disposed: string[] = [];
+  factory.open = async options => ({ ...await open(options), dispose: () => { disposed.push(options.id); } });
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt:'', factory, maxWorkers:1, notifyCompanion:false, now:clock.now });
+  const finish = async (id: string) => {
+    await until(() => factory.pending.has(id));
+    clock.tick(work, 100);
+    factory.finish(id);
+    await work.wait(id);
+  };
+  try {
+    const cwd = tmp.dir('project');
+    const first = work.delegate('一', '检查', cwd).sessionId;
+    await finish(first);
+    const ref = work.getSession(first).ref;
+    const second = work.delegate('二', '检查', cwd).sessionId;
+    const queued = await work.send(first, '继续一');
+    assert.equal(queued.delivery, 'queued');
+    assert.deepEqual(disposed, []);
+    await finish(second);
+    await until(() => factory.pending.has(first));
+    assert.deepEqual(disposed, []);
+    await finish(first);
+    assert.deepEqual(disposed, [second]);
+
+    const ordinary = work.createSession('user', '旧', cwd);
+    await work.send(ordinary.id, '普通会话');
+    await finish(ordinary.id);
+    const third = work.delegate('三', '检查', cwd).sessionId;
+    await finish(third);
+    assert.deepEqual(disposed, [second, first]);
+    await work.send(first, '重新打开后继续');
+    await until(() => factory.pending.has(first));
+    assert.equal(factory.opened.at(-1)?.ref, ref);
+    assert.equal(factory.inputs.at(-1)?.text, '重新打开后继续');
+    assert.deepEqual(disposed, [second, first]);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('chat search keeps dates, original quote IDs, and legacy privacy exclusions', async () => {
+  const tmp = temporary(), dataDir = tmp.dir('state'), cwd = tmp.dir('project');
+  const factory = new ControlledFactory(), clock = workClock();
+  const history = [
+    { id:'older', at:new Date(2026,11,1,23,59).toISOString(), role:'user', text:'原句：奶茶\n少冰' },
+    { id:'reply', at:new Date(2026,11,2,0,0).toISOString(), role:'assistant', text:'奶茶答复' },
+    { id:'visible', at:new Date(2026,11,2,12,0).toISOString(), role:'notification', text:'' },
+    { id:'hidden', at:new Date(2026,11,2,12,30).toISOString(), role:'notification', text:'' },
+    { id:'hidden-reply', at:new Date(2026,11,2,12,31).toISOString(), role:'assistant', text:'奶茶私密答复' },
+  ] as const;
+  let records = history.map(entry => ({ ...entry, text:String(entry.text) }));
+  Object.assign(factory, {
+    readChat: async () => records,
+    readEntries: async () => records.filter(entry => entry.role === 'user'),
+  });
+  const work = new WorkService({ dataDir, factory, companionPrompt:'', notifyCompanion:false, now:clock.now });
+  const tool = (name: string) => companionTools(work).find(tool => tool.name === name)!;
+  try {
+    await work.send(work.companionId, history[0].text);
+    clock.tick(work);
+    await until(() => factory.pending.has(work.companionId));
+    factory.finish(work.companionId);
+    await work.wait(work.companionId);
+    const visible = work.delegate('奶茶明细', '检查', cwd);
+    const hidden = work.delegate('奶茶密件', '检查', cwd);
+    const store = new WorkStore(join(dataDir, 'work.sqlite'));
+    try { store.saveSession({ ...work.getSession(hidden.sessionId), companionVisible:false }); }
+    finally { store.close(); }
+    records[2]!.text = `任务结束：「奶茶明细」（taskId: ${visible.id}）\n已完成`;
+    records[3]!.text = `任务结束：「奶茶密件」（taskId: ${hidden.id}）\n私密结果`;
+    const search = tool('chat_search');
+    const result = String(await search.execute({ query:'奶茶' }));
+    assert.deepEqual(result.split('\n'), [
+      '[uolder] 12-01 23:59 用户：原句：奶茶 少冰',
+      '12-02 00:00 我：奶茶答复',
+      `12-02 12:00 任务结束：「奶茶明细」（taskId: ${visible.id}） 已完成`,
+    ]);
+    assert.equal(await search.execute({ query:'奶茶 少冰', from:'2026-12-01', to:'2026-12-01' }), result.split('\n')[0]);
+    assert.equal(await search.execute({ query:'奶茶', from:'2026-12-02', to:'2026-12-02', limit:1 }),
+      result.split('\n')[2] + '\n还有 1 条，缩小日期范围或换个词再找');
+    const quotes = [result.match(/^\[u[^\]]+\]/)![0]];
+    await tool('task_start').execute({ title:'重用旧话', cwd, brief:'参照之前的要求', quotes });
+    const task = work.snapshot().tasks.at(-1)!;
+    assert.equal(work.taskResult(task.id).run.input, 'Miku 的交代：\n参照之前的要求\n\n用户之前说的原话：\n原句：奶茶\n少冰');
+    await tool('task_send').execute({ taskId:task.id, message:'再检查', when:'after', quotes });
+    const sent = work.snapshot().runs.findLast(run => run.sessionId === task.sessionId)!;
+    assert.match(sent.input, /用户之前说的原话：\n原句：奶茶\n少冰/);
+  } finally { await work.close(); tmp.cleanup(); }
 });

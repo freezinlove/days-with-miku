@@ -120,16 +120,16 @@ export async function checkCompanionFlow(window, shotsDir) {
       if (last?.role === 'user' && text.includes('以上小结和清单是我自己留下的记录') && tools.includes('write')) {
         mode = 'own';
         result = { name: 'write', args: { path: 'check-notes/today.html', content: '<h1>Round two own time</h1>' } };
-      } else if (last?.role === 'tool' && !tools.includes('work_delegate') && mode === 'own') {
+      } else if (last?.role === 'tool' && !tools.includes('task_start') && mode === 'own') {
         await hold('own', 30_000);
         result = '写了 studio/check-notes/today.html。';
-      } else if (last?.role === 'user' && text.includes('R2-DELEGATE') && tools.includes('work_delegate')) {
+      } else if (last?.role === 'user' && text.includes('R2-DELEGATE') && tools.includes('task_start')) {
         mode = 'worker';
-        result = { name: 'work_delegate', args: { title: 'R2 worker', goal: 'Write a small fixture', cwd: taskDir } };
-      } else if (last?.role === 'user' && !tools.includes('work_delegate') && mode === 'worker') {
+        result = { name: 'task_start', args: { title: 'R2 worker', brief: 'Write a small fixture', cwd: taskDir } };
+      } else if (last?.role === 'user' && !tools.includes('task_start') && mode === 'worker') {
         result = { name: 'write', args: { path: 'worker.md', content: '# Round two worker\n' } };
       } else if (last?.role === 'tool' && mode === 'worker') {
-        if (tools.includes('work_delegate')) result = '已经交给她啦。';
+        if (tools.includes('task_start')) result = '已经交给她啦。';
         else { await hold('worker', 30_000); result = 'Worker finished.'; }
       } else if (text.includes('R2-FIRST')) {
         const id = ++sequence;

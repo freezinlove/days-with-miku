@@ -324,7 +324,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       assert.doesNotMatch(await work.history(task.sessionId), /EXTENSION_CALL_2|MAIN_ONLY/);
       assert.match(await work.history(task.sessionId), /MCP_TOOL_OK/);
     }
-    assert.ok(requests.every(item => !item.tools?.some(tool => tool.function.name === 'work_delegate')));
+    assert.ok(requests.every(item => !item.tools?.some(tool => tool.function.name === 'task_start')));
     assert.match(JSON.stringify(requests[0]), /Test shared resource loading/);
     assert.equal(JSON.stringify(requests[0]!.messages[0]).match(/Test shared resource loading/g)?.length, 1, 'shared resource is discovered once by Pi');
     assert.doesNotMatch(JSON.stringify(requests[0]), /SKILL_BODY_MARKER/);

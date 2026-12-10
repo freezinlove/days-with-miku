@@ -89,7 +89,7 @@ test('HTTP schedule management reaches the live backend timer and regular worker
     factory.finish(user.id); await app.work.wait(user.id);
     await until(() => factory.pending.has(task.session.id));
     factory.finish(task.session.id); await app.work.wait(task.session.id);
-    await until(() => factory.inputs.some(item => item.text.startsWith('工作有更新')));
+    await until(() => factory.inputs.some(item => item.text.startsWith('任务结束：')));
     await request(config.dataDir, `/schedules/${job.id}`, { title: 'edited', goal: 'new goal', cwd, when: 'every 1h' });
     assert.equal(app.work.listSchedules()[0]!.enabled, false);
     await request(config.dataDir, `/schedules/${job.id}/resume`, {});

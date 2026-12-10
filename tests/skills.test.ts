@@ -223,7 +223,7 @@ test('ordinary session counts model iterations including final text, Pi review t
       if (tools.length === 1) return answer(res,{name:'skill_manage',args:{operations:[{name:'export-report',action:'patch',old_string:'Write the report.',new_string:'Verify the exported report.'}]}});
       return answer(res,'已根据实际导出结果补充核对步骤。');
     }
-    if (names.includes('work_delegate') || !names.length) return answer(res,'完成');
+    if (names.includes('task_start') || !names.length) return answer(res,'完成');
     if (tools.length) return answer(res,'Delivery verified.');
     const read = { name: 'read', args: { path: 'input.txt' } };
     return answer(res, [read, read]);
@@ -389,7 +389,10 @@ test('forked review preserves the worker wire prefix, blocks writes, cancels dia
     assert.deepEqual(readFileSync(session.ref!), sourceBytes);
     const [first, afterBatch] = f.requests.filter(isForkReview);
     assert.deepEqual(first!.tools, workerWire.tools);
-    assert.deepEqual(first!.messages.slice(0, -2), workerWire.messages);
+    const workerContract = '你最后一条回复会交给 Miku 转告用户。写清做了什么、改了哪些文件（包括用命令生成或修改的）、确认到哪一步、还有什么没做完或需要用户定。';
+    assert.ok(workerWire.messages[0].content.includes(workerContract));
+    const [system, ...history] = workerWire.messages;
+    assert.deepEqual(first!.messages.slice(0, -2), [{ ...system, content: system.content.replace(workerContract + '\n', '') }, ...history]);
     assert.equal(first!.messages.at(-2).role, 'assistant');
     assert.equal(first!.messages.at(-2).content, 'ORIGINAL_FINAL');
     assert.equal(first!.messages.at(-1).role, 'user');
@@ -913,7 +916,9 @@ for (const { name, feedback, skillManaged, iterations, reviewed } of [
     const id = task.sessionId;
     const finish = async (modelIterations: number, skillManaged = false) => {
       await until(() => factory.pending.has(id));
-      factory.pending.get(id)!.resolve({ text: '已交付', evidence: { end: 'entry', toolIterations: 0, modelIterations, skillManaged } });
+      const pending = factory.pending.get(id)!;
+      factory.pending.delete(id);
+      pending.resolve({ text: '已交付', evidence: { end: 'entry', toolIterations: 0, modelIterations, skillManaged } });
       await work.wait(id);
     };
     if (feedback === 'followUp') {

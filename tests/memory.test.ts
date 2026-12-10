@@ -5,26 +5,31 @@ import { WorkStore } from '../src/work/store.js';
 import { WorkMemory } from '../src/work/personal-memory.js';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
-import { PersonalNotes, contextSummaryNote, contextSummaryPrompt, ownTimePrompt, reflectionPrompt } from '../src/companion/index.js';
+import { PersonalNotes, contextSummaryNote, contextSummaryPrompt, outreachOpening, reflectionPrompt } from '../src/companion/index.js';
 import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
-import { answer, fixture } from './model-fixture.js';
+import { answer, fixture, type Packet } from './model-fixture.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
 
 test('the main context reads the current self and points to the latest notebook across months', () => {
   const tmp = temporary();
   try {
     const notes = new PersonalNotes(tmp.root);
-    assert.doesNotMatch(notes.context(),/self.md|最近的月笔记/);
+    assert.doesNotMatch(notes.context(),/self.md|about-you.md|最近的月笔记/);
+    assert.match(notes.reviewContext(new Date(2026,11,1)), /about-you\.md\n（空白）/);
     mkdirSync(join(notes.dir,'journal'),{recursive:true});
     writeFileSync(join(notes.dir,'journal','2026-11.md'),'只在旧笔记里');
     writeFileSync(join(notes.dir,'self.md'),'我喜欢画窗子。');
-    const foreground = notes.context('/actual/history.jsonl');
-    assert.match(foreground,/我喜欢画窗子。/); assert.match(foreground,/actual\/history.jsonl/);
-    assert.doesNotMatch(foreground,/只在旧笔记里/);
+    writeFileSync(join(notes.dir,'about-you.md'),'喜欢雨声。\n不喝咖啡。');
+    const foreground = notes.context();
+    assert.match(foreground,/我喜欢画窗子。/); assert.match(foreground,/about-you\.md\n喜欢雨声。\n不喝咖啡。/);
+    assert.doesNotMatch(foreground,/只在旧笔记里|主对话原记录：/);
     const review = notes.reviewContext(new Date(2026,11,1));
     assert.match(review,/月标题：# 2026-12\n本次时间标题：## 写于 2026-12-01 00 时/); assert.match(review,/2026-11.md/); assert.match(review,/2026-12.md/);
     assert.match(review,/只在旧笔记里/);
+    assert.match(review,/about-you\.md\n喜欢雨声。\n不喝咖啡。/);
+    assert.match(contextSummaryPrompt, /事项或任务标题（taskId）[\s\S]*任务标题（taskId）/);
+    assert.doesNotMatch(contextSummaryPrompt, /sessionId/);
   } finally { tmp.cleanup(); }
 });
 
@@ -198,6 +203,10 @@ test('memory review reads outside memory but can write and edit only self.md and
         return answer(response,{name:'bash',args:{command:'echo should-not-run > bash.txt'}});
       case 12:
         assert.match(latest,/bash/);
+        return answer(response,{name:'write',args:{path:'about-you.md',content:'不喝咖啡。'}});
+      case 13:
+        return answer(response,{name:'edit',args:{path:'about-you.md',edits:[{oldText:'咖啡',newText:'红茶'}]}});
+      case 14:
         return answer(response,'写好了。');
       default: return answer(response,'写好了。');
     }
@@ -208,7 +217,8 @@ test('memory review reads outside memory but can write and edit only self.md and
     writeFileSync(join(outside,'notes.md'),'outside');
     const review=await factory.open({id:'private-review',cwd:f.cwd,memoryReview:true,projectContext:false,appendPrompt:reflectionPrompt,onEvent:()=>{}});
     assert.equal((await review.run(text)).text,'写好了。');
-    assert.equal(step,12);
+    assert.equal(step,14);
+    assert.equal(readFileSync(join(f.cwd,'about-you.md'),'utf8'),'不喝红茶。');
     assert.deepEqual(f.requests[0]?.tools?.map((t:{function:{name:string}})=>t.function.name).sort(),['edit','read','write']);
     assert.equal(readFileSync(join(f.cwd,'self.md'),'utf8'),'我喜欢雨声。');
     assert.equal(readFileSync(join(f.cwd,'saved-journal','2026-12.md'),'utf8'),'十二月');
@@ -245,14 +255,14 @@ test('ordinary and proactive requests share a byte-identical system and tools wh
     if (call === 3 || call === 5) return answer(response, { name:'write', args:{ path:target, content:'allowed on ordinary input' } });
     answer(response, '收到。');
   });
-  const source = join(f.cwd, 'source.txt'), target = join(f.cwd, 'target.txt');
+  const source = join(f.cwd, 'source.txt'), target = join(f.cwd, 'target.md');
   writeFileSync(source, 'READ_FIXTURE');
   const factory = new PiFactory(f.config);
   const options={id:'main',cwd:f.cwd,rolePrompt:'## 工作\n工作职责',appendPrompt:'人格原文',personalContext:'self.md\n自述原文',onEvent:()=>{}};
   try {
     const main = await factory.open(options);
     await main.run('先聊两句');
-    const outreachText = ownTimePrompt + '\n\nCACHE_CURRENT_TOPIC';
+    const outreachText = outreachOpening + '\n\nCACHE_CURRENT_TOPIC';
     await (await factory.open({...options,ref:main.ref,speakingFirst:true})).run(outreachText);
     const [before, outreach, afterRead, afterBlockedWrite] = f.requests;
     assert.ok(before && outreach && afterRead && afterBlockedWrite);
@@ -268,9 +278,9 @@ test('ordinary and proactive requests share a byte-identical system and tools wh
     const resumed=await factory.open({...options,ref:main.ref});
     await resumed.run('可以，现在动手');
     const system = before.messages[0].content;
-    assert.match(system,/## 工作[\s\S]*- read — [\s\S]*- edit — [\s\S]*## 陪伴[\s\S]*人格原文[\s\S]*自述原文/);
-    assert.ok(!system.includes(ownTimePrompt));
-    assert.ok(before.tools.some((t:{function:{name:string}})=>t.function.name==='bash'));
+    assert.match(system,/## 工作[\s\S]*## 陪伴[\s\S]*人格原文[\s\S]*自述原文/);
+    assert.ok(!system.includes(outreachOpening));
+    assert.ok(!before.tools.some((t:{function:{name:string}})=>t.function.name==='bash'));
     for (const input of f.requests.slice(1)) {
       assert.equal(input.messages[0].content, system);
       assert.equal(JSON.stringify(input.tools), JSON.stringify(before.tools));
@@ -288,8 +298,8 @@ test('old read-only outreach transcripts recover prior or configured tools when 
     const options = { id:'main', cwd:f.cwd, rolePrompt:'## 工作', personalContext:'日记', onEvent:()=>{} };
     try {
       const initial = await factory.open({ ...options, speakingFirst: firstMessage });
-      await initial.run(firstMessage ? ownTimePrompt : '已有对话');
-      if (!firstMessage) await (await factory.open({ ...options, ref:initial.ref, speakingFirst:true })).run(ownTimePrompt);
+      await initial.run(firstMessage ? outreachOpening : '已有对话');
+      if (!firstMessage) await (await factory.open({ ...options, ref:initial.ref, speakingFirst:true })).run(outreachOpening);
       await factory.close();
 
       // Reproduce the two JSONL shapes saved by Pi 1.5.2 before the fix.
@@ -316,7 +326,7 @@ test('old read-only outreach transcripts recover prior or configured tools when 
       assert.equal(resumed.ref, initial.ref);
       const request = f.requests.at(-1)!;
       const restored = request.tools.map((tool: { function: { name: string } }) => tool.function.name);
-      assert.deepEqual(new Set(restored), new Set(defaults));
+      assert.deepEqual(new Set(restored), new Set([...defaults, 'ls']));
       assert.ok(request.messages.some((m: {role: string; content: {text: string}[]}) =>
         m.role === 'user' && m.content[0]?.text === '[Miku 主动发言]'));
     } finally { await factory.close(); await f.close(); }
@@ -330,7 +340,7 @@ test('a user message during a proactive reply runs separately even when the repl
   const id = work.companionId;
   try {
     for (const fails of [false, true]) {
-      const outreach = work.submit(id, ownTimePrompt, 'review');
+      const outreach = work.submit(id, outreachOpening, 'review');
       await until(() => factory.pending.has(id));
       const words = fails ? '搭话失败后照常处理' : '用户正常回复';
       const reply = await work.send(id, words);
@@ -353,7 +363,7 @@ test('a user message during a proactive reply runs separately even when the repl
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('the companion can edit its self description and write a monthly note with native Pi tools', async () => {
+test('the main chat cannot edit or write the memory review files outside its private directory', async () => {
   let step=0;
   const f=await fixture({},(_input,response)=>{
     if (++step===1) return answer(response,{name:'edit',args:{path:page,edits:[{oldText:'旧句',newText:'新句'}]}});
@@ -366,7 +376,83 @@ test('the companion can edit its self description and write a monthly note with 
     mkdirSync(dir); writeFileSync(page,'旧句');
     const main=await factory.open({id:'main',cwd:f.cwd,personalContext:'旧句',onEvent:()=>{}});
     await main.run('把自述中的旧句改掉，把今天的雨声记到月笔记里。');
-    assert.equal(readFileSync(page,'utf8'),'新句');
-    assert.equal(readFileSync(month,'utf8'),'今天的雨声。');
+    assert.equal(readFileSync(page,'utf8'),'旧句');
+    assert.equal(existsSync(month),false);
+    assert.equal(f.requests.slice(1).filter(request => JSON.stringify(request.messages.at(-1))
+      .includes('只能写你的私人目录。要改用户的文件，交给任务去做。')).length, 2);
   } finally {await factory.close();await f.close();}
+});
+
+test('the main chat can write and edit Markdown but not other files in its private directory', async () => {
+  let step = 0;
+  const f = await fixture({}, (_input, response) => {
+    switch (++step) {
+      case 1: return answer(response, { name: 'write', args: { path: 'plans/outline.md', content: '记下方案。' } });
+      case 2: return answer(response, { name: 'edit', args: { path: 'notes.MD', edits: [{ oldText: '旧句', newText: '新句' }] } });
+      case 3: return answer(response, { name: 'write', args: { path: 'preview.html', content: '<h1>预览</h1>' } });
+      case 4: return answer(response, { name: 'edit', args: { path: 'script.js', edits: [{ oldText: '// old', newText: '// new' }] } });
+      default: return answer(response, '收到。');
+    }
+  });
+  const factory = new PiFactory(f.config);
+  try {
+    writeFileSync(join(f.cwd, 'notes.MD'), '旧句');
+    writeFileSync(join(f.cwd, 'script.js'), '// old');
+    const main = await factory.open({ id: 'main', cwd: f.cwd, personalContext: '', onEvent: () => {} });
+    await main.run('写方案、改笔记，试一下网页和脚本。');
+    assert.equal(step, 5);
+    assert.equal(readFileSync(join(f.cwd, 'plans', 'outline.md'), 'utf8'), '记下方案。');
+    assert.equal(readFileSync(join(f.cwd, 'notes.MD'), 'utf8'), '新句');
+    assert.equal(existsSync(join(f.cwd, 'preview.html')), false);
+    assert.equal(readFileSync(join(f.cwd, 'script.js'), 'utf8'), '// old');
+    const reason = '你只能写 .md 文件（方案、笔记）。要做出来的东西，交给任务去做。';
+    for (const request of f.requests.slice(-2)) {
+      assert.ok(JSON.stringify(request.messages.at(-1)).includes(reason));
+    }
+  } finally { await factory.close(); await f.close(); }
+});
+
+test('main chat can list outside its cwd and write only a bounded about-you note outside it', async () => {
+  const kept = '花'.repeat(1499) + '🌧';
+  const reason = 'about-you.md 超过 1500 字了，先删掉过时的再写。';
+  let step = 0;
+  const f = await fixture({ defaultTools: ['read','write','edit','grep','find','bash'] }, (input, response) => {
+    switch (++step) {
+      case 1: return answer(response, { name:'ls', args:{ path:f.cwd } });
+      case 2:
+        assert.match(JSON.stringify(input.messages.at(-1)), /lived-outside.txt/);
+        return answer(response, { name:'write', args:{ path:note, content:kept } });
+      case 3: return answer(response, { name:'write', args:{ path:note, content:kept+'雨' } });
+      case 4:
+        assert.ok(JSON.stringify(input.messages.at(-1)).includes(reason));
+        return answer(response, { name:'edit', args:{ path:note, edits:[{ oldText:'🌧', newText:'晴天' }] } });
+      case 5:
+        assert.ok(JSON.stringify(input.messages.at(-1)).includes(reason));
+        assert.equal(readFileSync(note,'utf8'), kept);
+        return answer(response, { name:'edit', args:{ path:note, edits:[{ oldText:kept, newText:'喜欢雨声。' }] } });
+      default: return answer(response, '收到。');
+    }
+  });
+  const note = join(f.config.dataDir, 'memory', 'about-you.md');
+  let now = Date.now();
+  const work = new WorkService({ dataDir:f.config.dataDir, factory:new PiFactory(f.config), companionPrompt:'',
+    personalMemory:true, notifyCompanion:false, now:() => now });
+  const say = async (input: string) => {
+    const message = await work.send(work.companionId, input);
+    now += 3000; work.backgroundTick(); await work.wait(work.companionId);
+    const run = work.getRun(message.runId);
+    assert.equal(run.status, 'returned', run.error);
+  };
+  try {
+    writeFileSync(join(f.cwd,'lived-outside.txt'), 'outside');
+    await say('记住我的喜好');
+    assert.equal(step, 6);
+    assert.equal(readFileSync(note,'utf8'), '喜欢雨声。');
+    assert.ok(!JSON.stringify(f.requests[5]!.messages[0]).includes('喜欢雨声。'));
+    await say('再聊一轮');
+    assert.match(String(f.requests.at(-1)!.messages[0].content), /about-you\.md\n喜欢雨声。/);
+    const tools = f.requests[0]!.tools.map((tool: Packet) => tool.function.name);
+    assert.ok(tools.includes('ls'));
+    for (const name of ['grep','find','bash']) assert.ok(!tools.includes(name));
+  } finally { await work.close(); await f.close(); }
 });

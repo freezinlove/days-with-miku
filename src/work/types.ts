@@ -61,6 +61,8 @@ export interface RunRecord {
   result?: string;
   error?: string;
   directives: string[];
+  /** Companion steering attachments, indexed alongside directives. */
+  directiveAttachments?: (string[] | null)[];
   /** Number of leading directives included in the initial user prompt, before any steering. */
   mergedDirectives?: number;
   /** Earlier visible answers within a single Pi run, ordered among user interruptions. */
@@ -96,6 +98,7 @@ export interface WorkSnapshot {
 export interface ScheduleInput {
   title: string;
   goal: string;
+  userWords?: string;
   cwd: string;
   /** ISO timestamp with offset, "in 30m", "every 2h", or a cron expression. */
   when: string;

@@ -70,42 +70,61 @@ test('Pi saves the hidden environment immediately before user and work-update in
   } finally { await work.close(); await f.close(); }
 });
 
-test('main chat has web tools like other sessions, with no bash guard, while speaking first stays read-only', async () => {
-  let n = 0;
-  const f = await fixture({}, (_input, response) => {
-    if (++n === 2 || n === 5) return answer(response, { name: 'web_search', args: { query: 'fixture' } });
-    if (n === 3) return answer(response, { name: 'bash', args: { command: 'echo main > main-bash.txt' } });
+test('main chat keeps file tools inside its private cwd even after reload and resume', async () => {
+  const f = await fixture({}, (request, response) => {
+    const prompt = text(request.messages.findLast((message: Packet) => message.role === 'user'));
+    if (prompt.includes('LEGACY_TURN') && request.messages.at(-1).role === 'user') return answer(response, { name: 'work_delegate', args: {} });
+    if (prompt.includes('MAIN_GUARD') || prompt.includes('SPEAK_FIRST')) return answer(response, steps.shift() ?? 'ok');
     return answer(response, 'ok');
   });
-  const factory = new PiSessionFactory(f.config);
-  const mainOptions = { id: 'main', cwd: f.cwd, rolePrompt: 'fixture role', appendPrompt: 'fixture persona',
-    projectContext: false, onEvent() {} };
+  const factory = new PiSessionFactory(f.config), outside = f.tmp.dir('outside');
+  const cwd = f.tmp.dir('state/companion-workspace');
+  const steps = [
+    { name: 'write', args: { path: '../escape.md', content: 'no' } },
+    { name: 'write', args: { path: 'external/nested/new.md', content: 'no' } },
+    { name: 'edit', args: { path: join(outside, 'out.md'), edits: [{ oldText: 'outside', newText: 'bad' }] } },
+    { name: 'write', args: { path: 'plans/notes.md', content: 'first' } },
+    { name: 'edit', args: { path: 'plans/notes.md', edits: [{ oldText: 'first', newText: 'edited' }] } },
+    { name: 'read', args: { path: join(outside, 'out.md') } },
+    undefined,
+    { name: 'write', args: { path: 'outreach.md', content: 'no' } },
+  ];
+  const options = { id: 'main', cwd, projectContext: false, onEvent() {} };
   try {
-    const before = await factory.open(mainOptions);
-    await before.run('before');
     addExtension(f.pi);
-    await before.run('/reload');
-    await before.run('after');
-    await (await factory.open({ ...mainOptions, ref: before.ref, speakingFirst: true })).run('speaking first');
-    const studio = f.tmp.dir('state/companion-workspace/studio');
-    const own = await factory.open({ id: 'studio', cwd: studio, ownTime: { studio }, projectContext: false, appendPrompt: 'fixture own time', onEvent() {} });
-    await own.run('own');
-    const worker = await factory.open({ id: 'worker', cwd: f.cwd, onEvent() {} });
-    await worker.run('worker');
-    const [first, second, afterWeb, afterBash, speaking, blocked, studioRun, workerRun] = f.requests;
-    assert.ok(first && second && afterWeb && afterBash && speaking && blocked && studioRun && workerRun);
-    assert.deepEqual(names(first), names(second).filter(name => !tools.includes(name)));
-    assert.deepEqual(names(speaking), names(second));
-    assert.deepEqual(system(speaking), system(second));
-    for (const name of tools) {
-      assert.ok(names(second).includes(name));
-      assert.ok(names(studioRun).includes(name));
-      assert.ok(names(workerRun).includes(name));
+    symlinkSync(outside, join(cwd, 'external'), process.platform === 'win32' ? 'junction' : 'dir');
+    writeFileSync(join(outside, 'out.md'), 'outside');
+    const legacy = await factory.open({ ...options, tools: [{
+      name: 'work_delegate', description: 'legacy', parameters: { type: 'object', properties: {} },
+      execute: async () => 'legacy receipt',
+    }] });
+    await legacy.run('LEGACY_TURN');
+    assert.ok(names(f.requests[0]!).includes('bash'));
+    assert.ok(names(f.requests[0]!).includes('work_delegate'));
+    assert.ok(names(f.requests[0]!).includes('web_search'));
+    const mainOptions = { ...options, rolePrompt: 'fixture role', appendPrompt: 'fixture persona', ref: legacy.ref };
+    const main = await factory.open(mainOptions);
+    const first = f.requests.length;
+    await main.run('MAIN_GUARD');
+    await main.run('/reload');
+    await main.run('AFTER_RELOAD');
+    await (await factory.open({ ...mainOptions, speakingFirst: true })).run('SPEAK_FIRST');
+    const requests = f.requests.slice(first);
+    for (const request of requests) {
+      const active = names(request);
+      for (const name of ['read', 'write', 'edit']) assert.ok(active.includes(name), name);
+      for (const name of ['bash', 'work_delegate', ...tools]) assert.ok(!active.includes(name), name);
     }
-    assert.match(JSON.stringify(workerRun), /WEB_SNIPPET_web_search/);
-    assert.match(text(afterWeb.messages.at(-1)), /WEB_READ_OK/);
-    assert.match(readFileSync(join(f.cwd, 'main-bash.txt'), 'utf8'), /main/);
-    assert.match(text(blocked.messages.at(-1)), /这次只主动说一句，可以读取资料/);
+    const results = requests.filter(request => request.messages.at(-1).role === 'tool').map(request => text(request.messages.at(-1)));
+    assert.equal(results.filter(result => result.includes('只能写你的私人目录。要改用户的文件，交给任务去做。')).length, 3);
+    assert.ok(results.includes('outside'));
+    assert.ok(results.some(result => result.includes('这次只主动说一句，可以读取资料')));
+    assert.equal(readFileSync(join(outside, 'out.md'), 'utf8'), 'outside');
+    assert.equal(readFileSync(join(cwd, 'plans/notes.md'), 'utf8'), 'edited');
+    assert.ok(!existsSync(join(cwd, '..', 'escape.md')));
+    assert.ok(!existsSync(join(outside, 'nested', 'new.md')));
+    assert.ok(!existsSync(join(cwd, 'outreach.md')));
+    assert.match(JSON.stringify(requests[0]!.messages), /legacy receipt/);
   } finally { await factory.close(); await f.close(); }
 });
 
@@ -204,7 +223,13 @@ test('bundled web tools are opt-in and can be disabled and re-enabled on reload 
     await defaultFactory.open({ ...options, id: 'default' });
     checkTools(false);
     assert.ok(!(await new PiResources(config).list()).items.some(item => item.id === id));
-    const session = await factory.open({ ...options, id: 'opted-in' });
+    await factory.open({ ...options, id: 'main-with-web' });
+    assert.ok(toolList?.includes('read'));
+    assert.ok(!toolList?.includes('bash'));
+    checkTools(false);
+    const studio = tmp.dir('state/companion-workspace/studio');
+    const session = await factory.open({ cwd: studio, id: 'own-with-web', ownTime: { studio }, projectContext: false, onEvent });
+    assert.ok(toolList?.includes('bash'));
     checkTools(true);
     const item = { id, kind: 'package', builtin: true };
     assert.deepEqual(await rows(), [{ ...item, status: 'ok' }]);

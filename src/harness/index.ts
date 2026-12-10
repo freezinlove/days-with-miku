@@ -1,4 +1,5 @@
 import type { SessionSteps } from './steps.js';
+import type { CompanionAttachmentInput } from './companion-context.js';
 export type { SessionSteps, ToolStep, FileChange } from './steps.js';
 
 export type SessionRole = 'companion' | 'worker' | 'user';
@@ -103,13 +104,15 @@ export interface ExecutionFactory {
     reviewUsage?: { iterations: number; inputTokens: number };
     appendPrompt?: string;
     personalContext?: string;
+    companionInputs?: CompanionAttachmentInput[];
     tools?: AppTool[];
     onEvent(event: HarnessEvent): void;
   }): Promise<ExecutionSession>;
   readEvidence?(ref: string, turn: EvidenceRange): Promise<unknown[]>;
   readHistory(ref: string): Promise<string>;
+  readChat?(ref: string): Promise<{ id: string; at: string; role: 'user' | 'assistant' | 'notification'; text: string }[]>;
   readEntries?(ref: string, displayWorkUpdates?: boolean): Promise<SessionDetails['entries']>;
-  readSteps?(ref: string): Promise<SessionSteps>;
+  readSteps?(ref: string, options?: { range?: EvidenceRange }): Promise<SessionSteps>;
 }
 
 export { PiFactory } from './process.js';
@@ -117,3 +120,4 @@ export { clampModelThinking, configuredModel } from './pi.js';
 export { PiResources } from './resources.js';
 export { PiAccounts, type LoginState } from './accounts.js';
 export { matchQuoteInput } from './native.js';
+export { companionInputIndex, companionUserLabel, type CompanionAttachmentInput } from './companion-context.js';

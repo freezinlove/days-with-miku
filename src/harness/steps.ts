@@ -23,8 +23,8 @@ type Edit = { oldText: string; newText: string };
 
 export function stepsFromMessages(messages: Message[], resultPath: (path: string) => string = path => path): SessionSteps {
   const steps: ToolStep[] = [], byCall = new Map<string, ToolStep>();
-  const editDiffs = new Map<string,string>();
-  const mutations: { call?: string; path: string; content?: string; edits?: Edit[] }[] = [];
+  const editDiffs = new Map<ToolStep, string>();
+  const mutations: { step: ToolStep; path: string; content?: string; edits?: Edit[] }[] = [];
   for (const message of messages) {
     if (message.role === 'assistant' && Array.isArray(message.content)) {
       for (const part of message.content as Part[]) {
@@ -34,11 +34,11 @@ export function stepsFromMessages(messages: Message[], resultPath: (path: string
         steps.push(step);
         if (part.id) byCall.set(part.id, step);
         const path = typeof args.path === 'string' ? args.path : undefined;
-        if (path && part.name === 'write' && typeof args.content === 'string') mutations.push({ call: part.id, path, content: args.content });
+        if (path && part.name === 'write' && typeof args.content === 'string') mutations.push({ step, path, content: args.content });
         else if (path && part.name === 'edit' && Array.isArray(args.edits)) {
           const edits = (args.edits as Partial<Edit>[]).filter((edit): edit is Edit =>
             typeof edit.oldText === 'string' && typeof edit.newText === 'string');
-          mutations.push({ call: part.id, path, edits });
+          mutations.push({ step, path, edits });
         }
       }
     } else if (message.role === 'toolResult' && message.toolCallId) {
@@ -46,21 +46,21 @@ export function stepsFromMessages(messages: Message[], resultPath: (path: string
       if (!step) continue;
       const text = Array.isArray(message.content) ? (message.content as Part[]).filter(part => part.type === 'text').map(part => part.text ?? '').join('\n') : '';
       step.isError = Boolean(message.isError);
-      if (step.tool === 'edit' && typeof message.details?.diff === 'string') editDiffs.set(message.toolCallId,message.details.diff);
+      if (step.tool === 'edit' && typeof message.details?.diff === 'string') editDiffs.set(step, message.details.diff);
       if (text) step.output = clip(text, 2000);
     }
   }
   // Only a matching successful tool result confirms a change. A later edit of a written file updates its content.
   const changes = new Map<string, FileChange>();
   for (const mutation of mutations) {
-    if (!mutation.call || byCall.get(mutation.call)?.isError !== false) continue;
+    if (mutation.step.isError !== false) continue;
     const path = resultPath(mutation.path);
     const prior = changes.get(path);
     if (mutation.content !== undefined) changes.set(path, { path, kind: 'write', content: mutation.content });
     else if (prior?.kind === 'write') {
       prior.content = mutation.edits!.reduce((text, edit) => text.replace(edit.oldText, () => edit.newText), prior.content ?? '');
     } else {
-      const diff = editDiffs.get(mutation.call);
+      const diff = editDiffs.get(mutation.step);
       changes.set(path, { path, kind:'edit', edits:[...(prior?.edits ?? []), ...mutation.edits!],
         ...(diff && (!prior || prior.diff) ? { diff:prior ? prior.diff + '\n' + diff : diff } : {}) });
     }

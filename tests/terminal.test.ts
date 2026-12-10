@@ -150,11 +150,11 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     const lastUser = JSON.stringify(input.messages.findLast((m: Packet) => m.role === 'user'));
     if (lastUser.includes('PRIVATE_GOAL')) { worker = response; return; }
     if (lastUser.includes('补充一句')) { answer(response, '记下了蓝色。'); return; }
-    if (lastUser.includes('工作有更新') && userFirst) { answer(response, '检查完成。'); return; }
-    if (input.messages.at(-1).role === 'user' && !lastUser.includes('工作有更新')) {
-      answer(response, { name: 'work_delegate', args: { title: '检查配色', goal: 'PRIVATE_GOAL', cwd } }); return;
+    if (lastUser.includes('任务结束：') && userFirst) { answer(response, '检查完成。'); return; }
+    if (input.messages.at(-1).role === 'user' && !lastUser.includes('任务结束：')) {
+      answer(response, { name: 'task_start', args: { title: '检查配色', brief: 'PRIVATE_GOAL', cwd } }); return;
     }
-    if (!userFirst && !lastUser.includes('工作有更新')) { answer(response, '我来看看。'); return; }
+    if (!userFirst && !lastUser.includes('任务结束：')) { answer(response, '我来看看。'); return; }
     main = response;
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     response.write('data: ' + JSON.stringify({ id: 'stub', choices: [{ index: 0, delta: { role: 'assistant', content: '先前的答复。' }, finish_reason: null }] }) + '\n\n');
@@ -186,7 +186,7 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
         assert.equal(text.split(message).length - 1, 1, text);
         assert.ok(text.indexOf(message) > previous, text); previous = text.indexOf(message);
       }
-      assert.doesNotMatch(text, /PRIVATE_GOAL|PRIVATE_RESULT|work_delegate|结果已送达|排队|待发送|后台更新/);
+      assert.doesNotMatch(text, /PRIVATE_GOAL|PRIVATE_RESULT|task_start|结果已送达|排队|待发送|后台更新/);
     };
     check(screen(app));
     const runs = backend.work.snapshot().runs;
@@ -201,7 +201,7 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     check(screen(app));
     await until(() => app!.state.connected);
     reopened.send('/history');
-    await until(() => screen(app!).includes('会话历史') && screen(app!).includes('工作有更新：'));
+    await until(() => screen(app!).includes('会话历史') && screen(app!).includes('任务结束：'));
   } finally { main?.destroy(); worker?.destroy(); await app?.close(); await backend.close(); await f.close(); }
 });
 
@@ -218,7 +218,7 @@ test('worker reports reach main in full while TUI shows its reply and keeps the 
     await until(() => screen(app!).includes('收到更新'));
     assert.doesNotMatch(screen(app), /Worker 结果已送达主 Agent|后台更新/);
     assert.doesNotMatch(screen(app), /WORKER_ORIGINAL_REPORT/);
-    assert.match(factory.inputs.find(item => item.text.startsWith('工作有更新：'))!.text, /WORKER_ORIGINAL_REPORT/);
+    assert.match(factory.inputs.find(item => item.text.startsWith('任务结束：'))!.text, /WORKER_ORIGINAL_REPORT/);
     terminal.key('\x1b[15~'); terminal.key('\r');
     assert.match(screen(app), /WORKER_ORIGINAL_REPORT/);
   } finally { await app?.close(); await backend.close(); tmp.cleanup(); }

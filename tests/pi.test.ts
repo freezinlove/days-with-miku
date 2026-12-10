@@ -198,16 +198,22 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
       requests.push(input);
       const userIndex = input.messages.findLastIndex(message => message.role === 'user');
       const message = JSON.stringify(input.messages[userIndex]?.content);
-      const toolAnswered = input.messages.slice(userIndex + 1).some(value => value.role === 'tool');
-      if (message.includes('工作有更新：')) {
+      const toolAnswers = input.messages.slice(userIndex + 1).filter(value => value.role === 'tool').length;
+      const toolAnswered = toolAnswers > 0;
+      if (message.includes('任务结束：')) {
         reply(response, 'Worker delivery received.');
-      } else if (message.includes('SCHEDULE_FIXTURE')) {
-        reply(response, toolAnswered ? 'Scheduled.' : { name: 'work_schedule', args: { action: 'create', title: 'scheduled fixture', goal: 'WRITE_FIXTURE', cwd: workspace, when: 'in 1s' } });
-      } else if (message.includes('DELEGATE_FIXTURE') && input.tools?.some(tool => tool.function.name === 'work_delegate')) {
-        reply(response, toolAnswered ? 'Delegated; conversation is available.' : { name: 'work_delegate', args: { title: 'fixture task', goal: 'WRITE_FIXTURE', cwd: workspace } });
+      } else if (message.includes('SCHEDULE_FIXTURE') && input.tools?.some(tool => tool.function.name === 'task_schedule')) {
+        reply(response, toolAnswered ? 'Scheduled.' : { name: 'task_schedule', args: { action: 'create', title: 'scheduled fixture', brief: 'WRITE_FIXTURE', cwd: workspace, when: 'in 1s' } });
+      } else if (message.includes('DELEGATE_FIXTURE') && input.tools?.some(tool => tool.function.name === 'task_start')) {
+        reply(response, toolAnswered ? 'Delegated; conversation is available.' : { name: 'task_start', args: { title: 'fixture task', brief: 'WRITE_FIXTURE', cwd: workspace } });
       } else if (message.includes('WRITE_FIXTURE')) {
         if (!toolAnswered) { workerWaiting = true; await gate; }
-        reply(response, toolAnswered ? 'Wrote result.txt through the real Pi tool.' : { name: 'write', args: { path: 'result.txt', content: 'real Pi tool execution\n' } });
+        if (!toolAnswered) reply(response, { name: 'write', args: { path: 'result.txt', content: 'real Pi tool execution\n' } });
+        else if (toolAnswers === 1) reply(response, { name: 'work_deliver', args: { paths: ['result.txt'] } });
+        else reply(response, 'Wrote result.txt through the real Pi tool.');
+      } else if (message.includes('FOLLOW_UP_FIXTURE')) {
+        reply(response, toolAnswered ? 'Second task turn finished.'
+          : { name: 'write', args: { path: 'changed-in-second-turn.txt', content: 'second turn\n' } });
       } else if (message.includes('BLOCK_FIXTURE')) {
         blocking = true; await blocked; reply(response, 'Should have been cancelled.');
       } else reply(response, 'Protocol fixture response.');
@@ -237,27 +243,32 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     const task = work.snapshot().tasks[0]!;
     assert.ok(task);
     assert.equal(work.taskResult(task.id).run.status, 'running');
-    const mainRequest = requests.find(input => input.tools?.some(tool => tool.function.name === 'work_delegate'))!;
-    const workerRequest = requests.find(input => JSON.stringify(input.messages).includes('WRITE_FIXTURE') && !input.tools?.some(tool => tool.function.name === 'work_delegate'))!;
+    const mainRequest = requests.find(input => input.tools?.some(tool => tool.function.name === 'task_start'))!;
+    const workerRequest = requests.find(input => JSON.stringify(input.messages).includes('WRITE_FIXTURE') && !input.tools?.some(tool => tool.function.name === 'task_start'))!;
     assert.ok(mainRequest && workerRequest);
     assert.ok(!mainRequest.tools?.some(tool => ['wait_for_user', 'work_list'].includes(tool.function.name)));
     assert.ok(JSON.stringify(mainRequest.messages).includes('MAIN_ONLY_PERSONA_MARKER'));
     const system = String(mainRequest.messages.find(m => m.role === 'system' || m.role === 'developer')?.content);
     const [workPrompt, personal] = system.split('## 陪伴');
-    assert.match(workPrompt!, /## 工作[\s\S]*### 说话[\s\S]*第一人称[\s\S]*### 分工[\s\S]*私人目录[\s\S]*### 开始与继续[\s\S]*### 交付/);
-    assert.match(workPrompt!, /用户追加、纠正、返工或批注时，当轮就用 work_message 在原任务上接着做/);
+    assert.match(workPrompt!, /## 工作[\s\S]*### 交出去[\s\S]*### 交出去以后[\s\S]*### 结果回来/);
+    assert.match(workPrompt!, /用户要追加、修改、返工，用 task_send 发给原来的任务/);
     assert.doesNotMatch(workPrompt!, /工作目录可能由其他会话共用/);
     assert.ok(personal?.includes('MAIN_ONLY_PERSONA_MARKER'));
     assert.match(personal!, /## 我的记忆[\s\S]*月笔记/);
     assert.doesNotMatch(workPrompt!, /MAIN_ONLY_PERSONA_MARKER|## 我的记忆/);
-    assert.doesNotMatch(personal!, /work_delegate|工作规则/);
-    assert.equal(workPrompt!.match(/^- \w+ — /gm)?.length, mainRequest.tools!.length);
-    for (const tool of mainRequest.tools!) assert.ok(workPrompt!.includes('- ' + tool.function.name + ' — '));
-    assert.equal(workPrompt!.match(/### 工具与输出规则\n((?:- [^\n]+\n?)+)/)?.[1]?.trim().split('\n').length, 6);
+    assert.doesNotMatch(personal!, /task_start|工作规则/);
+    assert.doesNotMatch(system, /### 可用工具|### 工具与输出规则|Available tools|## Rules|^- \w+ — /m);
+    const toolNames = mainRequest.tools!.map(tool => tool.function.name);
+    for (const name of ['ls', 'chat_search', 'read', 'edit', 'write']) assert.ok(toolNames.includes(name), name);
+    for (const name of ['bash', 'grep', 'find', 'web_search']) assert.ok(!toolNames.includes(name), name);
     assert.doesNotMatch(system, /PI_\*|回复要简洁|Be concise in your responses/);
     assert.ok(!JSON.stringify(workerRequest.messages).includes('MAIN_ONLY_PERSONA_MARKER'));
     assert.doesNotMatch(JSON.stringify(workerRequest.messages), /## 工作|## 陪伴|短任务也一样/);
-    assert.ok(!workerRequest.tools?.some(tool => /work_delegate|memory/.test(tool.function.name)));
+    assert.ok(!workerRequest.tools?.some(tool => /task_start|memory/.test(tool.function.name)));
+    const workerContract = '你最后一条回复会交给 Miku 转告用户。写清做了什么、改了哪些文件（包括用命令生成或修改的）、确认到哪一步、还有什么没做完或需要用户定。';
+    assert.ok(JSON.stringify(workerRequest.messages).includes(workerContract));
+    assert.ok(!system.includes(workerContract));
+    assert.equal(work.taskResult(task.id).run.input, '用户的原话：\nDELEGATE_FIXTURE\n\nMiku 的交代：\nWRITE_FIXTURE');
     // The main session can finish a new conversation turn while its worker waits.
     const conversation = await work.send(work.companionId, 'CHAT_WHILE_WORKER_RUNS');
     now += 3000; work.backgroundTick();
@@ -283,6 +294,11 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.match(await work.history(task.sessionId), /FOLLOW_UP_FIXTURE/);
     const followUpRequest = requests.find(input => JSON.stringify(input.messages.at(-1)).includes('FOLLOW_UP_FIXTURE'))!;
     assert.ok(followUpRequest);
+    const recentChanges = (await work.taskSteps(task.id, followUp.runId)).changes.map(file => file.path);
+    assert.deepEqual(recentChanges, ['changed-in-second-turn.txt']);
+    const workerNotice = work.snapshot().runs.find(run => run.source === 'notification' && run.reportedRuns?.[task.id] === followUp.runId)!;
+    assert.match(workerNotice.input, /用 write\/edit 改过的文件：changed-in-second-turn\.txt/);
+    assert.doesNotMatch(workerNotice.input, /result\.txt/);
     assert.match(JSON.stringify(followUpRequest.messages), /real Pi tool execution/);
     const scheduleRequest = await work.send(work.companionId, 'SCHEDULE_FIXTURE');
     now += 3000; work.backgroundTick();
@@ -295,20 +311,20 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     await work.wait(scheduled.session.id);
     assert.equal(work.taskResult(scheduled.task.id).run.status, 'returned');
     assert.match(await work.history(scheduled.session.id), /WRITE_FIXTURE|result.txt/);
-    const timedRequest = requests.filter(input => JSON.stringify(input.messages).includes('WRITE_FIXTURE') && !input.tools?.some(tool => tool.function.name === 'work_delegate')).at(-1)!;
-    assert.ok(!timedRequest.tools?.some(tool => tool.function.name === 'work_schedule'));
+    const timedRequest = requests.filter(input => JSON.stringify(input.messages).includes('WRITE_FIXTURE') && !input.tools?.some(tool => tool.function.name === 'task_start')).at(-1)!;
+    assert.ok(!timedRequest.tools?.some(tool => tool.function.name === 'task_schedule'));
     assert.doesNotMatch(JSON.stringify(timedRequest.messages), /MAIN_ONLY_PERSONA_MARKER/);
     await until(() => work.snapshot().tasks.every(item => !item.noticePending), 15000);
     const completion = requests.find(input => {
       const latestUser = JSON.stringify(input.messages.findLast(message => message.role === 'user')?.content);
-      return latestUser.includes('工作有更新：') && latestUser.includes(scheduled.task.id);
+      return latestUser.includes('任务结束：') && latestUser.includes(scheduled.task.id);
     })!;
     assert.ok(completion);
     const mainId = work.companionId;
     const delivery = work.snapshot().runs.findLast(run => run.source === 'notification')!;
     const scheduledRun = work.taskResult(scheduled.task.id).run;
-    const expected = '工作有更新：' + JSON.stringify([{ id: scheduled.task.id, title: scheduled.task.title,
-      status: 'returned', result: 'Wrote result.txt through the real Pi tool.' }]) + '。';
+    assert.equal(scheduledRun.input, `这是定时任务「${scheduled.task.title}」，${work.listSchedules()[0]!.when}。\n\n用户的原话（设定时说的）：\nSCHEDULE_FIXTURE\n\nMiku 的交代：\nWRITE_FIXTURE`);
+    const expected = `任务结束：「${scheduled.task.title}」（taskId: ${scheduled.task.id}）\n状态：完成\n用 write/edit 改过的文件：result.txt\n交付的文件：result.txt\n答复：\nWrote result.txt through the real Pi tool.`;
     assert.deepEqual(completion.messages.findLast(message => message.role === 'user')?.content, [{ type: 'text', text: expected }]);
     assert.deepEqual([delivery.source, delivery.status, delivery.input, delivery.result, delivery.reportedRuns],
       ['notification', 'returned', expected, 'Worker delivery received.', { [scheduled.task.id]: scheduledRun.id }]);
@@ -317,7 +333,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     const mainRecords = mainHistory.trim().split('\n').map(line => JSON.parse(line) as Packet);
     const marker = mainRecords.find(entry => entry.type === 'custom_message' && entry.content === expected)!;
     assert.deepEqual([marker.customType, marker.display], ['miku-work-update', false]);
-    assert.ok(!mainRecords.some(entry => entry.message?.role === 'user' && JSON.stringify(entry.message.content).includes('工作有更新：')));
+    assert.ok(!mainRecords.some(entry => entry.message?.role === 'user' && JSON.stringify(entry.message.content).includes('任务结束：')));
 
     // The desktop's run input still has source=notification, while the terminal's
     // /history keeps the formerly visible input and reply in its display view.
@@ -326,26 +342,24 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.ok(display.some(entry => entry.role === 'assistant' && entry.text === delivery.result));
     await assert.rejects(work.companionQuotes(['u' + marker.id]), /找不到可引用的用户原话/);
 
-    const history = companionTools(work).find(tool => tool.name === 'session_history')!;
-    assert.deepEqual(await history.execute({ sessionId: mainId, view: 'trace', limit: 32_000 }),
-      { text: mainHistory, nextOffset: mainHistory.length, total: mainHistory.length });
-    const conversationHistory = await history.execute({ sessionId: mainId, view: 'conversation' }) as ReturnType<typeof work.conversation>;
-    assert.deepEqual(conversationHistory.turns.find(turn => turn.id === delivery.id),
+    const status = companionTools(work).find(tool => tool.name === 'task_status')!;
+    await assert.rejects(status.execute({ taskId: mainId }), /没有这个任务/);
+    assert.deepEqual(work.conversation(mainId).turns.find(turn => turn.id === delivery.id),
       { id: delivery.id, status: 'returned', source: 'notification', input: expected, attachments: undefined, interruptions: [], reply: delivery.result });
     assert.equal(work.skills.allowed(mainId), false);
     assert.equal(delivery.evidence, undefined);
-    const workerHistory = await work.history(scheduled.session.id);
-    assert.deepEqual(await history.execute({ sessionId: scheduled.session.id, view: 'trace', limit: 32_000 }),
-      { text: workerHistory, nextOffset: workerHistory.length, total: workerHistory.length });
+    const trace = await work.taskSteps(scheduled.task.id);
+    assert.deepEqual(trace.steps.map(step => step.tool), ['write', 'work_deliver']);
     const evidence = await factory.readEvidence(work.getSession(scheduled.session.id).ref!, scheduledRun.evidence!);
     assert.ok(JSON.stringify(evidence).includes('Wrote result.txt through the real Pi tool.'));
     assert.ok(!JSON.stringify(evidence).includes('miku-work-update'));
-    assert.match(workPrompt!, /用 work_result 看一次就回答[\s\S]*已经告诉过用户的不再重复/);
+    assert.match(workPrompt!, /用 task_status 看一次再回答[\s\S]*已经跟用户说过的不再重复/);
     const user = work.createSession('user', 'cancellation', tmp.dir('independent'));
     const cancelled = work.submit(user.id, 'BLOCK_FIXTURE');
     await until(() => blocking, 10000);
     assert.doesNotMatch(JSON.stringify(requests.at(-1)?.messages), /MAIN_ONLY_PERSONA_MARKER|## 工作|## 陪伴|短任务也一样/);
-    assert.ok(!requests.at(-1)?.tools?.some(tool => tool.function.name === 'work_delegate'));
+    assert.ok(!requests.at(-1)?.tools?.some(tool => tool.function.name === 'task_start'));
+    assert.ok(!JSON.stringify(requests.at(-1)?.messages).includes(workerContract));
     await work.stop(user.id);
     assert.equal(work.getRun(cancelled.id).status, 'stopped');
     releaseBlocked();

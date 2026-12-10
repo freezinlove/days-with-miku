@@ -66,8 +66,17 @@ export async function piResourceHelpers() {
 // runner for these HTTP actions so raw process output never reaches logs.
 export function capturePiPackageOutput(manager: DefaultPackageManager) {
   piBase();
-  const commands = manager as unknown as { runCommand: (...args: unknown[]) => Promise<unknown>; runCommandCapture: (...args: unknown[]) => Promise<string> };
-  commands.runCommand = (...args) => commands.runCommandCapture(...args);
+  type Runner = (command: string, ...args: unknown[]) => Promise<string>;
+  const commands = manager as unknown as { runCommand: Runner; runCommandCapture: Runner };
+  commands.runCommand = async (command, ...args) => {
+    try { return await commands.runCommandCapture(command, ...args); }
+    catch (error) {
+      // On Windows cross-spawn may report the missing cmd.exe wrapper instead of the requested executable.
+      if (command === 'git' && (error as NodeJS.ErrnoException).code === 'ENOENT')
+        throw new Error('spawn git ENOENT', { cause: error });
+      throw error;
+    }
+  };
 }
 
 export async function checkPiMcp(directory: string, name: string): Promise<McpCheck> {
