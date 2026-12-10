@@ -89,7 +89,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     .addScaledVector(vec(face.toward), night.faceDirection).normalize();
   const keyDirection = keyDirectionAt(dusk ? new T.Vector3(0, 1.37, .08) : center);
   // The desk lamp sets the lit band's warmth; screen spill softens its amber.
-  const keyColor = daylight ? color(windowLight.color).lerp(color([.96,.94,.89]),dusk ? .22 : .64).multiplyScalar(dusk ? .76 : .82)
+  const keyColor = daylight ? color(windowLight.color).lerp(color([.96,.94,.89]),dusk ? .22 : .64).multiplyScalar(dusk ? .76 : .88)
     : color(deskLamp.color).lerp(color(screen.color), night.screenTint)
     .lerp(color(face.color), night.faceTint).multiplyScalar(night.keyIntensity);
   const key = new T.DirectionalLight(keyColor);
@@ -106,7 +106,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   key.shadow.bias = -0.00024;
   key.shadow.normalBias = 0.0008;
   scene.add(key, key.target);
-  if (daylight) scene.add(new T.HemisphereLight(dusk ? 0xe8d9f4 : 0xe0edff,dusk ? 0x989bbd : 0xb2b5bd,dusk ? .41 : .48));
+  if (daylight) scene.add(new T.HemisphereLight(dusk ? 0xe8d9f4 : 0xe0edff,dusk ? 0x989bbd : 0xb2b5bd,dusk ? .41 : .53));
 
   const rig = fufu.scene.getObjectByName('Fufu_Idle');
   const surface = fufu.scene.getObjectByName('Fufu_Surface');
@@ -133,8 +133,8 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   const lighting = {
     shadowDepthRange:{value:shadowFar-shadowNear},
     keyDirection:{value:keyDirection}, keyColor:{value:keyColor}, bouncePos:{value:bouncePos},
-    bounceColor:{value:daylight ? color(dusk ? [.155,.111,.101] : [.17,.15,.125]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
-    ambientColor:{value:color(daylight ? (dusk ? [.26,.245,.31] : [.315,.33,.344]) : [.145,.165,.235])},
+    bounceColor:{value:daylight ? color(dusk ? [.155,.111,.101] : [.195,.178,.152]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
+    ambientColor:{value:color(daylight ? (dusk ? [.26,.245,.31] : [.39,.411,.438]) : [.145,.165,.235])},
     shadeLift:{value:daylight ? (dusk ? .18 : .24) : 0},
     skinBounceColor:{value:color(daylight ? [0,0,0] : [.18,.055,.018])},
     windowPos:{value:vec(windowLight.pos)}, windowColor:{value:color(windowLight.color)},
