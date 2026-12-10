@@ -5,17 +5,22 @@ import {createStage} from './stage.js';
 const status = document.querySelector('[role=status]');
 const field = id => document.getElementById(id);
 const query = new URLSearchParams(location.search);
-const daylight = query.get('lighting') === 'daylight';
-const capture = daylight && query.has('capture');
+const presets = new Map([
+  ['daylight',{label:'白天',assets:'/day-assets/'}],
+  ['dusk',{label:'黄昏',assets:'/dusk-assets/'}],
+]);
+const lighting = query.get('lighting');
+const preset = presets.get(lighting);
+const capture = query.has('capture');
 
 async function start() {
   const canvas = document.querySelector('canvas');
-  if (daylight) {
-    document.title = '白天试演 · Days with Miku';
-    canvas.setAttribute('aria-label','Miku 白天房间实时试演');
+  if (preset) {
+    document.title = preset.label + '试演 · Days with Miku';
+    canvas.setAttribute('aria-label','Miku ' + preset.label + '房间实时试演');
   }
   if (capture) document.body.dataset.capture = '';
-  const stage = await createStage(canvas, daylight ? {assets:'/day-assets/',daylight:true} : {});
+  const stage = await createStage(canvas, preset ? {assets:preset.assets,lighting} : {});
   if (capture) {
     stage.setPlaying(false);
     stage.followPhone(true);

@@ -20,19 +20,21 @@ function displayGeometry(surface) {
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, daylight?:boolean}} options
+ * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, daylight?:boolean, lighting?:'night'|'daylight'|'dusk'}} options
  */
-export async function createStage(canvas, {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60, daylight=false}={}) {
+export async function createStage(canvas, {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60, daylight=false, lighting=daylight ? 'daylight' : 'night'}={}) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});
   try {
-    return await assembleStage(renderer, canvas, assets, fit, start, maxFps, daylight);
+    return await assembleStage(renderer, canvas, assets, fit, start, maxFps, lighting);
   } catch (error) {
     renderer.dispose(); renderer.forceContextLoss();
     throw error;
   }
 }
 
-async function assembleStage(renderer, canvas, assets, fit, start, maxFps, daylight) {
+async function assembleStage(renderer, canvas, assets, fit, start, maxFps, lightingMode) {
+  const dusk = lightingMode === 'dusk';
+  const daylight = lightingMode === 'daylight' || dusk;
   const json = async file => {
     const response = await fetch(assets + file);
     if (!response.ok) throw new Error(file + ' 载入失败');
@@ -85,9 +87,9 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, dayli
     : directionTo(screen,point).multiplyScalar(night.screenDirection)
     .addScaledVector(directionTo(deskLamp,point), night.deskDirection)
     .addScaledVector(vec(face.toward), night.faceDirection).normalize();
-  const keyDirection = keyDirectionAt(center);
+  const keyDirection = keyDirectionAt(dusk ? new T.Vector3(0, 1.37, .08) : center);
   // The desk lamp sets the lit band's warmth; screen spill softens its amber.
-  const keyColor = daylight ? color(windowLight.color).lerp(color([.96,.94,.89]),.64).multiplyScalar(.82)
+  const keyColor = daylight ? color(windowLight.color).lerp(color([.96,.94,.89]),dusk ? .22 : .64).multiplyScalar(dusk ? .76 : .82)
     : color(deskLamp.color).lerp(color(screen.color), night.screenTint)
     .lerp(color(face.color), night.faceTint).multiplyScalar(night.keyIntensity);
   const key = new T.DirectionalLight(keyColor);
@@ -95,7 +97,8 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, dayli
   // One shadow frustum serves both the chair and the fingers. Sample the
   // authored lamps between these receivers to avoid a grazing desk shadow.
   const {center:[kx,ky],surfaceHeight} = room.meta.keyboard;
-  key.position.copy(center).addScaledVector(keyDirectionAt(center.clone().lerp(new T.Vector3(kx,surfaceHeight,-ky),.55)),3);
+  const shadowDirection = dusk ? keyDirection : keyDirectionAt(center.clone().lerp(new T.Vector3(kx,surfaceHeight,-ky),.55));
+  key.position.copy(center).addScaledVector(shadowDirection,3);
   key.castShadow = true;
   key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera, {left:-0.9,right:0.9,top:0.9,bottom:-0.9,near:shadowNear,far:shadowFar});
@@ -103,7 +106,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, dayli
   key.shadow.bias = -0.00024;
   key.shadow.normalBias = 0.0008;
   scene.add(key, key.target);
-  if (daylight) scene.add(new T.HemisphereLight(0xe0edff,0xb2b5bd,.48));
+  if (daylight) scene.add(new T.HemisphereLight(dusk ? 0xe8d9f4 : 0xe0edff,dusk ? 0x989bbd : 0xb2b5bd,dusk ? .41 : .48));
 
   const rig = fufu.scene.getObjectByName('Fufu_Idle');
   const surface = fufu.scene.getObjectByName('Fufu_Surface');
@@ -130,9 +133,9 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, dayli
   const lighting = {
     shadowDepthRange:{value:shadowFar-shadowNear},
     keyDirection:{value:keyDirection}, keyColor:{value:keyColor}, bouncePos:{value:bouncePos},
-    bounceColor:{value:daylight ? color([.17,.15,.125]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
-    ambientColor:{value:color(daylight ? [.315,.33,.344] : [.145,.165,.235])},
-    shadeLift:{value:daylight ? .24 : 0},
+    bounceColor:{value:daylight ? color(dusk ? [.155,.111,.101] : [.17,.15,.125]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
+    ambientColor:{value:color(daylight ? (dusk ? [.26,.245,.31] : [.315,.33,.344]) : [.145,.165,.235])},
+    shadeLift:{value:daylight ? (dusk ? .18 : .24) : 0},
     skinBounceColor:{value:color(daylight ? [0,0,0] : [.18,.055,.018])},
     windowPos:{value:vec(windowLight.pos)}, windowColor:{value:color(windowLight.color)},
     lampPositions:{value:areas.map(light=>vec(light.pos))}, lampAxes:{value:areas.map(light=>vec(light.toward))},
