@@ -8,7 +8,7 @@ import { createPanel, icon } from '../ui/panel.js';
 import { tasksPanel, taskPanel, localFilePanel } from '../ui/tasks.js';
 import { skillsPanel, skillPanel } from '../ui/skills.js';
 import { settingsPanel } from '../ui/settings.js';
-import { resourcePanel } from '../ui/resources.js';
+import { resourceAddPanel, resourcePanel } from '../ui/resources.js';
 import { openTaskResult } from '../ui/result-tabs.js';
 import { createAnnotator } from '../ui/annotate.js';
 import { createMusic } from '../ui/music.js';
@@ -68,7 +68,7 @@ async function start() {
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, store }), skill: skillPanel({ api, store, onChanged: refreshSkills, onOpenTask: openSourceTask }),
-      settings: settingsPanel({ api, desktop, music, models, store }), resource: resourcePanel({ api, desktop, store }),
+      settings: settingsPanel({ api, desktop, music, models, store }), resource: resourcePanel({ api, desktop, store }), resourceAdd: resourceAddPanel({ api, desktop }),
     },
     onChange: top => {
       if (top) { choosingMusic = false; pomodoro.collapse(); }
@@ -98,7 +98,7 @@ async function start() {
       <button class="rb ${kind === 'skills' || kind === 'skill' ? 'on' : ''}" data-open="skills">${icon('book')}${pendingSkills ? '<span class="dot"></span>' : ''}<span class="tip">做法</span></button>`;
     $('rail-low').innerHTML = `
       <button class="rb dim" data-open="hide">${icon('eye')}<span class="tip">只看她</span></button>
-      <button class="rb dim ${kind === 'settings' || kind === 'resource' ? 'on' : ''}" data-open="settings">${icon('gear')}<span class="tip">设置</span></button>`;
+      <button class="rb dim ${['settings', 'resource', 'resourceAdd'].includes(kind) ? 'on' : ''}" data-open="settings">${icon('gear')}<span class="tip">设置</span></button>`;
   }
   // The 做法 dot: candidates waiting for the user, or ones applied on their own since the panel was last opened.
   if (!localStorage.getItem('skills-seen-at')) localStorage.setItem('skills-seen-at', String(Date.now()));
@@ -127,7 +127,7 @@ async function start() {
     if (!b) return;
     const kind = b.dataset.open, open = nav.current()?.kind;
     if (kind === 'hide') return hideUi(true);
-    const same = open === kind || (kind === 'tasks' && open === 'task') || (kind === 'skills' && open === 'skill') || (kind === 'settings' && open === 'resource');
+    const same = open === kind || (kind === 'tasks' && open === 'task') || (kind === 'skills' && open === 'skill') || (kind === 'settings' && (open === 'resource' || open === 'resourceAdd'));
     same ? nav.close() : nav.open(kind, {}, { replace: true });
   });
 
@@ -202,7 +202,7 @@ async function start() {
     if (event.key !== 'Escape') return;
     if (document.body.classList.contains('ui-hidden')) return hideUi(false);
     if (document.querySelector('.cm.open, :popover-open')) return;
-    if (nav.current()) return ['task', 'skill', 'resource'].includes(nav.current().kind) ? nav.back() : nav.close();
+    if (nav.current()) return ['task', 'skill', 'resource', 'resourceAdd'].includes(nav.current().kind) ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
     pomodoro.collapse(true);
   });

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -8,6 +8,7 @@ import { request } from '../dist/client.js';
 import { checkPomodoroFlow } from './check-desktop-pomodoro.mjs';
 import { checkCompanionFlow } from './check-desktop-companion.mjs';
 import { checkDesktopWrite } from './check-desktop-write.mjs';
+import { checkResourcesFlow } from './check-desktop-resources.mjs';
 
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
 app.setPath('userData', profile);
@@ -39,6 +40,11 @@ app.once('browser-window-created', async (_event, window) => {
     if (process.argv.includes('--pomodoro')) {
       stage = '番茄钟';
       await checkPomodoroFlow(window);
+    } else if (process.argv.includes('--resources')) {
+      stage = '工具与扩展：添加、开关、详情和移除';
+      const shots = process.env.MIKU_CHECK_SHOTS;
+      if (shots) mkdirSync(shots, { recursive: true });
+      await checkResourcesFlow(window, profile, shots ? async name => writeFileSync(join(shots, name + '.png'), (await page.capturePage()).toPNG()) : undefined);
     } else if (process.argv.includes('--companion')) {
       stage = '陪伴：专注、在场、CRT 游戏、她自己的时间、回复等待';
       await checkCompanionFlow(window, process.env.MIKU_CHECK_SHOTS || join(tmpdir(), 'miku-check-shots'));

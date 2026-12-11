@@ -360,3 +360,43 @@ createInterface({ input: process.stdin }).on('line', line => {
     await work.close(); model.closeAllConnections(); await new Promise<void>(resolve => model.close(() => resolve())); tmp.cleanup();
   }
 });
+
+test('skills and packages switch off and on through Pi settings filters without touching files', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const resources = new PiResources(config);
+  const skill = tmp.dir('toggle skill');
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: toggled\ndescription: Toggle fixture.\n---\nBody.\n');
+  const pkg = tmp.dir('toggle package');
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'toggle-package', version: '1.0.0', pi: { skills: ['./skills'] } }));
+  mkdirSync(join(pkg, 'skills', 'inner'), { recursive: true });
+  writeFileSync(join(pkg, 'skills', 'inner', 'SKILL.md'), '---\nname: inner\ndescription: Package skill.\n---\nBody.\n');
+  try {
+    await resources.add(skill, false);
+    await resources.add(pkg, false);
+    const find = async () => {
+      const { items } = await resources.list();
+      return { skill: items.find(item => item.kind === 'skill' && item.name === 'toggled')!, pkg: items.find(item => item.kind === 'package')! };
+    };
+    const before = await find();
+    assert.equal(before.skill.status, 'ok');
+    assert.equal(before.pkg.status, 'ok');
+    assert.equal(await resources.change('disable', before.skill.id), '已停用。');
+    assert.equal(await resources.change('disable', before.pkg.id), '已停用。');
+    const off = await find();
+    assert.equal(off.skill.status, 'disabled');
+    assert.equal(off.pkg.status, 'disabled');
+    assert.equal(existsSync(before.skill.path!), true, 'disabling keeps the skill folder');
+    const settingsPath = join(config.dataDir, 'pi', 'settings.json');
+    const disabled = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    assert.deepEqual(disabled.packages[0].skills, []);
+    assert.equal(await resources.change('enable', before.skill.id), '已启用。');
+    assert.equal(await resources.change('enable', before.pkg.id), '已启用。');
+    const on = await find();
+    assert.equal(on.skill.status, 'ok');
+    assert.equal(on.pkg.status, 'ok');
+    const enabled = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    assert.equal(typeof enabled.packages[0], 'string', 'enabling restores the plain package entry');
+    assert.equal((enabled.skills ?? []).some((entry: string) => entry.startsWith('-')), false);
+    await assert.rejects(resources.change('disable', 'package:not-there'), /找不到此扩展包/);
+  } finally { tmp.cleanup(); }
+});

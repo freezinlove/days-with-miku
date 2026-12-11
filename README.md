@@ -350,7 +350,7 @@ npm run cli -- uninstall "SOURCE_FROM_RESOURCES"
 
 添加接受本地 Skill 目录或 `SKILL.md`、GitHub 的 `tree/<ref>/<子路径>` 单 Skill 链接、MCP JSON 和 Pi 包来源。Skill 连同支持文件复制到 `pi/skills`。Pi 包支持本地路径、npm（裸包名也可）和 Git。CLI／TUI 将本地相对路径按启动目录解析，卸载使用 `resources` 中的包来源。包先下载并用 Pi 检查资源再登记，这一步不运行扩展。结构有效但加载失败的扩展在会话加载时隔离。清单显示安装中、缺失和失败等状态，包的详情列出包含的资源。扩展会以当前用户权限运行代码。运行中不能移除 npm 或 Git 包，本地包只取消引用。断线后查看清单，不自动重复安装。
 
-MCP JSON 接受 `mcpServers`、VS Code 的 `servers` 和裸的名称映射。同名不会覆盖。不转换 VS Code 输入变量、Codex TOML、旧 SSE 或其他工具的插件格式。资源接口可启用、停用、移除或按需检查 MCP。检查复用 Pi 的 `mcp list --json`，只返回连接状态、工具名和简短错误，不返回命令参数和凭据。
+MCP JSON 接受 `mcpServers`、VS Code 的 `servers` 和裸的名称映射。同名不会覆盖。不转换 VS Code 输入变量、Codex TOML、旧 SSE 或其他工具的插件格式。资源接口可启用、停用和移除 Skill、Pi 包与 MCP，并按需检查 MCP。停用 Skill 只是不再加载，文件保留；停用 Pi 包时包内所有资源都不加载。检查复用 Pi 的 `mcp list --json`，只返回连接状态、工具名和简短错误，不返回命令参数和凭据。
 
 MCP 直接使用数据目录下的 `pi/mcp.json`，也可使用随依赖安装的 Pi CLI 管理它。在安装目录运行，先从 doctor 取得实际路径：
 
@@ -432,7 +432,7 @@ HTTP 仅监听 127.0.0.1，要求本机连接令牌并拒绝带 Origin 的浏览
 1. 安装锁定依赖、编译应用并运行 `npm test`。默认测试保护个人数据位置、工作目录、任务和消息，覆盖停止、持久化、重启和重复执行。
 2. Windows 上运行 `npm run desktop:check`。真实桌面接入本地模拟模型，发送写文件请求，再引用同一任务修改文件。检查模型实际收到的请求、worker、目录和磁盘内容。
 
-改动具体功能时按[实施指南的模块表](docs/开发实施指南.md#2-模块与数据归属)运行对应测试。例如改番茄钟可运行 `node --import tsx --test tests/pomodoro.test.ts` 和 `npm run desktop:check -- --pomodoro`；改陪伴体验（在场、主动开口、她自己的时间、CRT 游戏）运行 `npm run desktop:check -- --companion`，它在真实窗口里走一遍并把截图存到 `MIKU_CHECK_SHOTS` 指定的文件夹（未指定时为系统临时目录下的 `miku-check-shots`）；桌面检查通过后删除自己的临时数据目录，失败时保留并打印位置。`npm run test:all` 已包含模拟整天，想单独看整天时间线时再跑 `npm run sim:day`；改场景运行 `npm run scene:check`。桌面命令需要先构建。类型和模块边界用 `npm run check`，全量模块回归用 `npm run test:all`。涉及布局、缩放或剪贴板时在真实桌面核对改动。模型任务质量另行实测。[验收记录](docs/开发与验收记录.md)
+改动具体功能时按[实施指南的模块表](docs/开发实施指南.md#2-模块与数据归属)运行对应测试。例如改番茄钟可运行 `node --import tsx --test tests/pomodoro.test.ts` 和 `npm run desktop:check -- --pomodoro`；改「工具与扩展」页运行 `npm run desktop:check -- --resources`（添加、开关、详情、移除和 MCP 检查）；改陪伴体验（在场、主动开口、她自己的时间、CRT 游戏）运行 `npm run desktop:check -- --companion`，它在真实窗口里走一遍并把截图存到 `MIKU_CHECK_SHOTS` 指定的文件夹（未指定时为系统临时目录下的 `miku-check-shots`）；桌面检查通过后删除自己的临时数据目录，失败时保留并打印位置。`npm run test:all` 已包含模拟整天，想单独看整天时间线时再跑 `npm run sim:day`；改场景运行 `npm run scene:check`。桌面命令需要先构建。类型和模块边界用 `npm run check`，全量模块回归用 `npm run test:all`。涉及布局、缩放或剪贴板时在真实桌面核对改动。模型任务质量另行实测。[验收记录](docs/开发与验收记录.md)
 
 主 Agent 使用本地 Markdown 个人记忆。用户数据目录的 `memory/self.md` 写她对自己的认识和眼下的兴趣，`memory/journal/YYYY-MM.md` 按月存放完整手记。旧版本的 `memory/我.md` 和 `memory/笔记/` 在后台启动时原地改名为新名字，内容不动；新旧名字同时存在时不合并，使用新的，并在主对话里提示一次。她自己的时间的小结也会进入回顾，读到的和亲身做过的分开写。日常直接和她交流即可，也可以请她翻笔记、改正理解、忘掉某件事或查主对话原话。累计 10 个完成的用户回合后，独立后台 Pi 读这段对话，用原生文件工具直接改 Markdown。想核对原话时可翻主会话原记录。纠正会在当下对话生效，个人笔记在下一次回顾时整理。主对话安静一小时且窗口用量达到 70% 时，可以提前整理旧上下文。worker 和普通 session 继续使用原生 Pi。参见 [长期记忆与工作区上下文设计](docs/Miku%20长期记忆与工作区上下文设计.md) 和 [开发与验收记录](docs/开发与验收记录.md)。
 

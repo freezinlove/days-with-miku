@@ -407,8 +407,12 @@ export class PiResources {
           servers[name] = { ...entry, enabled: action === 'enable' };
         }
         writeJson(this.mcpConfig, { ...settings, mcpServers: servers });
-      } else if (action !== 'remove') throw new Error('只能启用或停用 MCP 服务。');
-      else if (!legacy && id.startsWith('skill:')) {
+      } else if (action !== 'remove') {
+        if (legacy) throw new Error('找不到此资源。');
+        if (id.startsWith('skill:')) await this.setSkillEnabled(id, action === 'enable');
+        else if (id.startsWith('package:')) await this.setPackageEnabled(id.slice(8), action === 'enable');
+        else throw new Error('找不到此资源。');
+      } else if (!legacy && id.startsWith('skill:')) {
         const { path, editable } = await this.detail(id);
         if (!path) throw new Error('找不到此 Skill。');
         const root = join(this.directory, 'skills');
@@ -444,7 +448,47 @@ export class PiResources {
         this.installs.delete(visible);
       }
       this.changed();
-      return action === 'remove' ? '已移除资源。' : action === 'enable' ? '已启用 MCP。' : '已停用 MCP。';
+      const label = id.startsWith('mcp:') ? ' MCP' : '';
+      return action === 'remove' ? '已移除资源。' : (action === 'enable' ? '已启用' : '已停用') + label + '。';
     } finally { this.changing = false; }
+  }
+
+  // The same exact-path patterns `pi config` writes: `-path` stops loading a skill, the file stays.
+  private async setSkillEnabled(id: string, enabled: boolean) {
+    const item = (await this.list()).items.find(item => item.id === id);
+    if (!item?.path) throw new Error('找不到此 Skill。');
+    const paths = [item.path, ...(basename(item.path) === skillFile ? [dirname(item.path)] : [])];
+    const targets = new Set(paths.flatMap(path => [path, relative(this.directory, path)]));
+    const { settings } = this.manager();
+    const kept = (settings.getGlobalSettings().skills ?? []).filter(entry => !(/^[!+-]/.test(entry) && targets.has(entry.slice(1))));
+    settings.setSkillPaths(enabled ? kept : [...kept, ...paths.map(path => '-' + path)]);
+    await settings.flush();
+    this.checkSettings(settings);
+    if (enabled && (await this.list()).items.find(item => item.id === id)?.status === 'disabled') {
+      // A broader exclusion still applies; an exact inclusion overrides it.
+      settings.setSkillPaths([...kept, '+' + item.path]);
+      await settings.flush();
+      this.checkSettings(settings);
+    }
+  }
+
+  // Pi's package filters: `[]` loads none of a type. Enabling drops only those empty filters,
+  // so narrower filters the user wrote by hand stay as they were.
+  private async setPackageEnabled(visible: string, enabled: boolean) {
+    const kinds = ['extensions', 'skills', 'prompts', 'themes'] as const;
+    const { settings } = this.manager();
+    const packages = [...(settings.getGlobalSettings().packages ?? [])];
+    const index = packages.findIndex(entry => publicSource(typeof entry === 'string' ? entry : entry.source) === visible);
+    if (index < 0) throw new Error('找不到此扩展包。');
+    const current = packages[index]!;
+    const entry = typeof current === 'string' ? { source: current } : { ...current };
+    for (const kind of kinds) {
+      if (!enabled) entry[kind] = [];
+      else if (entry[kind]?.length === 0) delete entry[kind];
+    }
+    packages[index] = Object.keys(entry).length > 1 ? entry : entry.source;
+    settings.setPackages(packages);
+    await settings.flush();
+    this.checkSettings(settings);
   }
 }
