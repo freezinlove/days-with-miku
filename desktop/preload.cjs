@@ -27,7 +27,8 @@ if (desktopPage) contextBridge.exposeInMainWorld('miku', {
     // Dropped files carry their path only through webUtils; main tells files from folders.
     dropped: files => ipcRenderer.invoke('files:kinds', [...files].map(file => webUtils.getPathForFile(file)).filter(Boolean)),
     capture: rect => ipcRenderer.invoke('files:capture', rect) },
-  preview: { open: (taskId, file, runId) => ipcRenderer.invoke('preview:open', taskId, file, runId), openPath: (taskId,file,runId,folder) => ipcRenderer.invoke('preview:open-path',taskId,file,runId,folder), close: url => ipcRenderer.invoke('preview:close', url) },
+  preview: { open: (taskId, file, runId) => ipcRenderer.invoke('preview:open', taskId, file, runId), openPath: (taskId,file,runId,folder) => ipcRenderer.invoke('preview:open-path',taskId,file,runId,folder), close: url => ipcRenderer.invoke('preview:close', url),
+    onChanged: callback => listen('preview:changed', callback) },
   chatLinkMenu: target => ipcRenderer.invoke('chat:link-menu', target).catch(error => {
     throw new Error(error.message.replace(/^Error invoking remote method 'chat:link-menu': Error:\s*/, ''));
   }),

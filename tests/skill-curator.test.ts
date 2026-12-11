@@ -49,7 +49,7 @@ test('Pi skill usage and review provenance reach the shared HTTP library', { tim
     }));
     return answer(res, 'fixture done');
   });
-  const data = f.config.dataDir, root = join(f.pi, 'skills');
+  const data = f.config.dataDir, root = join(f.pi, 'miku-skills');
   f.config.auxiliary!.background_review.enabled = false;
   const shared = put(join(root, 'tools', 'actual-dir'), 'existing');
   put(join(root, 'fallback'));
@@ -225,7 +225,7 @@ test('Curator waits for all work and first eligible tick only seeds; linked dirs
   const notices: WorkEvent[] = [];
   work.subscribe(event => { if (event.type === 'notice') notices.push(event); });
   try {
-    const root = join(data, 'pi', 'skills');
+    const root = join(data, 'pi', 'miku-skills');
     const pending = work.createSession('user', 'queued-only', tmp.dir('project'));
     const run: RunRecord = { id: 'admission-queue-fixture', sessionId: pending.id, input: 'queued', source: 'user',
       status: 'queued', startedAt: '', directives: [] };
@@ -244,6 +244,9 @@ test('Curator waits for all work and first eligible tick only seeds; linked dirs
       }
       db.prepare('INSERT INTO skill_activity (name,path,managed,managedAt) VALUES (?,?,1,?)').run(name, path, iso(epoch - 31 * day));
     }
+    const userSkill = join(data, 'pi', 'skills', 'user-retired');
+    put(userSkill, 'user-retired');
+    db.prepare('INSERT INTO skill_activity (name,path,managed,managedAt) VALUES (?,?,1,?)').run('user-retired', userSkill, iso(epoch - 31 * day));
     await work.send(work.companionId, 'busy');
     now += 3000; work.backgroundTick();
     await until(() => factory.pending.has(work.companionId));
@@ -265,6 +268,8 @@ test('Curator waits for all work and first eligible tick only seeds; linked dirs
     assert.equal(row(db, 'aging')?.archivedAt, iso(now));
     assert.equal(row(db, 'link')?.archivedAt, null);
     assert.equal(row(db, 'missing')?.archivedAt, null);
+    assert.equal(row(db, 'user-retired')?.archivedAt, null);
+    assert.ok(existsSync(join(userSkill, 'SKILL.md')));
     assert.ok(existsSync(join(root, 'link', 'SKILL.md')));
     assert.equal(notices.length, 1);
     assert.equal(notices[0]!.level, 'warning');

@@ -130,7 +130,7 @@ export async function checkDesktopWrite(window, profile) {
     const task = before.tasks.find(t => t.title === '写入链路验收');
     assert.ok(task);
     worker = task.id;
-    const session = before.sessions.find(s => s.id === worker);
+    const session = before.sessions.find(s => s.id === task.sessionId);
     assert.equal(session.cwd, cwd);
     assert.deepEqual(session.model, { provider, id: 'writer' });
     const waitForCompletion = () => until(async () => {
@@ -153,8 +153,8 @@ export async function checkDesktopWrite(window, profile) {
     await until(() => readFileSync(file, 'utf8') === 'second', 'second written to disk');
     await waitForCompletion();
     const after = await request(dir, '/snapshot');
-    assert.deepEqual(after.tasks.map(t => [t.id, t.sessionId]), [[task.id, worker]]);
-    assert.equal(after.sessions.find(s => s.id === worker)?.cwd, cwd);
+    assert.deepEqual(after.tasks.map(t => [t.id, t.sessionId]), [[task.id, task.sessionId]]);
+    assert.equal(after.sessions.find(s => s.id === task.sessionId)?.cwd, cwd);
     assert.deepEqual([...models], ['writer']);
     assert.ok(referencedWorker, '后续要求应引用原 worker');
     assert.deepEqual(late, [], '超出原测试时限的操作');

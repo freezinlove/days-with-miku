@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { DefaultPackageManager, SettingsManager, loadSkills, parseFrontmatter, type ResolvedPaths } from '@earendil-works/pi-coding-agent';
 import type { AppConfig } from '../config.js';
-import type { ResourceAddResult, ResourceDetail, ResourceInfo, ResourceItem } from '../protocol.js';
+import type { ResourceAddResult, ResourceDetail, ResourceImportSources, ResourceInfo, ResourceItem } from '../protocol.js';
 import { capturePiPackageOutput, checkPiMcp, piResourceHelpers, webAccessId, webAccessName } from './native.js';
 
 const exec = promisify(execFile);
@@ -81,7 +81,7 @@ function packageError(cause: unknown): Error {
 // process-level setting. A backend process owns exactly one Miku data directory.
 export function configurePiDirectory(dataDir: string): string {
   const directory = resolve(dataDir, 'pi');
-  mkdirSync(directory, { recursive: true });
+  mkdirSync(join(directory, 'miku-skills'), { recursive: true });
   process.env.PI_CODING_AGENT_DIR = directory;
   return directory;
 }
@@ -149,6 +149,13 @@ export class PiResources {
     return loadSkills({ cwd: this.directory, agentDir: this.directory, includeDefaults: false, skillPaths: [path] });
   }
 
+  private get mikuSkills() { return join(this.directory, 'miku-skills'); }
+
+  private isMikuSkill(path: string) {
+    return within(this.mikuSkills, path) || (existsSync(path) && existsSync(this.mikuSkills)
+      && within(realpathSync(this.mikuSkills), realpathSync(path)));
+  }
+
   private editable(path: string) {
     const root = join(this.directory, 'skills');
     if (!within(root, path) || !existsSync(path)) return false;
@@ -162,7 +169,7 @@ export class PiResources {
     const prompts = resources.prompts.filter(belongs), extensions = resources.extensions.filter(belongs);
     const themes = resources.themes.filter(belongs);
     const contents = {
-      skills: skills.flatMap(r => this.skills(r.path).skills.map(skill => skill.name)),
+      skills: skills.flatMap(r => this.skills(r.path).skills.filter(skill => !this.isMikuSkill(skill.filePath)).map(skill => skill.name)),
       prompts: prompts.map(r => basename(r.path, extname(r.path))),
       extensions: extensions.map(r => basename(r.path)),
     };
@@ -212,7 +219,7 @@ export class PiResources {
       const expected = statSync(r.path, { throwIfNoEntry: false })?.isDirectory() ? join(r.path, skillFile) : r.path;
       for (const { name, description, filePath: path } of skills.length ? skills : [{ name: basename(dirname(expected)), description: undefined, filePath: expected }]) {
         const id = 'skill:' + path;
-        if (items.has(id) || (existsSync(path) && packaged.has(realpathSync(path)))) continue;
+        if (this.isMikuSkill(path) || items.has(id) || (existsSync(path) && packaged.has(realpathSync(path)))) continue;
         const status = !existsSync(path) ? 'missing' : !r.enabled ? 'disabled' : skills.length ? 'ok' : 'failed';
         items.set(id, { id, kind: 'skill', name, summary: description, source: dirname(path), path,
           editable: this.editable(path), status, ...(status === 'failed' ? { error: '无法读取 Skill 名称或描述。' } : {}) });
@@ -233,8 +240,9 @@ export class PiResources {
     const own = (name: string, item?: ResourceItem) => { if (item) owners.set(name, [...new Set([...owners.get(name) ?? [], item])]); };
     for (const item of items.values()) if (item.kind === 'skill' && (item.status === 'ok' || item.status === 'failed')) own(item.name, item);
     for (const r of paths.skills) if (r.enabled && r.metadata.origin === 'package' && r.metadata.scope === 'user')
-      for (const { name } of this.skills(r.path).skills) own(name, items.get('package:' + publicSource(r.metadata.source)));
-    for (const group of owners.values()) if (group.length > 1) for (const item of group) item.duplicate = true;
+      for (const { name, filePath } of this.skills(r.path).skills) if (!this.isMikuSkill(filePath)) own(name, items.get('package:' + publicSource(r.metadata.source)));
+    const mikuNames = new Set(this.skills(this.mikuSkills).skills.map(skill => skill.name));
+    for (const [name, group] of owners) if (group.length > 1 || mikuNames.has(name)) for (const item of group) item.duplicate = true;
     return { directory: this.directory, mcpConfig: this.mcpConfig,
       packages: configured.map(item => ({ source: publicSource(item.source), installed: !!item.installedPath })), items: [...items.values()] };
   }
@@ -437,9 +445,43 @@ export class PiResources {
     } finally { this.changing = false; }
   }
 
-  private async skillNames() {
-    const { items } = await this.list();
-    return new Set(items.flatMap(item => item.kind === 'skill' ? [item.name] : item.contents?.skills ?? []));
+  private async loadedSkillNames() {
+    const { packages } = this.manager();
+    const paths = await packages.resolve(async () => 'skip');
+    return new Set([...paths.skills.filter(r => r.enabled).map(r => r.path), this.mikuSkills]
+      .flatMap(path => this.skills(path).skills.map(skill => skill.name)));
+  }
+
+  async importSources(home = process.env.HOME || homedir()): Promise<ResourceImportSources> {
+    const sources: ResourceImportSources['sources'] = [];
+    for (const [app, folder] of [['Codex', '.codex'], ['Claude Code', '.claude']] as const) {
+      const dir = resolve(home, folder, 'skills');
+      if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
+      const skills: ResourceImportSources['sources'][number]['skills'] = [];
+      const scan = (path: string) => {
+        const file = join(path, skillFile);
+        if (lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+          try {
+            const { frontmatter: { name, description } } = parseFrontmatter(readFileSync(file, 'utf8'));
+            if (typeof name === 'string' && skillName.test(name) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name)
+              && typeof description === 'string' && description.trim()) {
+              skills.push({ name, description: description.trim(), path, exists: false });
+            }
+          } catch { /* A malformed manifest must not hide the other Skills. */ }
+        }
+        for (const entry of readdirSync(path, { withFileTypes: true })) {
+          if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules') scan(join(path, entry.name));
+        }
+      };
+      scan(dir);
+      skills.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
+      sources.push({ app, dir, skills });
+    }
+    if (sources.some(source => source.skills.length)) {
+      const names = await this.loadedSkillNames();
+      for (const { skills } of sources) for (const skill of skills) skill.exists = names.has(skill.name);
+    }
+    return { sources };
   }
 
   async add(input: string, background: boolean, failed?: (error: unknown) => void,
@@ -473,7 +515,9 @@ export class PiResources {
       if (!scan.skills.length) throw new Error('这个仓库里没有找到 Skill，也不是 Pi 包。');
       if (scan.skills.length === 1) return copy(scan.commit, scan.skills);
       if (!background) throw new Error('这里有 ' + scan.skills.length + ' 个 Skill：' + scan.skills.map(skill => skill.name).join('、') + '。请贴其中一个 Skill 目录的链接。');
-      const names = await this.skillNames();
+      const { items } = await this.list();
+      const names = new Set([...items.flatMap(item => item.kind === 'skill' ? [item.name] : item.contents?.skills ?? []),
+        ...this.skills(this.mikuSkills).skills.map(skill => skill.name)]);
       return { status: 200, message: '', choose: { source: input.trim(), commit: scan.commit,
         skills: scan.skills.map(skill => ({ ...skill, exists: names.has(skill.name) })) } };
     }

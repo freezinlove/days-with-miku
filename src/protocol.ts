@@ -82,6 +82,8 @@ export type ArcadeRequest = { game: ArcadeGame; score: number } | { herPlay: tru
 export interface ArcadeResult { board: ArcadeBoard; her?: { game: ArcadeGame; score: number } }
 // RunRecord.mergedDirectives counts the leading directives sent with input in the initial prompt.
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord } from './work/index.js';
+/** GET and POST /about-you: the whole of memory/about-you.md. */
+export interface AboutYou { text: string; }
 /** POST /typing reports whether the composer contains a draft, only when that changes. */
 export interface TypingRequest { draft: boolean; }
 export interface TypingReceipt { ok: true; }
@@ -107,6 +109,9 @@ export interface ResourceChoice {
   source: string;
   commit: string;
   skills: { path: string; name: string; description?: string; exists: boolean }[];
+}
+export interface ResourceImportSources {
+  sources: { app: string; dir: string; skills: { name: string; description: string; path: string; exists: boolean }[] }[];
 }
 export interface ResourceAddResult {
   message: string;

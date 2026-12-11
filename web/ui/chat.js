@@ -75,11 +75,12 @@ export function resolveHere(target, cwd) {
 // Links in her messages are chips: local files open in the panel, web links show their domain.
 function chipLinks(renderFile, cwd) {
   return (label, rawHref, embed) => {
-    const delivered = renderFile?.(label, rawHref, embed);
-    if (delivered !== undefined || embed === undefined || embed) return delivered;
     let target = rawHref;
     try { target = decodeURIComponent(rawHref); } catch { /* Literal filename. */ }
     target = resolveHere(target, cwd);
+    // Reported files are matched by absolute path, so a link relative to her directory finds them too.
+    const delivered = renderFile?.(label, target, embed);
+    if (delivered !== undefined || embed === undefined || embed) return delivered;
     const href = target === rawHref || !absolute.test(target) ? rawHref : target;
     // A label that only repeats the path shows the file name instead.
     const named = label && resolveHere(label.replace(/\\/g, '/'), cwd).replace(/\\/g, '/') !== target.replace(/\\/g, '/') ? label : '';
@@ -93,7 +94,7 @@ function domain(url) {
 const bareUrls = html => html.replace(/<a data-href="(https?:[^"]+)">\1<\/a>/g,
   (_, url) => `<a class="lk" data-href="${url}" title="${url}">${esc(domain(url.replaceAll('&amp;', '&')))}</a>`);
 
-export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) {
+export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, onHer }) {
   const $ = id => document.getElementById(id);
   const chat = $('chat'), stream = $('stream'), input = $('input'), ctxRow = $('ctx'), comp = $('comp');
   const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
@@ -118,13 +119,16 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
   const paced = new Map();
   function reveal(key, parts) {
     let pace = paced.get(key);
-    if (!pace) paced.set(key, pace = { shown: primed ? 1 : Infinity, timer: 0 });
+    if (!pace) paced.set(key, pace = { shown: primed ? 1 : Infinity, heard: primed ? 0 : Infinity, timer: 0 });
     if (pace.shown < parts.length && !pace.timer) {
       const next = parts[pace.shown];
       pace.timer = setTimeout(() => { pace.timer = 0; pace.shown++; render(store.state); },
         paceMs(next.kind === 'sticker' ? '' : (next.title || '') + next.text));
     }
-    return Math.min(pace.shown, parts.length);
+    const visible = Math.min(pace.shown, parts.length);
+    // Each new bubble of hers is announced once; what was there on opening is not.
+    if (visible > pace.heard) { pace.heard = visible; onHer?.(); }
+    return visible;
   }
 
   // ---- transcript ----
@@ -155,9 +159,15 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     return { pending, more };
   }
   // When a message first showed: its record time for history, the moment it appeared for new ones.
+  // A new message never sorts above one that showed before it, even if the clock was set back.
   const shownAt = new Map();
+  let lastShown = 0;
   const seenAt = (key, recorded) => {
-    if (!shownAt.has(key)) shownAt.set(key, primed ? Date.now() : recorded || Date.now());
+    if (!shownAt.has(key)) {
+      const at = primed ? Math.max(Date.now(), lastShown) : recorded || Date.now();
+      shownAt.set(key, at);
+      if (primed) lastShown = at;
+    }
     return shownAt.get(key);
   };
   function items(state) {
@@ -201,7 +211,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       }
       split ??= list.length;
       if (waiting || more) revealing = true;
-      if (waiting || more || liveRun && (!text || pending || preview?.textDone) && !outreachLike && !(userTyping && run.status === 'queued')) {
+      // While a sent message waits for the user to stop writing, she has not started: no dots yet.
+      if (waiting || more || run.status === 'running' && (!text || pending || preview?.textDone) && !outreachLike) {
         list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub">${dots}</div>` });
         // Model retries and waits are system facts, shown in plain text.
         if (preview?.activity) list.push({ key: run.id + '/activity', sys: true, html: esc(preview.activity) });
@@ -440,7 +451,12 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     ctxRow.onclick = event => {
       const button = event.target.closest('button');
       if (!button) return;
-      if (button.hasAttribute('data-remove')) return removeAnnotation(groups[Number(button.dataset.remove)]);
+      if (button.hasAttribute('data-remove')) {
+        // Removing them here removes the marks on the result too.
+        const draft = groups[Number(button.dataset.remove)];
+        draft.consume([...draft.notes]);
+        return removeAnnotation(draft);
+      }
       if (button.hasAttribute('data-clear-files')) { attachments = []; renderContext(); return; }
       if (context) setContext(groups.length ? {taskId:context.taskId,annotations:groups} : null);
     };

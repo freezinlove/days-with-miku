@@ -22,13 +22,14 @@ const piEntries = (ref: string): Packet[] => readFileSync(ref, 'utf8').trim().sp
 const messageText = (message: Packet) => typeof message.content === 'string' ? message.content
   : message.content?.filter((part: Packet) => part.type === 'text').map((part: Packet) => part.text).join('');
 
-test('external and package skills stay read-only; candidate metadata and full diff are independent of reply text', async () => {
-  const tmp = temporary(), data = tmp.dir('state'), root = tmp.dir('state/pi/skills');
-  const first = join(tmp.dir('state/pi/skills/export-report'), 'SKILL.md');
+test('user, external and package skills stay read-only and block same-name creation; candidate metadata and full diff are independent of reply text', async () => {
+  const tmp = temporary(), data = tmp.dir('state'), root = tmp.dir('state/pi/miku-skills');
+  const first = join(tmp.dir('state/pi/miku-skills/export-report'), 'SKILL.md');
   const pkg = join(tmp.dir('state/pi/skills/a-local-package/skills/pkg-method'), 'SKILL.md');
   const external = join(tmp.dir('external/skill/other-method'), 'SKILL.md');
+  const user = join(tmp.dir('state/pi/skills/user-method'), 'SKILL.md');
   const body = original + Array.from({length: 70}, (_, i) => 'unchanged-' + i).join('\n') + '\n';
-  for (const [path, name] of [[first, 'export-report'], [pkg, 'pkg-method'], [external, 'other-method']] as const)
+  for (const [path, name] of [[first, 'export-report'], [pkg, 'pkg-method'], [external, 'other-method'], [user, 'user-method']] as const)
     writeFileSync(path, body.replace('export-report', name));
   const db = new Candidates(data);
   try {
@@ -36,12 +37,14 @@ test('external and package skills stay read-only; candidate metadata and full di
       { name: 'export-report', description: 'fixture', filePath: first },
       { name: 'pkg-method', description: 'fixture', filePath: pkg, packaged: true },
       { name: 'other-method', description: 'fixture', filePath: external },
+      { name: 'user-method', description: 'fixture', filePath: user },
     ], () => true, db, source, undefined, undefined, true);
     const [, view, manage] = review.tools();
     const edit = (name: string) => ({ name, action: 'patch', old_string: 'Write the report.', new_string: 'Verify the final report.' });
-    for (const name of ['pkg-method', 'other-method']) {
+    for (const name of ['pkg-method', 'other-method', 'user-method']) {
       assert.match(JSON.stringify(await view!.execute({ name })), /Write the report/);
-      await assert.rejects(manage!.execute({ operations: [edit(name)] }), /只读，请新建/);
+      await assert.rejects(manage!.execute({ operations: [edit(name)] }), /用户的 Skill 只读，请新建/);
+      await assert.rejects(manage!.execute({ operations: [{ name, action: 'create', category: 'new-group', content: body.replace('export-report', name) }] }), /已有同名技能/);
     }
     await assert.rejects(manage!.execute({ operations: [{ name: 'not-export-report', action: 'create', content: original }] }), /目录名.*一致/);
     await view!.execute({ name: 'export-report' });
@@ -59,8 +62,86 @@ test('external and package skills stay read-only; candidate metadata and full di
   } finally { db.close(); tmp.cleanup(); }
 });
 
+test('startup migrates known legacy Skill folders and activity without breaking later undo', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const legacy = (name: string) => join(tmp.dir('state/pi/skills/verify/' + name), 'SKILL.md');
+  const dir = (name: string) => join(config.dataDir, 'pi', 'miku-skills', 'verify', name);
+  const old = legacy('local-page-verify'), collision = legacy('collision'), untracked = legacy('untracked');
+  const note = join(tmp.dir('state/pi/skills/verify/local-page-verify/references'), 'guide.md');
+  const newMain = join(dir('local-page-verify'), 'SKILL.md'), newNote = join(dir('local-page-verify'), 'references', 'guide.md');
+  const initial = original.replace('export-report', 'local-page-verify'), after = initial + 'Extra check.\n';
+  const authored = new Candidates(config.dataDir);
+  const candidate = (name: string, main: string, before: string | null, content: string, more: { main: string; path: string; before: null; after: string }[] = []) =>
+    authored.stage(name, 'old record', source, [{ main, path: main, before, after: content }, ...more])!;
+  const created = candidate('local-page-verify', old, null, initial, [{ main: old, path: note, before: null, after: 'Guide.\n' }]);
+  const patched = candidate('local-page-verify', old, initial, after);
+  const skipped = candidate('collision', collision, null, initial.replace('local-page-verify', 'collision'));
+  authored.saveDraft('draft', JSON.stringify({ ids: [patched], entries: [['local-page-verify', old, [{ main: old, path: old, before: initial, after }]]] }));
+  authored.close();
+  const recorded = new DatabaseSync(join(config.dataDir, 'skill-candidates.sqlite'));
+  try {
+    for (const id of [created, patched, skipped]) recorded.prepare("UPDATE candidates SET body=json_set(body,'$.status','applied','$.auto',json('true')) WHERE id=?").run(id);
+    recorded.prepare("UPDATE candidates SET body=json_set(body,'$.createdDirectories',json(?)) WHERE id=?").run(JSON.stringify([dirname(note), dirname(old), dirname(dirname(old))]), created);
+    recorded.prepare('INSERT INTO skill_activity (name,path,usedAt,managed,pinned) VALUES (?,?,?,1,1)').run('local-page-verify', dirname(old), '2026-12-10T00:00:00.000Z');
+  } finally { recorded.close(); }
+  writeFileSync(old, after);
+  writeFileSync(note, 'Guide.\n');
+  writeFileSync(untracked, 'This user folder has no candidate.');
+  writeFileSync(collision, 'Legacy collision.');
+  const keptTarget = join(tmp.dir('state/pi/miku-skills/verify/collision'), 'SKILL.md');
+  writeFileSync(keptTarget, 'Existing destination.');
+  const open = () => startServer(config, new ControlledFactory());
+  let app = await open();
+  try {
+    assert.equal(existsSync(dirname(old)), false);
+    assert.equal(readFileSync(newMain, 'utf8'), after);
+    assert.equal(readFileSync(newNote, 'utf8'), 'Guide.\n');
+    assert.deepEqual(app.work.skills.list().find(item => item.id === created)?.files, [newNote, newMain].sort((a,b) => a.localeCompare(b)));
+    assert.equal(JSON.parse(app.work.skills.candidates.draft('draft')!).entries[0][1], newMain);
+    const activity = new DatabaseSync(join(config.dataDir, 'skill-candidates.sqlite'));
+    try { assert.deepEqual({ ...activity.prepare('SELECT path,usedAt,pinned FROM skill_activity WHERE name=?').get('local-page-verify') },
+      { path: dir('local-page-verify'), usedAt: '2026-12-10T00:00:00.000Z', pinned: 1 }); }
+    finally { activity.close(); }
+    assert.equal(readFileSync(collision, 'utf8'), 'Legacy collision.');
+    assert.equal(readFileSync(keptTarget, 'utf8'), 'Existing destination.');
+    assert.deepEqual(app.work.skills.list().find(item => item.id === skipped)?.files, [collision]);
+    assert.equal(readFileSync(untracked, 'utf8'), 'This user folder has no candidate.');
+    await app.close();
+    app = await open();
+    assert.equal(readFileSync(newMain, 'utf8'), after);
+    assert.deepEqual(app.work.skills.list().find(item => item.id === patched)?.files, [newMain]);
+    await assert.rejects(request(config.dataDir, '/skills/' + created + '/undo', {}), /后续|变化/);
+    await request(config.dataDir, '/skills/' + patched + '/undo', {});
+    assert.equal(readFileSync(newMain, 'utf8'), initial);
+    await request(config.dataDir, '/skills/' + created + '/undo', {});
+    assert.equal(existsSync(dir('local-page-verify')), false);
+    assert.equal(existsSync(untracked), true);
+    assert.equal(existsSync(collision), true);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('a worker can still use ordinary Pi write and edit on a user Skill', async () => {
+  const steps = ['write', 'edit'];
+  const f = await fixture({}, (packet, response) => {
+    if (packet.tools?.some((tool: Packet) => tool.function.name === 'task_start')) return answer(response, 'received');
+    const next = steps.shift();
+    if (next === 'write') return answer(response, { name: next, args: { path: skill, content: original } });
+    if (next === 'edit') return answer(response, { name: next, args: { path: skill, edits: [{ oldText: 'Write the report.', newText: 'Verify after writing.' }] } });
+    return answer(response, 'done');
+  });
+  const skill = join(f.tmp.dir('state/pi/skills/export-report'), 'SKILL.md');
+  const app = await startServer(f.config);
+  try {
+    const task = app.work.delegate('直接改我的 Skill', '用户明确要求直接改 Skill 文件', f.cwd);
+    await app.work.wait(task.sessionId);
+    assert.equal(app.work.getRun(task.runId).status, 'returned');
+    assert.match(readFileSync(skill, 'utf8'), /Verify after writing/);
+    assert.deepEqual(app.work.skills.list(), []);
+  } finally { await app.close(); await f.close(); }
+});
+
 test('a hung Hermes scanner times out before a candidate or file is written', async t => {
-  const tmp = temporary(), data = tmp.dir('state'), root = tmp.dir('state/pi/skills');
+  const tmp = temporary(), data = tmp.dir('state'), root = tmp.dir('state/pi/miku-skills');
   const db = new Candidates(data);
   const spawn = childProcess.spawn;
   let exited = Promise.resolve();
@@ -98,7 +179,7 @@ test('a previously staged external candidate still cannot write outside the shar
   try {
     const id = work.skills.candidates.stage('export-report', 'old fixture', source,
       [{ main: path, path, before: original, after: original + 'new paragraph' }])!;
-    await assert.rejects(work.skills.decide(id, 'approve'), /涉及外部 Skill/);
+    await assert.rejects(work.skills.decide(id, 'approve'), /涉及用户的 Skill/);
     assert.equal(readFileSync(path, 'utf8'), original);
     assert.equal((await work.skills.decide(id, 'reject')).status, 'rejected');
   } finally { await work.close(); tmp.cleanup(); }
@@ -124,17 +205,17 @@ test('scan rejection is reported in review result even when the model gives a pl
     assert.equal(reviews[0]?.status, 'returned');
     assert.match(reviews[0]!.result!, /^未能提交改动：.*binary_file/);
     assert.doesNotMatch(reviews[0]!.result!, /没有新候选/);
-    assert.equal(existsSync(join(f.pi, 'skills/export-report')), false);
+    assert.equal(existsSync(join(f.pi, 'miku-skills/export-report')), false);
   } finally { await app.close(); await f.close(); }
 });
 
 test('Hermes ordered operations, fresh reads, persistent diff/approval/undo, script checks and file conflicts', async () => {
-  const tmp = temporary(), data = tmp.dir('state'), base = tmp.dir('state/pi/skills/export-report'), path = join(base, 'SKILL.md');
-  const scripts = tmp.dir('state/pi/skills/export-report/scripts'), elsewhere = tmp.dir('elsewhere');
+  const tmp = temporary(), data = tmp.dir('state'), base = tmp.dir('state/pi/miku-skills/export-report'), path = join(base, 'SKILL.md');
+  const scripts = tmp.dir('state/pi/miku-skills/export-report/scripts'), elsewhere = tmp.dir('elsewhere');
   writeFileSync(path, original);
   let db = new Candidates(data);
   try {
-    const review = new SkillReview(tmp.dir('state/pi/skills'), () => [{ name: 'export-report', description: 'export', filePath: path }], () => true, db, source, undefined, undefined, true);
+    const review = new SkillReview(tmp.dir('state/pi/miku-skills'), () => [{ name: 'export-report', description: 'export', filePath: path }], () => true, db, source, undefined, undefined, true);
     const [list, view, manage] = review.tools();
     const patch = { name: 'export-report', action: 'patch', old_string: 'Write the report.', new_string: 'Write and reopen the report.' };
     assert.equal((await list!.execute({}) as { count: number }).count, 1);
@@ -229,7 +310,7 @@ test('ordinary session counts model iterations including final text, Pi review t
     return answer(res, [read, read]);
   });
   f.config.skills = { creation_nudge_interval: 4, write_approval: true };
-  const skillDir = f.tmp.dir('state/pi/skills/export-report');
+  const skillDir = f.tmp.dir('state/pi/miku-skills/export-report');
   writeFileSync(join(skillDir,'SKILL.md'),original);
   writeFileSync(join(f.cwd,'input.txt'),'TOOL_EVIDENCE');
   const server = await startServer(f.config);
@@ -352,7 +433,7 @@ test('forked review preserves the worker wire prefix, blocks writes, cancels dia
   const work = new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config), companionPrompt: '',
     notifyCompanion: false, automaticSkillReviews: false, skillWriteApproval: true });
   try {
-    const input = join(f.cwd, 'input.txt'), skill = join(f.tmp.dir('state/pi/skills/export-report'), 'SKILL.md');
+    const input = join(f.cwd, 'input.txt'), skill = join(f.tmp.dir('state/pi/miku-skills/export-report'), 'SKILL.md');
     writeFileSync(input, 'ORIGINAL_FILE');
     writeFileSync(skill, original);
     writeFileSync(join(f.cwd, 'AGENTS.md'), 'PROJECT_CONTEXT_FOR_BOTH');
@@ -548,7 +629,7 @@ test('a foreground proposal immediately stages without activation and restarts t
     for(const input of ['one','two','CREATE_FOREGROUND','next']) {await work.send(s.id,input);await work.wait(s.id);}
     assert.equal(work.skills.list().length,1);
     assert.equal(work.skills.status().length,0);
-    assert.ok(!existsSync(join(f.pi,'skills/export-report/SKILL.md')));
+    assert.ok(!existsSync(join(f.pi,'miku-skills/export-report/SKILL.md')));
     const record=work.snapshot().runs.find(r=>r.input==='CREATE_FOREGROUND')!;
     assert.equal(record.evidence?.skillManaged,true);
     assert.equal(record.evidence?.modelIterations,1);
@@ -647,7 +728,7 @@ for (const patch of [false, true]) test(patch
     }
     return answer(res, 'model reply is not the review summary');
   });
-  const path = join(f.pi, 'skills/export-report/SKILL.md');
+  const path = join(f.pi, 'miku-skills/export-report/SKILL.md');
   const app = await startServer(f.config);
   try {
     const { work } = app, task = work.delegate('报表', '检查导出', f.cwd);
@@ -698,7 +779,7 @@ test('direct review reports approval syntax failure to the model and discards it
     assert.match(messageText(response), /语法检查失败/);
     assert.match(work.skills.status()[0]!.result!, /^未能提交改动：.*语法检查失败/);
     assert.deepEqual(work.skills.list(), []);
-    assert.equal(existsSync(join(f.pi, 'skills/export-report')), false);
+    assert.equal(existsSync(join(f.pi, 'miku-skills/export-report')), false);
   } finally { await app.close(); await f.close(); }
 });
 
@@ -731,7 +812,7 @@ test('skills settings persist and emit SSE, and new foreground workers use the c
       const entry = (await get()).candidates.find(c => c.name === name)!;
       assert.equal(entry.status, writeApproval ? 'pending' : 'applied');
       assert.equal(entry.auto, writeApproval ? undefined : true);
-      const file = join(f.pi, 'skills', name, 'SKILL.md');
+      const file = join(f.pi, 'miku-skills', name, 'SKILL.md');
       if (writeApproval) assert.equal(existsSync(file), false);
       else assert.equal(readFileSync(file, 'utf8'), createSkill(name).content);
       const wire = f.requests.find(packet => messageText(packet.messages.at(-1)) === 'CREATE ' + name)!;
@@ -743,7 +824,7 @@ test('skills settings persist and emit SSE, and new foreground workers use the c
       assert.match(guidance, /When you work out a non-trivial workflow, record it with skill_manage for future reuse\./);
       const tool = wire.tools.find((t: Packet) => t.function.name === 'skill_manage');
       assert.ok(tool.function.description.endsWith(writeApproval ? '成功时整批暂存为一项候选，用户启用后写入正式文件。'
-        : '成功时立即写入，用户可以在「做法」中恢复原来的。'));
+        : '成功时立即写入，用户可以在「做法」中撤销。'));
       await app.work.wait(app.work.companionId);
     }
   } finally { abort.abort(); await listening; await app.close(); await f.close(); }
@@ -754,7 +835,7 @@ test('review changes only appear once in the main environment, never in own time
   const tmp = temporary(), factory = new ControlledFactory();
   const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory,
     now: clock.now, random: () => 0, defaultModel: () => ({ provider: 'fake', id: 'fake' }) });
-  const db = work.skills.candidates, cwd = tmp.dir('project'), root = tmp.dir('state/pi/skills');
+  const db = work.skills.candidates, cwd = tmp.dir('project'), root = tmp.dir('state/pi/miku-skills');
   const open = work.createSession('user', '可提及', cwd), hidden = work.createSession('user', '私有', cwd);
   const seed = (name: string, id = open.id, title?: string, review = true) => db.stage(name, 'reason', { ...source, sessionId: id }, [
     { path: join(root, name, 'SKILL.md'), before: null, after: createSkill(name).content },
@@ -819,7 +900,7 @@ test('ordinary chat receives skill changes once before replying, never on a gree
   try {
     const session = work.createSession('user', '做法来源', tmp.dir('project'));
     const seed = (name: string) => db.stage(name, 'reason', { ...source, sessionId: session.id }, [
-      { path: join(dataDir, 'pi', 'skills', name, 'SKILL.md'), before: null, after: createSkill(name).content },
+      { path: join(dataDir, 'pi', 'miku-skills', name, 'SKILL.md'), before: null, after: createSkill(name).content },
     ], [], undefined, true, true)!;
     const first = seed('first-method'), other = seed('other-method');
     work.setOwnTimeLevel('off');

@@ -180,8 +180,8 @@ export async function checkCompanionFlow(window, shotsDir) {
     await item('26', async () => {
       const prefsFile = join(app.getPath('userData'), 'desktop.json');
       if (existsSync(prefsFile)) assert.equal(JSON.parse(readFileSync(prefsFile, 'utf8')).volume, undefined);
-      if (!await read('!!document.querySelector("[data-page=sound]")')) await click('[data-open=settings]');
-      await click('[data-page=sound]');
+      if (!await read('!!document.querySelector("[data-page=general]")')) await click('[data-open=settings]');
+      await click('[data-page=general]');
       await until('!!document.querySelector("[data-volume]")', '音量设置');
       assert.equal(await read('document.querySelector("[data-volume]").value'), '30');
       // Audio is detached from the DOM. Inspect the existing instance, not a newly created player.
@@ -204,7 +204,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       assert.ok(listing.files.every(f => !f.includes(skippedSong)));
       assert.ok(!readFileSync(join(root, 'music', 'playlist.m3u8'), 'utf8').includes(skippedSong));
       assert.ok(readdirSync(join(root, 'music')).every(f => !f.includes(skippedSong)));
-      await click('[data-open=settings]'); await click('[data-page=sound]');
+      await click('[data-open=settings]'); await click('[data-page=general]');
       await until('!!document.querySelector("[data-volume]")', '歌单来源与曲数');
       await shot('r2-28-bundled-playlist');
       console.log('28', listing.files.length, 'titles; removed title absent from playlist, listing and files');

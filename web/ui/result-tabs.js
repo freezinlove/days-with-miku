@@ -66,7 +66,7 @@ const firstWrittenLines = 400;
 
 export function expandWrittenFile(button, file) {
   const rest = linesOf(file.content).slice(firstWrittenLines);
-  button.previousElementSibling.insertAdjacentHTML('beforeend',rest.map((text,i)=>lineHtml(['ct',text,firstWrittenLines+i+1])).join(''));
+  button.previousElementSibling.insertAdjacentHTML('beforeend',rest.map((text,i)=>lineHtml(['ad','+ '+text,firstWrittenLines+i+1])).join(''));
   button.remove();
 }
 
@@ -75,7 +75,8 @@ export function changesHtml(changes) {
     const written = file.kind === 'write';
     let lines;
     const content = written ? linesOf(file.content) : [];
-    if (written) lines = content.slice(0,firstWrittenLines).map((text,n) => ['ct',text,n+1]);
+    // A written file is shown whole, every line added.
+    if (written) lines = content.slice(0,firstWrittenLines).map((text,n) => ['ad','+ '+text,n+1]);
     else if (file.diff) lines = linesOf(file.diff).map(line => {
       const match = /^([-+ ])\s*(\d+) (.*)$/.exec(line);
       if (!match) return ['ct',line];
@@ -84,7 +85,7 @@ export function changesHtml(changes) {
     });
     else lines = file.edits.flatMap(edit => [...linesOf(edit.oldText).map(text => ['rm','− '+text]), ...linesOf(edit.newText).map(text => ['ad','+ '+text])]);
     const added = lines.filter(([type]) => type === 'ad').length;
-    const stats = written ? '写入 '+content.length+' 行' : '+'+added+' −'+lines.filter(([type]) => type === 'rm').length;
+    const stats = written ? '+'+content.length : '+'+added+' −'+lines.filter(([type]) => type === 'rm').length;
     const more = content.length > lines.length ? '<button class="more" data-expand-write="'+i+'">展开剩余 '+(content.length-lines.length)+' 行</button>' : '';
     return `<details class="file-change" ${i === 0 ? 'open' : ''}><summary>${icon('back')}<span>${esc(file.path)}</span><small>${stats}</small>${button('data-change-file="'+esc(file.path)+'"','打开文件','ext')}</summary>
       <pre>${lines.map(lineHtml).join('')}</pre>${more}</details>`;

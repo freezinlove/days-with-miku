@@ -511,7 +511,7 @@ test('TUI loads legacy records separately and preserves apply/undo without putti
 test('user can request review, inspect the actual skill diff, return to approve, and undo from the TUI', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), terminal = new TestTerminal();
   config.skills!.write_approval = true;
-  const path = join(tmp.dir('state/pi/skills/delivery'), 'SKILL.md');
+  const path = join(tmp.dir('state/pi/miku-skills/delivery'), 'SKILL.md');
   const original = '---\nname: delivery\ndescription: Verify deliverables.\n---\nReopen the file.\n';
   writeFileSync(path, original);
   const factory = new ControlledFactory();

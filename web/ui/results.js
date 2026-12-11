@@ -22,7 +22,7 @@ export async function mountPlayer(holder,kind) {
 
 export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,scrollTop = 0, pagePosition,onMissing}) {
   let closed = false, url, detach, media;
-  const kind = fileKind(file);
+  const kind = fileKind(file), isText = ['table','document','code'].includes(kind);
   function unsupported() {
     holder.className = 'wb';
     holder.innerHTML = '<div class="file-state"><b>暂不支持预览此格式</b><button data-file-open="folder">在资源管理器中显示</button></div>';
@@ -91,30 +91,40 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,s
       media.src = url;
     } else if (kind === 'pdf') {
       detach = showPdf(holder,url,error => failure('无法读取 PDF：' + error.message));
-    } else if (kind === 'table' || kind === 'document' || kind === 'code') {
-      const res = await fetch(url);
-      if (!res.ok) throw Error(res.status === 404 ? '原位置找不到 ' + file : '无法读取此文件');
-      const text = await res.text();
-      if (closed) return;
-      if (kind === 'table') {
-        const {data} = window.Papa.parse(text,{ delimiter: /\.tsv$/i.test(file) ? '\t' : ',', skipEmptyLines:true });
-        const row = (values,tag) => '<tr>' + values.map(v=>`<${tag}>${esc(v)}</${tag}>`).join('') + '</tr>';
-        holder.innerHTML = '<table class="result-table"><thead>' + row(data[0] || [],'th') + '</thead><tbody>' +
-          data.slice(1).map(values=>row(values,'td')).join('') + '</tbody></table>';
-      } else if (kind === 'code') {
-        const {default:hljs} = await import('/syntax/highlight.min.js');
-        if (closed) return;
-        const language = file.split('.').pop().toLowerCase();
-        const lang = ({mjs:'js',cjs:'js',jsx:'js',tsx:'ts',ps1:'powershell'})[language] || language;
-        const code = hljs.getLanguage(lang) ? hljs.highlight(text,{language:lang}).value : esc(text);
-        const numbers = text.trimEnd().split('\n').map((_,i)=>i+1).join('\n');
-        holder.innerHTML = '<div class="source-view"><pre class="line-numbers" aria-hidden="true">'+numbers+'</pre><pre>'+code+'</pre></div>';
-      } else holder.innerHTML = '<article class="doc md">' + (/\.txt$/i.test(file) ? '<div class="plain-text">' + esc(text) + '</div>' : markdown(text)) + '</article>';
-    } else unsupported();
+    } else if (isText) await showText();
+    else unsupported();
   }
+  async function showText() {
+    const res = await fetch(url);
+    if (!res.ok) throw Error(res.status === 404 ? '原位置找不到 ' + file : '无法读取此文件');
+    const text = await res.text();
+    if (closed) return;
+    if (kind === 'table') {
+      const {data} = window.Papa.parse(text,{ delimiter: /\.tsv$/i.test(file) ? '\t' : ',', skipEmptyLines:true });
+      const row = (values,tag) => '<tr>' + values.map(v=>`<${tag}>${esc(v)}</${tag}>`).join('') + '</tr>';
+      holder.innerHTML = '<table class="result-table"><thead>' + row(data[0] || [],'th') + '</thead><tbody>' +
+        data.slice(1).map(values=>row(values,'td')).join('') + '</tbody></table>';
+    } else if (kind === 'code') {
+      const {default:hljs} = await import('/syntax/highlight.min.js');
+      if (closed) return;
+      const language = file.split('.').pop().toLowerCase();
+      const lang = ({mjs:'js',cjs:'js',jsx:'js',tsx:'ts',ps1:'powershell'})[language] || language;
+      const code = hljs.getLanguage(lang) ? hljs.highlight(text,{language:lang}).value : esc(text);
+      const numbers = text.trimEnd().split('\n').map((_,i)=>i+1).join('\n');
+      holder.innerHTML = '<div class="source-view"><pre class="line-numbers" aria-hidden="true">'+numbers+'</pre><pre>'+code+'</pre></div>';
+    } else holder.innerHTML = '<article class="doc md">' + (/\.txt$/i.test(file) ? '<div class="plain-text">' + esc(text) + '</div>' : markdown(text)) + '</article>';
+  }
+  // When the file changes on disk the view reloads in place and keeps its position.
+  async function reload() {
+    if (closed || !url) return;
+    if (kind === 'page') holder.querySelector('iframe')?.setAttribute('src',url);
+    else if (kind === 'image') { const img = holder.querySelector('img'); if (img) img.src = url + '?v=' + Date.now(); }
+    else if (isText) { const top = holder.scrollTop; await showText().catch(() => {}); if (!closed) holder.scrollTop = top; }
+  }
+  const stopWatching = desktop.preview.onChanged?.(host => { if (url && new URL(url).hostname === host) void reload(); });
   void load().then(() => { if (!closed) holder.scrollTop = scrollTop; }).catch(error => failure(error.message.replace(/^Error invoking remote method .*?: Error: /,'')));
   return () => {
-    closed = true; detach?.();
+    closed = true; detach?.(); stopWatching?.();
     if (media) { media.onplay = media.onpause = media.onerror = media.onended = null; media.pause(); media.removeAttribute('src'); media.load(); onPlayback(false); }
     if (url) void desktop.preview.close(url);
   };

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { saveSkillWriteApproval } from '../config.js';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, sep } from 'node:path';
 import type { ExecutionFactory, SkillResource } from '../harness/index.js';
 import { Candidates, SkillReview, skillReviewDelegationNote, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import type { WorkStore } from './store.js';
@@ -57,7 +57,7 @@ export class WorkSkillReviews {
     if (source) return this.toolsFor(source.sourceId, source.runIds, catalog, active, session.id);
   }
   toolsFor(id: string, runIds: string[], catalog: () => SkillResource[] | Promise<SkillResource[]>, active: () => boolean, reviewId?: string) {
-    return new SkillReview(resolve(this.options.dataDir, 'pi', 'skills'), catalog,
+    return new SkillReview(this.candidates.directory, catalog,
       () => active() && this.allowed(id), this.candidates, {sessionId: id, title: this.store.session(id).title, runIds}, reviewId, this.store.session(id).cwd, this.writeApproval);
   }
   list(forCompanion = false) {
@@ -74,9 +74,9 @@ export class WorkSkillReviews {
       if (action !== 'approve') return;
       const item = this.list().find(candidate => candidate.id === id);
       if (item && (item.status === 'pending' || item.status === 'applying') && item.files.some(path => {
-        const rel = relative(resolve(this.options.dataDir, 'pi', 'skills'), path);
+        const rel = relative(this.candidates.directory, path);
         return !rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel);
-      })) throw new Error('这个旧候选涉及外部 Skill，不能启用，请在共享 Skill 目录重新提出改动。');
+      })) throw new Error('这个旧候选涉及用户的 Skill，不能启用，请新建一个 Skill。');
     });
   }
 

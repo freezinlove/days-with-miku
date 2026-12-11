@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, watch } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
-import { net } from 'electron';
+import { net, webContents } from 'electron';
 import { parse } from 'parse5';
 
 const openViews = new Map();
@@ -63,13 +63,40 @@ export async function openPreview(owner, request, taskId, selected, runId) {
     const file = resolve(session.cwd, change.path);
     if (inside(root,file) && (assets.has(extname(file).toLowerCase()) || extname(file).toLowerCase() === '.json')) files.set(pathKey(root,file),resolve(actualRoot,relative(root,file)));
   }
-  openViews.set(host,{ owner, root:actualRoot, files });
+  const view = { owner, root:actualRoot, files, watchers:new Map(), timer:0 };
+  openViews.set(host,view);
+  watchFiles(host,view);
   return 'miku://' + host + key;
 }
 
+// The files a preview shows are watched through their folders (a writer may replace a file),
+// and the page that opened the preview hears when one changes.
+function watchFiles(host,view) {
+  const changed = () => {
+    clearTimeout(view.timer);
+    view.timer = setTimeout(() => { const page = webContents.fromId(view.owner); if (page && !page.isDestroyed()) page.send('preview:changed',host); },250);
+  };
+  for (const file of view.files.values()) {
+    const folder = dirname(file);
+    if (view.watchers.has(folder)) continue;
+    try {
+      const watcher = watch(folder,(_event,name) => { if (!name || [...view.files.values()].includes(resolve(folder,String(name)))) changed(); });
+      watcher.on('error',() => {});
+      view.watchers.set(folder,watcher);
+    } catch { /* A folder that cannot be watched is refreshed by hand. */ }
+  }
+}
+function forget(host) {
+  const view = openViews.get(host);
+  if (!view) return;
+  clearTimeout(view.timer);
+  for (const watcher of view.watchers.values()) watcher.close();
+  openViews.delete(host);
+}
+
 export function closePreview(target) {
-  if (typeof target === 'string') openViews.delete(new URL(target).hostname);
-  else for (const [host, view] of openViews) if (view.owner === target) openViews.delete(host);
+  if (typeof target === 'string') forget(new URL(target).hostname);
+  else for (const [host, view] of openViews) if (view.owner === target) forget(host);
 }
 
 // Grant only local resources referenced by the document or its stylesheets.
@@ -133,14 +160,14 @@ export async function servePreview(request) {
     if (mediaTypes[ext]) return await ranged(file,mediaTypes[ext],request,headers);
     if (ext === '.html' || ext === '.htm') {
       const html = await readFile(file,'utf8');
-      htmlResources(view,url,html);
+      htmlResources(view,url,html); watchFiles(url.hostname,view);
       const head = html.match(/^(\s*<!doctype[^>]*>)/i)?.[0] ?? '';
       headers.set('Content-Type','text/html; charset=utf-8');
       if (url.searchParams.has('thumbnail')) return new Response(html,{headers});
       return new Response(head + '<script src="/.miku-annotation.js"></script>' + html.slice(head.length),{headers});
     }
     if (ext === '.css') {
-      const css = await readFile(file,'utf8'); cssResources(view,url,css);
+      const css = await readFile(file,'utf8'); cssResources(view,url,css); watchFiles(url.hostname,view);
       headers.set('Content-Type','text/css; charset=utf-8'); return new Response(css,{headers});
     }
     const response = await net.fetch(pathToFileURL(file).href);

@@ -32,7 +32,7 @@ const text = { type: 'string' };
 const field = (description: string) => ({ ...text, description });
 const taskId = field('任务标识。');
 const title = field('任务列表里显示的名字，十个字左右。');
-const cwd = field('任务工作的目录，绝对路径。要改用户的项目时用项目目录，不知道在哪就先问用户；查资料这类不涉及项目的事，用你私人目录下的 research/。');
+const cwd = field('任务工作的目录，绝对路径。要改用户的项目时用项目目录，不知道在哪就先问用户；新做的东西用户没指定放哪，用你私人目录下的 projects/<英文名>/，不存在会自动创建；查资料这类不涉及项目的事，用 research/。');
 const brief = field('给任务的完整交代：要做成什么、为什么，已经定下了什么，你已经知道或排除了什么。任务看不到你们的对话。');
 const paths = (description: string) => ({ type: 'array', items: text, description });
 const sameAsStart = paths('（可选）同 task_start。');

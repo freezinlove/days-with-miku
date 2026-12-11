@@ -109,6 +109,7 @@ export function createMusic({ desktop, api, onChange, onOpenCrt }) {
   });
   return {
     reload, play, state, level,
+    volume: () => volume,
     duck(playing, source = 'panel') {
       if (playing) playingPreviews.add(source); else playingPreviews.delete(source);
       applyVolume();

@@ -69,7 +69,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
     const label = follows ? '跟 Miku 一样' + (chosen ? ' · ' + chosen.id : '') : chosen?.id ?? slot.model?.id ?? '请选择模型';
     row.innerHTML = `<details class="combo"><summary>${esc(label)}</summary><div class="combo-pop">
       <input type="search" placeholder="搜索模型" aria-label="搜索模型"><div class="combo-list"></div></div></details>
-      <select data-thinking aria-label="思考强度" hidden></select>`;
+      <div class="think" data-thinking hidden><span>思考</span><div class="seg" role="radiogroup" aria-label="思考强度"></div></div>`;
     const combo = row.querySelector('.combo'), search = row.querySelector('input'), list = row.querySelector('.combo-list');
     const note = text => { const n = $('[data-slot-note]'); if (n) n.textContent = text; };
     const pick = async (model, thinking) => {
@@ -103,10 +103,14 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
     combo.onkeydown = event => { if (event.key === 'Escape') { event.stopPropagation(); combo.open = false; combo.querySelector('summary').focus(); } };
 
     const levels = chosen?.levels ?? [];
-    const select = row.querySelector('[data-thinking]');
-    select.hidden = levels.length < 2;
-    select.innerHTML = levels.map(level => option(level, '思考 · ' + (thinkingLabels[level] ?? level), level === slot.thinking)).join('');
-    select.onchange = () => pick(follows ? undefined : slot.model, select.value);
+    // Thinking is one row of the levels this model has; it is hidden when there is nothing to choose.
+    const think = row.querySelector('[data-thinking]'), seg = think.querySelector('.seg');
+    think.hidden = levels.length < 2;
+    seg.innerHTML = levels.map(level => `<button type="button" role="radio" aria-checked="${level === slot.thinking}" data-level="${esc(level)}">${esc(thinkingLabels[level] ?? level)}</button>`).join('');
+    seg.onclick = event => {
+      const level = event.target.closest('[data-level]')?.dataset.level;
+      if (level && level !== slot.thinking) pick(follows ? undefined : slot.model, level);
+    };
   }
 
   function item(text, pressed, onClick, hint = '') {

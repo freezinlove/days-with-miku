@@ -62,8 +62,10 @@ export function createAnnotator({ chat, desktop }) {
         if (n.path) ink.insertAdjacentHTML('beforeend', `<path d="${n.path}" fill="none" stroke="#e0a14a" stroke-width="2.5" stroke-linecap="round"/>`);
         else canvas.insertAdjacentHTML('beforeend', `<div class="mark" style="left:${n.r.x - 3}px;top:${n.r.y - 3}px;width:${n.r.w + 6}px;height:${n.r.h + 6}px"></div>`);
         const px = Math.min(n.r.x + n.r.w + 4, canvas.clientWidth - 26), py = Math.max(n.r.y - 10, 4);
-        canvas.insertAdjacentHTML('beforeend', `<span class="pin" style="left:${px}px;top:${py}px">${i + 1}</span>`);
-        if (n !== editor?.note) canvas.insertAdjacentHTML('beforeend', `<div class="cm saved" data-note="${i}" style="left:${Math.max(4, Math.min(px + 1.9 * rem, canvas.clientWidth - 20 * rem - 4))}px;top:${py - 2}px"><i>${i + 1}</i><span>${esc(n.text || '（没写说明）')}</span></div>`);
+        // A note left empty is just its number; the number itself opens it again.
+        const open = n !== editor?.note && !n.text ? ` data-note="${i}"` : '';
+        canvas.insertAdjacentHTML('beforeend', `<span class="pin${open ? ' open' : ''}"${open} style="left:${px}px;top:${py}px">${i + 1}</span>`);
+        if (n !== editor?.note && n.text) canvas.insertAdjacentHTML('beforeend', `<div class="cm saved" data-note="${i}" style="left:${Math.max(4, Math.min(px + 1.9 * rem, canvas.clientWidth - 20 * rem - 4))}px;top:${py - 2}px"><i>${i + 1}</i><span>${esc(n.text)}</span></div>`);
       });
     }
     function openEditor(note, fresh) {
@@ -100,7 +102,7 @@ export function createAnnotator({ chat, desktop }) {
       hl?.remove(); hl = null;
     }
     tools.addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool); });
-    canvas.addEventListener('click', e => { const s = e.target.closest('.cm.saved'); if (s) openEditor(draft.notes[+s.dataset.note], false); });
+    canvas.addEventListener('click', e => { const s = e.target.closest('.cm.saved, .pin[data-note]'); if (s) openEditor(draft.notes[+s.dataset.note], false); });
 
     function restoreText() {
       if (!frame?.src) return;

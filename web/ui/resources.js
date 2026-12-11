@@ -110,11 +110,20 @@ export function mountResources(pg, { api, desktop, store, nav, signal }) {
   void load();
 }
 
+const pickRow = skill => `<label class="res-pick"><input type="checkbox" value="${esc(skill.path)}" ${skill.exists ? '' : 'checked'}>
+      <span class="tx"><b>${esc(skill.name)}${skill.exists ? '<em>已有同名</em>' : ''}</b><span>${esc(skill.description || skill.path)}</span></span></label>`;
+const pickActions = '<div class="row"><button class="b2" data-pick-all>全选</button><button class="b1" data-add-picked></button></div>';
 function pickHtml(choose) {
-  const rows = choose.skills.map(skill => `<label class="res-pick"><input type="checkbox" value="${esc(skill.path)}" ${skill.exists ? '' : 'checked'}>
-      <span class="tx"><b>${esc(skill.name)}${skill.exists ? '<em>已有同名</em>' : ''}</b><span>${esc(skill.description || skill.path)}</span></span></label>`).join('');
-  return `<div class="res-choose" data-choose><div class="gh"><span>这个链接下有 ${choose.skills.length} 个 Skill，选要添加的</span></div>${rows}
-      <div class="row"><button class="b2" data-pick-all>全选</button><button class="b1" data-add-picked></button></div></div>`;
+  return `<div class="res-choose" data-choose><div class="gh"><span>这个链接下有 ${choose.skills.length} 个 Skill，选要添加的</span></div>${choose.skills.map(pickRow).join('')}
+      ${pickActions}</div>`;
+}
+// Skills installed for other apps, grouped by app; each picked folder is added like a local folder.
+function importHtml(sources) {
+  // Only what Miku does not have yet.
+  const groups = sources.map(source => ({ ...source, skills: source.skills.filter(skill => !skill.exists) })).filter(source => source.skills.length);
+  if (!groups.length) return '<p class="from">Codex 和 Claude Code 的 Skill 目录里没有 Miku 还没有的 Skill。</p>';
+  return `<div class="res-choose" data-choose>${groups.map(group => `<div class="gh"><span>${esc(group.app)}</span><small title="${esc(group.dir)}">${esc(group.dir)}</small></div>${group.skills.map(pickRow).join('')}`).join('')}
+      ${pickActions}</div>`;
 }
 
 /** Adding: one field for any source, a folder picker and a drop target. */
@@ -125,7 +134,7 @@ export function resourceAddPanel({ api, desktop }) {
       el.innerHTML = header({ title: '添加', back: true }) + `<div class="wb"><div class="pad">
           <textarea id="res-source" class="res-source" rows="3" aria-label="来源"
             placeholder="粘贴 GitHub 链接、npm 包名或 MCP 配置，也可以把 Skill 文件夹拖进来&#10;例如 https://github.com/anthropics/skills"></textarea>
-          <div class="res-actions"><button class="b2 res-pick-folder" data-pick-folder>${icon('folder')}选择文件夹</button><button class="b1" data-add>添加</button></div>
+          <div class="res-actions"><button class="b2 res-pick-folder" data-pick-folder>${icon('folder')}选择文件夹</button><button class="b2 res-pick-folder" data-import-apps>${icon('book')}从其他应用导入</button><button class="b1" data-add>添加</button></div>
           <small class="res-add-note warn" data-note role="status">扩展包和 MCP 会以你的权限运行程序，只添加你信任的来源。</small>
           <div data-below><ul class="res-kinds">
             <li>${icon('book')}<b>Skill</b><span>本地文件夹，或 GitHub 仓库、目录、SKILL.md 的链接</span></li>
@@ -150,6 +159,28 @@ export function resourceAddPanel({ api, desktop }) {
         nav.back();
       };
 
+      async function importApps() {
+        unchoose(); busy(true); say('正在查找…');
+        try {
+          const { sources } = await api('/resources/import-sources');
+          if (closed) return;
+          choose = { imports: true };
+          below.innerHTML = importHtml(sources);
+          say(''); busy(false); count();
+        } catch (error) { if (!closed) { busy(false); say(error.message, true); } }
+      }
+      async function importPicked(paths) {
+        busy(true); say('正在添加…');
+        const failed = [];
+        let added = 0, id;
+        for (const path of paths) {
+          try { const result = await api('/resources', { action: 'add', source: path }); added++; id ??= result.id; }
+          catch (error) { failed.push(path.split(/[\\/]/).pop() + '：' + error.message); }
+        }
+        if (closed) return;
+        if (!failed.length) return done({ message: `已添加 ${added} 个 Skill。`, id: added === 1 ? id : undefined });
+        busy(false); count(); say((added ? `已添加 ${added} 个；` : '') + failed.join('；'), true);
+      }
       async function send(body, pending) {
         busy(true); say(pending);
         try {
@@ -177,7 +208,8 @@ export function resourceAddPanel({ api, desktop }) {
         const button = event.target.closest('button');
         if (!button || button.disabled) return;
         if (button.hasAttribute('data-add')) return void add();
-        if (button.hasAttribute('data-add-picked')) return void send({ source: choose.source, commit: choose.commit, skills: picked() }, '正在添加…');
+        if (button.hasAttribute('data-import-apps')) return void importApps();
+        if (button.hasAttribute('data-add-picked')) return void (choose.imports ? importPicked(picked()) : send({ source: choose.source, commit: choose.commit, skills: picked() }, '正在添加…'));
         if (button.hasAttribute('data-pick-all')) {
           const boxes = [...el.querySelectorAll('[data-choose] input')], all = boxes.every(box => box.checked);
           boxes.forEach(box => { box.checked = !all; }); return count();
@@ -216,7 +248,7 @@ function detailHtml(item) {
   if (bad || item.status === 'installing') lines.push(`<p class="${bad ? 'bad' : 'from'}">${esc([state, item.error].filter(Boolean).join('：'))}</p>`);
   if (item.duplicate) lines.push(`<p class="warn">${item.kind === 'package' ? '这个包里有 Skill 和别处的 Skill 同名' : '另一个 Skill 或扩展包里也有叫「' + esc(item.name) + '」的 Skill'}，只会加载其中一个。不用的那个可以停用。</p>`);
   // A package's summary repeats its contents, which are listed below.
-  if (item.summary && item.kind !== 'package') lines.push(`<p>${esc(item.summary)}</p>`);
+  if (item.summary && item.kind === 'mcp') lines.push(`<p>${esc(item.summary)}</p>`);
   if (item.kind === 'package') {
     const { skills = [], prompts = [], extensions = [] } = item.contents || {};
     const part = (label, names, extra = '') => names.length ? `<div class="sw"><div><b>${label}</b><span>${esc(names.join('、'))}${extra}</span></div></div>` : '';
@@ -230,7 +262,10 @@ function detailHtml(item) {
   if (item.kind === 'skill') {
     if (!item.editable && !importing(item)) lines.push('<p class="from">这个 Skill 在 Miku 的目录之外，只能停用，Miku 不会改动它的文件。</p>');
     // The frontmatter's name and description are already the title and the line above.
-    const body = item.body?.replace(/^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim();
+    let body = item.body?.replace(/^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim();
+    // The description is the subtitle; a body that opens with the same paragraph does not repeat it.
+    const [first, ...rest] = body?.split(/\r?\n\s*\r?\n/) ?? [];
+    if (item.summary && first?.trim() === item.summary.trim()) body = rest.join('\n\n').trim();
     if (body) lines.push(`<article class="doc md res-body">${markdown(body)}</article>`);
   }
   return lines.join('');
@@ -245,7 +280,8 @@ function removeNote(item) {
 }
 
 function footHtml(item) {
-  const edit = item.kind === 'skill' && item.editable && item.path ? '<button class="b2" data-edit>用编辑器打开</button>' : '';
+  const edit = (item.kind === 'skill' && item.editable && item.path ? '<button class="b2" data-edit>用编辑器打开</button>' : '')
+    + (item.kind === 'skill' && item.path ? '<button class="b2" data-reveal>在文件夹中显示</button>' : '');
   // Built-in extensions ship with the app: they can be switched off, not removed.
   // Skills outside Miku's folder are not hers to delete; they can only be switched off.
   const remove = item.builtin || (item.kind === 'skill' && !item.editable && !importing(item)) ? '' : '<button class="b2 danger" data-remove>移除</button>';
@@ -273,8 +309,10 @@ export function resourcePanel({ api, desktop, store }) {
           if (signal.aborted) return;
           const source = item.builtin ? '随应用自带' : item.source;
           rerender(el, () => {
-            el.innerHTML = header({ title: item.name, back: true,
-              sub: `<span class="res-sub" title="${esc(source)}">${esc(kindName[item.kind] + ' · ')}<bdi>${esc(source)}</bdi></span>`,
+            // A Skill is introduced by its description; its folder is one click away instead of a cut-off path.
+            const sub = item.kind === 'skill' && item.summary ? `<span class="res-sub" title="${esc(item.summary)}">${esc(item.summary)}</span>`
+              : `<span class="res-sub" title="${esc(source)}">${esc(kindName[item.kind] + ' · ')}<bdi>${esc(source)}</bdi></span>`;
+            el.innerHTML = header({ title: item.name, back: true, sub,
               right: switchable(item) ? toggle(item) : '' })
               + `<div class="wb"><div class="pad res-detail">${detailHtml(item)}</div></div>${footHtml(item)}`;
           });
@@ -301,6 +339,7 @@ export function resourcePanel({ api, desktop, store }) {
         const button = event.target.closest('button');
         if (!button || !item) return;
         if (button.hasAttribute('data-edit')) return void desktop.shell.open(item.path).catch(error => say(error.message, true));
+        if (button.hasAttribute('data-reveal')) return void desktop.shell.show(item.path).catch(error => say(error.message, true));
         if (button.hasAttribute('data-check-now')) return void act(async () => {
           const text = el.querySelector('[data-check-text]'), tools = el.querySelector('[data-tools]');
           text.className = 'from'; text.textContent = '正在检查…'; tools.hidden = true;

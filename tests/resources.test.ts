@@ -10,8 +10,78 @@ import { PiFactory, PiResources } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
 import { request } from '../src/client.js';
 import { startServer } from '../src/server.js';
-import type { McpCheck, ResourceInfo } from '../src/protocol.js';
+import type { McpCheck, ResourceImportSources, ResourceInfo } from '../src/protocol.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
+
+test('resources hide Miku Skills and details but flag their duplicates on the user side', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const manifest = (folder: string, name: string) => {
+    const path = join(tmp.dir('state/pi/' + folder), 'SKILL.md');
+    writeFileSync(path, '---\nname: ' + name + '\ndescription: Fixture.\n---\nBody.\n');
+    return path;
+  };
+  const user = manifest('skills/shared-name', 'shared-name');
+  const privateSkill = manifest('miku-skills/checks/private-name', 'private-name');
+  manifest('miku-skills/checks/shared-name', 'shared-name');
+  // Even if an explicit user setting exposes this path to Pi discovery, it is not a settings resource.
+  writeFileSync(join(config.dataDir, 'pi', 'settings.json'), JSON.stringify({ skills: [privateSkill] }));
+  const app = await startServer(config, new ControlledFactory());
+  try {
+    const { items } = await request<ResourceInfo>(config.dataDir, '/resources');
+    assert.ok(!items.some(item => item.name === 'private-name'));
+    assert.deepEqual(items.filter(item => item.name === 'shared-name').map(item => [item.path, item.duplicate]), [[user, true]]);
+    await assert.rejects(request(config.dataDir, '/resources/' + encodeURIComponent('skill:' + privateSkill)), /找不到此资源/);
+    assert.match(JSON.stringify(await request(config.dataDir, '/resources/' + encodeURIComponent('skill:' + user))), /Fixture/);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('import-sources lists valid nested Codex and Claude skills, marks loaded names, and can be used with add', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state')), home = tmp.dir('home');
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  const app = await startServer(config, new ControlledFactory());
+  const get = () => request<ResourceImportSources>(config.dataDir, '/resources/import-sources');
+  const manifest = (folder: string, name: string, description = 'A fixture.') => {
+    const path = tmp.dir(folder);
+    writeFileSync(join(path, 'SKILL.md'), '---\nname: ' + name + '\ndescription: ' + description + '\n---\nBody.\n');
+    return path;
+  };
+  try {
+    assert.deepEqual(await get(), { sources: [] });
+    manifest('state/pi/skills/user-known', 'user-known');
+    manifest('state/pi/miku-skills/category/miku-known', 'miku-known');
+    manifest('home/.agents/skills/agents-known', 'agents-known');
+    const packageDir = tmp.dir('extensions-package');
+    manifest('extensions-package/skills/package-known', 'package-known');
+    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: 'source-fixture', pi: { skills: ['skills'] } }));
+    writeFileSync(join(config.dataDir, 'pi', 'settings.json'), JSON.stringify({ packages: [packageDir] }));
+    const fresh = manifest('home/.codex/skills/web/category/fresh', 'fresh', 'Ready to copy.');
+    const user = manifest('home/.codex/skills/user-known', 'user-known');
+    const nested = manifest('home/.codex/skills/user-known/more/another', 'another');
+    const miku = manifest('home/.claude/skills/miku-known', 'miku-known');
+    const packageSkill = manifest('home/.claude/skills/package-known', 'package-known');
+    const agents = manifest('home/.codex/skills/agents-known', 'agents-known');
+    manifest('home/.codex/skills/missing-description', 'missing-description', '');
+    writeFileSync(join(tmp.dir('home/.claude/skills/bad-yaml'), 'SKILL.md'), '---\nname: [\n---\n');
+    const skill = (name: string, path: string, exists: boolean, description = 'A fixture.') => ({ name, description, path, exists });
+    assert.deepEqual(await get(), { sources: [
+      { app: 'Codex', dir: join(home, '.codex', 'skills'), skills: [skill('agents-known', agents, true), skill('another', nested, false), skill('fresh', fresh, false, 'Ready to copy.'), skill('user-known', user, true)] },
+      { app: 'Claude Code', dir: join(home, '.claude', 'skills'), skills: [skill('miku-known', miku, true), skill('package-known', packageSkill, true)] },
+    ] });
+    const copied = join(config.dataDir, 'pi', 'skills', 'fresh', 'SKILL.md');
+    assert.equal(existsSync(copied), false);
+    await request(config.dataDir, '/resources', { action: 'add', source: fresh });
+    assert.equal(readFileSync(copied, 'utf8'), readFileSync(join(fresh, 'SKILL.md'), 'utf8'));
+    assert.equal((await get()).sources[0]!.skills.find(item => item.name === 'fresh')?.exists, true);
+  } finally {
+    await app.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    tmp.cleanup();
+  }
+});
 
 test('resource installation uses the backend and persists one shared Pi package registration', async () => {
   const tmp = temporary();

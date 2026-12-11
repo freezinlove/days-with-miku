@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { WorkService } from '../src/work/index.js';
 import { companionTools } from '../src/companion/index.js';
@@ -461,6 +461,33 @@ test('companion task tools leave current and quoted user attachments unchecked',
     await tools.find(tool => tool.name === 'task_send')!.execute({ taskId: task.id, message: '再检查', when: 'after', quotes });
     const next = work.snapshot().runs.find(run => run.sessionId === task.sessionId && run.id !== task.runId)!;
     assert.deepEqual(next.attachments, [current, quoted]);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('task_start creates only a missing first-level private project directory', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, notifyCompanion: false });
+  try {
+    const companion = work.getSession(work.companionId).cwd;
+    for (const folder of ['plans', 'research', 'projects']) assert.ok(statSync(join(companion, folder)).isDirectory());
+    const start = companionTools(work).find(tool => tool.name === 'task_start')!;
+    const taskStart = (cwd: string) => start.execute({ cwd, title: '小项目', brief: '开始做' });
+    const projects = join(companion, 'projects');
+    for (const cwd of [join(projects, 'a', 'b'), join(companion, 'research', 'not-a-project'), join(tmp.root, 'outside'),
+      join(projects, 'aux'), projects + '/unused/../traversal']) {
+      await assert.rejects(taskStart(cwd), /目录不存在/);
+      assert.equal(existsSync(cwd), false);
+    }
+    assert.equal(work.listTasks().length, 0);
+    const cwd = join(projects, 'small-project');
+    assert.equal(existsSync(cwd), false);
+    await taskStart(cwd);
+    const task = work.listTasks()[0]!;
+    await until(() => factory.pending.has(task.sessionId));
+    assert.ok(statSync(cwd).isDirectory());
+    assert.equal(factory.opened.find(session => session.id === task.sessionId)?.cwd, cwd);
+    factory.finish(task.sessionId, 'done');
+    await work.wait(task.sessionId);
   } finally { await work.close(); tmp.cleanup(); }
 });
 

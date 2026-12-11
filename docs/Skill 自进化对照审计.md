@@ -2,6 +2,12 @@
 
 2026-11-18。审计对象是 Days with Miku 当前工作区，以及此前用于对照的 Hermes Agent 提交 `f7e2898aaefc8f967dbf7345e3999a65672fe60e`。项目需求以本次开发**之前**的设计文档第 5.3、8.1–8.7 节和 A13–A16、A23、A29 为准，并纳入用户对普通 session 和 worker 的明确要求。实现后补写的 README 和进度记录只作为待核对的陈述。[项目设计](./Days%20with%20Miku%20产品设计文档.md) · [上游复盘实现](https://github.com/NousResearch/hermes-agent/blob/f7e2898aaefc8f967dbf7345e3999a65672fe60e/agent/background_review.py)
 
+## 她和用户的 Skill 分两个目录（2026-12-11，第三轮修订）
+
+Hermes 只有一个 Skill 目录，agent 可以原地改其中任何 Skill，靠来源标记（`created_by`、内置清单的哈希、跳过用户改过的内置 Skill）管生命周期。Miku 改为两个目录：用户一侧是共享 `pi/skills`、Pi 发现的 `~/.agents/skills` 和包内 Skill；她一侧是 `pi/miku-skills`。`skill_manage`（前台顺手沉淀和复盘）只写她一侧，新建时不能和任何已加载的 Skill 重名，Curator 只管她一侧。
+
+理由：用户自己装的 Skill 不让自进化改动；用户要改时直接让任务改，worker 普通的 write/edit 不受限，改动记在该任务的改动里，不进做法记录。迁移时，候选记录里由她新建、文件仍在 `pi/skills` 的 Skill 搬到她一侧，来源不明的留在用户一侧，沿用 Hermes「来源不明就不管」。设计见[第三轮修订](design/陪伴体验第三轮修订.md)第 19、20 条。
+
 ## Curator 精简版（2026-12-06，第三阶段）
 
 对照 Hermes 固定版本的 `agent/curator.py`、`tools/skill_usage.py`。数值全部沿用 Hermes 默认值：闲置 2 小时、间隔 7 天、30 天归档，第一次只记时间。设计见[对齐方案](Skill%20自进化核心对齐方案.md)第 6 节。

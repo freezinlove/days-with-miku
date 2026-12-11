@@ -188,7 +188,9 @@ handle('shell:open', async (_event, target) => {
   throw new Error('找不到 ' + target);
 });
 handle('shell:show', async (_event, target) => { if (typeof target === 'string' && existsSync(target)) shell.showItemInFolder(target); });
-handle('app:info', async () => ({ dataDir: config.dataDir, version: app.getVersion() }));
+// The app's own version; started as `electron desktop/main.js`, app.getVersion() would report Electron's.
+const appVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+handle('app:info', async () => ({ dataDir: config.dataDir, version: appVersion }));
 handle('prefs:get', async () => prefs());
 handle('prefs:set', async (_event, value) => savePrefs(value && typeof value === 'object' ? value : {}));
 handle('pomodoro:command', (_event, action, values) => pomodoro.command(action, values));

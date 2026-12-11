@@ -2,7 +2,7 @@ import { checkScripts } from './checks.js';
 import { scanChanges } from './hermes.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createTwoFilesPatch } from 'diff';
 import { checkedFile, contents, Curator } from './curator.js';
@@ -36,13 +36,71 @@ function replaceFile(path: string, content: string | null) {
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
 }
 
+const below = (root: string, path: string) => {
+  const rel = relative(root, path);
+  return rel && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+};
+
 export class Candidates {
   private readonly db: DatabaseSync;
   readonly library: Curator;
+  readonly directory: string;
   constructor(dataDir: string, readonly keyNames: string[] = [], readonly changed = () => {}, now = Date.now) {
     this.db = new DatabaseSync(join(dataDir, 'skill-candidates.sqlite'));
     this.db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS candidates (id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS review_drafts (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
-    this.library = new Curator(this.db, dataDir, changed, now);
+    this.directory = resolve(dataDir, 'pi', 'miku-skills');
+    mkdirSync(this.directory, { recursive: true });
+    this.library = new Curator(this.db, this.directory, changed, now);
+    this.migrateCreatedSkills(resolve(dataDir, 'pi', 'skills'));
+  }
+  private migrateCreatedSkills(legacy: string) {
+    const candidates = this.all();
+    const folders = new Set(candidates.filter(item => ['applied', 'applying', 'reverting'].includes(item.status))
+      .flatMap(item => item.changes.filter(change => change.before === null && change.after !== null
+        && basename(change.path) === 'SKILL.md' && (!change.main || change.main === change.path))
+        .map(change => dirname(change.path)))
+      .filter(folder => below(legacy, folder) && !relative(legacy, folder).split(sep).some(part => part.startsWith('.'))));
+    for (const folder of folders) {
+      const target = join(this.directory, relative(legacy, folder));
+      const activity = this.db.prepare('SELECT archivePath FROM skill_activity WHERE path=? AND archivedAt IS NOT NULL').get(folder);
+      const archive = typeof activity?.archivePath === 'string' && below(join(legacy, '.archive'), activity.archivePath)
+        ? activity.archivePath : undefined;
+      const newArchive = archive && join(this.directory, relative(legacy, archive));
+      const from = archive ?? folder, to = newArchive ?? target;
+      try {
+        if (!lstatSync(checkedFile(join(from, 'SKILL.md')), { throwIfNoEntry: false })?.isFile()
+          || (archive && lstatSync(folder, { throwIfNoEntry: false }))
+          || lstatSync(checkedFile(target), { throwIfNoEntry: false }) || lstatSync(checkedFile(to), { throwIfNoEntry: false })) continue;
+        mkdirSync(dirname(to), { recursive: true });
+        renameSync(from, to);
+      } catch { continue; } // Leave the original files and records alone if the move cannot be made.
+
+      const remap = (path: string) => !relative(folder, path) ? target
+        : below(folder, path) ? join(target, relative(folder, path)) : path;
+      const changePaths = (change: SkillChange) => ({ ...change, path: remap(change.path), ...(change.main && { main: remap(change.main) }) });
+      try {
+        this.checkpoint(() => {
+          for (const item of candidates) {
+            if (!item.changes.some(change => below(folder, change.path) || (change.main && below(folder, change.main)))) continue;
+            item.changes = item.changes.map(changePaths);
+            item.createdDirectories = item.createdDirectories?.map(remap).filter(dir => item.changes.some(change => below(dir, change.path)));
+            this.save(item);
+          }
+          for (const row of this.db.prepare('SELECT id,body FROM review_drafts').all()) {
+            const draft = JSON.parse(String(row.body));
+            const entries: [string, string, SkillChange[]][] = Array.isArray(draft) ? draft : draft.entries;
+            if (!entries.some(([, main]) => below(folder, main))) continue;
+            const updated = entries.map(([name, main, changes]) => [name, remap(main), changes.map(changePaths)]);
+            this.saveDraft(String(row.id), JSON.stringify(Array.isArray(draft) ? updated : { ...draft, entries: updated }));
+          }
+          this.db.prepare('UPDATE skill_activity SET path=? WHERE path=?').run(target, folder);
+          if (archive && newArchive) this.db.prepare('UPDATE skill_activity SET archivePath=? WHERE path=? AND archivePath=?').run(newArchive, target, archive);
+        });
+      } catch (error) {
+        renameSync(to, from);
+        throw error;
+      }
+    }
   }
   // Checkpoint staged edits while a lower-priority review yields its worker slot.
   draft(id: string): string | undefined {

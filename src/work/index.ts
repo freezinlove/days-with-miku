@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { clampModelThinking, companionInputIndex, companionUserLabel, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
 import { updateRunPreview } from '../preview.js';
@@ -154,7 +154,7 @@ export class WorkService {
     });
     const existing = this.store.sessions().find(session => session.role === 'companion');
     const cwd = resolve(options.dataDir, 'companion-workspace');
-    mkdirSync(resolve(existing?.cwd ?? cwd, 'research'), { recursive: true });
+    for (const folder of ['plans', 'research', 'projects']) mkdirSync(resolve(existing?.cwd ?? cwd, folder), { recursive: true });
     this.companionId = existing?.id ?? this.createSession('companion', 'Miku', cwd).id;
     const now = this.now(), random = options.random ?? Math.random;
     this.presence = new Presence(this.store, now);
@@ -469,6 +469,12 @@ export class WorkService {
   }
 
   getSession(id: string) { return this.store.session(id); }
+  aboutYou() { return { text: this.memory.readAboutYou() }; }
+  saveAboutYou(text: string) {
+    this.memory.writeAboutYou(text);
+    this.emit({ type: 'about-you', sessionId: this.companionId });
+    return { text };
+  }
   private personalContext() {
     try { return this.memory.notes.context(); }
     catch (error) {
@@ -711,7 +717,25 @@ export class WorkService {
     validateAttachments(options.attachments);
     const directory = options.workspaceId ? this.getFiles().get(options.workspaceId).cwd : cwd;
     if (!directory?.trim() || !isAbsolute(directory)) throw new Error('请明确指定工作目录的绝对路径');
-    const session = this.newSession('worker', title, cwd, options);
+    let session: SessionRecord;
+    try {
+      if (!this.closing && !options.workspaceId && !lstatSync(directory, { throwIfNoEntry: false })) {
+        const companion = this.getSession(this.companionId).cwd;
+        const projects = resolve(companion, 'projects');
+        const name = relative(projects, directory);
+        if (/^[a-z0-9._-]+$/i.test(name) && !name.endsWith('.') && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name)
+          && !directory.split(/[\\/]/).includes('..')
+          && lstatSync(projects, { throwIfNoEntry: false })?.isDirectory()
+          && !relative(resolve(realpathSync(companion), 'projects'), realpathSync(projects))) {
+          try { mkdirSync(resolve(projects, name)); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+        }
+      }
+      session = this.newSession('worker', title, cwd, options);
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new Error('目录不存在：' + directory);
+      throw error;
+    }
     if (schedule) session.scheduledWorker = true;
     const run: RunRecord = { id: randomUUID(), sessionId: session.id, input: goal, attachments: options.attachments, source: 'delegation', status: 'queued', startedAt: '', directives: [] };
     const task: TaskRecord = {

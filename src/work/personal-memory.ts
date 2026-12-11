@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ownTimeMaterial, PersonalNotes } from '../companion/index.js';
 import type { ExecutionSession } from '../harness/index.js';
 import type { WorkStore } from './store.js';
@@ -38,6 +41,19 @@ export class WorkMemory {
     now(): number; busy(): boolean; open(): Promise<ExecutionSession>; openReview(dir: string): Promise<ExecutionSession>;
     tidyChanged(): void; warn(error: unknown): void;
   }) { this.notes = new PersonalNotes(dir); }
+
+  readAboutYou() {
+    try { return readFileSync(join(this.notes.dir, 'about-you.md'), 'utf8'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; }
+  }
+  writeAboutYou(text: string) {
+    mkdirSync(this.notes.dir, { recursive: true });
+    const temporary = join(this.notes.dir, '.' + randomUUID() + '.tmp');
+    try {
+      writeFileSync(temporary, text, { flag: 'wx', mode: 0o600 });
+      renameSync(temporary, join(this.notes.dir, 'about-you.md'));
+    } finally { rmSync(temporary, { force: true }); }
+  }
 
   private progress() { return this.store.session(this.id).memoryProgress ?? {}; }
   private save(patch: Partial<Progress>) {

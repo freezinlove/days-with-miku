@@ -11,7 +11,7 @@ import { WorkService } from './work/index.js';
 import { deleteConnection, desktopProviders, discoverDraft, recordModelTest, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
 import { Arcade } from './arcade.js';
 import { Pomodoro } from './pomodoro.js';
-import type { ConnectionInfo, DesktopModelRequest, DiscoverRequest, PresetSaveRequest, RelaySaveRequest, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
+import type { AboutYou, ConnectionInfo, DesktopModelRequest, DiscoverRequest, PresetSaveRequest, RelaySaveRequest, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -112,6 +112,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/arcade') return json(response, 200, arcade.board());
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
       if (url.pathname === '/resources') return json(response, 200, await resources.list());
+      if (url.pathname === '/resources/import-sources') return json(response, 200, await resources.importSources());
       if (parts[0] === 'resources' && parts.length === 2) return json(response, 200, await resources.detail(parts[1]!));
       if (url.pathname === '/schedules') return json(response, 200, work.listSchedules());
       if (url.pathname === '/auth/providers') return json(response, 200, await accounts.providers());
@@ -125,6 +126,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'tasks' && parts[1] && parts[2] === 'steps') return json(response, 200, await work.taskSteps(parts[1], url.searchParams.get('runId') ?? undefined));
       if (parts[0] === 'tasks' && parts[1]) return json(response, 200, work.taskResult(parts[1]));
       if (url.pathname === '/persona') return json(response, 200, persona());
+      if (url.pathname === '/about-you') return json(response, 200, work.aboutYou() satisfies AboutYou);
       if (url.pathname === '/model-config') return json(response, 200, await modelSettings());
       if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
       if (url.pathname === '/desktop-providers' || url.pathname === '/desktop-models') {
@@ -165,6 +167,10 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     }
     if (request.method === 'POST') {
       const input = await body(request);
+      if (url.pathname === '/about-you') {
+        if (typeof input.text !== 'string') throw new Error('text 必须为文本');
+        return json(response, 200, work.saveAboutYou(input.text) satisfies AboutYou);
+      }
       if (url.pathname === '/typing') {
         if (typeof input.draft !== 'boolean') throw new Error('draft 必须为布尔值');
         work.typing(input.draft);

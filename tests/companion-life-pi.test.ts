@@ -42,7 +42,7 @@ test('Pi saves the hidden environment immediately before user and work-update in
     await work.wait(main);
     const source = work.createSession('user', 'Worker source', f.cwd);
     work.skills.candidates.stage('new-method', 'fixture', { sessionId: source.id, title: source.title, runIds: [] },
-      [{ path: join(f.pi, 'skills', 'new-method', 'SKILL.md'), before: null, after: 'fixture' }],
+      [{ path: join(f.pi, 'miku-skills', 'new-method', 'SKILL.md'), before: null, after: 'fixture' }],
       [], { title: '测试方法' }, true, true);
     work.submit(main, 'WORK_STATUS', 'notification');
     await work.wait(main);
@@ -112,8 +112,8 @@ test('main chat keeps file tools inside its private cwd even after reload and re
     const requests = f.requests.slice(first);
     for (const request of requests) {
       const active = names(request);
-      for (const name of ['read', 'write', 'edit']) assert.ok(active.includes(name), name);
-      for (const name of ['bash', 'work_delegate', ...tools]) assert.ok(!active.includes(name), name);
+      for (const name of ['read', 'write', 'edit', ...tools]) assert.ok(active.includes(name), name);
+      for (const name of ['bash', 'work_delegate']) assert.ok(!active.includes(name), name);
     }
     const results = requests.filter(request => request.messages.at(-1).role === 'tool').map(request => text(request.messages.at(-1)));
     assert.equal(results.filter(result => result.includes('只能写你的私人目录。要改用户的文件，交给任务去做。')).length, 3);
@@ -125,6 +125,39 @@ test('main chat keeps file tools inside its private cwd even after reload and re
     assert.ok(!existsSync(join(outside, 'nested', 'new.md')));
     assert.ok(!existsSync(join(cwd, 'outreach.md')));
     assert.match(JSON.stringify(requests[0]!.messages), /legacy receipt/);
+  } finally { await factory.close(); await f.close(); }
+});
+
+test('main chat blocks both about-you writes after successful web use only until the next run', async () => {
+  const f = await fixture({}, (_request, response) => answer(response, steps.shift() ?? 'ok'));
+  const cwd = f.tmp.dir('state/companion-workspace');
+  const note = join(f.config.dataDir, 'memory', 'about-you.md');
+  const steps = [
+    { name: 'web_search', args: { query: 'fail' } },
+    { name: 'write', args: { path: note, content: 'first' } },
+    { name: 'fetch_content', args: { url: 'https://example.test' } },
+    { name: 'write', args: { path: '../memory/about-you.md', content: 'blocked' } },
+    { name: 'edit', args: { path: note, edits: [{ oldText: 'first', newText: 'blocked' }] } },
+    { name: 'write', args: { path: 'plans/notes.md', content: 'private plan' } },
+    undefined,
+    { name: 'edit', args: { path: note, edits: [{ oldText: 'first', newText: 'next' }] } },
+  ];
+  const factory = new PiSessionFactory(f.config);
+  const options = { id: 'main-web', cwd, rolePrompt: 'fixture role', projectContext: false, onEvent() {} };
+  try {
+    addExtension(f.pi);
+    const main = await factory.open(options);
+    await main.run('first user turn');
+    assert.equal(readFileSync(note, 'utf8'), 'first');
+    assert.equal(readFileSync(join(cwd, 'plans/notes.md'), 'utf8'), 'private plan');
+    const results = f.requests.map(r => r.messages.at(-1)).filter(m => m.role === 'tool').map(text);
+    assert.ok(results.some(result => result.includes('fixture web failure')));
+    assert.ok(results.includes('WEB_READ_OK'));
+    assert.equal(results.filter(result => result.includes('读过网页后，这一轮不能修改关于你的手记。')).length, 2);
+    const notification = await factory.open({ ...options, workUpdate: true });
+    assert.equal(notification, main, 'the guard is reset on the reused runtime');
+    await notification.run('work update');
+    assert.equal(readFileSync(note, 'utf8'), 'next');
   } finally { await factory.close(); await f.close(); }
 });
 
@@ -223,10 +256,10 @@ test('bundled web tools are opt-in and can be disabled and re-enabled on reload 
     await defaultFactory.open({ ...options, id: 'default' });
     checkTools(false);
     assert.ok(!(await new PiResources(config).list()).items.some(item => item.id === id));
-    await factory.open({ ...options, id: 'main-with-web' });
+    const main = await factory.open({ ...options, id: 'main-with-web' });
     assert.ok(toolList?.includes('read'));
     assert.ok(!toolList?.includes('bash'));
-    checkTools(false);
+    checkTools(true);
     const studio = tmp.dir('state/companion-workspace/studio');
     const session = await factory.open({ cwd: studio, id: 'own-with-web', ownTime: { studio }, projectContext: false, onEvent });
     assert.ok(toolList?.includes('bash'));
@@ -238,11 +271,15 @@ test('bundled web tools are opt-in and can be disabled and re-enabled on reload 
     await resources.change('disable', id);
     assert.deepEqual(savedSettings(), { ...original, extensions: [...original.extensions, '-' + id] });
     assert.deepEqual(await rows(), [{ ...item, status: 'disabled' }]);
+    await main.run('/reload');
+    checkTools(false);
     await session.run('/reload');
     checkTools(false);
 
     await resources.change('enable', id);
     assert.deepEqual(savedSettings(), original);
+    await main.run('/reload');
+    checkTools(true);
     await session.run('/reload');
     checkTools(true);
     await assert.rejects(resources.change('remove', id), /只能停用/);

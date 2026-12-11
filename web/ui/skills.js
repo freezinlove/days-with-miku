@@ -1,6 +1,6 @@
 // Ways of working (Skill improvements): the list of her proposed changes, then one change with
 // her reason, where it came from and the whole file with the changed lines marked.
-import { escapeHtml as esc } from './markdown.js';
+import { escapeHtml as esc, markdown } from './markdown.js';
 import { header, icon, rerender } from './panel.js';
 import { linesOf, lineHtml } from './result-tabs.js';
 
@@ -148,7 +148,8 @@ function filesHtml(files) {
 
 const footFor = {
   pending: ['<button class="b1" data-do="approve">用这个</button><button class="b2" data-do="reject">先不用</button>', '先不用：不改文件，记在「先不用的」里。'],
-  applied: ['<button class="b2" data-do="undo">恢复原来的</button>', '恢复原来的：把文件改回这次修改之前。'],
+  // Undoing a new way of working deletes it; undoing a change puts the files back.
+  applied: created => [`<button class="b2" data-do="undo">${created ? '删掉这个做法' : '撤销这次改动'}</button>`, ''],
   applying: ['<button class="b1" data-do="approve">继续启用</button>', '上次启用没有做完，继续会把剩下的文件改好。'],
   reverting: ['<button class="b1" data-do="undo">继续恢复</button>', '上次恢复没有做完，继续会把剩下的文件改回去。'],
 };
@@ -168,17 +169,23 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
           const pins = c.status === 'applied' ? namesOf(c).map(name => library.get(name)).filter(skill => skill?.managed && !skill.archivedAt) : [];
           const pinHtml = pins.map(skill => `<label class="skill-pin"><input type="checkbox" data-pin="${esc(skill.name)}" ${skill.pinned ? 'checked' : ''}>固定${pins.length > 1 ? `「${esc(skill.name)}」` : ''}，不自动归档</label>`).join('')
             + (pins.length ? '<p class="bad" data-pin-error role="status"></p>' : '');
-          const [buttons, explain] = footFor[c.status] || [];
           const files = parseDiff(c.diff || '');
+          // A new way of working reads as the document it is; only changes to existing ones show a diff.
+          const created = files.length > 0 && files.every(file => file.added);
+          const main = created ? files.find(file => /(^|[\\/])SKILL\.md$/i.test(file.name)) : undefined;
+          const doc = main && markdown(main.lines.map(line => line[1].slice(2)).join('\n').replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim());
+          const foot = footFor[c.status];
+          const [buttons, explain] = (typeof foot === 'function' ? foot(created) : foot) || [];
           const sources = (c.sources || []).map(s => `<button class="link" data-source-task="${esc(s.sessionId)}">「${esc(s.title || '一项任务')}」</button>`).join('、');
           rerender(el, () => { el.innerHTML = header({ title: c.title || c.name, back: true, sub: c.title && c.title !== c.name ? esc(c.name) : '' }) + `<div class="wb"><div class="pad skill-detail">
+            ${created ? `<p class="from">新建的做法${sources ? ' · 来自 ' + sources : ''}</p>` : ''}
             <div class="why"><small>她的理由</small><p class="note-her">${esc(c.rationale || c.reason)}</p></div>
-            ${sources ? `<p class="from">来自 ${sources}</p>` : ''}
+            ${sources && !created ? `<p class="from">来自 ${sources}</p>` : ''}
             ${pinHtml}
             ${files.length > 1 ? `<p class="from">改动 ${files.length} 个文件：${esc(files.map(fileLabel).join('、'))}</p>` : ''}
             ${c.checks?.length ? `<div class="checks"><small>检查</small>${c.checks.map(text => `<p class="from">${esc(shortPath(text))}</p>`).join('')}</div>` : ''}
             ${c.conflicts?.length ? `<p class="bad">文件在这之后被改过。下面先是当前内容与候选依据的差别，确认前请先看看。</p>${filesHtml(parseDiff(c.conflicts.join('\n')))}` : ''}
-            ${filesHtml(files)}
+            ${doc ? `<article class="doc md res-body">${doc}</article>${filesHtml(files.filter(file => file !== main))}` : filesHtml(files)}
             </div></div>${buttons ? `<div class="wf">${buttons}<small data-note role="status">${esc(explain)}</small></div>` : ''}`; });
         } catch (error) { if (!closed) el.querySelector('.wb').innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
       }

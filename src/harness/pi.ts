@@ -53,13 +53,20 @@ function validWritePaths(root: string, input: unknown, pathFor: (path: string, c
   } catch { /* Unresolvable paths are blocked. */ }
 }
 
-function privateWriteGuard(cwd: string, aboutYou: string, pathFor: (path: string, cwd: string) => string): ExtensionFactory {
+function privateWriteGuard(cwd: string, aboutYou: string, pathFor: (path: string, cwd: string) => string,
+  web: { read: boolean }): ExtensionFactory {
   return pi => {
+    pi.on('tool_result', ({ toolName, isError }) => {
+      if (!isError && webTools.includes(toolName)) web.read = true;
+    });
     pi.on('tool_call', ({ toolName, input }) => {
       if (toolName !== 'edit' && toolName !== 'write') return;
       const paths = validWritePaths(cwd, input.path, pathFor);
+      const updatesAboutYou = isAboutYou(cwd, aboutYou, input.path, pathFor);
+      if (web.read && (updatesAboutYou || paths?.some(path => !relative(aboutYou, path))))
+        return { block: true, reason: '读过网页后，这一轮不能修改关于你的手记。' };
       if (!paths) {
-        if (isAboutYou(cwd, aboutYou, input.path, pathFor)) return;
+        if (updatesAboutYou) return;
         return { block: true, reason: '只能写你的私人目录。要改用户的文件，交给任务去做。' };
       }
       if (paths.some(path => extname(path).toLowerCase() !== '.md')) {
@@ -71,9 +78,9 @@ function privateWriteGuard(cwd: string, aboutYou: string, pathFor: (path: string
 
 function isAboutYou(cwd: string, file: string, input: unknown, pathFor: (path: string, cwd: string) => string) {
   if (typeof input !== 'string') return false;
-  const path = pathFor(input, cwd);
-  if (relative(file, path) !== '') return false;
   try {
+    const path = pathFor(input, cwd);
+    if (relative(file, path) !== '') return false;
     const dataDir = dirname(dirname(file));
     return relative(resolve(realpathSync(dataDir), 'memory', 'about-you.md'), realToolPath(dataDir, path)) === '';
   } catch { return false; }
@@ -442,7 +449,8 @@ export class PiSessionFactory implements ExecutionFactory {
     const usePowerShell = configureSessionShell(settings);
     const native = await piNative();
     const summarize = companionSummarizer(runtime);
-    const webAccess = this.webAccess && !privateReview && !isMain;
+    const webAccess = this.webAccess && !privateReview;
+    const mainWeb = { read: false };
     const extensionsWithWeb = webAccess ? [...native.extensions, webAccessExtension] : native.extensions;
     const extensionFactories: (ExtensionFactory | InlineExtension)[] = options.memoryReview
       ? [memoryReviewGuard(options.cwd, native.resolveToolPath)] : isolatedResources ? [] : reviewSource ? [...native.extensions, pi => {
@@ -451,7 +459,7 @@ export class PiSessionFactory implements ExecutionFactory {
             `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
         });
       }] : isMain
-        ? [...native.extensions, privateWriteGuard(options.cwd, aboutYou, native.resolveToolPath), companionContext(options.appendPrompt, () => notesSnapshot, () => speakingFirst,
+        ? [...extensionsWithWeb, privateWriteGuard(options.cwd, aboutYou, native.resolveToolPath, mainWeb), companionContext(options.appendPrompt, () => notesSnapshot, () => speakingFirst,
           async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings,
           () => [...(current.companionInputs ?? []), ...steeredInputs])]
         : options.ownTime ? [...extensionsWithWeb, studioGuard(options.ownTime.studio, native.resolveToolPath)] : [...extensionsWithWeb];
@@ -470,6 +478,7 @@ export class PiSessionFactory implements ExecutionFactory {
         ...(isolatedResources ? { noExtensions: true, noPromptTemplates: true,
           systemPromptOverride: () => options.appendPrompt, appendSystemPrompt: [] } : {}),
         noSkills: options.memoryReview, noThemes: true, noContextFiles: true,
+        additionalSkillPaths: options.memoryReview ? [] : [resolve(agentDir, 'miku-skills')],
         agentsFilesOverride: () => ({ agentsFiles: projectFiles() }),
         appendSystemPromptOverride: base => isolatedResources ? [] : [...base, ...(options.appendPrompt && !isCompanion ? [options.appendPrompt] : [])],
       },
@@ -539,7 +548,7 @@ export class PiSessionFactory implements ExecutionFactory {
         : options.skillReview && !reviewSource ? customTools.map(tool => tool.name)
         : isMain ? ['+ls'] : powershell ? ['-bash', '+powershell'] : undefined,
       // An old transcript or extension must not reactivate the unusable bash tool.
-      excludeTools: isMain ? ['bash', 'powershell', 'grep', 'find', ...webTools]
+      excludeTools: isMain ? ['bash', 'powershell', 'grep', 'find']
         : powershell && !(options.skillReview && !reviewSource) ? ['bash'] : undefined,
     });
     if (isMain) applyCompanionContextWindow(settings, session.model);
@@ -579,7 +588,7 @@ export class PiSessionFactory implements ExecutionFactory {
     let exhaustedReview = '';
     let reviewInputTokens = 0, iterations = 0, skillManaged = false;
     const skillReads = new Map<string, string>();
-    const sharedSkills = resolve(this.config.dataDir, 'pi', 'skills');
+    const sharedSkills = resolve(agentDir, 'miku-skills');
     const trackSkillCommand = (input: string) => {
       if (!input.startsWith('/skill:')) return;
       // Pi splits at the first literal space, not at arbitrary whitespace.
@@ -690,6 +699,7 @@ export class PiSessionFactory implements ExecutionFactory {
         .map(({ name, description, filePath, sourceInfo }) => ({ name, description, filePath: realpathSync(filePath), packaged: sourceInfo.origin === 'package' })),
       run: async (text, attachments, environment) => {
         maintenance?.cancelMaintenance();
+        mainWeb.read = false;
         running = true;
         const start = manager.getLeafId();
         toolIterations = 0; skillManaged = false; iterations = current.reviewUsage?.iterations ?? 0;

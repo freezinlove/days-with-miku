@@ -12,6 +12,7 @@ import { resourceAddPanel, resourcePanel } from '../ui/resources.js';
 import { openTaskResult } from '../ui/result-tabs.js';
 import { createAnnotator } from '../ui/annotate.js';
 import { createMusic } from '../ui/music.js';
+import { createSounds } from '../ui/sound.js';
 import { createPomodoro } from '../ui/pomodoro.js';
 import { createHerNow } from '../ui/her-now.js';
 import { games } from '../games/index.js';
@@ -35,11 +36,13 @@ async function start() {
   });
   await firstSnapshot;
 
-  let stage, crt;
+  let stage, crt, music;
+  const sounds = createSounds({ volume: () => music?.volume() ?? 0 });
   const chat = createChat({
     store, api, desktop,
     onOpenTask: params => openTaskResult(nav,params),
-    onSent: () => { userSendAt = Date.now(); },
+    onSent: () => { userSendAt = Date.now(); sounds.play('send'); },
+    onHer: () => sounds.play('receive'),
     onLink: href => {
       // Her internal links open our own panels; they never reach the system.
       const inner = /^miku:(skill\/(.+)|settings\/(resources|model))$/.exec(href);
@@ -53,7 +56,7 @@ async function start() {
   });
   const models = modelSettings({ store, api, onAvailability: ready => chat.setEnabled(ready, '先在设置里选好 Miku 用的模型') });
   chat.setEnabled(false, '正在读取模型设置…');
-  const music = createMusic({ desktop, api, onChange: state => crt?.update(state), onOpenCrt: () => openCrt('radio') });
+  music = createMusic({ desktop, api, onChange: state => crt?.update(state), onOpenCrt: () => openCrt('radio') });
   // The desk speaker in the room follows the music.
   setInterval(() => { if (!stage) return; const { loud, beat } = music.level(); stage.speaker(loud, beat); }, 50);
   const annotate = createAnnotator({ chat, desktop });
@@ -63,6 +66,7 @@ async function start() {
     focus = phase ? { kind: phase.kind, round: phase.round, rounds: state.settings.rounds, remainingMs: phase.remainingMs, durationMs: phase.durationMs, paused: phase.paused } : null;
     crt?.update({ focus });
   } });
+  let panelShown = false;
   const nav = createPanel({
     panels: {
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
@@ -71,6 +75,7 @@ async function start() {
       settings: settingsPanel({ api, desktop, music, models, store }), resource: resourcePanel({ api, desktop, store }), resourceAdd: resourceAddPanel({ api, desktop }),
     },
     onChange: top => {
+      if (!!top !== panelShown) { panelShown = !!top; sounds.play(top ? 'open' : 'close'); }
       if (top) { choosingMusic = false; pomodoro.collapse(); }
       if (top?.kind === 'skills' || top?.kind === 'skill') { localStorage.setItem('skills-seen-at', String(Date.now())); skillDot(); }
       if (top?.kind === 'tasks' || top?.kind === 'task') localStorage.setItem('tasks-seen-at', String(Date.now()));
@@ -156,6 +161,7 @@ async function start() {
     const mode = camera.target === 'crt' && camera.arrived ? 'list' : 'now';
     if (mode !== crtMode) { crtMode = mode; crt.update({ mode }); }
     if (camera.target === shot) return;
+    if (camera.target === 'crt' || shot === 'crt') sounds.play(camera.target === 'crt' ? 'open' : 'close');
     shot = camera.target;
     document.body.dataset.shot = shot;
     hint.hidden = true;
@@ -179,6 +185,7 @@ async function start() {
     if (!target) return;
     if (shot === 'main') return openCrt();
     if (shot !== 'crt') return;
+    if (actionable(target)) sounds.play('click');
     if (target.tab) { crt.show(target.tab); if (target.tab === 'games') void refreshBoard(); }
     else if (target.track !== undefined) void music.play(target.track);
     else if (target.game !== undefined) crt.play(games[target.game]);
@@ -192,6 +199,14 @@ async function start() {
     if (event.code === 'Escape') { if (type === 'keydown') crt.quit(); return; }
     crt.key(event.code, type === 'keydown');
   }, true);
+
+  // ---- interface sounds: buttons click, switches flip; panels, the CRT and messages sound above ----
+  document.addEventListener('click', event => {
+    if (event.target.closest('button:not(:disabled):not(#send-btn), [role=button], a[href], a[data-href]')) sounds.play('click');
+  });
+  document.addEventListener('change', event => {
+    if (event.target.matches('input[type=checkbox]')) sounds.play(event.target.checked ? 'on' : 'off');
+  });
 
   // ---- hide interface ----
   function hideUi(on) { document.body.classList.toggle('ui-hidden', on); $('ui').inert = on; hint.hidden = true; }

@@ -1,13 +1,41 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { startServer } from '../src/server.js';
 import { events, request } from '../src/client.js';
-import type { ResourceInfo, ServerEvent, SkillsOverview } from '../src/protocol.js';
+import type { AboutYou, ResourceInfo, ServerEvent, SkillsOverview } from '../src/protocol.js';
 import type { MessageReceipt, RunRecord, ScheduleRecord, TaskRecord } from '../src/work/index.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
+
+test('about-you HTTP reads missing and exact text, saves and clears before invalidating', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const app = await startServer(config, new ControlledFactory());
+  const abort = new AbortController(), seen: ServerEvent[] = [];
+  const listening = events(config.dataDir, event => { seen.push(event); }, abort.signal);
+  const note = join(config.dataDir, 'memory', 'about-you.md');
+  const get = () => request<AboutYou>(config.dataDir, '/about-you');
+  const save = (text: string) => request<AboutYou>(config.dataDir, '/about-you', { text });
+  try {
+    await until(() => seen.some(e => e.type === 'snapshot'));
+    assert.deepEqual(await get(), { text: '' });
+    assert.equal(existsSync(note), false);
+    await assert.rejects(request(config.dataDir, '/about-you', { text: false }), /text 必须为文本/);
+    const text = '  喜欢雨声。\r\n- 不喝咖啡。\n';
+    assert.deepEqual(await save(text), { text });
+    await until(() => seen.some(e => e.type === 'about-you'));
+    const event = seen.find(e => e.type === 'about-you')!;
+    assert.ok(event.type === 'about-you');
+    assert.deepEqual(Object.keys(event).sort(), ['seq', 'sessionId', 'type']);
+    assert.equal(event.sessionId, app.work.companionId);
+    assert.equal(readFileSync(note, 'utf8'), text);
+    assert.deepEqual(await get(), { text });
+    assert.deepEqual(await save(''), { text: '' });
+    assert.deepEqual(await get(), { text: '' });
+    assert.equal(readFileSync(note, 'utf8'), '');
+  } finally { abort.abort(); await listening; await app.close(); tmp.cleanup(); }
+});
 
 test('resource and skill invalidations share SSE sequence, follow persistence, and carry no payload', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), factory = new ControlledFactory();
