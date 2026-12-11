@@ -267,9 +267,55 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   #ifdef DAYLIGHT_CHARACTER
     // Each surface shares the window direction, with broader transitions on skin.
     float daylightBand(float light, float mid, float bright, float edge, float midValue) {
+      #ifdef DAYLIGHT_COLOR_BANDS
+        edge *= 0.57;
+      #endif
       float w = max(edge, 1.5 * fwidth(light));
       return midValue * smoothstep(mid - w, mid + w, light) +
         (1. - midValue) * smoothstep(bright - w, bright + w, light);
+    }
+  #endif
+  #ifdef DAYLIGHT_MIDTONE
+    const vec3 luminanceWeights = vec3(0.2126, 0.7152, 0.0722);
+    vec3 liftCharacterMidtone(vec3 rgb) {
+      float luma = dot(rgb, luminanceWeights);
+      float lift = smoothstep(0.045, 0.24, luma) * (1. - smoothstep(0.39, 0.83, luma));
+      return rgb * (1. + 0.076 * lift / max(luma, 0.001));
+    }
+  #endif
+  #if defined(DAYLIGHT_COLOR_BANDS) && !defined(PMX_EYE)
+    vec3 colorCharacterBands(vec3 rgb, float band, float facing, float visibility) {
+      #ifdef PMX_SKIN
+        vec3 shadow = vec3(0.946, 0.991, 1.108);
+        vec3 mid = vec3(1.018, 0.999, 0.993);
+        vec3 lit = vec3(1.083, 1.017, 0.887);
+        vec3 gain = vec3(0.968, 1.008, 1.033);
+        const vec2 bounceEdge = vec2(-0.76, -0.61);
+      #elif defined(PMX_HAIR)
+        vec3 shadow = vec3(0.82, 1.005, 1.14);
+        vec3 mid = vec3(0.83, 1.137, 0.96);
+        vec3 lit = vec3(1.015, 1.083, 1.058);
+        vec3 gain = vec3(0.950, 1.025, 1.041);
+        const vec2 bounceEdge = vec2(-0.55, -0.42);
+      #else
+        vec3 shadow = vec3(0.84, 0.95, 1.17);
+        vec3 mid = vec3(0.992, 1.01, 1.029);
+        vec3 lit = vec3(1.094, 1.024, 0.898);
+        vec3 gain = vec3(0.931, 1.009, 1.042);
+        const vec2 bounceEdge = vec2(-0.32, -0.18);
+      #endif
+      // Reflected daylight can form a middle tone even where direct window light is occluded.
+      float indirectFacing = facing + 0.14 * (visibility - 0.5);
+      float indirectWidth = fwidth(indirectFacing) * 0.5;
+      float reflected = smoothstep(bounceEdge.x - indirectWidth, bounceEdge.y + indirectWidth, indirectFacing);
+      float edge = max(0.065, fwidth(band));
+      float middleWeight = max(reflected, smoothstep(0.26 - edge, 0.26 + edge, band));
+      float key = smoothstep(0.76 - edge, 0.76 + edge, band);
+      vec3 tint = mix(mix(shadow, mid, middleWeight), lit, key);
+      vec3 colored = rgb * tint;
+      // Keep the common midtone lift, then trade a little brightness between bands.
+      float lumaMatch = dot(rgb, luminanceWeights) / max(dot(colored, luminanceWeights), 0.001);
+      return colored * (lumaMatch * mix(mix(gain.x, gain.y, middleWeight), gain.z, key));
     }
   #endif
   void main() {
@@ -453,6 +499,12 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
         surface += sphere * smoothstep(0.18, 0.84, facingKey) * visibility * keyColor * 0.60;
       #endif
     }
+    #ifdef DAYLIGHT_MIDTONE
+      surface = liftCharacterMidtone(surface);
+      #if defined(DAYLIGHT_COLOR_BANDS) && !defined(PMX_EYE)
+        surface = colorCharacterBands(surface, band, facingKey, visibility);
+      #endif
+    #endif
     gl_FragColor = vec4(surface, opacity);` + colorOutput;
 
 const nightMaterialDefines = {
@@ -461,12 +513,15 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, characterLook, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
+  const colorBands = daylightCharacter && characterLook === 'bands';
+  const midtone = colorBands || (daylightCharacter && characterLook === 'midtone');
   const material = new T.ShaderMaterial({
     defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
       ...(daylight && {DAYLIGHT_WINDOW:1}),
       ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
+      ...(midtone && {DAYLIGHT_MIDTONE:1}), ...(colorBands && {DAYLIGHT_COLOR_BANDS:1}),
       ...(softenShirtShadow && {SHIRT_FRONT:1}), ...(refineShoulderShadow && {SHOULDER_SHADOW:1}),
       ...(alphaCutout && {PMX_ALPHA_CUTOUT:1})},
     lights:true, side:spec.double ? T.DoubleSide : T.FrontSide,

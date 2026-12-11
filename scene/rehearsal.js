@@ -12,15 +12,20 @@ const presets = new Map([
 const lighting = query.get('lighting');
 const preset = presets.get(lighting);
 const capture = query.has('capture');
+const requestedLook = query.get('character');
+const characterLook = lighting === 'daylight' &&
+  (requestedLook === 'midtone' || requestedLook === 'bands') ? requestedLook : undefined;
 
 async function start() {
   const canvas = document.querySelector('canvas');
   if (preset) {
-    document.title = preset.label + '试演 · Days with Miku';
+    const lookLabel = characterLook === 'midtone' ? ' · A 提亮中间调' :
+      characterLook === 'bands' ? ' · B 强化三档分色' : '';
+    document.title = preset.label + lookLabel + '试演 · Days with Miku';
     canvas.setAttribute('aria-label','Miku ' + preset.label + '房间实时试演');
   }
   if (capture) document.body.dataset.capture = '';
-  const stage = await createStage(canvas, preset ? {assets:preset.assets,lighting} : {});
+  const stage = await createStage(canvas, preset ? {assets:preset.assets,lighting,characterLook} : {});
   if (capture) {
     stage.setPlaying(false);
     stage.followPhone(true);

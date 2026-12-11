@@ -20,19 +20,19 @@ function displayGeometry(surface) {
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, daylight?:boolean, lighting?:'night'|'daylight'|'dusk'}} options
+ * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, daylight?:boolean, lighting?:'night'|'daylight'|'dusk', characterLook?:'midtone'|'bands'}} options
  */
-export async function createStage(canvas, {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60, daylight=false, lighting=daylight ? 'daylight' : 'night'}={}) {
+export async function createStage(canvas, {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60, daylight=false, lighting=daylight ? 'daylight' : 'night', characterLook}={}) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});
   try {
-    return await assembleStage(renderer, canvas, assets, fit, start, maxFps, lighting);
+    return await assembleStage(renderer, canvas, assets, fit, start, maxFps, lighting, characterLook);
   } catch (error) {
     renderer.dispose(); renderer.forceContextLoss();
     throw error;
   }
 }
 
-async function assembleStage(renderer, canvas, assets, fit, start, maxFps, lightingMode) {
+async function assembleStage(renderer, canvas, assets, fit, start, maxFps, lightingMode, characterLook) {
   const dusk = lightingMode === 'dusk';
   const daylightCharacter = lightingMode === 'daylight';
   const daylight = daylightCharacter || dusk;
@@ -162,7 +162,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     const isFace = ['face','face_z','face_z2','face_z2b'].some(name=>specs[name]===spec);
     const {material, depth} = characterMaterial(spec, maps, lighting, {
       faceShadowFade: isFace ? faceShadowFade : null,
-      daylight, daylightCharacter,
+      daylight, daylightCharacter, characterLook,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,
       alphaCutout: spec === specs.sode_tr,
