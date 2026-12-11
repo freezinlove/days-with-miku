@@ -17,12 +17,12 @@ function setup(t: TestContext, withNotices = false) {
   return { tmp, factory, clock, options, work, id: work.companionId };
 }
 
-test('idle companion persists a single message immediately and opens no runtime before three seconds', async t => {
+test('idle companion persists a single message immediately and opens no runtime before two seconds', async t => {
   const { work, id, factory, clock } = setup(t);
   const first = await work.send(id, '只说一句');
   assert.equal(first.delivery, 'queued');
   assert.equal(work.getRun(first.runId).input, '只说一句');
-  clock.tick(work, 2999);
+  clock.tick(work, 1999);
   assert.equal(work.getRun(first.runId).status, 'queued');
   assert.deepEqual(factory.opened, []);
   clock.tick(work, 1);
@@ -57,7 +57,7 @@ test('HTTP and SSE publish a three-message batch in order and the execution and 
   assert.equal(run?.mergedDirectives, 2);
   assert.deepEqual([run!.input, ...run!.directives], words);
   assert.equal(snapshot.runs.length, 1);
-  clock.tick(work, 2999); assert.equal(factory.opened.length, 0);
+  clock.tick(work, 1999); assert.equal(factory.opened.length, 0);
   clock.tick(work, 1);
   await until(() => factory.pending.has(id));
   const prompt = words.join('\n\n');
@@ -70,7 +70,7 @@ test('HTTP and SSE publish a three-message batch in order and the execution and 
   assert.deepEqual(await work.companionQuotes(['u12345678']), [{ prompt }]);
 });
 
-test('POST typing waits indefinitely on a draft and measures three seconds from the last message, not the clear', async t => {
+test('POST typing waits indefinitely on a draft and measures two seconds from the last message, not the clear', async t => {
   const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
   const config = loadConfig(tmp.dir('state'));
   const { work, close } = await startServer(config, factory, clock.now);
@@ -88,7 +88,7 @@ test('POST typing waits indefinitely on a draft and measures three seconds from 
   assert.equal(factory.opened.length, 0);
   assert.equal(work.getRun(first.runId).status, 'queued');
   assert.deepEqual(await send('还有一句'), first);
-  clock.tick(work, 2000);
+  clock.tick(work, 1000);
   const seq = work.snapshot().seq;
   assert.deepEqual(await type(false), { ok: true });
   assert.equal(work.snapshot().seq, seq);
@@ -163,7 +163,7 @@ test('explicit steer can promote a queued batch without replaying it, even with 
   assert.equal(factory.inputs.length, 1);
 });
 
-test('while the companion replies, the next batch still waits three seconds after its last message', async t => {
+test('while the companion replies, the next batch still waits two seconds after its last message', async t => {
   const { work, id, factory, clock } = setup(t);
   const first = await work.send(id, '开始');
   clock.tick(work);
@@ -171,7 +171,7 @@ test('while the companion replies, the next batch still waits three seconds afte
   const next = await work.send(id, '短回复时发来的消息');
   factory.finish(id);
   await until(() => work.getRun(first.runId).status === 'returned');
-  clock.tick(work, 2999);
+  clock.tick(work, 1999);
   assert.equal(work.getRun(next.runId).status, 'queued');
   clock.tick(work, 1);
   await until(() => factory.pending.has(id));
@@ -191,7 +191,7 @@ test('a completed task queues behind the waiting user turn and ignores typing on
   assert.deepEqual(notice.taskIds, [task.id]);
   assert.equal(notice.reportedRuns?.[task.id], task.runId);
   assert.deepEqual(await work.send(id, '最后一句'), user);
-  clock.tick(work, 2999);
+  clock.tick(work, 1999);
   assert.equal(mainRuns().length, 2);
   assert.equal(factory.inputs.filter(input => input.id === id).length, 0);
   clock.tick(work, 1);

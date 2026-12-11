@@ -81,7 +81,9 @@ function chipLinks(renderFile, cwd) {
     try { target = decodeURIComponent(rawHref); } catch { /* Literal filename. */ }
     target = resolveHere(target, cwd);
     const href = target === rawHref || !absolute.test(target) ? rawHref : target;
-    if (absolute.test(target)) return `<a class="lk" data-href="${esc(href)}" title="${esc(target)}">${icon('file')}${esc(label || baseName(target))}</a>`;
+    // A label that only repeats the path shows the file name instead.
+    const named = label && resolveHere(label.replace(/\\/g, '/'), cwd).replace(/\\/g, '/') !== target.replace(/\\/g, '/') ? label : '';
+    if (absolute.test(target)) return `<a class="lk" data-href="${esc(href)}" title="${esc(target)}">${icon('file')}${esc(named || baseName(target))}</a>`;
     if (/^https?:\/\//i.test(href)) return `<a class="lk" data-href="${esc(href)}" title="${esc(href)}">${esc(label || domain(href))}</a>`;
   };
 }
@@ -169,8 +171,14 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     // After a message has gone, text in the box means the user is writing the next one: she waits, and says so.
     const userTyping = waitingForUser() && draft;
     revealing = false;
+    // Messages read in the order they appeared: a message sent while she was still writing another
+    // reply stays above that reply. Each run is split where her reply begins; her part is placed by
+    // when it showed (or last, while it has not), the user's part by when it was sent.
+    const segments = [];
     for (const run of store.companionRuns()) {
-      const started = Date.parse(run.startedAt) || 0;
+      const begin = list.length;
+      let split;
+      const started = Date.parse(run.queuedAt || run.startedAt) || 0;
       const preview = store.preview(run.id);
       const liveRun = store.isLive(run);
       const outreachLike = run.source === 'review';
@@ -186,10 +194,12 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
           if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, undefined, seenAt(`${run.id}/e${n}`, started)).more || more;
         });
         if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) {
+          split = list.length;
           const shown = herReply(list, run.id + '/out', text, !liveRun || !!preview?.textDone, run, seenAt(run.id + '/out', Date.parse(run.endedAt) || started));
           pending = shown.pending; more = shown.more || more;
         }
       }
+      split ??= list.length;
       if (waiting || more) revealing = true;
       if (waiting || more || liveRun && (!text || pending || preview?.textDone) && !outreachLike && !(userTyping && run.status === 'queued')) {
         list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub">${dots}</div>` });
@@ -209,7 +219,16 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       if (failure && run.source !== 'review') list.push({ key: run.id + '/err', sys: true, urgent: true,
         text: run.error ? '出错了：' + firstLine : failure,
         html: run.error ? `<span title="${esc(run.error)}">${esc('出错了：' + firstLine)}</span>${fix}` : esc(failure) });
+      const mine = list.splice(begin), hers = mine.splice(split - begin);
+      if (mine.length) segments.push({ at: mine.find(item => item.at)?.at ?? 0, items: mine });
+      if (hers.length) segments.push({ at: hers.find(item => item.her && item.at)?.at
+        ?? (liveRun ? Infinity : Date.parse(run.endedAt || run.startedAt) || 0), items: hers });
     }
+    segments.sort((a, b) => a.at - b.at);
+    // One "she is writing" mark at most, at the bottom.
+    const ordered = segments.flatMap(segment => segment.items);
+    const lastTyping = ordered.findLastIndex(item => item.her && item.key.endsWith('/typing'));
+    list.push(...ordered.filter((item, i) => !(item.her && item.key.endsWith('/typing')) || i === lastTyping));
     if (userTyping) list.push({ key: 'me/typing', me: true, html: `<div class="av you"></div><div class="bub">${dots}</div>` });
     stampTimes(list);
     for (const [id, text] of state.notices) list.push({ key: 'notice/' + id, sys: true, urgent: true, text, html: esc(text) });
@@ -405,7 +424,11 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       const task = store.task(context.taskId);
       label = `关于 <b>${esc(context.file || task?.title || '任务')}</b>` + (context.step !== undefined ? ` · 第 ${context.step + 1} 步` : '');
     }
-    if (context?.quote) { mark = 'quote'; label = (label ? label + ' · ' : '') + `引用 <b>${esc(context.quote.slice(0, 22))}${context.quote.length > 22 ? '…' : ''}</b>`; }
+    if (context?.quote) {
+      mark = 'quote';
+      label = (label ? label + ' · ' : '') + `引用 <b>${esc(context.quote.slice(0, 22))}${context.quote.length > 22 ? '…' : ''}</b>`
+        + (context.note ? ' · ' + esc(context.note.slice(0, 30)) + (context.note.length > 30 ? '…' : '') : '');
+    }
     if (attachments.length && !context) mark = 'file';
     const attachmentRow = attachments.length ? '<div class="annotation-item"><span>附件 <b>' +
       esc(attachments.map(f => baseName(f.path)).join('、')) +
@@ -522,7 +545,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
     let text = original.trim();
     const ctx = context;
     // A quote from a file outside any task names that file, so she knows where it came from.
-    if (ctx?.quote) text = (ctx.taskId || !ctx.file ? '' : ctx.file + ' 里的') + `「${ctx.quote}」\n${text}`;
+    if (ctx?.quote) text = [(ctx.taskId || !ctx.file ? '' : ctx.file + ' 里的') + `「${ctx.quote}」`, ctx.note, text].filter(Boolean).join('\n');
     const groups = (ctx?.annotations || []).map(draft => ({draft, marks:[...draft.notes], shot:draft.shot}));
     const submitted = attachments.slice();
     const files = submitted.map(file => file.path);
@@ -579,7 +602,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       if (!on) { clearTimeout(holdTimer); render(store.state); }
     },
     reference(next) {
-      setContext({...next,annotations:context?.taskId === next.taskId ? context.annotations : undefined});
+      setContext({...next,annotations:context?.taskId && context.taskId === next.taskId ? context.annotations : undefined});
     },
     updateAnnotation, context: () => context, system,
     onContextChange(fn) { contextListeners.add(fn); return () => contextListeners.delete(fn); },

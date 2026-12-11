@@ -58,7 +58,7 @@ function isOutreach(run?: RunRecord) {
   return run?.source === 'review' && (!!run.trigger || run.input === outreachOpening || run.input.startsWith(outreachOpening + '\n\n'));
 }
 
-const replyWaitMs = 3000;
+const replyWaitMs = 2000;
 const minute = 60_000;
 
 function initialInput(run: RunRecord): string {
@@ -1011,7 +1011,7 @@ export class WorkService {
       ? { ...latest, directives: [...latest.directives, text], mergedDirectives: latest.directives.length + 1 }
       : existingId
         ? { ...this.getRun(existingId), status: 'queued', endedAt: undefined, error: undefined }
-        : { id: randomUUID(), sessionId, input: text, attachments, ...(message && { taskMessages: [message] }), ...notice, source, status: 'queued', startedAt: '', directives: [] };
+        : { id: randomUUID(), sessionId, input: text, attachments, ...(message && { taskMessages: [message] }), ...notice, source, status: 'queued', startedAt: '', queuedAt: this.timestamp(), directives: [] };
     if (options.replyAfterMs !== undefined) this.firstReplies.set(run.id, options.replyAfterMs);
     const session = this.getSession(sessionId);
     if (session.autoTitle === true && source === 'user') {

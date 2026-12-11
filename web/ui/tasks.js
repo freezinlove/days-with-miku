@@ -238,9 +238,9 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
           catch (error) { chat.system(error.message.replace(/^Error invoking remote method .*?: Error: /,'')); }
         }
       };
-      quoteSelection(el,(text,source) => {
+      quoteSelection(el,(text,source,note) => {
         const file = active?.file ?? source.closest('.file-change')?.querySelector('[data-change-file]')?.dataset.changeFile;
-        chat.reference({ taskId: id, file, quote: text }); chat.focus();
+        chat.reference({ taskId: id, file, quote: text, note }); chat.focus();
       });
       const stopContext = chat.onContextChange(syncReference);
       draw();
@@ -263,21 +263,50 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
 }
 
 // A companion can reference a known local file without a task or a worker run.
-// Selecting text in a written result offers to quote it into the composer.
+// Selecting text in a written result offers "问 Miku": like an annotation, a small box beside the
+// selection takes a note, and the quote with the note goes to the composer, which sends it.
 function quoteSelection(el,onQuote) {
-  el.onmouseup = () => setTimeout(() => {
+  el.onmouseup = event => setTimeout(() => {
+    if (event.target.closest?.('.cm.quote')) return;
     const selection = getSelection(), text = selection.toString().trim();
     el.querySelector('.pop')?.remove();
     const source = selection.anchorNode?.parentElement?.closest('.doc, pre, .out, .result-table');
     if (!text || !source || !el.contains(source)) return;
-    const r = selection.getRangeAt(0).getBoundingClientRect(), w = el.getBoundingClientRect();
+    const range = selection.getRangeAt(0).cloneRange();
+    const r = range.getBoundingClientRect(), w = el.getBoundingClientRect();
     const pop = document.createElement('div');
     pop.className = 'pop'; pop.style.left = Math.max(8, r.left - w.left) + 'px'; pop.style.top = (r.top - w.top - 40) + 'px';
     pop.innerHTML = '<button>问 Miku</button>';
     pop.onmousedown = e => e.preventDefault();
-    pop.onclick = () => { pop.remove(); selection.removeAllRanges(); onQuote(text,source); };
+    pop.onclick = () => { pop.remove(); askAbout(el, range, note => onQuote(text, source, note)); };
     el.append(pop);
   }, 0);
+}
+
+function askAbout(el, range, onAdd) {
+  el.querySelector('.cm.quote')?.remove();
+  // The selection stays marked while the note box has the focus.
+  CSS.highlights?.set('miku-quote', new Highlight(range));
+  getSelection().removeAllRanges();
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const r = range.getBoundingClientRect(), w = el.getBoundingClientRect();
+  const box = document.createElement('div');
+  box.className = 'cm open quote';
+  box.style.left = Math.max(8, Math.min(r.left - w.left, w.width - 19 * rem)) + 'px';
+  const below = r.bottom - w.top + 8;
+  box.style.top = (below + 8 * rem < w.height ? below : Math.max(8, r.top - w.top - 8 * rem)) + 'px';
+  box.innerHTML = '<textarea placeholder="想问什么？也可以不写"></textarea><div class="ft"><button class="cancel">取消</button><button class="add">添加</button></div>';
+  el.append(box);
+  const ta = box.querySelector('textarea');
+  ta.focus();
+  const close = () => { box.remove(); CSS.highlights?.delete('miku-quote'); };
+  const add = () => { const note = ta.value.trim(); close(); onAdd(note); };
+  box.querySelector('.cancel').onclick = close;
+  box.querySelector('.add').onclick = add;
+  ta.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); add(); }
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+  });
 }
 
 export function localFilePanel({desktop,chat,onPlayback}) {
@@ -286,7 +315,7 @@ export function localFilePanel({desktop,chat,onPlayback}) {
     el.innerHTML = resultHeader({tabs:[tab],active:tab,files:[]}) + '<div class="wb" data-result></div>';
     const close = showResult(el.querySelector('[data-result]'),{file,desktop,onPlayback,pagePosition:{},
       onMissing(value) { el.querySelector('.file-tab').dataset.missing = String(value); }});
-    quoteSelection(el,text => { chat.reference({file,quote:text}); chat.focus(); });
+    quoteSelection(el,(text,_source,note) => { chat.reference({file,quote:text,note}); chat.focus(); });
     el.onclick = async event => {
       const button = event.target.closest('button');
       if (button?.hasAttribute('data-close-tab')) nav.close();

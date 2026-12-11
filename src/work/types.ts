@@ -54,6 +54,8 @@ export interface RunRecord {
   source: 'user' | 'delegation' | 'notification' | 'resume' | 'review';
   status: RunStatus;
   startedAt: string;
+  /** When its first message arrived; a queued run starts later. */
+  queuedAt?: string;
   endedAt?: string;
   evidence?: TurnEvidence;
   requestedSkillReview?: string;
