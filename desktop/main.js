@@ -1,10 +1,10 @@
 // Windows shell. Owns the window, starts or joins the user's backend, and relays the
 // product protocol to the page. The page never sees the backend token.
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { loadConfig } from '../dist/config.js';
@@ -140,14 +140,47 @@ handle('files:capture', async (event, rect) => {
   writeFileSync(file, image.toPNG());
   return file;
 });
-handle('preview:open', (event, taskId, selected, runId) => openPreview(event.sender.id, path => request(config.dataDir, path), taskId, selected, runId));
-handle('preview:open-path', async (_event, taskId, file, runId, folder) => {
-  const target = await resultOpenPath(path => request(config.dataDir,path),taskId,file,runId);
-  if (folder) return shell.showItemInFolder(target);
-  const error = await shell.openPath(target);
+const resultRequest = path => request(config.dataDir, path);
+async function openResultPath(taskId, file, runId, reveal) {
+  const path = await resultOpenPath(resultRequest, taskId, file, runId);
+  if (reveal) return shell.showItemInFolder(path);
+  const error = await shell.openPath(path);
   if (error) throw Error(error);
-});
+}
+handle('preview:open', (event, taskId, selected, runId) => openPreview(event.sender.id, resultRequest, taskId, selected, runId));
+handle('preview:open-path', (_event, taskId, file, runId, folder) => openResultPath(taskId, file, runId, folder));
 handle('preview:close', (_event, url) => closePreview(url));
+handle('chat:link-menu', async (event, target) => {
+  let commands;
+  if (target?.kind === 'web') {
+    const { href } = target;
+    const url = typeof href === 'string' && /^https?:\/\//i.test(href) && !/[\x00-\x1f\x7f]/.test(href) && URL.parse(href);
+    if (!url || !['http:', 'https:'].includes(url.protocol)) throw Error('网页链接无效');
+    commands = [
+      ['在默认浏览器中打开', () => shell.openExternal(url.href)],
+      ['复制链接地址', () => clipboard.writeText(href)],
+    ];
+  } else if (target?.kind === 'file') {
+    const { taskId, file, runId } = target;
+    if (typeof file !== 'string' || !file || file.includes('\0') ||
+        (taskId === undefined ? !isAbsolute(file) : typeof taskId !== 'string' || !taskId) ||
+        (runId !== undefined && (typeof runId !== 'string' || !taskId))) throw Error('文件路径无效');
+    commands = [
+      ['在应用中预览', async () => { await resultOpenPath(resultRequest, taskId, file, runId); return true; }],
+      ['用默认应用打开', () => openResultPath(taskId, file, runId, false)],
+      ['在文件资源管理器中显示', () => openResultPath(taskId, file, runId, true)],
+      ['复制完整路径', async () => clipboard.writeText(await resultOpenPath(resultRequest, taskId, file, runId, { original:true }))],
+    ];
+  } else throw Error('链接目标无效');
+
+  const window = BrowserWindow.fromWebContents(event.sender);
+  return new Promise(resolve => {
+    const menu = Menu.buildFromTemplate(commands.map(([label, run]) => ({
+      label, click: () => resolve(Promise.resolve().then(run)),
+    })));
+    menu.popup({ window, frame:event.senderFrame, callback: () => setImmediate(resolve) });
+  });
+});
 handle('shell:open', async (_event, target) => {
   if (typeof target !== 'string') return;
   if (/^https?:\/\//.test(target)) return shell.openExternal(target);

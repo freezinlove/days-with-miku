@@ -512,7 +512,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       // New startup cooldown intentionally prevents an immediate idle run. A real focus phase
       // still starts own time immediately, so no time travel or persisted-state edits are needed.
       await http('/own-time', { level:'normal' });
-      await click('.focus-btn'); await click('[data-focus=start]');
+      await click('.focus-toggle'); await click('.focus-setup [type=submit]');
       await until(async () => { const a=(await snap()).activity; return a.running && a.step; }, '自己的时间进入写文件步骤', 35_000);
       await until(scene + '.action === "typing"', '自己的时间在敲键盘');
       assert.equal(await read(scene + '.monitor'), 'replay');
@@ -521,7 +521,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       await shot('r2-18-own-hover');
       pending.own?.();
       await until(async () => !(await snap()).activity.running, '自己的时间结束');
-      if (!await read('document.querySelector("#focus-pop").matches(":popover-open")')) await click('.focus-btn');
+      if (await read('document.querySelector(".focus-panel").hidden')) await click('.focus-dial');
       await click('[data-focus=end]'); key('Escape');
       await until(idle, '专注结束话已返回');
       await until(async () => await hoverHead() === '', '空闲头顶不显示');

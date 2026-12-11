@@ -5,9 +5,9 @@ import { connectionForm } from './connections.js';
 import { mountResources } from './resources.js';
 import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
 
-const pages = [['model', '模型'], ['ext', '工具与扩展'], ['persona', '人格'], ['me', '我'], ['sound', '声音'], ['focus', '番茄钟'], ['data', '数据'], ['about', '关于']];
+const pages = [['model', '模型'], ['ext', '工具与扩展'], ['persona', '人格'], ['me', '我'], ['sound', '声音'], ['data', '数据'], ['about', '关于']];
 
-export function settingsPanel({ api, desktop, music, models, store, pomodoro }) {
+export function settingsPanel({ api, desktop, music, models, store }) {
   return {
     render(el, params, nav) {
       let page = params.page || 'model';
@@ -53,20 +53,6 @@ export function settingsPanel({ api, desktop, music, models, store, pomodoro }) 
           pg.innerHTML = `<label class="rng"><span style="text-align:left;color:inherit">音乐</span><input type="range" min="0" max="100" value="${Math.round((prefs.volume ?? .3) * 100)}" data-volume><span>${Math.round((prefs.volume ?? .3) * 100)}</span></label>
             <div class="fld"><label>音乐文件夹</label><div class="row"><input readonly value="${esc(listing.folder)}"><button class="b2" data-folder>更换…</button></div><small>${listing.files.length} 首。CRT 上的歌单来自这里</small></div>`;
         },
-        // Long rest and reminders; minutes and rounds are set in the focus popover.
-        focus() {
-          const current = pomodoro.state()?.settings;
-          if (!current) throw new Error('番茄钟还没准备好');
-          const running = !!pomodoro.state()?.phase;
-          const box = (name, label) => `<label class="chk"><input type="checkbox" data-focus-set="${name}"${current[name] ? ' checked' : ''}>${label}</label>`;
-          const num = (name, label, max) => `<label class="focus-num"><input type="number" min="1" max="${max}" data-focus-set="${name}" value="${current[name]}"${running ? ' disabled' : ''}><span>${label}</span></label>`;
-          pg.innerHTML = `<div class="fld"><label>长休息</label>${box('longEnabled', '启用长休息')}
-              <div class="focus-fields">${num('longEvery', '轮一次', 24)}${num('longRest', '分钟长休息', 99)}</div>
-              <small>${running ? '专注进行中，长休息在这组结束后才能改。' : '每隔几轮，把普通休息换成一次长休息。'}</small></div>
-            <div class="fld"><label>提醒</label>${box('sound', '阶段提示音')}${box('notifications', '最小化时通知')}</div>
-            <p class="bad" data-note></p>`;
-          if (running) pg.querySelector('[data-focus-set=longEnabled]').disabled = true;
-        },
         async data() {
           const info = await desktop.app.info();
           pg.innerHTML = `<div class="fld"><label>数据位置</label><div class="row"><input readonly value="${esc(info.dataDir)}"><button class="b2" data-open-data>打开文件夹</button></div><small>对话、记忆、月笔记和任务记录都在这里</small></div>`;
@@ -107,13 +93,6 @@ export function settingsPanel({ api, desktop, music, models, store, pomodoro }) 
           if (file) void setAvatar(file).then(() => show('me'), error => { pg.querySelector('[data-note]').textContent = '这张图片读不了：' + error.message; });
           return;
         }
-        const input = event.target.closest('[data-focus-set]');
-        if (!input || page !== 'focus') return;
-        if (input.type === 'number' && !input.checkValidity()) return;
-        const value = input.type === 'checkbox' ? input.checked : input.valueAsNumber;
-        const note = pg.querySelector('[data-note]');
-        void pomodoro.command('settings', { settings: { [input.dataset.focusSet]: value } })
-          .then(update => { note.textContent = update.error || ''; }, error => { note.textContent = error.message; });
       };
       el.oninput = event => {
         if (event.target.matches('[data-volume]')) {

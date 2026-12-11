@@ -166,7 +166,8 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     app = await openTerminal({ dataDir: f.config.dataDir, terminal });
     await until(() => app!.state.connected);
     terminal.send('请检查配色');
-    await until(() => !!worker, 12000);
+    // This includes cold-starting both Pi children under full-suite concurrency.
+    await until(() => !!worker, 20000);
     if (!userFirst) answer(worker!, 'PRIVATE_RESULT');
     await until(() => !!main && screen(app!).includes('先前的答复。'), 10000);
     terminal.send('/steer 补充一句，用蓝色');

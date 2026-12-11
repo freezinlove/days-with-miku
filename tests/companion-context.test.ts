@@ -110,6 +110,9 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   const panelWords = 'PANEL_' + '批'.repeat(650) + '_PANEL_END';
   const panel = contextMessage(panelTask, panelContext, panelWords);
   const steeredPanel = contextMessage(panelTask, panelContext, 'STEERED_PANEL');
+  // Panel headers written by older releases: the task ID with its worker, then the worker's sessionId alone.
+  const legacyPanels = ['（用户在看任务「作品」，任务 ID：test-task，原 worker 的 sessionId：test-worker。）\n用户原话：LEGACY_PANEL',
+    '（用户在看任务「作品」，sessionId：test-worker。）\n用户原话：SESSION_PANEL'];
   const attachment = 'panel-material.txt';
   const materialFile = 'TOOL_START_' + 'z'.repeat(289) + 'NEVER_IN_SUMMARY';
   const outreachWithMaterial = outreachOpening + '\n\nOUTREACH_PRIVATE_MATERIAL';
@@ -147,6 +150,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await send('DB_INPUT');
     await submit(notice, 'notification');
     for (const legacy of noticePrefixes) await submit(legacy, 'notification');
+    for (const legacy of legacyPanels) await send(legacy);
     await work.send(id, panel, 'followUp', 'user', [join(f.cwd, attachment)], { ...panelContext, title: panelTask.title, text: panelWords });
     offset += 3000; work.backgroundTick();
     await work.wait(id);
@@ -207,9 +211,10 @@ test('threshold compaction labels Pi messages, and review still receives the ori
         assert.ok(wireUsers.includes(entry.content));
       } else if (entry.message?.role === 'user') {
         const content = text(entry.message);
-        const isNotice = noticePrefixes.includes(content), isPanel = content.includes(panel) || content.includes(steeredPanel);
+        const isNotice = noticePrefixes.includes(content), isLegacyPanel = legacyPanels.includes(content);
+        const isPanel = isLegacyPanel || content.includes(panel) || content.includes(steeredPanel);
         exactLine(isNotice ? '工作更新' : isPanel ? '面板消息' : '用户', content, entry.message.timestamp);
-        const label = '[u' + entry.id + (isPanel ? ' · 附件：' + attachment : '') + '] ';
+        const label = '[u' + entry.id + (isPanel && !isLegacyPanel ? ' · 附件：' + attachment : '') + '] ';
         assert.ok(wireUsers.includes(isNotice ? content : label + content), content.slice(0, 100));
       }
     }

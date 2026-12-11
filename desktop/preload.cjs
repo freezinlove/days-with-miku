@@ -28,6 +28,9 @@ if (desktopPage) contextBridge.exposeInMainWorld('miku', {
     dropped: files => ipcRenderer.invoke('files:kinds', [...files].map(file => webUtils.getPathForFile(file)).filter(Boolean)),
     capture: rect => ipcRenderer.invoke('files:capture', rect) },
   preview: { open: (taskId, file, runId) => ipcRenderer.invoke('preview:open', taskId, file, runId), openPath: (taskId,file,runId,folder) => ipcRenderer.invoke('preview:open-path',taskId,file,runId,folder), close: url => ipcRenderer.invoke('preview:close', url) },
+  chatLinkMenu: target => ipcRenderer.invoke('chat:link-menu', target).catch(error => {
+    throw new Error(error.message.replace(/^Error invoking remote method 'chat:link-menu': Error:\s*/, ''));
+  }),
   shell: { open: target => ipcRenderer.invoke('shell:open', target), show: target => ipcRenderer.invoke('shell:show', target) },
   app: { info: () => ipcRenderer.invoke('app:info') },
   prefs: { get: () => ipcRenderer.invoke('prefs:get'), set: value => ipcRenderer.invoke('prefs:set', value) },

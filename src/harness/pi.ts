@@ -18,6 +18,7 @@ import { bookPath, connectionKey, readBook } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
 import { compressImages, media } from './media.js';
+import { configureSessionShell } from './shell.js';
 import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, environmentType, isWorkUpdate, labelChatSearchResults, outreachType, promptReview, restoreLegacyOutreachTools, workUpdateType } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
@@ -97,8 +98,8 @@ function studioGuard(studio: string, pathFor: (path: string, cwd: string) => str
   let readWeb = false;
   return pi => {
     pi.on('tool_call', ({ toolName, input }) => {
-      if (toolName === 'bash' && readWeb) {
-        return { block: true, reason: '读过网页后，这一次不能再用 bash。想跑代码，下次再做。' };
+      if ((toolName === 'bash' || toolName === 'powershell') && readWeb) {
+        return { block: true, reason: `读过网页后，这一次不能再用 ${toolName}。想跑代码，下次再做。` };
       }
       if ((toolName === 'edit' || toolName === 'write') &&
           !validWritePaths(studio, input.path, pathFor, writeName)) {
@@ -438,6 +439,7 @@ export class PiSessionFactory implements ExecutionFactory {
       : SessionManager.create(options.cwd, sessionDir);
     const trustStore = new ProjectTrustStore(agentDir), resolveTrust = hasTrustRequiringProjectResources(options.cwd);
     const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: options.ownTime || resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
+    const usePowerShell = configureSessionShell(settings);
     const native = await piNative();
     const summarize = companionSummarizer(runtime);
     const webAccess = this.webAccess && !privateReview && !isMain;
@@ -529,10 +531,16 @@ export class PiSessionFactory implements ExecutionFactory {
       writeFileSync(ref, JSON.stringify(manager.getHeader()) + '\n', { flag: 'wx', mode: 0o600 });
       manager.setSessionFile(ref);
     }
+    const powershell = usePowerShell();
     const { session, modelFallbackMessage } = await createAgentSessionFromServices({
       services, model, sessionManager: manager, customTools,
-      tools: options.memoryReview ? ['read','edit','write'] : options.ownTime ? ['+read','+bash','+edit','+write'] : options.skillReview && !reviewSource ? customTools.map(tool => tool.name) : isMain ? ['+ls'] : undefined,
-      excludeTools: isMain ? ['bash', 'powershell', 'grep', 'find', ...webTools] : undefined,
+      tools: options.memoryReview ? ['read', 'edit', 'write']
+        : options.ownTime ? ['+read', powershell ? '+powershell' : '+bash', '+edit', '+write']
+        : options.skillReview && !reviewSource ? customTools.map(tool => tool.name)
+        : isMain ? ['+ls'] : powershell ? ['-bash', '+powershell'] : undefined,
+      // An old transcript or extension must not reactivate the unusable bash tool.
+      excludeTools: isMain ? ['bash', 'powershell', 'grep', 'find', ...webTools]
+        : powershell && !(options.skillReview && !reviewSource) ? ['bash'] : undefined,
     });
     if (isMain) applyCompanionContextWindow(settings, session.model);
     if (modelFallbackMessage) notice(modelFallbackMessage, 'warning');

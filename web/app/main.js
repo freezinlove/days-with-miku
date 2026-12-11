@@ -2,7 +2,7 @@
 import { updateRunPreview } from '../../dist/preview.js';
 import { Director } from '../director/director.js';
 import { createStore } from './store.js';
-import { createChat } from '../ui/chat.js';
+import { chatFilePath, createChat } from '../ui/chat.js';
 import { modelSettings } from '../ui/models.js';
 import { createPanel, icon } from '../ui/panel.js';
 import { tasksPanel, taskPanel, localFilePanel } from '../ui/tasks.js';
@@ -45,9 +45,8 @@ async function start() {
       const inner = /^miku:(skill\/(.+)|settings\/(resources|model))$/.exec(href);
       if (inner) return inner[2] ? openSkill(decodeURIComponent(inner[2])) : nav.open('settings', { page: inner[3] === 'model' ? 'model' : 'ext' }, { replace: true });
       if (href.startsWith('miku:')) return;
-      if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(href)) {
-        let file = href;
-        try { file = decodeURIComponent(href); } catch { /* Literal filename. */ }
+      const file = chatFilePath(href);
+      if (file) {
         nav.open('localFile',{file},{replace:nav.current()?.kind === 'localFile'});
       } else desktop.shell.open(href).catch(error => chat.system(error.message));
     },
@@ -59,7 +58,7 @@ async function start() {
   setInterval(() => { if (!stage) return; const { loud, beat } = music.level(); stage.speaker(loud, beat); }, 50);
   const annotate = createAnnotator({ chat, desktop });
   let focus = null;
-  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, onState: state => {
+  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, closePanels: () => nav.close(), onState: state => {
     const phase = state?.phase;
     focus = phase ? { kind: phase.kind, round: phase.round, rounds: state.settings.rounds, remainingMs: phase.remainingMs, durationMs: phase.durationMs, paused: phase.paused } : null;
     crt?.update({ focus });
@@ -69,10 +68,10 @@ async function start() {
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, store }), skill: skillPanel({ api, store, onChanged: refreshSkills, onOpenTask: openSourceTask }),
-      settings: settingsPanel({ api, desktop, music, models, store, pomodoro }), resource: resourcePanel({ api, desktop, store }),
+      settings: settingsPanel({ api, desktop, music, models, store }), resource: resourcePanel({ api, desktop, store }),
     },
     onChange: top => {
-      if (top) choosingMusic = false;
+      if (top) { choosingMusic = false; pomodoro.collapse(); }
       if (top?.kind === 'skills' || top?.kind === 'skill') { localStorage.setItem('skills-seen-at', String(Date.now())); skillDot(); }
       if (top?.kind === 'tasks' || top?.kind === 'task') localStorage.setItem('tasks-seen-at', String(Date.now()));
       renderRail(); stage?.setMaxFps(top ? 30 : 60);
@@ -205,6 +204,7 @@ async function start() {
     if (document.querySelector('.cm.open, :popover-open')) return;
     if (nav.current()) return ['task', 'skill', 'resource'].includes(nav.current().kind) ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
+    pomodoro.collapse(true);
   });
 
   // ---- the line over her head: what is running, while the pointer rests on her head ----

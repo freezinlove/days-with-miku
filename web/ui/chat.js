@@ -28,6 +28,12 @@ export function stamp(at, now = Date.now()) {
   return `${year}${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
 }
 
+export function chatFilePath(href) {
+  let path = href;
+  try { path = decodeURIComponent(href); } catch { /* Literal filename. */ }
+  if (absolute.test(path)) return path;
+}
+
 // A message sent about a task is stored as the companion's input; show only what the user said.
 export function userWords(input, message) {
   if (message) {
@@ -348,6 +354,22 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink }) 
       const value = raw === 'true' ? true : raw === 'false' ? false : raw === '' ? undefined : raw;
       await api(`/sessions/${encodeURIComponent(ask.dataset.session)}/answer`, { id: ask.dataset.ask, value }).catch(error => system(error.message));
     }
+  });
+  stream.addEventListener('contextmenu', async event => {
+    const delivery = event.target.closest('[data-task][data-file]');
+    const href = event.target.closest('[data-href]')?.dataset.href;
+    const file = delivery?.dataset.file ?? (href && chatFilePath(href));
+    const taskId = delivery?.dataset.task, runId = delivery?.dataset.run || undefined;
+    const target = file ? { kind:'file', taskId, file, runId } :
+      href && /^https?:\/\//i.test(href) ? { kind:'web', href } : undefined;
+    if (!target) return;
+    event.preventDefault();
+    try {
+      if (await desktop.chatLinkMenu(target)) {
+        if (taskId) onOpenTask({ id:taskId, file, runId });
+        else onLink(href);
+      }
+    } catch (error) { system(error.message); }
   });
 
   // ---- draft: whether the box holds text. While it does, she waits for the message to be sent. ----

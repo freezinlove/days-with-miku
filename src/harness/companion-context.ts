@@ -153,7 +153,8 @@ export function isWorkUpdate(text: string) {
 function panelMessage(text: string) {
   // Pi's CLI attachment handling prepends <file> blocks to the user text.
   const prompt = text.replace(/^(?:<file name="[^"]+">[\s\S]*?<\/file>\n)+/, '');
-  return /^（用户在看任务「[\s\S]*?」，(?:taskId|任务 ID)：[^\r\n]+。）(?:\r?\n|$)/.test(prompt);
+  // Older releases named the task ID with its worker, or the worker's sessionId alone.
+  return /^（用户在看任务「[\s\S]*?」，(?:taskId|任务 ID|sessionId)：[^\r\n]+。）(?:\r?\n|$)/.test(prompt);
 }
 
 export interface CompanionAttachmentInput { prompt: string; attachments?: string[]; }
