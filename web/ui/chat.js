@@ -69,7 +69,14 @@ function withPathChips(text) {
 export function resolveHere(target, cwd) {
   if (!cwd || absolute.test(target) || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) return target;
   const sep = cwd.includes('\\') ? '\\' : '/';
-  return cwd.replace(/[\\/]+$/, '') + sep + target.replace(/^\.[\\/]/, '').replace(/[\\/]/g, sep);
+  // Fold . and .. so two spellings of one file compare equal.
+  const parts = [];
+  for (const part of (cwd.replace(/[\\/]+$/, '') + sep + target).split(/[\\/]+/)) {
+    if (part === '.') continue;
+    if (part === '..' && parts.length > 1) parts.pop();
+    else if (part !== '..') parts.push(part);
+  }
+  return (/^[\\/]{2}/.test(cwd) ? sep : '') + parts.join(sep);
 }
 
 // Links in her messages are chips: local files open in the panel, web links show their domain.
