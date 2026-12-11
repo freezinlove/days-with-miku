@@ -1,0 +1,35 @@
+{
+  "unchangedCopy": {
+    "copied": [
+      "skill-candidates.sqlite",
+      "skill-candidates.sqlite-wal",
+      "skill-candidates.sqlite-shm",
+      "pi/skills/"
+    ],
+    "sourceSnapshotMatches": true,
+    "sourceStableAtCopy": true,
+    "oldManifest": true,
+    "newManifest": false,
+    "inResources": true,
+    "candidateStatus": "applied",
+    "candidateManifestPointsToOriginal": true
+  },
+  "rebasedControl": {
+    "secondCopyMatch": true,
+    "rebasedCount": {
+      "candidateRows": 1,
+      "activityRows": 1
+    },
+    "oldManifest": false,
+    "newManifest": true,
+    "newManifestMatchesOriginal": true,
+    "inResources": false,
+    "candidateStatus": "applied",
+    "candidateManifestPointsToPrivateCopy": true,
+    "afterUndo": {
+      "manifestExists": false,
+      "candidateStatus": "reverted"
+    }
+  },
+  "originalHashesStable": true
+}

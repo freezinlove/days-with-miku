@@ -1,0 +1,31 @@
+{
+  "slots": {
+    "companion": {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "thinking": "low"
+    },
+    "worker": {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "thinking": "low"
+    }
+  },
+  "userTurnsAttempted": 1,
+  "receivedModelReplies": 0,
+  "firstRoundToolCalls": [],
+  "text": "加拿大的首都是哪儿？给我一个官方来源链接。",
+  "status": "failed",
+  "reply": null,
+  "error": "Connection error.: connect EACCES 198.18.0.64:443",
+  "taskCount": 0,
+  "escalation": {
+    "isolatedBackend": "Rejected(\"approval request failed\")",
+    "isolatedElectron": "Rejected(\"approval request failed\")"
+  },
+  "credential": {
+    "copiedSelectedModelFile": true,
+    "deleted": true,
+    "authFileCopied": false
+  }
+}
