@@ -264,6 +264,14 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   #ifdef CHARACTER_FACE
     uniform float faceShadowFade;
   #endif
+  #ifdef DAYLIGHT_CHARACTER
+    // Each surface shares the window direction, with broader transitions on skin.
+    float daylightBand(float light, float mid, float bright, float edge, float midValue) {
+      float w = max(edge, 1.5 * fwidth(light));
+      return midValue * smoothstep(mid - w, mid + w, light) +
+        (1. - midValue) * smoothstep(bright - w, bright + w, light);
+    }
+  #endif
   void main() {
     vec2 depthSlope = shadowDepthSlope();
     float tieContact = 0.;
@@ -301,14 +309,28 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       lit *= sphere; shade *= sphere;
     }
     shade = mix(shade, lit, shadeLift);
+    #if defined(DAYLIGHT_CHARACTER) && defined(PMX_SKIN)
+      // Cooler reflected sky in the shade, over the original skin pigment.
+      shade = mix(shade, lit, 0.14) * vec3(0.970, 1.012, 1.064);
+    #endif
     float rampLod = log2(lightFootprint * float(textureSize(ramp, 0).x));
     float band = textureLod(ramp, vec2(clamp(light, 0., 1.), 0.5), rampLod).r;
-    #if defined(DAYLIGHT_WINDOW) && defined(PMX_SKIN)
+    #if defined(DAYLIGHT_CHARACTER)
+      #ifdef CHARACTER_FACE
+        band = daylightBand(facingKey + 0.16 * bias, -0.17, 0.48, 0.135, 0.59);
+      #elif defined(PMX_SKIN)
+        band = daylightBand(facingKey + 0.21 * bias, -0.02, 0.44, 0.075, 0.53);
+      #elif defined(PMX_HAIR)
+        band = daylightBand(facingKey + 0.31 * bias, 0.08, 0.54, 0.052, 0.42);
+      #elif !defined(PMX_EYE)
+        band = daylightBand(facingKey + 0.35 * bias, 0.06, 0.44, max(0.035, 0.65 * lightFootprint), 0.48);
+      #endif
+    #elif defined(DAYLIGHT_WINDOW) && defined(PMX_SKIN)
       // The window covers a wide angle. Keep the authored colour band with a broader edge.
       float skyWrap = smoothstep(-0.70, 0.72, facingKey + 0.18 * bias);
       band = mix(skyWrap, band, 0.28);
     #endif
-    #ifdef PMX_HAIR
+    #if defined(PMX_HAIR) && !defined(DAYLIGHT_CHARACTER)
       band = mix(band, smoothstep(-0.16, 0.59, light), 0.42);
     #endif
     float shoulderWeight = 0.;
@@ -339,7 +361,11 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       float shadowStrength = 0.58;
       #ifdef CHARACTER_FACE
         float fringe = smoothstep(1.405, 1.480, bindPosition.y);
-        shadowStrength = mix(0.42, 0.73, fringe);
+        #ifdef DAYLIGHT_CHARACTER
+          shadowStrength = mix(0.42, 0.83, fringe);
+        #else
+          shadowStrength = mix(0.42, 0.73, fringe);
+        #endif
       #endif
       visibility = mix(1., visibility, shadowStrength);
     #endif
@@ -388,6 +414,10 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       // The broad room reflection is independent of direct window occlusion.
       float roomFacing = smoothstep(-0.54, 0.71, dot(n, normalize(toDesk)));
       irradiance += bounceColor * mix(0.24, 1., roomFacing);
+      #if defined(DAYLIGHT_CHARACTER) && defined(CHARACTER_FACE)
+        // A soft reflected-light floor keeps the expression readable when the head dips.
+        irradiance += vec3(0.052, 0.055, 0.059) * (1. - 0.45 * band);
+      #endif
     #else
       // The night desk lamp leaves a smaller warm pool near the keyboard.
       fill += bounceColor * max(dot(n, normalize(toDesk)), 0.) / (0.09 + dot(toDesk,toDesk));
@@ -403,15 +433,25 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
     #endif
     #ifdef PMX_HAIR
       // Indigo window light grazes the outer strands and lifts the shaded crown.
-      pigment = mix(pigment, lit, 0.25 * (1. - band));
       float windowFace = max(dot(n, normalize(windowPos - worldP)), 0.);
       float grazing = 1. - abs(dot(n, normalize(cameraPosition - worldP)));
-      irradiance += windowColor * windowFace * (0.06 + 0.22 * grazing * grazing);
+      #ifdef DAYLIGHT_CHARACTER
+        pigment = mix(pigment, lit, 0.10 * (1. - band));
+        float rim = smoothstep(0.46, 0.87, grazing) * smoothstep(0.14, 0.57, windowFace);
+        irradiance += windowColor * (0.025 * windowFace + 0.15 * rim);
+      #else
+        pigment = mix(pigment, lit, 0.25 * (1. - band));
+        irradiance += windowColor * windowFace * (0.06 + 0.22 * grazing * grazing);
+      #endif
     #endif
     vec3 surface = pigment * irradiance;
     if (sphereMode > 1.5) {
       // Preserve the PMX highlight pattern; let it appear on the light-facing strands.
-      surface += sphere * smoothstep(0.18, 0.84, facingKey) * visibility * keyColor * 0.60;
+      #if defined(DAYLIGHT_CHARACTER) && defined(PMX_HAIR)
+        surface += sphere * smoothstep(0.29, 0.84, facingKey) * visibility * keyColor * 0.36;
+      #else
+        surface += sphere * smoothstep(0.18, 0.84, facingKey) * visibility * keyColor * 0.60;
+      #endif
     }
     gl_FragColor = vec4(surface, opacity);` + colorOutput;
 
@@ -421,11 +461,12 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
   const material = new T.ShaderMaterial({
     defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
       ...(daylight && {DAYLIGHT_WINDOW:1}),
+      ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
       ...(softenShirtShadow && {SHIRT_FRONT:1}), ...(refineShoulderShadow && {SHOULDER_SHADOW:1}),
       ...(alphaCutout && {PMX_ALPHA_CUTOUT:1})},
     lights:true, side:spec.double ? T.DoubleSide : T.FrontSide,

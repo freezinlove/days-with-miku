@@ -34,7 +34,8 @@ export async function createStage(canvas, {assets='/assets/', fit='contain', sta
 
 async function assembleStage(renderer, canvas, assets, fit, start, maxFps, lightingMode) {
   const dusk = lightingMode === 'dusk';
-  const daylight = lightingMode === 'daylight' || dusk;
+  const daylightCharacter = lightingMode === 'daylight';
+  const daylight = daylightCharacter || dusk;
   const json = async file => {
     const response = await fetch(assets + file);
     if (!response.ok) throw new Error(file + ' 载入失败');
@@ -137,9 +138,9 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   const lighting = {
     shadowDepthRange:{value:shadowFar-shadowNear},
     keyDirection:{value:keyDirection}, keyColor:{value:keyColor}, bouncePos:{value:bouncePos},
-    bounceColor:{value:daylight ? color(dusk ? [.155,.111,.101] : [.195,.178,.152]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
-    ambientColor:{value:color(daylight ? (dusk ? [.26,.245,.31] : [.39,.411,.438]) : [.145,.165,.235])},
-    shadeLift:{value:daylight ? (dusk ? .18 : .24) : 0},
+    bounceColor:{value:daylight ? color(dusk ? [.155,.111,.101] : [.219,.184,.156]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
+    ambientColor:{value:color(daylight ? (dusk ? [.26,.245,.31] : [.34,.367,.423]) : [.145,.165,.235])},
+    shadeLift:{value:daylight ? (dusk ? .18 : .09) : 0},
     skinBounceColor:{value:color(daylight ? [0,0,0] : [.18,.055,.018])},
     windowPos:{value:vec(windowLight.pos)}, windowColor:{value:color(windowLight.color)},
     lampPositions:{value:areas.map(light=>vec(light.pos))}, lampAxes:{value:areas.map(light=>vec(light.toward))},
@@ -161,7 +162,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     const isFace = ['face','face_z','face_z2','face_z2b'].some(name=>specs[name]===spec);
     const {material, depth} = characterMaterial(spec, maps, lighting, {
       faceShadowFade: isFace ? faceShadowFade : null,
-      daylight,
+      daylight, daylightCharacter,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,
       alphaCutout: spec === specs.sode_tr,
