@@ -99,6 +99,20 @@ export interface ResourceItem {
   editable?: boolean;
   path?: string;
   contents?: { skills: string[]; prompts: string[]; extensions: string[] };
+  /** Another loaded item brings a Skill with the same name; Pi uses only one of them. */
+  duplicate?: true;
+}
+/** A GitHub link to a folder with several Skills: the user picks which to copy, from this commit. */
+export interface ResourceChoice {
+  source: string;
+  commit: string;
+  skills: { path: string; name: string; description?: string; exists: boolean }[];
+}
+export interface ResourceAddResult {
+  message: string;
+  /** The list row that shows a background add until it finishes. */
+  id?: string;
+  choose?: ResourceChoice;
 }
 export interface ResourceInfo {
   directory: string;

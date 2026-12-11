@@ -7,13 +7,16 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { DefaultPackageManager, SettingsManager, loadSkills, parseFrontmatter, type ResolvedPaths } from '@earendil-works/pi-coding-agent';
 import type { AppConfig } from '../config.js';
-import type { ResourceDetail, ResourceInfo, ResourceItem } from '../protocol.js';
+import type { ResourceAddResult, ResourceDetail, ResourceInfo, ResourceItem } from '../protocol.js';
 import { capturePiPackageOutput, checkPiMcp, piResourceHelpers, webAccessId, webAccessName } from './native.js';
 
 const exec = promisify(execFile);
 const webAccessExclusion = '-' + webAccessId;
 const skillFile = 'SKILL.md';
 const skillName = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+// Characters that would be read as a pattern by git sparse-checkout, or are unsafe in a folder name.
+const unsafePath = /[\\:*?[\]!#\r\n\0]/;
+interface GitHubLink { owner: string; repo: string; ref?: string; path: string }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const within = (root: string, path: string) => {
   const rel = relative(root, path);
@@ -86,7 +89,9 @@ export function configurePiDirectory(dataDir: string): string {
 export class PiResources {
   readonly directory: string;
   private changing = false;
-  private readonly installs = new Map<string, string | undefined>();
+  // Background adds, in memory only: a package install keyed by its source, or a GitHub Skill copy
+  // keyed by 'github:<repo>@<commit>:<paths>'. A failure stays as a row until the user removes it.
+  private readonly installs = new Map<string, { kind: 'package' | 'skill'; name?: string; source?: string; error?: string }>();
   private readonly extensionFailures = new Set<string>();
 
   constructor(config: AppConfig, private changed = () => {}, private readonly webAccess = false) {
@@ -195,9 +200,10 @@ export class PiResources {
       const item = this.packageItem(source, !!installedPath, paths);
       items.set(item.id, item);
     }
-    for (const [source, error] of this.installs) {
-      const item = this.packageItem(source, false, paths);
-      items.set(item.id, { ...item, status: error ? 'failed' : 'installing', error });
+    for (const [key, { kind, name, source, error }] of this.installs) {
+      const status = error ? 'failed' : 'installing';
+      if (kind === 'skill') items.set('import:' + key, { id: 'import:' + key, kind, name: name!, source: source!, status, ...(error ? { error } : {}) });
+      else { const item = this.packageItem(key, false, paths); items.set(item.id, { ...item, status, ...(error ? { error } : {}) }); }
     }
     const packaged = new Set(paths.skills.filter(r => r.metadata.origin === 'package')
       .flatMap(r => this.skills(r.path).skills.map(s => realpathSync(s.filePath))));
@@ -222,6 +228,13 @@ export class PiResources {
           ...(invalid ? { error: 'MCP 配置无效，请检查命令或地址。' } : {}) });
       }
     }
+    // Pi loads one Skill per name; mark every loaded item that brings a name another one also brings.
+    const owners = new Map<string, ResourceItem[]>();
+    const own = (name: string, item?: ResourceItem) => { if (item) owners.set(name, [...new Set([...owners.get(name) ?? [], item])]); };
+    for (const item of items.values()) if (item.kind === 'skill' && (item.status === 'ok' || item.status === 'failed')) own(item.name, item);
+    for (const r of paths.skills) if (r.enabled && r.metadata.origin === 'package' && r.metadata.scope === 'user')
+      for (const { name } of this.skills(r.path).skills) own(name, items.get('package:' + publicSource(r.metadata.source)));
+    for (const group of owners.values()) if (group.length > 1) for (const item of group) item.duplicate = true;
     return { directory: this.directory, mcpConfig: this.mcpConfig,
       packages: configured.map(item => ({ source: publicSource(item.source), installed: !!item.installedPath })), items: [...items.values()] };
   }
@@ -276,26 +289,86 @@ export class PiResources {
     return '已添加 Skill「' + name + '」';
   }
 
-  private async importGitHubSkill(url: URL) {
-    const [owner, repo, , encodedRef, ...parts] = url.pathname.slice(1).replace(/\/$/, '').split('/');
-    const ref = decodeURIComponent(encodedRef ?? ''), paths = parts.map(decodeURIComponent);
-    if (![owner, repo].every(value => value && /^[\w.-]+$/.test(value) && !['.', '..'].includes(value))
-      || !ref || ref.startsWith('-') || !paths.length
-      || paths.some(part => !part || ['.', '..'].includes(part) || /[\\/:*?[\]\r\n]/.test(part))) {
-      throw new Error('请提供 GitHub 单个 Skill 的目录链接。');
+  // A GitHub link: the repository root, `tree/<ref>/<folder>` or `blob/<ref>/…/SKILL.md`.
+  // Other GitHub pages are refused rather than treated as a package source.
+  private gitHubLink(url: URL): GitHubLink {
+    const parts = url.pathname.split('/').filter(Boolean).map(part => { try { return decodeURIComponent(part); } catch { return part; } });
+    const [owner, rawRepo, kind, ref, ...rest] = parts;
+    const repo = rawRepo?.replace(/\.git$/, '');
+    const fail = () => { throw new Error('请贴仓库、Skill 目录或 SKILL.md 的 GitHub 链接。'); };
+    if (!owner || !repo || ![owner, repo].every(value => /^[\w.-]+$/.test(value) && !['.', '..'].includes(value))) return fail();
+    if (parts.length > 2 && !((kind === 'tree' || kind === 'blob') && ref && !ref.startsWith('-'))) return fail();
+    if (rest.some(part => ['.', '..'].includes(part) || unsafePath.test(part))) return fail();
+    let path = rest;
+    if (kind === 'blob') {
+      if (rest.at(-1)?.toLowerCase() !== skillFile.toLowerCase()) throw new Error('请贴 SKILL.md 或 Skill 目录的链接。');
+      path = rest.slice(0, -1);
     }
-    const checkout = mkdtempSync(join(tmpdir(), 'miku-skill-'));
-    const git = (...args: string[]) => exec('git', args, { cwd: checkout, windowsHide: true });
+    return { owner, repo, ref: parts.length > 2 ? ref : undefined, path: path.join('/') };
+  }
+
+  private async gitCheckout(link: GitHubLink, ref: string, run: (git: (...args: string[]) => Promise<string>, dir: string) => Promise<void>, sparse?: string[]) {
+    const dir = mkdtempSync(join(tmpdir(), 'miku-skill-'));
+    const git = async (...args: string[]) => (await exec('git', args, { cwd: dir, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })).stdout;
     try {
       try {
         await git('init', '--quiet');
-        await git('remote', 'add', 'origin', 'https://github.com/' + owner + '/' + repo + '.git');
-        await git('sparse-checkout', 'set', '--', paths.join('/'));
+        await git('remote', 'add', 'origin', 'https://github.com/' + link.owner + '/' + link.repo + '.git');
+        if (sparse) await git('sparse-checkout', 'set', '--', ...sparse);
         await git('fetch', '--depth=1', '--filter=blob:none', 'origin', ref);
-        await git('checkout', '--quiet', '--detach', 'FETCH_HEAD');
       } catch (error) { throw packageError(error); }
-      return this.importSkill(join(checkout, ...paths));
-    } finally { await rm(checkout, { recursive: true, force: true, maxRetries: 5 }); }
+      await run(git, dir);
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5 }); }
+  }
+
+  // Reads which Skills a link points at without changing anything: only the file list and each
+  // SKILL.md are downloaded. A failure or timeout here leaves no state behind.
+  private async scanGitHub(link: GitHubLink) {
+    let commit = '', skills: { path: string; name: string; description?: string }[] = [], piPackage = false, single = false;
+    await this.gitCheckout(link, link.ref ?? 'HEAD', async (git, dir) => {
+      commit = (await git('rev-parse', 'FETCH_HEAD')).trim();
+      const files = (await git('ls-tree', '-r', '--name-only', '-z', 'FETCH_HEAD')).split('\0').filter(Boolean);
+      const prefix = link.path, inside = (file: string) => !prefix || file.startsWith(prefix + '/');
+      if (prefix && !files.some(inside)) throw new Error('仓库里没有这个路径，请核对链接。');
+      const manifests = files.filter(file => inside(file) && file.split('/').at(-1) === skillFile && !file.split('/').some(part => unsafePath.test(part)))
+        .map(file => file.slice(0, -skillFile.length - 1)).sort((a, b) => a.length - b.length);
+      // A Skill's own subfolders are part of it, not further Skills.
+      const folders = manifests.filter((folder, i) => !manifests.slice(0, i).some(outer => !outer || folder.startsWith(outer + '/')));
+      single = folders[0] === prefix;
+      const wanted = [...(single ? [prefix] : folders).map(folder => (folder ? folder + '/' : '') + skillFile), ...(!prefix && files.includes('package.json') ? ['package.json'] : [])];
+      if (wanted.length) {
+        try {
+          await git('sparse-checkout', 'set', '--no-cone', ...wanted.map(file => '/' + file));
+          await git('checkout', '--quiet', '--detach', 'FETCH_HEAD');
+        } catch (error) { throw packageError(error); }
+      }
+      skills = (single ? [prefix] : folders).flatMap(folder => {
+        const { frontmatter } = parseFrontmatter(readFileSync(join(dir, folder, skillFile), 'utf8'));
+        return typeof frontmatter.name === 'string' && skillName.test(frontmatter.name)
+          ? [{ path: folder, name: frontmatter.name, ...(typeof frontmatter.description === 'string' ? { description: frontmatter.description } : {}) }] : [];
+      }).sort((a, b) => a.path.localeCompare(b.path));
+      if (!prefix) {
+        let manifest: unknown;
+        try { manifest = files.includes('package.json') ? JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) : undefined; } catch { /* Not a package manifest. */ }
+        piPackage = (record(manifest) && record(manifest.pi)) || files.some(file => /^extensions\/(?:[^/]+\.(?:[cm]?[jt]s|[jt]sx)|[^/]+\/index\.[jt]s)$/i.test(file));
+      }
+    });
+    return { commit, skills, piPackage, single };
+  }
+
+  // Copies the chosen Skill folders of one commit into pi/skills. Skills that cannot be copied
+  // (a name already there, an invalid SKILL.md) are reported; the others are kept.
+  private async importGitHub(link: GitHubLink, commit: string, folders: string[]) {
+    const added: string[] = [], skipped: string[] = [];
+    await this.gitCheckout(link, commit, async (git, dir) => {
+      try { await git('checkout', '--quiet', '--detach', 'FETCH_HEAD'); } catch (error) { throw packageError(error); }
+      for (const folder of folders) {
+        try { added.push(this.importSkill(join(dir, ...folder.split('/').filter(Boolean))).replace(/^已添加 Skill「(.+)」$/, '$1')); }
+        catch (error) { skipped.push('「' + (folder.split('/').at(-1) || link.repo) + '」' + (error as Error).message); }
+      }
+    }, folders.every(Boolean) ? folders : undefined);
+    if (!added.length) throw new Error(skipped.length === 1 ? skipped[0]!.replace(/^「[^」]*」/, '') : '都没有添加：' + skipped.join('；'));
+    return '已添加 Skill「' + added.join('」「') + '」' + (skipped.length ? '；没有添加 ' + skipped.join('；') : '');
   }
 
   private async install(source: string): Promise<string> {
@@ -338,47 +411,88 @@ export class PiResources {
     }
   }
 
-  async add(input: string, background: boolean, failed?: (error: unknown) => void): Promise<{ status: 200 | 202; message: string }> {
+  // Runs one shared-resource change, in the background when asked: the row shows it as installing
+  // until it ends, and a failure stays on the row with its reason.
+  private async start(key: string, entry: { kind: 'package' | 'skill'; name?: string; source?: string }, run: () => Promise<string>,
+    background: boolean, failed?: (error: unknown) => void): Promise<ResourceAddResult & { status: 200 | 202 }> {
+    if (this.installs.has(key) && !this.installs.get(key)!.error) return { status: 202, message: '已在安装' };
+    if (this.changing) throw new Error('正在修改共享资源，请等操作完成。');
+    this.manager(); // Fail before accepting a background operation if settings are corrupt.
+    this.changing = true;
+    if (background) {
+      this.installs.set(key, entry);
+      this.changed();
+      void run().then(() => this.installs.delete(key), error => {
+        this.installs.set(key, { ...entry, error: error.message });
+        failed?.(error);
+      }).finally(() => { this.changing = false; this.changed(); });
+      const id = entry.kind === 'skill' ? 'import:' + key : 'package:' + publicSource(key);
+      return { status: 202, message: entry.kind === 'skill' ? '正在添加…' : '正在安装…', id };
+    }
+    try {
+      const message = await run();
+      this.installs.delete(key);
+      this.changed();
+      return { status: 200, message };
+    } finally { this.changing = false; }
+  }
+
+  private async skillNames() {
+    const { items } = await this.list();
+    return new Set(items.flatMap(item => item.kind === 'skill' ? [item.name] : item.contents?.skills ?? []));
+  }
+
+  async add(input: string, background: boolean, failed?: (error: unknown) => void,
+    choice?: { commit?: unknown; skills?: unknown }): Promise<ResourceAddResult & { status: 200 | 202 }> {
     let source = input.trim();
     if (!source) throw new Error('请提供资源来源。');
     if (source.startsWith('[')) throw new Error('请使用 MCP JSON 对象，不支持 TOML。');
     const helpers = await piResourceHelpers();
     const url = URL.canParse(source) ? new URL(source) : undefined;
-    const github = url?.protocol === 'https:' && url.hostname === 'github.com' && /^\/[^/]+\/[^/]+\/tree\//.test(url.pathname);
-    const isPackage = !source.startsWith('{') && !github;
+    if (url && /^https?:$/.test(url.protocol) && url.hostname === 'github.com') {
+      const link = this.gitHubLink(url), visible = 'https://github.com/' + link.owner + '/' + link.repo + (link.path ? '/' + link.path : '');
+      const copy = (commit: string, skills: { path: string; name?: string }[]) => this.start(
+        'github:' + link.owner + '/' + link.repo + '@' + commit + ':' + skills.map(skill => skill.path).join(','),
+        { kind: 'skill', name: skills.map(skill => skill.name || skill.path.split('/').at(-1) || link.repo).join('、'), source: visible },
+        () => this.importGitHub(link, commit, skills.map(skill => skill.path)), background, failed);
+      if (choice?.skills !== undefined) {
+        const { commit, skills } = choice;
+        if (typeof commit !== 'string' || !/^[0-9a-f]{40,64}$/.test(commit)) throw new Error('请重新读取这个仓库后再选择。');
+        if (!Array.isArray(skills) || !skills.length || skills.some(path => typeof path !== 'string'
+          || path.split('/').some(part => !part || ['.', '..'].includes(part) || unsafePath.test(part)))) throw new Error('请至少选择一个 Skill。');
+        return copy(commit, skills.map(path => ({ path })));
+      }
+      const scan = await this.scanGitHub(link);
+      if (scan.single && scan.skills.length) return copy(scan.commit, scan.skills);
+      if (scan.single) throw new Error('SKILL.md 需要有效的 name 和 description。');
+      if (scan.piPackage) {
+        // A real Pi package keeps its registration, so Pi can update it and load its extensions.
+        source = 'git:https://github.com/' + link.owner + '/' + link.repo + (link.ref ? '@' + link.ref : '');
+        return this.start(source, { kind: 'package' }, () => this.install(source), background, failed);
+      }
+      if (!scan.skills.length) throw new Error('这个仓库里没有找到 Skill，也不是 Pi 包。');
+      if (scan.skills.length === 1) return copy(scan.commit, scan.skills);
+      if (!background) throw new Error('这里有 ' + scan.skills.length + ' 个 Skill：' + scan.skills.map(skill => skill.name).join('、') + '。请贴其中一个 Skill 目录的链接。');
+      const names = await this.skillNames();
+      return { status: 200, message: '', choose: { source: input.trim(), commit: scan.commit,
+        skills: scan.skills.map(skill => ({ ...skill, exists: names.has(skill.name) })) } };
+    }
+    const isPackage = !source.startsWith('{');
     let localSkill: string | undefined;
     if (isPackage && helpers.isLocalPath(source)) {
       const path = helpers.resolvePath(source, this.directory, { trim: true, homeDir: process.env.HOME || homedir() });
       const info = statSync(path, { throwIfNoEntry: false });
       if (info?.isDirectory() && statSync(join(path, skillFile), { throwIfNoEntry: false })?.isFile()) localSkill = path;
       else if (info?.isFile() && basename(path).toLowerCase() === skillFile.toLowerCase()) localSkill = dirname(path);
+      else if (info?.isFile() && extname(path).toLowerCase() === '.zip') throw new Error('请先解压 zip，再选择解压出来的 Skill 文件夹。');
       else if (info) source = path;
       else if (/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:@[\w.*^~+<>=|-]+)?$/.test(source)) source = 'npm:' + source;
       else throw new Error('找不到本地资源，请核对路径，或粘贴 MCP JSON。');
     }
     if (publicSource(source) !== source && isPackage) throw new Error('包来源请勿包含凭据、查询参数或片段。');
-    if (isPackage && !localSkill && this.installs.has(source) && this.installs.get(source) === undefined)
-      return { status: 202, message: '已在安装' };
-    if (this.changing) throw new Error('正在修改共享资源，请等操作完成。');
-    this.manager(); // Fail before accepting a background operation if settings are corrupt.
-    this.changing = true;
-    if (isPackage && !localSkill && background) {
-      this.installs.set(source, undefined);
-      this.changed();
-      void this.install(source).then(() => this.installs.delete(source), error => {
-        this.installs.set(source, error.message);
-        failed?.(error);
-      })
-        .finally(() => { this.changing = false; this.changed(); });
-      return { status: 202, message: '正在安装…' };
-    }
-    try {
-      const message = source.startsWith('{') ? await this.addMcp(source) : github ? await this.importGitHubSkill(url)
-        : localSkill ? this.importSkill(localSkill) : await this.install(source);
-      this.installs.delete(source);
-      this.changed();
-      return { status: 200, message };
-    } finally { this.changing = false; }
+    if (!isPackage) return this.start(source, { kind: 'package' }, () => this.addMcp(source), false);
+    if (localSkill) { const folder = localSkill; return this.start(folder, { kind: 'skill' }, async () => this.importSkill(folder), false); }
+    return this.start(source, { kind: 'package' }, () => this.install(source), background, failed);
   }
 
   async check(id: string) {
@@ -392,7 +506,14 @@ export class PiResources {
     if (this.changing) throw new Error('正在修改共享资源，请等操作完成。');
     this.changing = true;
     try {
-      if (id === webAccessId) {
+      if (!legacy && id.startsWith('import:')) {
+        // A background copy from GitHub: its row can only be dismissed once it has failed.
+        const entry = this.installs.get(id.slice(7));
+        if (!entry) throw new Error('找不到此资源。');
+        if (!entry.error) throw new Error('正在添加，等完成后再处理。');
+        if (action !== 'remove') throw new Error('没有添加成功，只能移除这一行。');
+        this.installs.delete(id.slice(7));
+      } else if (id === webAccessId) {
         if (!this.webAccess) throw new Error('找不到此资源。');
         if (action === 'remove') throw new Error('联网扩展由应用内置，只能停用，不能移除。');
         await this.setWebAccessEnabled(action === 'enable');
@@ -420,12 +541,11 @@ export class PiResources {
           const folder = dirname(path);
           const target = basename(path) === skillFile && within(root, folder) && relative(realpathSync(folder), folder) === '' ? folder : path;
           rmSync(target, { recursive: target === folder });
+          // A Skill added again under the same name must not come back switched off.
+          await this.setSkillPatterns(path, 'clear');
         } else {
           // External skills stay on disk. Pi's shared exclusion removes them from loading.
-          const pathSettings = join(this.directory, 'settings.json');
-          const settings = jsonObject(pathSettings, 'Pi 设置');
-          const skills = Array.isArray(settings.skills) ? settings.skills : [];
-          writeJson(pathSettings, { ...settings, skills: [...new Set([...skills, '-' + path, ...(basename(path) === skillFile ? ['-' + dirname(path)] : [])])] });
+          await this.setSkillPatterns(path, 'exclude');
         }
       } else {
         if (!legacy && !id.startsWith('package:')) throw new Error('找不到此资源。');
@@ -444,6 +564,7 @@ export class PiResources {
           latest.packages.removeSourceFromSettings(source);
           await latest.settings.flush();
           this.checkSettings(latest.settings);
+          this.saveFilters(source, undefined);
         }
         this.installs.delete(visible);
       }
@@ -454,26 +575,39 @@ export class PiResources {
   }
 
   // The same exact-path patterns `pi config` writes: `-path` stops loading a skill, the file stays.
+  private async setSkillPatterns(path: string, mode: 'clear' | 'exclude' | 'include') {
+    const paths = [path, ...(basename(path) === skillFile ? [dirname(path)] : [])];
+    const targets = new Set(paths.flatMap(path => [path, relative(this.directory, path)]));
+    const { settings } = this.manager();
+    const current = settings.getGlobalSettings().skills ?? [];
+    const kept = current.filter(entry => !(/^[!+-]/.test(entry) && targets.has(entry.slice(1))));
+    const added = mode === 'exclude' ? paths.map(path => '-' + path) : mode === 'include' ? ['+' + path] : [];
+    if (kept.length === current.length && !added.length) return;
+    settings.setSkillPaths([...kept, ...added]);
+    await settings.flush();
+    this.checkSettings(settings);
+  }
+
   private async setSkillEnabled(id: string, enabled: boolean) {
     const item = (await this.list()).items.find(item => item.id === id);
     if (!item?.path) throw new Error('找不到此 Skill。');
-    const paths = [item.path, ...(basename(item.path) === skillFile ? [dirname(item.path)] : [])];
-    const targets = new Set(paths.flatMap(path => [path, relative(this.directory, path)]));
-    const { settings } = this.manager();
-    const kept = (settings.getGlobalSettings().skills ?? []).filter(entry => !(/^[!+-]/.test(entry) && targets.has(entry.slice(1))));
-    settings.setSkillPaths(enabled ? kept : [...kept, ...paths.map(path => '-' + path)]);
-    await settings.flush();
-    this.checkSettings(settings);
-    if (enabled && (await this.list()).items.find(item => item.id === id)?.status === 'disabled') {
-      // A broader exclusion still applies; an exact inclusion overrides it.
-      settings.setSkillPaths([...kept, '+' + item.path]);
-      await settings.flush();
-      this.checkSettings(settings);
-    }
+    await this.setSkillPatterns(item.path, enabled ? 'clear' : 'exclude');
+    // A broader exclusion still applies; an exact inclusion overrides it.
+    if (enabled && (await this.list()).items.find(item => item.id === id)?.status === 'disabled') await this.setSkillPatterns(item.path, 'include');
   }
 
-  // Pi's package filters: `[]` loads none of a type. Enabling drops only those empty filters,
-  // so narrower filters the user wrote by hand stay as they were.
+  // Filters a package had before it was switched off, so switching it on restores them.
+  private get filtersFile() { return join(this.directory, 'miku-package-filters.json'); }
+  private saveFilters(source: string, filters: Record<string, unknown> | undefined) {
+    const saved = jsonObject(this.filtersFile, '扩展包过滤记录');
+    if (filters) saved[source] = filters;
+    else if (Object.hasOwn(saved, source)) delete saved[source];
+    else return;
+    writeJson(this.filtersFile, saved);
+  }
+
+  // Pi's package filters: `[]` loads none of a type. Switching off keeps the package's own filters
+  // aside; switching on puts them back (or drops the empty filters when there were none).
   private async setPackageEnabled(visible: string, enabled: boolean) {
     const kinds = ['extensions', 'skills', 'prompts', 'themes'] as const;
     const { settings } = this.manager();
@@ -482,10 +616,14 @@ export class PiResources {
     if (index < 0) throw new Error('找不到此扩展包。');
     const current = packages[index]!;
     const entry = typeof current === 'string' ? { source: current } : { ...current };
-    for (const kind of kinds) {
-      if (!enabled) entry[kind] = [];
-      else if (entry[kind]?.length === 0) delete entry[kind];
-    }
+    const off = kinds.every(kind => entry[kind]?.length === 0);
+    if (!enabled && !off) this.saveFilters(entry.source, Object.fromEntries(kinds.filter(kind => entry[kind] !== undefined).map(kind => [kind, entry[kind]])));
+    if (enabled && off) {
+      const saved = jsonObject(this.filtersFile, '扩展包过滤记录')[entry.source];
+      for (const kind of kinds) delete entry[kind];
+      if (record(saved)) for (const kind of kinds) if (Array.isArray(saved[kind])) entry[kind] = saved[kind] as string[];
+      this.saveFilters(entry.source, undefined);
+    } else if (!enabled) for (const kind of kinds) entry[kind] = [];
     packages[index] = Object.keys(entry).length > 1 ? entry : entry.source;
     settings.setPackages(packages);
     await settings.flush();

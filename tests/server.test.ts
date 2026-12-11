@@ -18,7 +18,7 @@ test('resource and skill invalidations share SSE sequence, follow persistence, a
   try {
     await until(() => received.some(e => e.type === 'snapshot'));
     const invalid = tmp.dir('empty');
-    assert.deepEqual(await request(config.dataDir, '/resources', { action: 'add', source: invalid }), { message: '正在安装…' });
+    assert.deepEqual(await request(config.dataDir, '/resources', { action: 'add', source: invalid }), { message: '正在安装…', id: 'package:' + invalid });
     await until(() => received.filter(e => e.type === 'resources').length >= 2);
     const failed = (await request<ResourceInfo>(config.dataDir, '/resources')).items[0]!;
     assert.equal(failed.status, 'failed');

@@ -8,7 +8,7 @@ import { request } from '../dist/client.js';
 import { checkPomodoroFlow } from './check-desktop-pomodoro.mjs';
 import { checkCompanionFlow } from './check-desktop-companion.mjs';
 import { checkDesktopWrite } from './check-desktop-write.mjs';
-import { checkResourcesFlow } from './check-desktop-resources.mjs';
+import { checkResourcesFlow, prepareResourcesFixture } from './check-desktop-resources.mjs';
 
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
 app.setPath('userData', profile);
@@ -61,4 +61,5 @@ app.once('browser-window-created', async (_event, window) => {
     app.exit(code);
   }
 });
+if (process.argv.includes('--resources')) prepareResourcesFixture(profile);
 await import('../desktop/main.js');

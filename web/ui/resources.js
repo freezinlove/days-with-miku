@@ -10,53 +10,82 @@ const kindName = Object.fromEntries(groups);
 const statusText = { ok: '', disabled: '已停用', missing: '找不到文件', failed: '加载失败', installing: '正在安装…' };
 const live = event => event.type === 'resources' || event.type === 'snapshot';
 const iconFor = item => item.builtin ? 'globe' : { skill: 'book', package: 'box', mcp: 'plug' }[item.kind];
-// Missing and installing items have nothing to switch; everything else does.
-const switchable = item => item.status !== 'missing' && item.status !== 'installing';
-// What the add panel reported, shown once when the list comes back.
-let pendingNote = '';
+// A GitHub copy that is still running or has failed: a row of its own until it ends or is dismissed.
+const importing = item => item.id.startsWith('import:');
+// Only something that is loaded or switched off has a switch. Invalid MCP configs, failed installs
+// and failed GitHub copies cannot be switched on; their detail says why.
+const switchable = item => !importing(item) && (item.status === 'ok' || item.status === 'disabled'
+  || (item.status === 'failed' && (item.kind === 'skill' || item.builtin)));
+const takesEffect = '从下一轮对话或工作起生效。';
+// What the add panel just did, for the list it returns to: shown once, and only right after.
+let handoff;
+// The rows the list showed last time, so the ones an add brings can be marked.
+let shownIds;
 
 function toggle(item) {
   return `<input type="checkbox" role="switch" class="toggle" data-toggle="${esc(item.id)}" aria-label="启用 ${esc(item.name)}" ${item.status === 'disabled' ? '' : 'checked'}>`;
 }
 
-function row(item) {
+function row(item, fresh) {
   const bad = item.status === 'failed' || item.status === 'missing';
-  const detail = bad ? [statusText[item.status], item.error].filter(Boolean).join(' · ')
-    : item.status === 'installing' ? statusText.installing : item.summary || item.source;
+  const detail = bad ? [importing(item) ? '没有添加成功' : statusText[item.status], item.error].filter(Boolean).join(' · ')
+    : item.status === 'installing' ? (importing(item) ? '正在添加…' : statusText.installing) : item.summary || item.source;
   const control = item.status === 'installing' ? '<span class="spin" aria-hidden="true"></span>' : switchable(item) ? toggle(item) : '';
-  return `<div class="rs ${esc(item.status)}"><button class="rs-open" data-res="${esc(item.id)}">
+  const tags = (item.builtin ? '<em>内置</em>' : '') + (item.duplicate ? '<em class="dup" title="有另一个同名 Skill，只会加载其中一个">重名</em>' : '');
+  return `<div class="rs ${esc(item.status)}${fresh ? ' fresh' : ''}"><button class="rs-open" data-res="${esc(item.id)}">
       <span class="rs-ic" aria-hidden="true">${icon(iconFor(item))}</span>
-      <span class="tx"><b>${esc(item.name)}${item.builtin ? '<em>内置</em>' : ''}</b><span>${esc(detail || '')}</span></span></button>${control}</div>`;
+      <span class="tx"><b>${esc(item.name)}${tags}</b><span>${esc(detail || '')}</span></span></button>${control}</div>`;
 }
 
 async function setEnabled(api, input) {
   input.disabled = true;
-  try { await api('/resources', { action: input.checked ? 'enable' : 'disable', id: input.dataset.toggle }); }
+  try { return await api('/resources', { action: input.checked ? 'enable' : 'disable', id: input.dataset.toggle }); }
   catch (error) { if (input.isConnected) input.checked = !input.checked; throw error; }
   finally { if (input.isConnected) input.disabled = false; }
 }
 
 /** The 「工具与扩展」 page inside settings. */
 export function mountResources(pg, { api, desktop, store, nav, signal }) {
-  pg.innerHTML = `<div class="res-head"><div><b>工具与扩展</b><span>她和派出去的帮手干活时能用的能力。</span></div>
-      <button class="ib" data-config-folder title="打开配置文件夹" aria-label="打开配置文件夹">${icon('folder')}</button>
-      <button class="b1" data-add>${icon('plus')}添加</button></div>
+  pg.innerHTML = `<div class="res-head"><b>工具与扩展</b><button class="b1" data-add>${icon('plus')}添加</button></div>
     <small class="res-note" data-note role="status"></small>
-    <div data-list><p class="from">正在读取…</p></div>`;
-  const list = pg.querySelector('[data-list]'), note = pg.querySelector('[data-note]');
+    <div data-list><p class="from">正在读取…</p></div>
+    <button class="res-folder" data-config-folder hidden>${icon('folder')}打开配置文件夹</button>`;
+  const list = pg.querySelector('[data-list]'), note = pg.querySelector('[data-note]'), folder = pg.querySelector('[data-config-folder]');
   let directory = '';
   const say = (text, bad = false) => { note.textContent = text; note.classList.toggle('bad', bad); };
-  if (pendingNote) { say(pendingNote); pendingNote = ''; }
+  // An add from the panel: its message now, and its row marked when the list arrives. A background
+  // add is followed until its row finishes or fails.
+  const added = handoff && Date.now() - handoff.at < 5000 ? handoff : undefined;
+  handoff = undefined;
+  let mark = !!added, watching = added?.id, fresh = new Set(), freshUntil = 0;
+  if (added) say(added.message);
 
   async function load() {
     try {
       const resources = await api('/resources');
       if (signal.aborted) return;
       directory = resources.directory;
+      folder.hidden = !directory;
       const items = resources.items || [];
+      const before = shownIds;
+      shownIds = new Set(items.map(item => item.id));
+      if (watching) {
+        const item = items.find(item => item.id === watching);
+        if (item?.status === 'failed') { say('没有添加成功：' + (item.error || '原因不明'), true); watching = undefined; }
+        else if (!item || item.status !== 'installing') {
+          // The copy's own row is replaced by the Skills it brought; a package keeps its row.
+          const names = items.filter(entry => entry.id === watching || (before && !before.has(entry.id))).map(entry => '「' + entry.name + '」');
+          say(names.length ? '已添加 ' + names.join('') : '已添加。');
+          watching = undefined; mark = true;
+        }
+      }
+      // Marked rows stay marked through the refreshes the add itself triggers.
+      if (mark && before) { fresh = new Set(items.filter(item => !before.has(item.id) || item.id === added?.id).map(item => item.id)); freshUntil = Date.now() + 2500; }
+      if (Date.now() > freshUntil) fresh = new Set();
+      mark = false;
       const html = groups.map(([kind, label]) => {
         const rows = items.filter(item => item.kind === kind);
-        return rows.length ? `<div class="gh"><span>${label}</span><span>${rows.length}</span></div>${rows.map(row).join('')}` : '';
+        return rows.length ? `<div class="gh"><span>${label}</span><span>${rows.length}</span></div>${rows.map(item => row(item, fresh.has(item.id))).join('')}` : '';
       }).join('') || '<div class="res-empty"><b>还没有添加工具</b><p class="from">Skill、扩展包和 MCP 服务器都从右上角的「添加」放进来。</p></div>';
       rerender(pg.closest('#ws') || pg, () => { list.innerHTML = html; });
     } catch (error) { if (!signal.aborted) list.innerHTML = `<p class="bad">${esc(error.message)}</p>`; }
@@ -73,11 +102,19 @@ export function mountResources(pg, { api, desktop, store, nav, signal }) {
     const input = event.target.closest('[data-toggle]');
     if (!input) return;
     say('');
-    setEnabled(api, input).then(() => { if (!signal.aborted) void load(); }, error => { if (!signal.aborted) say(error.message, true); });
+    setEnabled(api, input).then(result => { if (!signal.aborted) { say(result.message.replace(/。$/, '，') + takesEffect); void load(); } },
+      error => { if (!signal.aborted) say(error.message, true); });
   }, { signal });
   const unsubscribe = store.subscribe((_state, events = []) => { if (events.some(live)) void load(); });
   signal.addEventListener('abort', unsubscribe);
   void load();
+}
+
+function pickHtml(choose) {
+  const rows = choose.skills.map(skill => `<label class="res-pick"><input type="checkbox" value="${esc(skill.path)}" ${skill.exists ? '' : 'checked'}>
+      <span class="tx"><b>${esc(skill.name)}${skill.exists ? '<em>已有同名</em>' : ''}</b><span>${esc(skill.description || skill.path)}</span></span></label>`).join('');
+  return `<div class="res-choose" data-choose><div class="gh"><span>这个链接下有 ${choose.skills.length} 个 Skill，选要添加的</span></div>${rows}
+      <div class="row"><button class="b2" data-pick-all>全选</button><button class="b1" data-add-picked></button></div></div>`;
 }
 
 /** Adding: one field for any source, a folder picker and a drop target. */
@@ -86,67 +123,88 @@ export function resourceAddPanel({ api, desktop }) {
     child: true,
     render(el, _params, nav) {
       el.innerHTML = header({ title: '添加', back: true }) + `<div class="wb"><div class="pad">
-          <div class="res-drop" data-drop>
-            <textarea id="res-source" rows="3" aria-label="来源" placeholder="https://github.com/anthropics/skills/tree/main/skills/pdf"></textarea>
-            <div class="row"><button class="b2" data-pick-folder>${icon('folder')}选择文件夹…</button><span>或把 Skill 文件夹拖到这里</span><button class="b1" data-add>添加</button></div>
-          </div>
+          <textarea id="res-source" class="res-source" rows="3" aria-label="来源"
+            placeholder="粘贴 GitHub 链接、npm 包名或 MCP 配置，也可以把 Skill 文件夹拖进来&#10;例如 https://github.com/anthropics/skills"></textarea>
+          <div class="res-actions"><button class="b2 res-pick-folder" data-pick-folder>${icon('folder')}选择文件夹</button><button class="b1" data-add>添加</button></div>
           <small class="res-add-note warn" data-note role="status">扩展包和 MCP 会以你的权限运行程序，只添加你信任的来源。</small>
-          <ul class="res-kinds">
-            <li>${icon('book')}<b>Skill</b><span>本地文件夹，或 GitHub 上某个 Skill 目录的链接</span></li>
+          <div data-below><ul class="res-kinds">
+            <li>${icon('book')}<b>Skill</b><span>本地文件夹，或 GitHub 仓库、目录、SKILL.md 的链接</span></li>
             <li>${icon('box')}<b>扩展包</b><span>npm 包名、Git 地址或本地 Pi 包</span></li>
             <li>${icon('plug')}<b>MCP</b><span>粘贴 mcpServers 配置 JSON</span></li>
-          </ul></div></div>`;
-      const source = el.querySelector('#res-source'), drop = el.querySelector('[data-drop]');
+          </ul></div></div></div>`;
+      const source = el.querySelector('#res-source'), below = el.querySelector('[data-below]');
       const addButton = el.querySelector('[data-add]'), note = el.querySelector('[data-note]');
-      const warning = note.textContent;
-      let closed = false;
+      const kinds = below.innerHTML, warning = note.textContent;
+      let closed = false, choose;
       const say = (text, bad = false) => { note.textContent = text || warning; note.classList.toggle('bad', bad); note.classList.toggle('warn', !text); };
-      const fill = path => { if (path) { source.value = path; say(''); source.focus(); } };
+      const unchoose = () => { if (choose) { choose = undefined; below.innerHTML = kinds; } };
+      const fill = path => { if (path) { source.value = path; unchoose(); say(''); source.focus(); } };
+      const busy = on => el.querySelectorAll('button, textarea, [data-choose] input').forEach(control => { control.disabled = on; });
+      const picked = () => [...el.querySelectorAll('[data-choose] input:checked')].map(input => input.value);
+      const count = () => {
+        const button = el.querySelector('[data-add-picked]'), n = picked().length;
+        if (button) { button.textContent = n ? `添加选中的 ${n} 个` : '先选一个'; button.disabled = !n; }
+      };
+      const done = result => {
+        handoff = { message: result.message === '已在安装' ? '已经在安装了。' : result.message || '已添加。', id: result.id, at: Date.now() };
+        nav.back();
+      };
 
-      async function add() {
+      async function send(body, pending) {
+        busy(true); say(pending);
+        try {
+          const result = await api('/resources', { action: 'add', ...body });
+          if (closed) return;
+          if (result.choose) {
+            choose = result.choose;
+            below.innerHTML = pickHtml(choose);
+            say(''); busy(false); count();
+            return;
+          }
+          done(result);
+        } catch (error) {
+          if (!closed) { busy(false); count(); say(error.message, true); source.focus(); }
+        }
+      }
+      function add() {
         const value = source.value.trim();
         if (!value) { say('先填一个来源。', true); return source.focus(); }
-        if (addButton.disabled) return;
-        addButton.disabled = source.disabled = true;
-        say('正在添加…');
-        try {
-          const result = await api('/resources', { action: 'add', source: value });
-          if (closed) return;
-          // Background installs report their state on the list row instead.
-          const message = result?.message || '已添加';
-          pendingNote = message === '正在安装…' || message === '已在安装' ? '' : message;
-          nav.back();
-        } catch (error) {
-          if (!closed) { say(error.message, true); addButton.disabled = source.disabled = false; source.focus(); }
-        }
+        unchoose();
+        void send({ source: value }, /^https?:\/\/github\.com\//i.test(value) ? '正在读取这个仓库…' : '正在添加…');
       }
 
       el.onclick = event => {
         const button = event.target.closest('button');
-        if (!button) return;
+        if (!button || button.disabled) return;
         if (button.hasAttribute('data-add')) return void add();
+        if (button.hasAttribute('data-add-picked')) return void send({ source: choose.source, commit: choose.commit, skills: picked() }, '正在添加…');
+        if (button.hasAttribute('data-pick-all')) {
+          const boxes = [...el.querySelectorAll('[data-choose] input')], all = boxes.every(box => box.checked);
+          boxes.forEach(box => { box.checked = !all; }); return count();
+        }
         if (button.hasAttribute('data-pick-folder')) desktop.files.pickFolder().then(fill, error => say(error.message, true));
       };
+      el.onchange = event => { if (event.target.closest('[data-choose]')) count(); };
       source.addEventListener('keydown', event => {
         // Enter adds; pasted JSON keeps its newlines, and Shift+Enter adds one by hand.
-        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void add(); }
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); add(); }
       });
-      source.addEventListener('input', () => { if (note.classList.contains('bad')) say(''); });
-      // The chat takes drops anywhere on the page as attachments; a drop here is a source instead.
-      drop.addEventListener('dragover', event => {
+      source.addEventListener('input', () => { unchoose(); if (note.classList.contains('bad')) say(''); });
+      // The chat takes drops anywhere on the page as attachments; a drop on the field is a source instead.
+      source.addEventListener('dragover', event => {
         if (!event.dataTransfer?.types.includes('Files')) return;
         event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy';
-        drop.classList.add('over');
+        source.classList.add('over');
       });
-      drop.addEventListener('dragleave', event => { if (!drop.contains(event.relatedTarget)) drop.classList.remove('over'); });
-      drop.addEventListener('drop', event => {
-        drop.classList.remove('over');
+      source.addEventListener('dragleave', () => source.classList.remove('over'));
+      source.addEventListener('drop', event => {
+        source.classList.remove('over');
         if (!event.dataTransfer?.files.length) return;
         event.preventDefault(); event.stopPropagation();
         desktop.files.dropped(event.dataTransfer.files).then(([first]) => fill(first?.path), error => say(error.message, true));
       });
       source.focus();
-      return () => { closed = true; el.onclick = null; };
+      return () => { closed = true; el.onclick = el.onchange = null; };
     },
   };
 }
@@ -154,7 +212,9 @@ export function resourceAddPanel({ api, desktop }) {
 function detailHtml(item) {
   const lines = [];
   const bad = item.status === 'failed' || item.status === 'missing';
-  if (bad || item.status === 'installing') lines.push(`<p class="${bad ? 'bad' : 'from'}">${esc([statusText[item.status], item.error].filter(Boolean).join('：'))}</p>`);
+  const state = importing(item) ? (bad ? '没有添加成功' : '正在添加…') : statusText[item.status];
+  if (bad || item.status === 'installing') lines.push(`<p class="${bad ? 'bad' : 'from'}">${esc([state, item.error].filter(Boolean).join('：'))}</p>`);
+  if (item.duplicate) lines.push(`<p class="warn">${item.kind === 'package' ? '这个包里有 Skill 和别处的 Skill 同名' : '另一个 Skill 或扩展包里也有叫「' + esc(item.name) + '」的 Skill'}，只会加载其中一个。不用的那个可以停用。</p>`);
   // A package's summary repeats its contents, which are listed below.
   if (item.summary && item.kind !== 'package') lines.push(`<p>${esc(item.summary)}</p>`);
   if (item.kind === 'package') {
@@ -168,7 +228,7 @@ function detailHtml(item) {
       <button class="b2" data-check-now>${icon('refresh')}检查连接</button></div><p class="res-tools" data-tools hidden></p>`);
   }
   if (item.kind === 'skill') {
-    if (!item.editable) lines.push('<p class="from">这个 Skill 在 Miku 的共享目录之外，Miku 不会改动它的文件。</p>');
+    if (!item.editable && !importing(item)) lines.push('<p class="from">这个 Skill 在 Miku 的目录之外，只能停用，Miku 不会改动它的文件。</p>');
     // The frontmatter's name and description are already the title and the line above.
     const body = item.body?.replace(/^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim();
     if (body) lines.push(`<article class="doc md res-body">${markdown(body)}</article>`);
@@ -178,6 +238,7 @@ function detailHtml(item) {
 
 // What the second click will do, said before it happens.
 function removeNote(item) {
+  if (importing(item)) return '只是去掉这一行。';
   if (item.kind === 'skill') return item.editable ? '会删除这个 Skill 的文件夹。' : '只是不再加载，原文件保留。';
   if (item.kind === 'package') return /^(npm:|git:|https?:)/.test(item.source) ? '会卸载这个包。' : '只取消登记，原文件夹保留。';
   return '会从 MCP 配置里删掉这一项。';
@@ -186,8 +247,9 @@ function removeNote(item) {
 function footHtml(item) {
   const edit = item.kind === 'skill' && item.editable && item.path ? '<button class="b2" data-edit>用编辑器打开</button>' : '';
   // Built-in extensions ship with the app: they can be switched off, not removed.
-  const remove = item.builtin ? '' : '<button class="b2 danger" data-remove>移除</button>';
-  return edit || remove ? `<div class="wf">${edit}<small class="res-note" data-note role="status"></small>${remove}</div>` : '';
+  // Skills outside Miku's folder are not hers to delete; they can only be switched off.
+  const remove = item.builtin || (item.kind === 'skill' && !item.editable && !importing(item)) ? '' : '<button class="b2 danger" data-remove>移除</button>';
+  return edit || remove || switchable(item) ? `<div class="wf">${edit}<small class="res-note" data-note role="status"></small>${remove}</div>` : '';
 }
 
 /** Detail of one item: what it is, where it comes from, and the actions that apply to it. */
@@ -197,8 +259,10 @@ export function resourcePanel({ api, desktop, store }) {
     render(el, { id }, nav) {
       const controller = new AbortController(), { signal } = controller;
       el.innerHTML = header({ title: '工具与扩展', back: true }) + '<div class="wb"><div class="pad"><p class="from">正在读取…</p></div></div>';
-      let item;
+      // The footer note survives the refreshes a change triggers; the next action replaces it.
+      let item, shown = ['', false];
       const say = (text, bad = false) => {
+        shown = [text, bad];
         const note = el.querySelector('[data-note]');
         if (note) { note.textContent = text; note.classList.toggle('bad', bad); }
         else if (text && bad) el.querySelector('.pad')?.insertAdjacentHTML('afterbegin', `<p class="bad">${esc(text)}</p>`);
@@ -214,6 +278,7 @@ export function resourcePanel({ api, desktop, store }) {
               right: switchable(item) ? toggle(item) : '' })
               + `<div class="wb"><div class="pad res-detail">${detailHtml(item)}</div></div>${footHtml(item)}`;
           });
+          if (shown[0]) say(...shown);
         } catch (error) {
           if (!signal.aborted) el.querySelector('.pad').innerHTML = `<p class="bad">${esc(error.message)}</p>`;
         }
@@ -229,7 +294,8 @@ export function resourcePanel({ api, desktop, store }) {
         const input = event.target.closest('[data-toggle]');
         if (!input) return;
         say('');
-        setEnabled(api, input).then(() => { if (!signal.aborted) void load(); }, error => { if (!signal.aborted) say(error.message, true); });
+        setEnabled(api, input).then(result => { if (!signal.aborted) { say(result.message.replace(/。$/, '，') + takesEffect); void load(); } },
+          error => { if (!signal.aborted) say(error.message, true); });
       };
       el.onclick = event => {
         const button = event.target.closest('button');

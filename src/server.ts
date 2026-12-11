@@ -254,8 +254,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       }
       if (url.pathname === '/resources') {
         if (input.action === 'add' || input.action === 'install') {
-          const { status, message } = await resources.add(text(input, 'source'), input.action === 'add');
-          return json(response, status, input.action === 'install' ? { ...await resources.list(), message } : { message });
+          const { status, message, id, choose } = await resources.add(text(input, 'source'), input.action === 'add', undefined,
+            input.skills === undefined ? undefined : { commit: input.commit, skills: input.skills });
+          return json(response, status, input.action === 'install' ? { ...await resources.list(), message } : { message, ...(id ? { id } : {}), ...(choose ? { choose } : {}) });
         }
         if (input.action === 'check') return json(response, 200, await resources.check(text(input, 'id')));
         if (input.action === 'remove' || input.action === 'enable' || input.action === 'disable') {

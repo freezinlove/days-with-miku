@@ -348,9 +348,9 @@ npm run cli -- install "npm:PACKAGE_NAME"
 npm run cli -- uninstall "SOURCE_FROM_RESOURCES"
 ```
 
-添加接受本地 Skill 目录或 `SKILL.md`、GitHub 的 `tree/<ref>/<子路径>` 单 Skill 链接、MCP JSON 和 Pi 包来源。Skill 连同支持文件复制到 `pi/skills`。Pi 包支持本地路径、npm（裸包名也可）和 Git。CLI／TUI 将本地相对路径按启动目录解析，卸载使用 `resources` 中的包来源。包先下载并用 Pi 检查资源再登记，这一步不运行扩展。结构有效但加载失败的扩展在会话加载时隔离。清单显示安装中、缺失和失败等状态，包的详情列出包含的资源。扩展会以当前用户权限运行代码。运行中不能移除 npm 或 Git 包，本地包只取消引用。断线后查看清单，不自动重复安装。
+添加接受本地 Skill 目录或 `SKILL.md`、GitHub 链接、MCP JSON 和 Pi 包来源（zip 需先解压）。GitHub 链接可以是 Skill 目录（`tree/<ref>/<路径>`）、`SKILL.md`（`blob/…`）、上层目录或仓库根：只有一个 Skill 时直接添加；有多个时桌面端列出来让你勾选（同名的默认不勾），终端会请你贴具体某个 Skill 的链接；仓库带 Pi 包清单或 `extensions/` 时按 Pi 包安装；什么都没有时提示并留在添加面板。读取时只下载文件列表和各个 `SKILL.md`，桌面端的复制在后台进行。不支持 `owner/repo` 简写。Skill 连同支持文件复制到 `pi/skills`，已有同名 Skill 时不覆盖。Pi 包支持本地路径、npm（裸包名也可）和 Git。CLI／TUI 将本地相对路径按启动目录解析，卸载使用 `resources` 中的包来源。包先下载并用 Pi 检查资源再登记，这一步不运行扩展。结构有效但加载失败的扩展在会话加载时隔离。清单显示安装中、缺失和失败等状态，包的详情列出包含的资源。扩展会以当前用户权限运行代码。运行中不能移除 npm 或 Git 包，本地包只取消引用。断线后查看清单，不自动重复安装。
 
-MCP JSON 接受 `mcpServers`、VS Code 的 `servers` 和裸的名称映射。同名不会覆盖。不转换 VS Code 输入变量、Codex TOML、旧 SSE 或其他工具的插件格式。资源接口可启用、停用和移除 Skill、Pi 包与 MCP，并按需检查 MCP。停用 Skill 只是不再加载，文件保留；停用 Pi 包时包内所有资源都不加载。检查复用 Pi 的 `mcp list --json`，只返回连接状态、工具名和简短错误，不返回命令参数和凭据。
+MCP JSON 接受 `mcpServers`、VS Code 的 `servers` 和裸的名称映射。同名不会覆盖。不转换 VS Code 输入变量、Codex TOML、旧 SSE 或其他工具的插件格式。资源接口可启用、停用和移除 Skill、Pi 包与 MCP，并按需检查 MCP。停用 Skill 只是不再加载，文件保留；移除 Miku 目录里的 Skill 会删掉文件夹并清掉它的停用记录，Miku 目录外的 Skill 只能停用。停用 Pi 包时包内所有资源都不加载，包上原有的过滤记在 `pi/miku-package-filters.json`，重新启用时还原。开关从下一轮对话或工作起生效。独立 Skill 和包里的 Skill 同名时，清单标出「重名」（Pi 只加载其中一个）。检查复用 Pi 的 `mcp list --json`，只返回连接状态、工具名和简短错误，不返回命令参数和凭据。
 
 MCP 直接使用数据目录下的 `pi/mcp.json`，也可使用随依赖安装的 Pi CLI 管理它。在安装目录运行，先从 doctor 取得实际路径：
 

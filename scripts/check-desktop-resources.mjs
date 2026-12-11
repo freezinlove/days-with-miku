@@ -1,10 +1,33 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { request } from '../dist/client.js';
 
 const items = async () => (await request(process.env.MIKU_HOME, '/resources')).items;
+
+/** Local Git repositories standing in for GitHub: one with two Skills, one with none. Only Git
+ *  processes the backend starts see the redirect; nothing contacts GitHub. Call before the
+ *  backend starts so it inherits the environment. */
+export function prepareResourcesFixture(profile) {
+  const repos = { skills: { 'skills/pick-one/SKILL.md': 'pick-one', 'skills/pick-two/SKILL.md': 'pick-two', 'README.md': '' }, empty: { 'README.md': 'nothing' } };
+  const env = { GIT_CONFIG_COUNT: String(Object.keys(repos).length), GIT_ALLOW_PROTOCOL: 'file' };
+  Object.entries(repos).forEach(([name, files], i) => {
+    const cwd = join(profile, 'repos', name);
+    for (const [file, skill] of Object.entries(files)) {
+      mkdirSync(join(cwd, file, '..'), { recursive: true });
+      writeFileSync(join(cwd, file), skill && file.endsWith('SKILL.md') ? '---\nname: ' + skill + '\ndescription: Fixture Skill ' + skill + '.\n---\nBody\n' : skill);
+    }
+    const git = (...args) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+    git('init', '--quiet', '-b', 'main'); git('add', '.');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+    env['GIT_CONFIG_KEY_' + i] = 'url.' + pathToFileURL(cwd).href + '.insteadOf';
+    env['GIT_CONFIG_VALUE_' + i] = 'https://github.com/fixture/' + name + '.git';
+  });
+  Object.assign(process.env, env);
+}
 
 /** 「工具与扩展」: the list with switches, adding a local Skill through the add panel, switching it
  *  off and on from the row and the detail, the MCP check row, and removing it. `shot(name)` saves
@@ -34,6 +57,8 @@ export async function checkResourcesFlow(window, profile, capture = async () => 
   await click('[data-page=ext]');
   await until("!!document.querySelector('.res-head [data-add]') && !!document.querySelector('[data-res]')");
   assert.equal(await read("!!document.querySelector('#res-source')"), false, '列表页不再常驻输入框');
+  assert.equal(await read("!!document.querySelector('.res-head span, .res-head .ib')"), false, '标题行只有标题和添加');
+  await until("!document.querySelector('[data-config-folder]').hidden");
   await shot('resources-list');
 
   // Add through the panel.
@@ -43,11 +68,11 @@ export async function checkResourcesFlow(window, profile, capture = async () => 
   await until("!!document.querySelector('.res-head')");
   await click('.res-head [data-add]');
   await until("document.activeElement?.id === 'res-source'");
-  await read(`document.querySelector('#ws .res-drop [data-add]').click()`);
+  await read(`document.querySelector('#ws .res-actions [data-add]').click()`);
   await until("document.querySelector('#ws .res-add-note').classList.contains('bad')");
   await read(`(() => { const t = document.querySelector('#res-source'); t.value = ${JSON.stringify(skill)}; t.dispatchEvent(new Event('input')); })()`);
   await shot('resources-add');
-  await read(`document.querySelector('#ws .res-drop [data-add]').click()`);
+  await read(`document.querySelector('#ws .res-actions [data-add]').click()`);
   await until("!!document.querySelector('.res-head') && document.querySelector('.res-note')?.textContent.includes('desk-fixture')");
   const id = (await items()).find(item => item.name === 'desk-fixture')?.id;
   assert.ok(id, '新 Skill 出现在清单里');
@@ -56,6 +81,8 @@ export async function checkResourcesFlow(window, profile, capture = async () => 
   assert.ok(await fits('.set .pg, .rs-open, .rs .tx'), '列表没有横向溢出');
   const icon = await read("(() => { const r = document.querySelector('.rs-ic').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })()");
   assert.equal(icon[0], icon[1], '行首图标是正方形');
+
+  assert.ok(await read(`document.querySelector(${JSON.stringify('[data-res=' + JSON.stringify(id) + ']')}).closest('.rs').classList.contains('fresh')`), '新加的行有标记');
 
   // Switch off and on from the row.
   await click(toggle);
@@ -75,6 +102,7 @@ export async function checkResourcesFlow(window, profile, capture = async () => 
   assert.equal((await items()).find(item => item.id === id).status, 'disabled');
   await click(`#ws .wh ${toggle}`);
   await until(`!!document.querySelector(${head})?.checked && !document.querySelector(${head}).disabled`);
+  await until("document.querySelector('#ws .wf .res-note')?.textContent.includes('下一轮')");
   await shot('resources-detail');
   await click('[data-remove]');
   await until("document.querySelector('[data-remove]')?.textContent === '确认移除'");
@@ -82,6 +110,30 @@ export async function checkResourcesFlow(window, profile, capture = async () => 
   await until("!!document.querySelector('.res-head')");
   assert.equal((await items()).some(item => item.id === id), false, '移除后清单里没有了');
   await until(`!document.querySelector(${JSON.stringify(toggle)})`);
+
+  // A GitHub repository with two Skills: pick one of them.
+  const setSource = value => read(`(() => { const t = document.querySelector('#res-source'); t.value = ${JSON.stringify(value)}; t.dispatchEvent(new Event('input')); })()`);
+  await click('.res-head [data-add]');
+  await until("document.activeElement?.id === 'res-source'");
+  await setSource('https://github.com/fixture/empty');
+  await click('#ws .res-actions [data-add]');
+  await until("document.querySelector('#ws .res-add-note').classList.contains('bad')", 30000);
+  assert.match(await read("document.querySelector('#ws .res-add-note').textContent"), /没有找到 Skill/);
+  assert.equal(await read("document.querySelector('#ws .wh b')?.textContent.trim()"), '添加', '出错时留在添加面板');
+  await shot('resources-error');
+  await setSource('https://github.com/fixture/skills');
+  await click('#ws .res-actions [data-add]');
+  await until("document.querySelectorAll('[data-choose] input').length === 2", 30000);
+  assert.equal(await read("document.querySelector('[data-add-picked]').textContent"), '添加选中的 2 个');
+  await read("document.querySelector('[data-choose] input[value=\"skills/pick-two\"]').click()");
+  await until("document.querySelector('[data-add-picked]').textContent === '添加选中的 1 个'");
+  await shot('resources-choose');
+  await click('[data-add-picked]');
+  await until("!!document.querySelector('.res-head') && document.querySelector('.res-note')?.textContent.includes('pick-one')", 30000);
+  const names = (await items()).map(item => item.name);
+  assert.ok(names.includes('pick-one') && !names.includes('pick-two'), '只添加了选中的 Skill');
+  await until("!!document.querySelector('.rs.fresh')");
+  await shot('resources-picked');
 
   // MCP detail: check row.
   await click('[data-res="mcp:local"]');
