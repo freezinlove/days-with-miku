@@ -84,6 +84,7 @@ export interface ArcadeResult { board: ArcadeBoard; her?: { game: ArcadeGame; sc
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord } from './work/index.js';
 /** GET and POST /about-you: the whole of memory/about-you.md. */
 export interface AboutYou { text: string; }
+export interface AboutYouEdit extends AboutYou { expected: string; }
 /** POST /typing reports whether the composer contains a draft, only when that changes. */
 export interface TypingRequest { draft: boolean; composerId: string; }
 export interface TypingReceipt { ok: true; }

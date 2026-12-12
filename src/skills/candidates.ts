@@ -45,7 +45,7 @@ export class Candidates {
   private readonly db: DatabaseSync;
   readonly library: Curator;
   readonly directory: string;
-  constructor(dataDir: string, readonly keyNames: string[] = [], readonly changed = () => {}, now = Date.now) {
+  constructor(dataDir: string, readonly keyNames: string[] = [], readonly changed: (manualChange?: boolean) => void = () => {}, now = Date.now) {
     this.db = new DatabaseSync(join(dataDir, 'skill-candidates.sqlite'));
     this.db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS candidates (id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS review_drafts (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
     this.directory = resolve(dataDir, 'pi', 'miku-skills');
@@ -252,7 +252,7 @@ export class Candidates {
       if (action !== 'reject') this.library.touch(item.changes, !!item.review, action === 'undo');
       this.save(item);
     });
-    this.changed();
+    this.changed(!auto && action !== 'reject');
     return this.details(id);
   }
 }

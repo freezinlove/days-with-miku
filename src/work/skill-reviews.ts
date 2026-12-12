@@ -35,11 +35,16 @@ function reviewBatch(session: SessionRecord, sessions: SessionRecord[], runs: Ru
 }
 
 export class WorkSkillReviews {
+  // Manual changes refresh live sessions. Automatic reviews are picked up on normal resource loads.
+  revision = 0;
   readonly candidates: Candidates;
   private approvalRequired: boolean;
   constructor(private options: { dataDir: string; factory: ExecutionFactory; automaticSkillReviews?: boolean; skillInterval?: number; skillKeyEnv?: string; skillWriteApproval?: boolean; now?: () => number },
     private store: WorkStore, private queue: { ready(): boolean; busy(id: string): RunRecord | undefined; pump(): void; changed(): void }) {
-    this.candidates = new Candidates(options.dataDir, [options.skillKeyEnv ?? 'MIKU_API_KEY'], queue.changed, options.now);
+    this.candidates = new Candidates(options.dataDir, [options.skillKeyEnv ?? 'MIKU_API_KEY'], manualChange => {
+      if (manualChange) this.revision++;
+      queue.changed();
+    }, options.now);
     this.approvalRequired = options.skillWriteApproval ?? false;
   }
 
@@ -67,6 +72,11 @@ export class WorkSkillReviews {
     const details = this.candidates.details(id);
     if (forCompanion && !details.sources.every(s => this.allowed(s.sessionId))) throw new Error('这项候选的来源不支持复盘');
     return details;
+  }
+  restore(name: string) {
+    const skill = this.library.restore(name);
+    this.revision++;
+    return skill;
   }
   decide(id: string, action: 'approve' | 'reject' | 'undo', forCompanion = false) {
     return this.candidates.decide(id, action, () => {

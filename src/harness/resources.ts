@@ -94,7 +94,7 @@ export class PiResources {
   private readonly installs = new Map<string, { kind: 'package' | 'skill'; name?: string; source?: string; error?: string }>();
   private readonly extensionFailures = new Set<string>();
 
-  constructor(config: AppConfig, private changed = () => {}, private readonly webAccess = false) {
+  constructor(config: AppConfig, private changed: (skillsChanged?: boolean) => void = () => {}, private readonly webAccess = false) {
     this.directory = resolve(config.dataDir, 'pi');
   }
 
@@ -433,14 +433,14 @@ export class PiResources {
       void run().then(() => this.installs.delete(key), error => {
         this.installs.set(key, { ...entry, error: error.message });
         failed?.(error);
-      }).finally(() => { this.changing = false; this.changed(); });
+      }).finally(() => { this.changing = false; this.changed(entry.kind === 'skill' && !this.installs.has(key)); });
       const id = entry.kind === 'skill' ? 'import:' + key : 'package:' + publicSource(key);
       return { status: 202, message: entry.kind === 'skill' ? '正在添加…' : '正在安装…', id };
     }
     try {
       const message = await run();
       this.installs.delete(key);
-      this.changed();
+      this.changed(entry.kind === 'skill');
       return { status: 200, message };
     } finally { this.changing = false; }
   }
@@ -612,7 +612,8 @@ export class PiResources {
         }
         this.installs.delete(visible);
       }
-      this.changed();
+      // Enable/disable and package operations already change Pi's settings fingerprint.
+      this.changed(action === 'remove' && id.startsWith('skill:'));
       const label = id.startsWith('mcp:') ? ' MCP' : '';
       return action === 'remove' ? '已移除资源。' : (action === 'enable' ? '已启用' : '已停用') + label + '。';
     } finally { this.changing = false; }

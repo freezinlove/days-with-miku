@@ -161,10 +161,11 @@ export class WorkService {
     this.memory = new WorkMemory(options.dataDir,this.store,this.companionId,{
       now:()=>this.now(),
       modelRemoved:()=>modelRemoved(options.dataDir,this.getSession(this.companionId).model ?? options.defaultModel?.()),
-      openReview:(dir) => {
+      openReview:(dir, aboutYou) => {
         const main = this.getSession(this.companionId);
         return this.options.factory.open({ id:randomUUID(), cwd:dir, model:main.model, thinking:main.thinking,
-          projectContext:false, memoryReview:true, appendPrompt:[options.persona,reflectionPrompt].filter(Boolean).join('\n\n'),
+          projectContext:false, memoryReview:true, aboutYou:this.aboutYouWriter(aboutYou),
+          appendPrompt:[options.persona,reflectionPrompt].filter(Boolean).join('\n\n'),
           onEvent:() => {} });
       },
       open:()=>this.openSession(this.getSession(this.companionId)),
@@ -176,7 +177,7 @@ export class WorkService {
       open: (session, onEvent) => options.factory.open({
         id: session.id, cwd: session.cwd, model: session.model, thinking: session.thinking ?? 'low',
         ownTime: { studio: session.cwd }, projectContext: false,
-        appendPrompt: [options.companionPrompt, ownTimeRole, this.personalContext()].filter(Boolean).join('\n\n'),
+        appendPrompt: [options.companionPrompt, ownTimeRole, this.noteSnapshot().personalContext].filter(Boolean).join('\n\n'),
         onEvent,
       }),
       activity: activity => this.emit({ type: 'activity', sessionId: this.companionId, activity }),
@@ -367,7 +368,10 @@ export class WorkService {
     return () => this.listeners.delete(listener);
   }
 
-  resourcesChanged() { if (!this.closing) this.emit({ type: 'resources', sessionId: this.companionId }); }
+  resourcesChanged(skillsChanged = false) {
+    if (skillsChanged) this.skills.revision++;
+    if (!this.closing) this.emit({ type: 'resources', sessionId: this.companionId });
+  }
   connectionsChanged() { if (!this.closing) this.emit({ type: 'model-config', sessionId: this.companionId }); }
   hasRunningWork() { return this.active.size > 0 || this.ownTime.running; }
 
@@ -447,11 +451,12 @@ export class WorkService {
     const role = review ? this.getSession(session.skillReview!.sourceId).role : session.role;
     return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model,
       pinnedWorker: session.role === 'worker' && !review && !!session.model,
+      skillRevision: this.skills.revision,
       thinking: session.thinking ?? (role === 'companion' ? 'low' : undefined),
       ...(role === 'companion' ? {
         rolePrompt: companionRole,
         speakingFirst: this.isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
-        personalContext: this.options.personalMemory ? this.personalContext() : undefined,
+        ...(this.options.personalMemory ? this.noteSnapshot() : { aboutYou: this.aboutYouWriter('') }),
         companionInputs: this.companionQuoteInputs().map(({ prompt, attachments }) => ({ prompt, attachments })),
         projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
       } : this.foregroundOptions(session, role, review)),
@@ -502,16 +507,25 @@ export class WorkService {
 
   getSession(id: string) { return this.store.session(id); }
   aboutYou() { return { text: this.memory.readAboutYou() }; }
-  saveAboutYou(text: string) {
-    this.memory.writeAboutYou(text);
+  saveAboutYou(text: string, expected: string) {
+    if (!this.memory.writeAboutYou(text, expected)) return;
     this.emit({ type: 'about-you', sessionId: this.companionId });
     return { text };
   }
-  private personalContext() {
-    try { return this.memory.notes.context(); }
+  private aboutYouWriter(text: string) {
+    return { text, save: (next: string, expected: string) => {
+      if (!this.saveAboutYou(next, expected))
+        throw new Error('about-you.md 已有更新。请先 read 重新读取全文，再根据最新内容局部修改，不要重写旧全文。');
+    } };
+  }
+  private noteSnapshot() {
+    try {
+      const text = this.memory.readAboutYou();
+      return { personalContext: this.memory.notes.context(text), aboutYou: this.aboutYouWriter(text) };
+    }
     catch (error) {
       this.emit({type:'notice',level:'warning',sessionId:this.companionId,text:this.options.formatError?.(error) ?? String(error)});
-      return '';
+      return { personalContext: '', aboutYou: this.aboutYouWriter('') };
     }
   }
   getRun(id: string) { return this.store.run(id); }

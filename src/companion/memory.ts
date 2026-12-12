@@ -143,18 +143,18 @@ export class PersonalNotes {
     return existsSync(file) ? readFileSync(file,'utf8').trim() : '';
   }
 
-  context() {
-    const self = this.note('self.md'), aboutYou = this.note('about-you.md');
+  context(aboutYou = this.note('about-you.md')) {
+    const self = this.note('self.md');
     const latest = this.latest();
     return [
       '手记目录：' + this.dir,
       latest && '最近的月笔记：' + latest,
       self && 'self.md\n' + self,
-      aboutYou && 'about-you.md\n' + aboutYou,
+      aboutYou.trim() && 'about-you.md\n' + aboutYou.trim(),
     ].filter(Boolean).join('\n');
   }
 
-  reviewContext(now: Date) {
+  reviewContext(now: Date, aboutYou = this.note('about-you.md')) {
     mkdirSync(join(this.dir,'journal'),{recursive:true});
     const month = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0');
     const latest = this.latest();
@@ -162,7 +162,7 @@ export class PersonalNotes {
       '本月笔记：' + join(this.dir,'journal',month + '.md'),
       '月标题：# ' + month + '\n本次时间标题：## 写于 ' + month + '-' + String(now.getDate()).padStart(2,'0') + ' ' + String(now.getHours()).padStart(2,'0') + ' 时',
       'self.md\n' + (this.note('self.md') || '（空白）'),
-      'about-you.md\n' + (this.note('about-you.md') || '（空白）'),
+      'about-you.md\n' + (aboutYou.trim() || '（空白）'),
       latest ? '最近的月笔记：' + latest + '\n' + readFileSync(latest,'utf8') : '月笔记还是空的。',
     ].join('\n\n');
   }

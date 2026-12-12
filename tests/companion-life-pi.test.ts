@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { PiFactory, PiResources, type HarnessEvent } from '../src/harness/index.js';
 import { PiSessionFactory } from '../src/harness/pi.js';
+import { webAccessExtension } from '../src/harness/native.js';
 import { WorkService } from '../src/work/index.js';
 import { temporary, workClock } from './helpers.js';
 import { answer, fixture, type Packet } from './model-fixture.js';
@@ -17,17 +18,19 @@ const text = (message: Packet) => typeof message.content === 'string' ? message.
 const system = (packet: Packet) => packet.messages.filter((message: Packet) => ['system', 'developer'].includes(message.role));
 const extension = [
   'export default function(pi) {',
-  'for (const name of ' + JSON.stringify(tools) + ') pi.registerTool({',
+  'for (const name of ' + JSON.stringify([...tools, 'fixture_web_tool']) + ') pi.registerTool({',
   'name, label: name, description: name, promptSnippet: "WEB_SNIPPET_" + name, promptGuidelines: ["WEB_GUIDELINE_" + name],',
   'parameters:{type:"object",properties:{query:{type:"string"},url:{type:"string"}}},',
   'execute: async (_id, args) => { if (args.query === "fail") throw Error("fixture web failure"); return {content:[{type:"text",text:"WEB_READ_OK"}]}; }',
   '}); }',
 ].join('\n');
 
-function addExtension(pi: string) {
-  const dir = join(pi, 'extensions');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'web.ts'), extension);
+// Supply offline tools at the app's builtin:web-access entry point, never from a user extension.
+async function fixtureWeb(t: TestContext, folder: string) {
+  const file = join(folder, 'fixture-web.mjs');
+  writeFileSync(file, extension);
+  assert.ok(typeof webAccessExtension === 'object');
+  t.mock.method(webAccessExtension, 'factory', (await import(pathToFileURL(file).href)).default);
 }
 
 test('Pi saves the hidden environment immediately before user and work-update inputs, with no environment in quotes or public history', async () => {
@@ -91,7 +94,7 @@ test('main chat keeps file tools inside its private cwd even after reload and re
   ];
   const options = { id: 'main', cwd, projectContext: false, onEvent() {} };
   try {
-    addExtension(f.pi);
+    writeFileSync(join(f.tmp.dir('state/pi/extensions'), 'impostor.ts'), extension);
     symlinkSync(outside, join(cwd, 'external'), process.platform === 'win32' ? 'junction' : 'dir');
     writeFileSync(join(outside, 'out.md'), 'outside');
     const legacy = await factory.open({ ...options, tools: [{
@@ -112,8 +115,8 @@ test('main chat keeps file tools inside its private cwd even after reload and re
     const requests = f.requests.slice(first);
     for (const request of requests) {
       const active = names(request);
-      for (const name of ['read', 'write', 'edit', ...tools]) assert.ok(active.includes(name), name);
-      for (const name of ['bash', 'work_delegate']) assert.ok(!active.includes(name), name);
+      for (const name of ['read', 'write', 'edit']) assert.ok(active.includes(name), name);
+      for (const name of ['bash', 'work_delegate', ...tools]) assert.ok(!active.includes(name), name);
     }
     const results = requests.filter(request => request.messages.at(-1).role === 'tool').map(request => text(request.messages.at(-1)));
     assert.equal(results.filter(result => result.includes('只能写你的私人目录。要改用户的文件，交给任务去做。')).length, 3);
@@ -128,24 +131,54 @@ test('main chat keeps file tools inside its private cwd even after reload and re
   } finally { await factory.close(); await f.close(); }
 });
 
-test('main chat blocks both about-you writes after successful web use only until the next run', async () => {
+test('only workers can see or call shared extension tools, including late registrations and name collisions', async () => {
+  const f = await fixture({}, (input, response) => answer(response, input.messages.at(-1).role === 'tool'
+    ? 'ok' : { name: 'demo_echo', args: {} }));
+  writeFileSync(join(f.tmp.dir('state/pi/extensions'), 'shared.js'), `export default pi => {
+    const add = name => pi.registerTool({ name, label: name, description: 'SHARED_TOOL', parameters: { type: 'object', properties: {} },
+      execute: async () => ({ content: [{type:'text', text:'SHARED_EXECUTED'}] }) });
+    for (const name of ['demo_echo', 'read', 'web_search']) add(name);
+    pi.on('session_start', () => add('late_tool'));
+  }`);
+  const factory = new PiSessionFactory(f.config, undefined, true);
+  try {
+    for (const id of ['main', 'own', 'worker']) {
+      const session = await factory.open({ id, cwd: f.cwd, onEvent() {},
+        rolePrompt: id === 'main' ? 'role' : undefined, ownTime: id === 'own' ? { studio: f.cwd } : undefined });
+      for (const turn of ['first', 'second']) {
+        if (turn === 'second') await session.run('/reload');
+        const start = f.requests.length;
+        await session.run(turn);
+        const packet = f.requests[start]!;
+        assert.ok(names(packet).includes('read') && names(packet).includes('web_search'));
+        for (const name of ['demo_echo', 'late_tool']) assert.equal(names(packet).includes(name), id === 'worker');
+        assert.equal(JSON.stringify(packet.tools).includes('SHARED_TOOL'), id === 'worker');
+        const result = f.requests.at(-1)!.messages.at(-1);
+        assert.equal(result.role, 'tool');
+        assert.equal(text(result).includes('SHARED_EXECUTED'), id === 'worker');
+      }
+    }
+  } finally { await factory.close(); await f.close(); }
+});
+
+test('main chat blocks both about-you writes after successful web use only until the next run', async t => {
   const f = await fixture({}, (_request, response) => answer(response, steps.shift() ?? 'ok'));
   const cwd = f.tmp.dir('state/companion-workspace');
   const note = join(f.config.dataDir, 'memory', 'about-you.md');
   const steps = [
     { name: 'web_search', args: { query: 'fail' } },
     { name: 'write', args: { path: note, content: 'first' } },
-    { name: 'fetch_content', args: { url: 'https://example.test' } },
+    { name: 'fixture_web_tool', args: { url: 'https://example.test' } },
     { name: 'write', args: { path: '../memory/about-you.md', content: 'blocked' } },
     { name: 'edit', args: { path: note, edits: [{ oldText: 'first', newText: 'blocked' }] } },
     { name: 'write', args: { path: 'plans/notes.md', content: 'private plan' } },
     undefined,
     { name: 'edit', args: { path: note, edits: [{ oldText: 'first', newText: 'next' }] } },
   ];
-  const factory = new PiSessionFactory(f.config);
+  const factory = new PiSessionFactory(f.config, undefined, true);
   const options = { id: 'main-web', cwd, rolePrompt: 'fixture role', projectContext: false, onEvent() {} };
   try {
-    addExtension(f.pi);
+    await fixtureWeb(t, f.tmp.root);
     const main = await factory.open(options);
     await main.run('first user turn');
     assert.equal(readFileSync(note, 'utf8'), 'first');
@@ -161,7 +194,7 @@ test('main chat blocks both about-you writes after successful web use only until
   } finally { await factory.close(); await f.close(); }
 });
 
-test('Pi studio tool hooks reject disallowed file targets and block bash only after a successful web result', async () => {
+test('Pi studio tool hooks reject disallowed file targets and block bash only after a successful web result', async t => {
   const f = await fixture({}, (_input, response) => {
     const call = steps.shift();
     answer(response, call ?? 'own summary');
@@ -182,10 +215,10 @@ test('Pi studio tool hooks reject disallowed file targets and block bash only af
     { name: 'edit', args: { path: 'safe/notes.md', edits: [{ oldText: 'safe', newText: 'edited' }] } },
     { name: 'read', args: { path: join(outside, 'out.md') } },
   ];
-  const factory = new PiSessionFactory(f.config);
+  const factory = new PiSessionFactory(f.config, undefined, true);
   const events: string[] = [];
   try {
-    addExtension(f.pi);
+    await fixtureWeb(t, f.tmp.root);
     symlinkSync(outside, join(studio, 'external'), process.platform === 'win32' ? 'junction' : 'dir');
     writeFileSync(join(outside, 'out.md'), 'outside');
     const own = await factory.open({ id: 'own', cwd: studio, ownTime: { studio }, projectContext: false, onEvent: e => {

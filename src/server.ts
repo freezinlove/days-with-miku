@@ -61,7 +61,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   let work: WorkService;
   let pomodoro: Pomodoro;
   let arcade: Arcade;
-  const resources = new PiResources(config, () => work.resourcesChanged(), factory instanceof PiFactory && factory.webAccess);
+  const resources = new PiResources(config, skillsChanged => work.resourcesChanged(skillsChanged), factory instanceof PiFactory && factory.webAccess);
   try {
     work = new WorkService({
       dataDir: config.dataDir,
@@ -171,7 +171,10 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       const input = await body(request);
       if (url.pathname === '/about-you') {
         if (typeof input.text !== 'string') throw new Error('text 必须为文本');
-        return json(response, 200, work.saveAboutYou(input.text) satisfies AboutYou);
+        if (typeof input.expected !== 'string') throw new Error('expected 必须为读取时的原文');
+        const saved = work.saveAboutYou(input.text, input.expected);
+        if (!saved) return json(response, 409, { error: '手记已更新，请核对最新内容。' });
+        return json(response, 200, saved satisfies AboutYou);
       }
       if (url.pathname === '/typing') {
         if (typeof input.draft !== 'boolean') throw new Error('draft 必须为布尔值');
@@ -232,7 +235,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, { writeApproval: work.skills.writeApproval } satisfies SkillsSettings);
       }
       if (parts[0] === 'skills' && parts[1] === 'library' && parts.length === 4) {
-        if (parts[3] === 'restore') return json(response, 200, work.skills.library.restore(parts[2]!));
+        if (parts[3] === 'restore') return json(response, 200, work.skills.restore(parts[2]!));
         if (parts[3] === 'pin') {
           if (typeof input.pinned !== 'boolean') throw new Error('pinned 必须为布尔值');
           return json(response, 200, work.skills.library.pin(parts[2]!, input.pinned));

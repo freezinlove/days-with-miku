@@ -11,7 +11,75 @@ import { WorkService } from '../src/work/index.js';
 import { request } from '../src/client.js';
 import { startServer } from '../src/server.js';
 import type { McpCheck, ResourceImportSources, ResourceInfo } from '../src/protocol.js';
-import { ControlledFactory, temporary, until } from './helpers.js';
+import { ControlledFactory, temporary, until, workClock } from './helpers.js';
+import { answer, fixture } from './model-fixture.js';
+
+test('manual Skill changes reach the next turn only, coalesce and leave other turns and automatic reviews alone', { timeout: 45000 }, async () => {
+  const clock = workClock();
+  let held: ServerResponse | undefined;
+  const f = await fixture({}, (packet, res) => {
+    if (JSON.stringify(packet.messages.at(-1)).includes('HOLD_THIS_TURN')) held = res;
+    else answer(res, 'ok');
+  });
+  const data = f.config.dataDir, starts = join(f.tmp.root, 'starts.log');
+  writeFileSync(join(f.tmp.dir('state/pi/extensions'), 'count.js'), `import {appendFileSync} from 'node:fs';
+    export default pi => { pi.on('session_start', () => { appendFileSync(${JSON.stringify(starts)}, '1'); }); };`);
+  const app = await startServer(f.config, new PiFactory(f.config), clock.now);
+  const work = app.work, main = work.companionId;
+  work.setOwnTimeLevel('off');
+  const chat = async (input: string) => {
+    const index = f.requests.length;
+    const receipt = await work.send(main, input);
+    clock.tick(work); await work.wait(main);
+    assert.equal(work.getRun(receipt.runId).status, 'returned', work.getRun(receipt.runId).error);
+    assert.equal(f.requests.length, index + 1);
+    return JSON.stringify(f.requests[index]!.messages[0]);
+  };
+  const manifest = (name: string) => `---\nname: ${name}\ndescription: METHOD_${name}\n---\nPRIVATE_BODY\n`;
+  const add = async (name: string) => {
+    const source = f.tmp.dir('local/' + name);
+    writeFileSync(join(source, 'SKILL.md'), manifest(name));
+    await request(data, '/resources', { action: 'add', source });
+  };
+  try {
+    const first = await work.send(main, 'HOLD_THIS_TURN');
+    clock.tick(work);
+    await until(() => !!held, 15000);
+    const ref = work.getSession(main).ref;
+    await add('one'); await add('two');
+    assert.equal(readFileSync(starts, 'utf8'), '1');
+    answer(held!, 'ok');
+    await work.wait(main);
+    assert.equal(work.getRun(first.runId).status, 'returned');
+    assert.doesNotMatch(JSON.stringify(f.requests[0]!.messages[0]), /METHOD_/);
+    const updated = await chat('after import');
+    assert.match(updated, /METHOD_one/); assert.match(updated, /METHOD_two/);
+    assert.doesNotMatch(updated, /PRIVATE_BODY/);
+    assert.equal(await chat('unchanged'), updated);
+    assert.equal(readFileSync(starts, 'utf8'), '11');
+    const id = (await request<ResourceInfo>(data, '/resources')).items.find(i => i.name === 'one')!.id;
+    for (const action of ['disable', 'enable', 'remove']) {
+      await request(data, '/resources', { action, id });
+      const prompt = await chat(action);
+      assert.equal(prompt.includes('METHOD_one'), action === 'enable');
+      assert.match(prompt, /METHOD_two/);
+    }
+    const source = work.createSession('user', 'source', f.cwd), candidates = work.skills.candidates;
+    const make = (name: string) => candidates.stage(name, 'test', { sessionId: source.id, title: source.title, runIds: [] },
+      [{path: join(f.pi,'miku-skills',name,'SKILL.md'), before:null, after:manifest(name)}], [], undefined, true, true)!;
+    const before = await chat('before automatic change');
+    await candidates.decide(make('auto-skill'), 'approve', undefined, true);
+    assert.equal(await chat('automatic change'), before);
+    const manual = make('manual-skill');
+    await request(data, '/skills/' + manual + '/approve', {});
+    const approved = await chat('approved');
+    assert.match(approved, /METHOD_manual-skill/); assert.match(approved, /METHOD_auto-skill/);
+    await request(data, '/skills/' + manual + '/undo', {});
+    assert.doesNotMatch(await chat('undo'), /METHOD_manual-skill/);
+    assert.equal(work.getSession(main).ref, ref);
+    assert.match(await work.history(main), /HOLD_THIS_TURN/);
+  } finally { held?.destroy(); await app.close(); await f.close(); }
+});
 
 test('resources hide Miku Skills and details but flag their duplicates on the user side', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state'));
@@ -408,8 +476,18 @@ createInterface({ input: process.stdin }).on('line', line => {
     assert.match(JSON.stringify(requests.at(-1)), /SKILL_BODY_MARKER/);
     const command = await work.send(tasks[0]!.sessionId, '/fixture-status'); await work.wait(tasks[0]!.sessionId);
     assert.match(work.getRun(command.runId).result!, /EXTENSION_COMMAND_OK/);
-    const freshSkill = tmp.dir('state/pi/skills/fresh');
+    const freshSkill = tmp.dir('local/fresh');
     writeFileSync(join(freshSkill, 'SKILL.md'), '---\nname: fresh\ndescription: Newly added skill\n---\nFRESH_SKILL_BODY\n');
+    const updated = new PiResources(config, changed => work.resourcesChanged(changed));
+    const ref = work.getSession(tasks[0]!.sessionId).ref;
+    await updated.add(freshSkill, false);
+    await work.send(tasks[0]!.sessionId, 'USE_RESOURCES_AFTER_IMPORT'); await work.wait(tasks[0]!.sessionId);
+    assert.match(JSON.stringify(requests.at(-1)!.messages[0]), /Newly added skill/);
+    assert.match(JSON.stringify(requests.at(-1)!.messages.at(-1)), /MCP_TOOL_OK/);
+    assert.equal(work.getSession(tasks[0]!.sessionId).ref, ref);
+    const pids = readFileSync(pidLog, 'utf8');
+    await work.send(tasks[0]!.sessionId, 'USE_RESOURCES_AFTER_REFRESH'); await work.wait(tasks[0]!.sessionId);
+    assert.equal(readFileSync(pidLog, 'utf8'), pids, 'ordinary turns after the Skill refresh keep the MCP connection');
     const reloaded = await work.send(tasks[0]!.sessionId, '/reload'); await work.wait(tasks[0]!.sessionId);
     assert.equal(work.getRun(reloaded.runId).status, 'returned', work.getRun(reloaded.runId).error);
     await work.send(tasks[0]!.sessionId, '/skill:fresh'); await work.wait(tasks[0]!.sessionId);
@@ -422,7 +500,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     assert.ok(!requests.at(-1)!.tools?.some(tool => tool.function.name === 'fixture_extension'));
     assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages[0]), /Test shared resource loading/);
     await work.close();
-    assert.equal(readFileSync(shutdownLog, 'utf8').trim().split('\n').length, 3);
+    assert.equal(readFileSync(shutdownLog, 'utf8').trim().split('\n').length, 4);
     for (const pid of readFileSync(pidLog, 'utf8').trim().split('\n').map(Number)) {
       assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `MCP child ${pid} should close with its session`);
     }

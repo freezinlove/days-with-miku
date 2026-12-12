@@ -3,7 +3,7 @@ import { piNative } from './native.js';
 import type { ExecutionFactory, ExecutionSession } from './index.js';
 import type { AppConfig } from '../config.js';
 import { redactError } from '../config.js';
-import type { ProcessMessage, ProcessRequest } from './process.js';
+import type { ProcessMessage, ProcessRequest, WorkCall } from './process.js';
 
 let factory: PiSessionFactory | undefined, session: ExecutionSession | undefined, config: AppConfig | undefined;
 let toolId = 0;
@@ -11,6 +11,14 @@ let activeKey: string | undefined;
 let opening = Promise.resolve();
 const toolCalls = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 const send = (message: ProcessMessage) => { if (process.connected) process.send?.(message, () => {}); };
+
+function callWork(message: WorkCall) {
+  return new Promise<unknown>((resolve, reject) => {
+    const id = ++toolId;
+    toolCalls.set(id, { resolve, reject });
+    send({ ...message, id });
+  });
+}
 
 process.on('message', message => {
   const input = message as ProcessRequest & { type?: string; value?: unknown; error?: string };
@@ -34,9 +42,9 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
     const options = second as Parameters<ExecutionFactory['open']>[0];
     session = await factory.open({ ...options,
       onEvent: event => send({ type: 'event', event }),
-      tools: options.tools?.map(tool => ({ ...tool, execute: args => new Promise((resolve, reject) => {
-        const id = ++toolId; toolCalls.set(id, { resolve, reject }); send({ type: 'tool', id, name: tool.name, args });
-      }) })),
+      aboutYou: options.aboutYou && { text: options.aboutYou.text,
+        save: async (text, expected) => { await callWork({ type: 'about-you', text, expected }); } },
+      tools: options.tools?.map(tool => ({ ...tool, execute: args => callWork({ type: 'tool', name: tool.name, args }) })),
     });
     return { ref: session.ref };
   }

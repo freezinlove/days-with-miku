@@ -203,6 +203,8 @@ test('Pi skill usage and review provenance reach the shared HTTP library', { tim
     assert.equal(readFileSync(asset, 'utf8'), 'entire directory preserved');
     assert.equal(existsSync(moved), false);
     await until(() => invalidations.length > restoredNotice);
+    await turn(fresh.id, 'AFTER_RESTORE');
+    assert.match(system('AFTER_RESTORE'), /<name>aging<\/name>/);
 
     const pinNotice = invalidations.length;
     assert.equal((await library('fixed', 'pin', { pinned: false })).pinned, false);

@@ -4,7 +4,7 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from '
 import { randomUUID } from 'node:crypto';
 import {
   buildSessionContext, convertToLlm, createEditToolDefinition, createWriteToolDefinition, createAgentSessionFromServices, createAgentSessionServices, DefaultPackageManager, hasTrustRequiringProjectResources, ProjectTrustStore,
-  loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition, type ExtensionFactory, type InlineExtension,
+  loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition, type ExtensionAPI, type ExtensionFactory, type InlineExtension,
 } from '@earendil-works/pi-coding-agent';
 import type { TSchema } from 'typebox';
 import type { AppConfig } from '../config.js';
@@ -22,9 +22,11 @@ import { applyCompanionContextWindow, companionContext, companionMaintenance, co
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 const skillReviewTools = new Set(['skills_list', 'skill_view', 'skill_manage', 'read', 'grep', 'find', 'ls']);
-
-const webTools = ['web_search', 'fetch_content', 'get_search_content', 'source_check'];
 const writeName = /^[a-z0-9._-]+$/;
+
+function toolSource(pi: ExtensionAPI, name: string) {
+  return pi.getAllTools().find(tool => tool.name === name)?.sourceInfo;
+}
 
 function realToolPath(root: string, path: string) {
   const suffix: string[] = [];
@@ -56,7 +58,7 @@ function privateWriteGuard(cwd: string, aboutYou: string, pathFor: (path: string
   web: { read: boolean }): ExtensionFactory {
   return pi => {
     pi.on('tool_result', ({ toolName, isError }) => {
-      if (!isError && webTools.includes(toolName)) web.read = true;
+      if (!isError && toolSource(pi, toolName)?.path === webAccessId) web.read = true;
     });
     pi.on('tool_call', ({ toolName, input }) => {
       if (toolName !== 'edit' && toolName !== 'write') return;
@@ -86,10 +88,17 @@ function isAboutYou(cwd: string, file: string, input: unknown, pathFor: (path: s
 }
 
 // Use Pi's actual edit matching and final content, including its multi-edit and line-ending handling.
-function memoryFileTools(cwd: string, aboutYou: string) {
+function memoryFileTools(cwd: string, aboutYou: string, current: () => OpenOptions['aboutYou']) {
   const save = async (path: string, content: string) => {
-    if (relative(aboutYou, path) === '' && Array.from(content).length > 1500)
-      throw new Error('about-you.md 超过 1500 字了，先删掉过时的再写。');
+    if (relative(aboutYou, path) === '') {
+      const note = current();
+      if (note) {
+        await note.save(content, note.text);
+        note.text = content;
+        return;
+      }
+      if (Array.from(content).length > 1500) throw new Error('about-you.md 超过 1500 字了，先删掉过时的再写。');
+    }
     await writeFile(path, content, 'utf8');
   };
   const definitions = [
@@ -113,7 +122,7 @@ function studioGuard(studio: string, pathFor: (path: string, cwd: string) => str
       }
     });
     pi.on('tool_result', ({ toolName, isError }) => {
-      if (!isError && webTools.includes(toolName)) readWeb = true;
+      if (!isError && toolSource(pi, toolName)?.path === webAccessId) readWeb = true;
     });
   };
 }
@@ -421,8 +430,8 @@ export class PiSessionFactory implements ExecutionFactory {
     const isCompanion = !!options.rolePrompt || options.personalContext !== undefined;
     const isMain = isCompanion && !privateReview && !options.ownTime;
     // Work supplies fresh notes on activation, but only a context boundary changes the request prefix.
-    const aboutYou = resolve(this.config.dataDir, 'memory', 'about-you.md');
-    let aboutYouSnapshot = isMain && options.personalContext !== undefined ? fileContent(aboutYou) : undefined;
+    const aboutYou = resolve(options.memoryReview ? options.cwd : resolve(this.config.dataDir, 'memory'), 'about-you.md');
+    let aboutYouSnapshot = isMain && options.personalContext !== undefined ? options.aboutYou?.text ?? fileContent(aboutYou) : undefined;
     let notesSnapshot = options.personalContext;
     const refreshNotes = () => { notesSnapshot = current.personalContext; };
     const sessionDir = resolve(this.config.dataDir, 'sessions', options.id);
@@ -443,7 +452,8 @@ export class PiSessionFactory implements ExecutionFactory {
     const extensionFactories: (ExtensionFactory | InlineExtension)[] = options.memoryReview
       ? [memoryReviewGuard(options.cwd, native.resolveToolPath)] : isolatedResources ? [] : reviewSource ? [...native.extensions, pi => {
         pi.on('tool_call', async ({ toolName }) => {
-          if (!skillReviewTools.has(toolName)) return { block: true, reason:
+          const source = toolSource(pi, toolName)?.source;
+          if (!skillReviewTools.has(toolName) || (source !== 'builtin' && source !== 'sdk')) return { block: true, reason:
             `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
         });
       }] : isMain
@@ -452,6 +462,22 @@ export class PiSessionFactory implements ExecutionFactory {
           () => [...(current.companionInputs ?? []), ...steeredInputs])]
         : options.ownTime ? [...extensionsWithWeb, studioGuard(options.ownTime.studio, native.resolveToolPath)] : [...extensionsWithWeb];
     if (options.memoryReview || !isolatedResources) extensionFactories.push(media);
+    if (options.aboutYou) extensionFactories.push(pi => {
+      // Only a subsequent model step can use a read as its basis, never another
+      // tool call generated alongside that read. An edit's own disk read doesn't count.
+      let read: string | undefined;
+      pi.on('tool_result', event => {
+        if (event.isError || typeof event.input.path !== 'string' ||
+            relative(aboutYou, native.resolveToolPath(event.input.path, options.cwd))) return;
+        if (event.toolName === 'read' && !event.input.limit && !event.input.offset && event.content[0]?.type === 'text')
+          read = event.content[0].text;
+        if (event.toolName === 'edit' || event.toolName === 'write') read = undefined;
+      });
+      pi.on('turn_end', () => {
+        if (read !== undefined && current.aboutYou) current.aboutYou.text = read;
+        read = undefined;
+      });
+    });
     native.http.applyHttpProxySettings(settings.getGlobalSettings().httpProxy);
     native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
     const services = await createAgentSessionServices({
@@ -462,6 +488,11 @@ export class PiSessionFactory implements ExecutionFactory {
       }) } : undefined,
       resourceLoaderOptions: {
         extensionFactories,
+        // Keep extension hooks and commands, but only the bundled web extension may
+        // supply tools to these roles. Pi uses this registry for declarations and execution.
+        extensionsOverride: isMain || options.ownTime ? loaded => ({
+          ...loaded, extensions: loaded.extensions.map(ext => ext.path === webAccessId ? ext : { ...ext, tools: new Map() }),
+        }) : undefined,
         ...(options.rolePrompt ? { systemPromptOverride:(base: string | undefined) => [options.rolePrompt,base].filter(Boolean).join('\n\n') } : {}),
         ...(isolatedResources ? { noExtensions: true, noPromptTemplates: true,
           systemPromptOverride: () => options.appendPrompt, appendSystemPrompt: [] } : {}),
@@ -519,7 +550,7 @@ export class PiSessionFactory implements ExecutionFactory {
       },
     }));
     if (isMain || options.memoryReview)
-      customTools.push(...memoryFileTools(options.cwd, isMain ? aboutYou : resolve(options.cwd, 'about-you.md')));
+      customTools.push(...memoryFileTools(options.cwd, aboutYou, () => current.aboutYou));
     const ref = options.memoryReview ? options.id : manager.getSessionFile();
     if (!ref) throw new Error('Pi 未提供持久会话路径');
     if (!options.ref && !options.memoryReview && (!reviewSource || !existsSync(ref))) {
@@ -685,6 +716,7 @@ export class PiSessionFactory implements ExecutionFactory {
       return { text: files.text, images: await compressImages(files.images) };
     };
     const maintenance = isMain ? companionMaintenance(session, native.prepareCompaction, summarize, () => !!running, refreshNotes) : undefined;
+    let loadedSkillRevision = options.skillRevision;
     // Pi may resolve a different model from history, project settings or the review route.
     const checkRoute = () => {
       if (!current.pinnedWorker) requireActiveModel(this.config.dataDir, session.model);
@@ -708,11 +740,14 @@ export class PiSessionFactory implements ExecutionFactory {
           if (options.skillReview && (iterations >= 16 || (reviewBudget > 0 && reviewInputTokens >= reviewBudget))) {
             return { text: '', reviewLimit: iterations >= 16 ? '16 次迭代' : '累计输入 token' };
           }
-          if (text.trim() === '/reload') {
-            await settings.reload(); await session.reload(isMain ? { beforeSessionStart: async () => refreshNotes() } : undefined);
+          const explicitReload = text.trim() === '/reload';
+          if (explicitReload || loadedSkillRevision !== current.skillRevision) {
+            await session.reload(isMain && explicitReload ? { beforeSessionStart: async () => refreshNotes() } : undefined);
+            turn.signal.throwIfAborted();
             const failed = await diagnostics();
             native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
-            return { text: failed.length ? `已重新加载 Pi 资源，原工作记录保留。加载失败：${failed.join('、')}。` : '已重新加载 Pi 资源，原工作记录保留。' };
+            loadedSkillRevision = current.skillRevision;
+            if (explicitReload) return { text: failed.length ? `已重新加载 Pi 资源，原工作记录保留。加载失败：${failed.join('、')}。` : '已重新加载 Pi 资源，原工作记录保留。' };
           }
           if (routedReview && !reviewSource) text = digestReviewInput(text);
           const files = await filesFor(attachments, turn.signal);
@@ -810,7 +845,7 @@ export class PiSessionFactory implements ExecutionFactory {
       current = next;
       steeredInputs.length = 0;
       if (aboutYouSnapshot !== undefined) {
-        const latest = fileContent(aboutYou);
+        const latest = next.aboutYou?.text ?? fileContent(aboutYou);
         if (latest !== aboutYouSnapshot) {
           aboutYouSnapshot = latest;
           refreshNotes();

@@ -8,8 +8,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFile
 import { PersonalNotes, contextSummaryNote, contextSummaryPrompt, outreachOpening, reflectionPrompt } from '../src/companion/index.js';
 import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
+import { request } from '../src/client.js';
+import { startServer } from '../src/server.js';
 import { answer, fixture, type Packet } from './model-fixture.js';
-import { ControlledFactory, temporary, until } from './helpers.js';
+import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
 test('the main context reads the current self and points to the latest notebook across months', () => {
   const tmp = temporary();
@@ -367,6 +369,59 @@ test('the main chat can write and edit Markdown but not other files in its priva
       assert.ok(JSON.stringify(request.messages.at(-1)).includes(reason));
     }
   } finally { await factory.close(); await f.close(); }
+});
+
+test('about-you uses the same baseline for settings, retained Pi chat and in-flight memory review', { timeout: 40000 }, async () => {
+  const clock = workClock();
+  const original = '- 红茶\n- 旧爱好\n', fresh = '- 红茶\n- 新爱好\n';
+  let chat: ServerResponse | undefined, review: ServerResponse | undefined;
+  let retried = false, blockedReview = false;
+  const f = await fixture({ retry: { enabled: false } }, (input, response) => {
+    const last = input.messages.at(-1);
+    if (String(input.messages[0].content).includes(reflectionPrompt.slice(0, 25))) {
+      if (last.role === 'user') { review = response; return; }
+      blockedReview = JSON.stringify(last).includes('已有更新');
+      return answer(response, '回顾结束');
+    }
+    if (last.role === 'user' && JSON.stringify(last).includes('CHANGE_DRINK')) { chat = response; return; }
+    if (last.role === 'tool' && JSON.stringify(last).includes('已有更新')) {
+      if (retried) return answer(response, '再次冲突');
+      retried = true;
+      return answer(response, { name: 'read', args: { path: file } });
+    }
+    if (last.role === 'tool' && JSON.stringify(last).includes('新爱好'))
+      return answer(response, { name: 'edit', args: { path: file, edits: [{ oldText: '红茶', newText: '乌龙茶' }] } });
+    return answer(response, '好的');
+  });
+  const file = join(f.config.dataDir, 'memory', 'about-you.md');
+  const app = await startServer(f.config, new PiFactory(f.config), clock.now);
+  const { work } = app, main = work.companionId;
+  const save = (text: string, expected: string) => request(f.config.dataDir, '/about-you', { text, expected });
+  const say = async (text: string) => { await work.send(main, text); clock.tick(work); };
+  let changes = 0;
+  const unsubscribe = work.subscribe(event => { if (event.type === 'about-you') changes++; });
+  try {
+    await save(original, '');
+    for (let i = 0; i < 10; i++) { await say('hello ' + i); await work.wait(main); }
+    clock.tick(work, 61000);
+    await until(() => !!review, 12000);
+    await say('CHANGE_DRINK');
+    await until(() => !!chat, 10000);
+    await save(fresh, original);
+    answer(chat!, { name: 'write', args: { path: file, content: '- 乌龙茶\n- 旧爱好\n' } });
+    await work.wait(main);
+    assert.ok(retried);
+    assert.equal(work.aboutYou().text, '- 乌龙茶\n- 新爱好\n');
+    await assert.rejects(save('', fresh), /手记已更新/);
+    answer(review!, { name: 'edit', args: { path: 'about-you.md', edits: [{ oldText: '茶', newText: '咖啡' }] } });
+    await until(() => !!work.getSession(main).memoryProgress?.through, 10000);
+    assert.ok(blockedReview);
+    assert.equal(work.aboutYou().text, '- 乌龙茶\n- 新爱好\n');
+    assert.equal(changes, 3);
+  } finally {
+    unsubscribe(); chat?.destroy(); review?.destroy();
+    await app.close(); await f.close();
+  }
 });
 
 test('main chat can list outside its cwd and write only a bounded about-you note outside it', async () => {

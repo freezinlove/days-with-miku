@@ -6,7 +6,7 @@ import test from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { startServer } from '../src/server.js';
 import { events, request } from '../src/client.js';
-import type { AboutYou, ResourceInfo, ServerEvent, SkillsOverview } from '../src/protocol.js';
+import type { AboutYou, AboutYouEdit, ResourceInfo, ServerEvent, SkillsOverview } from '../src/protocol.js';
 import type { MessageReceipt, RunRecord, ScheduleRecord, TaskRecord } from '../src/work/index.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
 
@@ -39,14 +39,16 @@ test('about-you HTTP reads missing and exact text, saves and clears before inval
   const listening = events(config.dataDir, event => { seen.push(event); }, abort.signal);
   const note = join(config.dataDir, 'memory', 'about-you.md');
   const get = () => request<AboutYou>(config.dataDir, '/about-you');
-  const save = (text: string) => request<AboutYou>(config.dataDir, '/about-you', { text });
+  const save = (text: string, expected: string) => request<AboutYou>(config.dataDir, '/about-you', { text, expected } satisfies AboutYouEdit);
   try {
     await until(() => seen.some(e => e.type === 'snapshot'));
     assert.deepEqual(await get(), { text: '' });
     assert.equal(existsSync(note), false);
     await assert.rejects(request(config.dataDir, '/about-you', { text: false }), /text 必须为文本/);
     const text = '  喜欢雨声。\r\n- 不喝咖啡。\n';
-    assert.deepEqual(await save(text), { text });
+    await assert.rejects(request(config.dataDir, '/about-you', { text }), /原文/);
+    await assert.rejects(save('🌧'.repeat(1501), ''), /1500/);
+    assert.deepEqual(await save(text, ''), { text });
     await until(() => seen.some(e => e.type === 'about-you'));
     const event = seen.find(e => e.type === 'about-you')!;
     assert.ok(event.type === 'about-you');
@@ -54,7 +56,13 @@ test('about-you HTTP reads missing and exact text, saves and clears before inval
     assert.equal(event.sessionId, app.work.companionId);
     assert.equal(readFileSync(note, 'utf8'), text);
     assert.deepEqual(await get(), { text });
-    assert.deepEqual(await save(''), { text: '' });
+    const latest = '- 乌龙茶\r\n- 红茶\r\n- 乌龙茶\r\n';
+    writeFileSync(note, latest);
+    await assert.rejects(save(text + '喜欢旅行', text), /手记已更新/);
+    await assert.rejects(save('  喜欢雨声。', text), /手记已更新/);
+    assert.deepEqual(await get(), { text: latest });
+    assert.equal(seen.filter(e => e.type === 'about-you').length, 1);
+    assert.deepEqual(await save('', latest), { text: '' });
     assert.deepEqual(await get(), { text: '' });
     assert.equal(readFileSync(note, 'utf8'), '');
   } finally { abort.abort(); await listening; await app.close(); tmp.cleanup(); }

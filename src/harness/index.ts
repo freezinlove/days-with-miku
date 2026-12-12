@@ -101,10 +101,14 @@ export interface ExecutionFactory {
     workUpdate?: boolean;
     rolePrompt?: string;
     skillReview?: boolean;
+    /** User changes to Skill files outside Pi settings, applied at the next turn. */
+    skillRevision?: number;
     reviewSource?: { ref: string; end: string };
     reviewUsage?: { iterations: number; inputTokens: number };
     appendPrompt?: string;
     personalContext?: string;
+    /** Note used to compose this turn, with its conditional writer in work. */
+    aboutYou?: { text: string; save(text: string, expected: string): void | Promise<void> };
     companionInputs?: CompanionAttachmentInput[];
     tools?: AppTool[];
     onEvent(event: HarnessEvent): void;

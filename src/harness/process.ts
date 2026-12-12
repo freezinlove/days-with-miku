@@ -10,9 +10,11 @@ import { PiSessionFactory } from './pi.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 export type ProcessRequest = { id: number; method: 'open' | 'run' | 'steer' | 'abort' | 'dispose' | 'inspect' | 'compact' | 'fork' | 'answer' | 'title' | 'tidy' | 'cancelMaintenance' | 'reviewSkills'; args: unknown[] };
+export type WorkCall = { type: 'about-you'; text: string; expected: string }
+  | { type: 'tool'; name: string; args: Record<string, unknown> };
 export type ProcessMessage = { type: 'response'; id: number; value?: unknown; error?: string }
   | { type: 'event'; event: HarnessEvent }
-  | { type: 'tool'; id: number; name: string; args: Record<string, unknown> };
+  | (WorkCall & { id: number });
 
 // One process per live session. Product queues and state remain entirely in work.
 class SessionProcess {
@@ -57,10 +59,18 @@ class SessionProcess {
       const pending = this.pending.get(message.id); this.pending.delete(message.id);
       if (message.error) pending?.reject(new Error(message.error)); else pending?.resolve(message.value);
     } else if (message.type === 'event') this.options.onEvent(message.event);
-    else if (message.type === 'tool') {
-      const tool = this.options.tools?.find(tool => tool.name === message.name);
+    else {
       let value: unknown, error: string | undefined;
-      try { if (!tool) throw new Error('当前会话没有此产品工具'); value = await tool.execute(message.args); }
+      try {
+        if (message.type === 'about-you') {
+          if (!this.options.aboutYou) throw new Error('当前会话不能修改关于你的手记');
+          await this.options.aboutYou.save(message.text, message.expected);
+        } else {
+          const tool = this.options.tools?.find(tool => tool.name === message.name);
+          if (!tool) throw new Error('当前会话没有此产品工具');
+          value = await tool.execute(message.args);
+        }
+      }
       catch (e) { error = redactError(e, this.config, this.apiKey); }
       if (this.child.connected) this.child.send({ type: 'tool-result', id: message.id, value, error }, () => {});
     }
@@ -81,8 +91,9 @@ class SessionProcess {
     this.config = config;
     this.apiKey = key;
     this.options = options;
-    const { onEvent: _onEvent, tools, ...rest } = options;
+    const { onEvent: _onEvent, tools, aboutYou, ...rest } = options;
     const { ref } = await this.request<Pick<ExecutionSession, 'ref'>>('open', config, { ...rest,
+      aboutYou: aboutYou && { text: aboutYou.text },
       tools: tools?.map(({ execute: _execute, ...tool }) => tool) }, key, webAccess);
     this.opened = true;
     return {

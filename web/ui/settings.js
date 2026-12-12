@@ -54,8 +54,10 @@ export function settingsPanel({ api, desktop, music, models, store }) {
               <article class="doc md profile">${markdown(persona.text)}</article>
               ${persona.active ? '' : '<small>改动在下次启动后台时生效。</small>'}</div>`;
         },
-        async me() {
-          aboutYou = (await api('/about-you')).text;
+        async me(signal) {
+          const loaded = await api('/about-you');
+          if (signal.aborted) return;
+          aboutYou = loaded.text;
           const lines = remembered(aboutYou);
           pg.innerHTML = `<div class="fld"><label>我的头像</label>
             <div class="avatar-row"><button class="avatar-pick" data-pick-avatar aria-label="更换头像"><span class="av you"></span><span class="avatar-tip">更换</span></button>
@@ -80,7 +82,7 @@ export function settingsPanel({ api, desktop, music, models, store }) {
         const t = event.target.closest('button'); if (!t) return;
         if (t.dataset.page) return show(t.dataset.page);
         // A reply that arrives after the user moved to another page must not pull them back.
-        const at = view, current = () => view === at;
+        const at = view, current = () => view === at && !at.signal.aborted;
         const note = text => { const n = pg.querySelector('[data-note]'); if (n) n.textContent = text; };
         try {
           if (t.dataset.ownTime) {
@@ -90,17 +92,39 @@ export function settingsPanel({ api, desktop, music, models, store }) {
           if (t.hasAttribute('data-edit-persona')) return editor(persona.text, 'persona');
           if (t.hasAttribute('data-edit-about')) return editor(aboutYou, 'about');
           if (t.hasAttribute('data-long-cancel')) return show(page);
-          if (t.hasAttribute('data-long-save')) {
-            const text = pg.querySelector('[data-long]').value;
-            await api(pg.dataset.editing === 'persona' ? '/persona' : '/about-you', { text });
+          if (t.hasAttribute('data-long-save') && pg.dataset.editing === 'persona') {
+            await api('/persona', { text: pg.querySelector('[data-long]').value });
             return current() && show(page);
           }
           if (t.hasAttribute('data-reset-persona')) { await api('/persona', { reset: true }); return current() && show('miku'); }
-          if (t.dataset.forget !== undefined) {
-            const lines = aboutYou.split(/\r?\n/);
-            lines.splice(Number(t.dataset.forget), 1);
-            await api('/about-you', { text: lines.join('\n') });
-            return current() && show('me');
+          if (t.dataset.forget !== undefined || t.hasAttribute('data-long-save')) {
+            const draft = pg.querySelector('[data-long]');
+            const expected = aboutYou;
+            const text = draft ? draft.value : expected.split(/(?<=\n)/).filter((_, i) => i !== Number(t.dataset.forget)).join('');
+            t.disabled = true;
+            try {
+              await api('/about-you', { text, expected });
+            } catch (error) {
+              const latest = await api('/about-you').catch(() => null);
+              if (!current()) return;
+              if (!latest || latest.text === expected) { t.disabled = false; throw error; }
+              if (!draft) {
+                await show('me');
+                if (page === 'me') note('手记有更新，未删除。请在最新内容里重新选择。');
+                return;
+              }
+              aboutYou = latest.text;
+              if (!pg.querySelector('[data-latest]')) draft.insertAdjacentHTML('beforebegin',
+                '<label>最新内容（只读）</label><textarea data-latest readonly></textarea><label>你的草稿</label>');
+              pg.querySelector('[data-latest]').value = aboutYou;
+              note('手记有更新。已保留草稿，请核对并修改后再保存。');
+              draft.addEventListener('input', () => { t.disabled = false; }, { once: true });
+              draft.focus();
+              return;
+            }
+            if (!current()) return;
+            if (draft && draft.value !== text) { aboutYou = text; t.disabled = false; return; }
+            return show('me');
           }
           if (t.hasAttribute('data-folder')) { await desktop.music.choose(); await music.reload(); return current() && show('general'); }
           if (t.hasAttribute('data-pick-avatar')) return pg.querySelector('[data-avatar-file]').click();

@@ -38,7 +38,7 @@ export class WorkMemory {
   private closing = false;
 
   constructor(dir: string, private store: WorkStore, private id: string, private options: {
-    now(): number; busy(): boolean; open(): Promise<ExecutionSession>; openReview(dir: string): Promise<ExecutionSession>;
+    now(): number; busy(): boolean; open(): Promise<ExecutionSession>; openReview(dir: string, aboutYou: string): Promise<ExecutionSession>;
     modelRemoved?(): boolean;
     tidyChanged(): void; warn(error: unknown): void;
   }) { this.notes = new PersonalNotes(dir); }
@@ -47,12 +47,16 @@ export class WorkMemory {
     try { return readFileSync(join(this.notes.dir, 'about-you.md'), 'utf8'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; }
   }
-  writeAboutYou(text: string) {
+  writeAboutYou(text: string, expected: string) {
+    if (Array.from(text).length > 1500) throw new Error('about-you.md 超过 1500 字了，先删掉过时的再写。');
+    // All in-app writers finish here, with no yield between comparison and replacement.
+    if (this.readAboutYou() !== expected) return false;
     mkdirSync(this.notes.dir, { recursive: true });
     const temporary = join(this.notes.dir, '.' + randomUUID() + '.tmp');
     try {
       writeFileSync(temporary, text, { flag: 'wx', mode: 0o600 });
       renameSync(temporary, join(this.notes.dir, 'about-you.md'));
+      return true;
     } finally { rmSync(temporary, { force: true }); }
   }
 
@@ -74,12 +78,13 @@ export class WorkMemory {
     await Promise.all([this.review,this.tidyJob]);
   }
   private async reviewNotes(runs: RunRecord[], ownTime: RunRecord[]) {
-    const pages = this.notes.reviewContext(new Date(this.options.now()));
+    const aboutYou = this.readAboutYou();
+    const pages = this.notes.reviewContext(new Date(this.options.now()), aboutYou);
     const entries = [...runs.flatMap(conversation), ...ownTime.map(run => ({
       at: run.endedAt!, text: ownTimeMaterial(new Date(run.endedAt!), run.result ?? ''),
     }))].sort((a, b) => a.at.localeCompare(b.at));
     const material = [pages, ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
-    const handle = await this.options.openReview(this.notes.dir);
+    const handle = await this.options.openReview(this.notes.dir, aboutYou);
     this.reviewer = handle;
     try {
       if (this.closing) return;
