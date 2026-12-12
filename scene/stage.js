@@ -20,7 +20,7 @@ function displayGeometry(surface) {
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, daylight?:boolean, lighting?:'night'|'daylight'|'dusk', characterLook?:'midtone'|'bands'|'clear'|'cel'}} options
+ * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, daylight?:boolean, lighting?:'night'|'daylight'|'dusk', characterLook?:'midtone'|'bands'|'clear'|'cel'|'d2'}} options
  */
 export async function createStage(canvas, {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60, daylight=false, lighting=daylight ? 'daylight' : 'night', characterLook}={}) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});

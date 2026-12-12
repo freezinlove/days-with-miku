@@ -283,6 +283,14 @@ const illustratedDaylight = `
       return mix(mix(shadow, mid, weights.x), lit, weights.y);
     }
 
+    #if defined(DAYLIGHT_D2) && (defined(CHARACTER_FACE) || defined(SHOULDER_SHADOW))
+      // The upper neck and its base are split between the face and body meshes.
+      float neckMask(vec3 p) {
+        return (1. - smoothstep(0.041, 0.053, length(p.xz))) *
+          smoothstep(1.288, 1.309, p.y) * (1. - smoothstep(1.372, 1.387, p.y));
+      }
+    #endif
+
     // Split reflected room light from direct window light. Use the masked
     // visibility and filtered collar/shoulder bands from the regular PMX pass.
     vec3 illustrate(vec3 shaded, vec3 paint, float facing, float visibility, float band, float grazing) {
@@ -312,16 +320,49 @@ const illustratedDaylight = `
         #else
           vec2 weights = vec2(celStep(-0.48, 0.18, facing), celStep(0.71, 0.18, band));
         #endif
-        #ifdef DAYLIGHT_CEL
+        #ifdef DAYLIGHT_D2
+          vec3 color = palette(${swatch(0x174d78)}, ${swatch(0x209ba4)}, ${swatch(0x83dfd7)}, weights);
+          #ifdef DAYLIGHT_CROWN
+            sheen *= 1. - smoothstep(0.036, 0.078, abs(x + 0.015));
+          #endif
+        #elif defined(DAYLIGHT_CEL)
           vec3 color = palette(${swatch(0x135c90)}, ${swatch(0x17b7bb)}, ${swatch(0x83f1df)}, weights);
         #else
           vec3 color = palette(${swatch(0x338ba0)}, ${swatch(0x51d2cb)}, ${swatch(0xbcfff0)}, weights);
         #endif
         color *= mix(0.39, 1.12, strand);
-        color = mix(color, ${swatch(0xacfff1)}, max(0.68*sheen, 0.84*rim));
+        #ifdef DAYLIGHT_D2
+          color = mix(color, ${swatch(0x98eae3)}, max(0.48*sheen, 0.72*rim));
+        #else
+          color = mix(color, ${swatch(0xacfff1)}, max(0.68*sheen, 0.84*rim));
+        #endif
         return mix(shaded, color, coverage);
       #elif defined(PMX_SKIN)
-        #ifdef CHARACTER_FACE
+        #ifdef DAYLIGHT_D2
+          #ifdef CHARACTER_FACE
+            // Keep the front of the chin on the cheek tone. Only the underside
+            // crosses the curved jaw boundary, anchored in the head's bind pose.
+            float side = abs(bindPosition.x);
+            float jawY = 1.348 + side * (0.33 + 3.7 * side);
+            float jaw = (1. - smoothstep(jawY - 0.002, jawY + 0.003, bindPosition.y)) *
+              (1. - smoothstep(0.056, 0.081, side));
+            float cheek = smoothstep(0.043, 0.077, side) * (1. - smoothstep(-0.90, -0.34, reflected));
+            float fringe = smoothstep(1.411, 1.468, bindPosition.y) * (1. - visibility);
+            float shade = max(0.49 * fringe, max(0.65 * cheek, 0.50 * jaw));
+            vec2 weights = vec2(1. - shade, celStep(0.79, 0.24, band));
+            vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdfbbbe)}, ${swatch(0xffe1c5)}, weights);
+          #else
+            vec2 weights = vec2(celStep(-0.43, 0.34, reflected), celStep(0.74, 0.18, band));
+            vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdeb7b6)}, ${swatch(0xffe1c5)}, weights);
+          #endif
+          #if defined(CHARACTER_FACE) || defined(SHOULDER_SHADOW)
+            // The cast shadow follows the actual head; sky fill keeps it cool.
+            float sky = smoothstep(-0.45, 0.21, facing);
+            float sun = smoothstep(0.47, 0.77, visibility) * smoothstep(-0.14, 0.32, facing);
+            vec3 neck = palette(${swatch(0xb18da7)}, ${swatch(0xcba5b2)}, ${swatch(0xe4bfba)}, vec2(sky, sun));
+            color = mix(color, neck, neckMask(bindPosition));
+          #endif
+        #elif defined(CHARACTER_FACE)
           vec2 weights = vec2(celStep(-0.73, 0.26, reflected), celStep(0.74, 0.22, band));
           float fringe = smoothstep(1.411, 1.468, bindPosition.y);
           weights.x *= 1. - 0.47 * fringe * (1. - visibility);
@@ -340,13 +381,19 @@ const illustratedDaylight = `
         return mix(shaded, mix(paint, iris, blue), 0.82 * coverage);
       #elif defined(DAYLIGHT_FABRIC)
         vec2 weights = vec2(celStep(-0.30, 0.15, reflected), celStep(0.68, 0.16, band));
-        vec3 dark = palette(${swatch(0x141432)}, ${swatch(0x292855)}, ${swatch(0x545889)}, weights);
-        #ifdef DAYLIGHT_CEL
-          vec3 white = palette(${swatch(0x9795c8)}, ${swatch(0xe7e8fc)}, ${swatch(0xfff9df)}, weights);
+        #ifdef DAYLIGHT_D2
+          vec3 dark = palette(${swatch(0x13152f)}, ${swatch(0x292c50)}, ${swatch(0x52587d)}, weights);
+          vec3 white = palette(${swatch(0x777ca5)}, ${swatch(0xb8b9d4)}, ${swatch(0xf3e8d2)}, weights);
+          vec3 teal = palette(${swatch(0x154f81)}, ${swatch(0x159ba9)}, ${swatch(0x58d7ce)}, weights);
         #else
-          vec3 white = palette(${swatch(0xbbc3df)}, ${swatch(0xf3f4ff)}, ${swatch(0xfffcec)}, weights);
+          vec3 dark = palette(${swatch(0x141432)}, ${swatch(0x292855)}, ${swatch(0x545889)}, weights);
+          #ifdef DAYLIGHT_CEL
+            vec3 white = palette(${swatch(0x9795c8)}, ${swatch(0xe7e8fc)}, ${swatch(0xfff9df)}, weights);
+          #else
+            vec3 white = palette(${swatch(0xbbc3df)}, ${swatch(0xf3f4ff)}, ${swatch(0xfffcec)}, weights);
+          #endif
+          vec3 teal = palette(${swatch(0x155f9a)}, ${swatch(0x10b8c9)}, ${swatch(0x63eee0)}, weights);
         #endif
-        vec3 teal = palette(${swatch(0x155f9a)}, ${swatch(0x10b8c9)}, ${swatch(0x63eee0)}, weights);
         vec3 pink = palette(${swatch(0x9b124b)}, ${swatch(0xef206e)}, ${swatch(0xff8ead)}, weights);
         // PMX shares one atlas between the shirt, sleeves and accessories.
         float neutral = 1. - smoothstep(0.04, 0.14, abs(paint.r - paint.g));
@@ -528,6 +575,9 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
           shadowStrength = mix(0.42, 0.73, fringe);
         #endif
       #endif
+      #if defined(DAYLIGHT_D2) && (defined(CHARACTER_FACE) || defined(SHOULDER_SHADOW))
+        shadowStrength = mix(shadowStrength, 0.64, neckMask(bindPosition));
+      #endif
       visibility = mix(1., visibility, shadowStrength);
     #endif
     #ifdef CHARACTER_FACE
@@ -624,6 +674,11 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       surface = illustrate(surface, base.rgb, facingKey, visibility, band,
         1. - abs(dot(n, normalize(cameraPosition - worldP))));
     #endif
+    #if defined(DAYLIGHT_D2) && defined(PMX_SKIN)
+      // A small warm reflection on downward-facing skin above the desk.
+      float desk = smoothstep(0.57, 0.92, wrap) * smoothstep(0.1, 0.7, -n.y);
+      surface += base.rgb * vec3(0.027, 0.010, 0.004) * desk * (1. - band);
+    #endif
     gl_FragColor = vec4(surface, opacity);` + colorOutput;
 
 const nightMaterialDefines = {
@@ -634,7 +689,9 @@ const nightMaterialDefines = {
 
 export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
-  const illustrated = daylightCharacter && (characterLook === 'clear' || characterLook === 'cel');
+  const windowCel = daylightCharacter && characterLook === 'd2';
+  const cel = windowCel || (daylightCharacter && characterLook === 'cel');
+  const illustrated = cel || (daylightCharacter && characterLook === 'clear');
   const colorBands = daylightCharacter && characterLook === 'bands';
   const midtone = colorBands || (daylightCharacter && characterLook === 'midtone');
   const material = new T.ShaderMaterial({
@@ -642,7 +699,7 @@ export function characterMaterial(spec, maps, lighting, {faceShadowFade, dayligh
       ...(daylight && {DAYLIGHT_WINDOW:1}),
       ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
       ...(illustrated && {DAYLIGHT_ILLUSTRATED:1}),
-      ...(illustrated && characterLook === 'cel' && {DAYLIGHT_CEL:1}),
+      ...(cel && {DAYLIGHT_CEL:1}), ...(windowCel && {DAYLIGHT_D2:1}),
       ...(illustrated && crown && {DAYLIGHT_CROWN:1}),
       ...(illustrated && spec.shd === 'clo_shd.png' && {DAYLIGHT_FABRIC:1}),
       ...(midtone && {DAYLIGHT_MIDTONE:1}), ...(colorBands && {DAYLIGHT_COLOR_BANDS:1}),
