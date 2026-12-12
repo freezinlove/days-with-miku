@@ -2,7 +2,7 @@
 // the performer, the camera and the render loop. It knows nothing about chat or tasks.
 import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {characterMaterial, edgeMaterial} from './materials.js';
+import {characterMaterial, daylightFufuMaterial, edgeMaterial} from './materials.js';
 import {nightLighting as night} from './night-lighting.js';
 import {createTerminalScreen} from './terminal-screen.js';
 import {powershellRecording} from './powershell-recording.js';
@@ -119,7 +119,10 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   if (!surface?.isSkinnedMesh || !fufuClip || !(rig?.userData.sourceUnitMeters > 0)) {
     throw new Error('Fufu 的绑定、制作比例或待机动作缺失');
   }
-  if (!daylight) matchFufuToRoom(surface);
+  if (daylightCharacter) {
+    surface.material.dispose();
+    surface.material = daylightFufuMaterial(keyDirection);
+  } else if (!daylight) matchFufuToRoom(surface);
   // The action mesh already includes the author's bind-time scale in meters.
   const placement = new T.Matrix4().set(...info.fufuMatrix.flat());
   placement.scale(new T.Vector3().setScalar(1 / rig.userData.sourceUnitMeters));

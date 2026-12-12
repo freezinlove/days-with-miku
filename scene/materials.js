@@ -266,6 +266,69 @@ function swatch(hex) {
   return 'vec3(' + new T.Color(hex).toArray().map(v=>v.toFixed(5)).join(',') + ')';
 }
 
+// The window plush is one skinned, vertex-painted mesh with no UVs. Its
+// RoomLight colors already contain shading. Use chroma to identify the fabric
+// instead of multiplying a second light into the baked result.
+export function daylightFufuMaterial(keyDirection) {
+  const varyings = 'varying vec3 fabric, clothNormal;\n';
+  return new T.ShaderMaterial({
+    name:'Fufu · 白天布面分色', vertexColors:true, side:T.DoubleSide,
+    // Wrap the backlight around the left side of the desk. Keep it fixed in
+    // the room while the five bones move and the camera changes.
+    uniforms:{windowFill:{value:keyDirection.clone().add(new T.Vector3(.15,.14,.77)).normalize()}},
+    vertexShader:varyings + T.ShaderLib.shadow.vertexShader
+      .replace('#include <beginnormal_vertex>', `
+        #include <beginnormal_vertex>
+        // Soften small folds along the bangs with one rounded crown normal.
+        // Blend in bind space before skinning. Leave the tails independent.
+        float crown = smoothstep(0.083, 0.12, position.y)
+          * (1. - smoothstep(0.055, 0.064, abs(position.x)));
+        if (color.g > 2.65 * color.r && crown > 0.) {
+          vec3 guide = normalize(position - vec3(0., 0.12, 0.014));
+          objectNormal = mix(objectNormal, guide, crown);
+        }`)
+      .replace('#include <project_vertex>', `
+        fabric = color.rgb;
+        clothNormal = inverseTransformDirection(transformedNormal, viewMatrix);
+        #include <project_vertex>`),
+    fragmentShader:varyings + `
+      uniform vec3 windowFill;
+      void main() {
+        vec3 n = normalize(clothNormal);
+        float light = dot(n, windowFill);
+        float edge = max(0.036, 0.76 * fwidth(light));
+        float mid = smoothstep(-0.21 - edge, -0.21 + edge, light);
+        float sky = dot(n, normalize(windowFill + vec3(-0.16, 0.38, 0.)));
+        float skyEdge = max(0.03, 0.76 * fwidth(sky));
+        float lit = smoothstep(0.715 - skyEdge, 0.715 + skyEdge, sky);
+        // Linear G/R ranges do not overlap, even in the baked shadows.
+        // Keep the embroidery (eyes, blush, mouth and pink trim) intact.
+        float dye = fabric.g / max(fabric.r, 0.001);
+        vec3 low, base, high;
+        if (dye > 2.65) {
+          low = ${swatch(0x295578)};
+          base = ${swatch(0x368d98)};
+          high = ${swatch(0x85cdc9)};
+        } else if (dye > 1.4) {
+          low = ${swatch(0x2b3153)};
+          base = ${swatch(0x48547a)};
+          high = ${swatch(0x7f8fa9)};
+        } else if (dye > 0.82) {
+          low = ${swatch(0x6c6a90)};
+          base = ${swatch(0xa2a2c1)};
+          high = ${swatch(0xd8d3d7)};
+        } else if (dye > 0.65) {
+          low = ${swatch(0xaf8da5)};
+          base = ${swatch(0xd7b0b9)};
+          high = ${swatch(0xeccabd)};
+          mid = smoothstep(-0.87 - edge, -0.87 + edge, light);
+        } else {
+          low = base = high = fabric;
+        }
+        gl_FragColor = vec4(mix(mix(low, base, mid), high, lit), 1.);` + colorOutput,
+  });
+}
+
 const illustratedDaylight = `
   #ifdef DAYLIGHT_CROWN
     varying vec3 crownN;
