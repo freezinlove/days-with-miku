@@ -3,15 +3,12 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { readApiKey, rememberModelKeys, type AppConfig, type ModelConfig } from './config.js';
 import { modelLimit } from './model-limits.js';
-import type { ExecutionFactory } from './harness/index.js';
+import type { ExecutionFactory, ModelSelection } from './harness/index.js';
 import type { DesktopProviders, DiscoverRequest, DiscoverResult, ModelOverride, PresetSaveRequest, RelayApi, RelaySaveRequest } from './protocol.js';
 
 const relayApis: readonly RelayApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages'];
-interface RelayModel extends ModelOverride {
-  base?: { provider: string; id: string };
-}
 type ModelLimits = Pick<ModelOverride, 'contextWindow' | 'maxTokens'>;
-interface ModelChoices { overrides: RelayModel[]; tested?: string }
+interface ModelChoices { overrides: ModelOverride[]; tested?: string }
 interface Connection extends ModelChoices {
   id: string; name: string; api: RelayApi; baseUrl: string;
   models: string[]; retired?: string[];
@@ -19,31 +16,30 @@ interface Connection extends ModelChoices {
 }
 type KeyReference = Pick<ModelConfig, 'apiKeyFile' | 'apiKeyEnv'>;
 interface ConnectionBook { connections: Connection[]; credentials: Record<string, KeyReference>; presets?: Record<string, ModelChoices> }
-type StoredChoices = Omit<ModelChoices, 'overrides'> & { overrides?: RelayModel[]; manual?: RelayModel[]; enabled?: string[] };
-type StoredConnection = Omit<Connection, 'models' | 'overrides'> & StoredChoices & { models?: string[]; discovered?: string[] };
-type StoredBook = Omit<ConnectionBook, 'connections' | 'presets'> & { connections: StoredConnection[]; presets?: Record<string, StoredChoices> };
 
 export const bookPath = (dir: string) => join(dir, 'model-connections.json');
-export function readBook(config: AppConfig, migrate = true): ConnectionBook {
-  const path = bookPath(config.dataDir);
-  const stored: StoredBook = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { connections: [], credentials: {} };
-  let changed = false;
-  const migrateChoices = <T extends StoredChoices>(entry: T) => {
-    const { overrides, manual, enabled: _enabled, ...rest } = entry;
-    changed ||= !overrides || manual !== undefined || _enabled !== undefined;
-    return { ...rest, overrides: overrides ?? manual ?? [] };
-  };
-  const book: ConnectionBook = { ...stored,
-    connections: stored.connections.map(entry => {
-      const { models, discovered, ...rest } = migrateChoices(entry);
-      changed ||= !models || discovered !== undefined;
-      const retired = new Set(entry.retired);
-      return { ...rest, models: models ?? [...new Set(entry.enabled ??
-        [...discovered ?? [], ...rest.overrides.map(model => model.id)].filter(id => !retired.has(id)))] };
-    }),
-    presets: stored.presets && Object.fromEntries(Object.entries(stored.presets).map(([id, entry]) => [id, migrateChoices(entry)])),
-  };
-  if (migrate && changed) writeBook(config, book);
+function storedBook(dir: string): ConnectionBook {
+  const path = bookPath(dir);
+  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { connections: [], credentials: {} };
+}
+
+// Pi also knows archived models for workers bound before removal. New selections
+// check the local book synchronously, in the same turn that persists the work.
+export function modelRemoved(dir: string, model?: ModelSelection) {
+  if (!model) return false;
+  const relay = storedBook(dir).connections.find(c => c.id === model.provider);
+  if (!relay) return false;
+  if (relay.deleted || relay.retired?.includes(model.id)) return true;
+  return !relay.legacy && !relay.models.includes(model.id);
+}
+
+export function requireActiveModel(dir: string, model?: ModelSelection, slot = '模型') {
+  if (modelRemoved(dir, model)) throw Error(slot + '或所属服务已移除，请在设置中重新选择模型。');
+}
+
+export function readBook(config: AppConfig): ConnectionBook {
+  const book = storedBook(config.dataDir);
+  // A direct config.json endpoint shares the original Pi provider's catalog.
   const m = config.model;
   const api = m.api ?? 'openai-completions';
   if (m.baseUrl && m.provider && m.model && api !== 'google-generative-ai' &&
@@ -63,15 +59,14 @@ export function connectionKey(config: AppConfig, book: ConnectionBook, provider:
   let key = read(ref);
   // Another process can rotate and retire a managed key just after this book was read.
   if (!key && ref.apiKeyFile?.startsWith('model-key-')) {
-    const current = readBook(config, false).credentials[provider];
+    const current = readBook(config).credentials[provider];
     if (current && current.apiKeyFile !== ref.apiKeyFile) key = read(current);
   }
   if (key) rememberModelKeys(config.dataDir, [key]);
   return key;
 }
-function publicOverrides(overrides: RelayModel[]): ModelOverride[] {
-  return overrides.map(({ base: _base, ...override }) => override)
-    .filter(m => m.contextWindow !== undefined || m.maxTokens !== undefined || m.input !== undefined || m.reasoning !== undefined);
+function publicOverrides(overrides: ModelOverride[]) {
+  return overrides.filter(m => m.contextWindow !== undefined || m.maxTokens !== undefined || m.input !== undefined || m.reasoning !== undefined);
 }
 
 export function visibleConnections(config: AppConfig): DesktopProviders['relays'] {
@@ -166,7 +161,7 @@ function draft(config: AppConfig, book: ConnectionBook, input: DiscoverRequest) 
 }
 
 export async function discoverDraft(config: AppConfig, input: DiscoverRequest): Promise<DiscoverResult> {
-  const { api, baseUrl, key } = draft(config, readBook(config, false), input);
+  const { api, baseUrl, key } = draft(config, readBook(config), input);
   try { return { ids: (await discover({ api, baseUrl }, key, true)).ids }; }
   catch (error) { throw Error((error instanceof Error ? error.message : String(error)).split(key).join('[redacted]')); }
 }
@@ -176,14 +171,13 @@ function ids(value: unknown) {
   return [...new Set(value.map(id => required(id, '模型 ID')))];
 }
 
-function overridesFor(value: unknown, models: string[], previous: RelayModel[] = []): RelayModel[] {
+function overridesFor(value: unknown, models: string[]): ModelOverride[] {
   if (value !== undefined && !Array.isArray(value)) throw Error('模型能力列表无效');
-  // The editor no longer sends mappings, but an existing mapping still applies.
-  const overrides = new Map<string, RelayModel>(previous.flatMap(({ id, base }) => base ? [[id, { id, base }]] : []));
+  const overrides = new Map<string, ModelOverride>();
   for (const entry of value ?? []) {
     const model = modelOverride(entry);
     if (!models.includes(model.id)) throw Error('只能覆盖已列出的模型能力');
-    overrides.set(model.id, { ...overrides.get(model.id), ...model });
+    overrides.set(model.id, model);
   }
   return [...overrides.values()];
 }
@@ -197,7 +191,7 @@ export async function saveConnection(config: AppConfig, input: RelaySaveRequest)
   if (input.name !== undefined && typeof input.name !== 'string') throw Error('连接名称无效');
   const c: Connection = {
     ...existing, id: existing?.id ?? 'relay-' + randomUUID(), api, baseUrl, name: input.name?.trim() || new URL(baseUrl).host,
-    models, overrides: overridesFor(input.overrides, models, existing?.overrides), tested: undefined, legacy: undefined,
+    models, overrides: overridesFor(input.overrides, models), tested: undefined, legacy: undefined,
     retired: [...new Set([...existing?.retired ?? [], ...existing?.models ?? []])].filter(id => !models.includes(id)),
     metadata: existing?.api === api && endpoint(existing.baseUrl, api) === baseUrl ? existing.metadata : undefined,
   };

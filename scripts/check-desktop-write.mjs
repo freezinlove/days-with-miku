@@ -103,18 +103,54 @@ export async function checkDesktopWrite(window, profile) {
   try {
     const click = selector => read(`document.querySelector(${JSON.stringify(selector)}).click()`);
     await watchForm("!!document.querySelector('[data-add-provider]')", '打开设置');
-    await click('[data-add-provider]');
-    await click('[data-relay=openai-completions]');
     const base = 'http://127.0.0.1:' + relay.address().port + '/v1';
-    await read(`document.querySelector('[data-name]').value='Local write check';
-      document.querySelector('[data-endpoint]').value=${JSON.stringify(base)};
-      document.querySelector('[data-secret]').value='write-check-fixture';
-      document.querySelector('[data-model]').value='writer'`);
-    console.log('点击保存', Date.now() - began, 'ms');
-    await click('.connection-form [type=submit]');
-    await watchForm("!!document.querySelector('[data-provider-edit]')", '保存并测试连接');
-    assert.match(await read("document.querySelector('[data-provider-note]').textContent"), /测试通过/);
-    const provider = await read("document.querySelector('[data-provider-edit]').dataset.providerEdit");
+    const saveService = async () => {
+      await click('.connection-form [type=submit]');
+      await watchForm("!!document.querySelector('[data-provider-edit]')", '保存并测试连接');
+      assert.match(await read("document.querySelector('[data-provider-note]').textContent"), /测试通过/);
+      return read("document.querySelector('[data-provider-edit]').dataset.providerEdit");
+    };
+    const addService = async ids => {
+      await click('[data-add-provider]');
+      await click('[data-relay=openai-completions]');
+      await read(`document.querySelector('[data-name]').value='Local write check';
+        document.querySelector('[data-endpoint]').value=${JSON.stringify(base)};
+        document.querySelector('[data-secret]').value='write-check-fixture';
+        document.querySelector('[data-model]').value=${JSON.stringify(ids)}`);
+      return saveService();
+    };
+    const old = await addService('writer spare');
+    const summary = role => `document.querySelector('[data-role=${role}] summary').textContent`;
+    const workerChoice = text => `[...document.querySelectorAll('[data-role=worker] .combo-list button')].find(b => b.textContent === '${text}')`;
+    const chooseWorker = async (choice, expected) => {
+      await click('[data-role=worker] summary');
+      await until(() => read(`!!(${workerChoice(choice)})`), choice);
+      await read(`${workerChoice(choice)}.click()`);
+      await until(() => read(`${summary('worker')} === '${expected}'`), expected);
+    };
+    await chooseWorker('spare', 'spare');
+    await click('[data-provider-edit]');
+    await click('[aria-label="移除 spare"]');
+    const impact = await read("document.querySelector('[data-model-impact]').textContent");
+    assert.match(impact, /工作用的模型需重新选择/);
+    assert.doesNotMatch(impact, /Miku 用的模型/);
+    await saveService();
+    assert.match(await read(summary('worker')), /需重新选择/);
+    assert.equal(await read("document.querySelector('#input').disabled"), false, '仅工作模型失效，聊天可用');
+    await chooseWorker('跟 Miku 一样', '跟 Miku 一样 · writer');
+    const warning = await read(`(() => {
+      let warning;
+      const original = window.confirm;
+      window.confirm = text => { warning = text; return true; };
+      try { document.querySelector('[data-provider-delete]').click(); return warning; }
+      finally { window.confirm = original; }
+    })()`);
+    assert.match(warning, /Miku 用的模型.*工作用的模型.*需重新选择.*排队/);
+    await until(() => read("!document.querySelector('[data-provider-edit]') && document.querySelector('#input').disabled"), 'last service removed');
+    const provider = await addService('writer');
+    assert.notEqual(provider, old);
+    for (const role of ['companion', 'worker']) assert.match(await read(summary(role)), /需重新选择/);
+    assert.equal(await read("document.querySelector('#input').disabled"), true, '同名服务不可自动替代原选择');
     await click('[data-role=companion] summary');
     const writerButton = `[...document.querySelectorAll('[data-role=companion] .combo-list button')].find(b => b.textContent === 'writer')`;
     await until(() => read(`!!(${writerButton})`), 'model in settings');

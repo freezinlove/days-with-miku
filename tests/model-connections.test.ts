@@ -4,8 +4,8 @@ import { createServer, type RequestListener } from 'node:http';
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { loadConfig, saveModelConfig, type AppConfig } from '../src/config.js';
-import { bookPath, connectionKey, readBook, saveConnection } from '../src/model-connections.js';
+import { loadConfig, type AppConfig } from '../src/config.js';
+import { bookPath, connectionKey, readBook, recordModelTest, saveConnection } from '../src/model-connections.js';
 import { PiFactory } from '../src/harness/index.js';
 import { registerConnections } from '../src/harness/models.js';
 import { PiSessionFactory } from '../src/harness/pi.js';
@@ -31,22 +31,6 @@ function runtime(config: AppConfig) {
     modelsStorePath: join(config.dataDir, 'pi', 'model-catalog.json'), allowModelNetwork: false, refreshOnCreate: false });
 }
 
-function oldBook(config: AppConfig, baseUrl = 'http://127.0.0.1:1/v1') {
-  const relay = { api: 'openai-responses', baseUrl, discovered: ['fixture-auto', 'catalog-only', 'retired'],
-    manual: [{ id: 'mapped', base: { provider: 'desk-base-b', id: 'fixture-conflict' }, maxTokens: 1000 }],
-    retired: ['retired'], metadata: { retired: { contextWindow: 6000, maxTokens: 500 } } };
-  writeFileSync(join(config.dataDir, 'old-key'), 'migration-key\n');
-  const key = { apiKeyFile: 'old-key' };
-  const book = { connections: [{ ...relay, id: 'explicit', name: 'Explicit', enabled: ['mapped'] },
-    { ...relay, id: 'implicit', name: 'Implicit', tested: 'fixture-auto' }],
-  credentials: { explicit: key, implicit: key, 'desk-base-a': key }, presets: { 'desk-base-a': {
-    enabled: ['fixture-auto'], manual: [{ id: 'fixture-auto', contextWindow: 192000, reasoning: false }], tested: 'fixture-auto',
-  } } };
-  const saved = JSON.stringify(book);
-  writeFileSync(bookPath(config.dataDir), saved);
-  return saved;
-}
-
 test('context and output limits parse one decimal K/M representation', () => {
   for (const [input, value] of [[' 128K ', 128000], ['1.5m', 1500000], ['0.001K', 1], ['0012', 12], ['', undefined]] as const) {
     assert.equal(modelLimit(input), value);
@@ -54,35 +38,15 @@ test('context and output limits parse one decimal K/M representation', () => {
   for (const input of ['1.2345K', '0', '-1', '1.2', '1Gi', '1e3', '9007199254740992']) assert.throws(() => modelLimit(input));
 });
 
-test('old relay lists migrate in place, preserving credentials, capabilities, legacy mappings and retired models', async () => {
+test('presets expose the full catalog and preserve capability overrides across key rotation', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state'));
   seedPiCatalog(config.dataDir);
-  try {
-    oldBook(config);
-    const book = readBook(config);
-    assert.deepEqual(book.connections.map(c => c.models), [['mapped'], ['fixture-auto', 'catalog-only', 'mapped']]);
-    assert.equal(book.connections[1]?.tested, 'fixture-auto');
-    assert.equal(connectionKey(config, book, 'explicit'), 'migration-key');
-    const saved = JSON.parse(readFileSync(bookPath(config.dataDir), 'utf8'));
-    assert.deepEqual(saved.connections, book.connections);
-    assert.doesNotMatch(JSON.stringify(saved), /"enabled"|"manual"|migration-key/);
-    const models = await runtime(config);
-    await registerConnections(models, config);
-    assert.equal(models.getModel('explicit', 'mapped')?.reasoning, false);
-    assert.equal(models.getModel('explicit', 'mapped')?.maxTokens, 1000);
-    assert.equal(models.getModel('explicit', 'retired')?.contextWindow, 6000);
-    assert.equal(models.getModel('explicit', 'catalog-only'), undefined);
-    assert.ok(models.getModel('implicit', 'catalog-only'));
-  } finally { tmp.cleanup(); }
-});
-
-test('preset catalog no longer filters by old enabled IDs and old overrides and key-only edits survive', async () => {
-  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
-  seedPiCatalog(config.dataDir);
-  oldBook(config);
   const app = await startServer(config);
   const provider = 'desk-base-a';
   try {
+    await request(config.dataDir, '/connections/preset', { provider, apiKey: 'preset-fixture-key',
+      overrides: [{ id: 'fixture-auto', contextWindow: 192000, reasoning: false }] });
+    recordModelTest(config, provider, 'fixture-auto');
     const read = async () => (await request<DesktopProviders>(config.dataDir, '/desktop-providers')).native.find(p => p.id === provider)!;
     const p = await read();
     assert.equal(p.hasKey, true);
@@ -90,7 +54,7 @@ test('preset catalog no longer filters by old enabled IDs and old overrides and 
     assert.equal(p.tested, 'fixture-auto');
     assert.deepEqual(p.models.map(m => m.id).sort(), ['fixture-agree', 'fixture-auto', 'fixture-conflict']);
     assert.deepEqual(p.overrides, [{ id: 'fixture-auto', contextWindow: 192000, reasoning: false }]);
-    assert.doesNotMatch(JSON.stringify(p), /migration-key|contextWindow.*maxTokens|enabled|manual/);
+    assert.doesNotMatch(JSON.stringify(p), /preset-fixture-key|contextWindow.*maxTokens/);
     const catalog = await request<DesktopModels>(config.dataDir, '/desktop-models');
     const listed = catalog.groups.find(g => g.provider === provider)!.models;
     assert.deepEqual(listed.filter(m => m.available).map(m => m.id).sort(), p.models.map(m => m.id).sort());
@@ -106,18 +70,20 @@ test('preset catalog no longer filters by old enabled IDs and old overrides and 
   } finally { await app.close(); tmp.cleanup(); }
 });
 
-test('discovery returns only ids and writes nothing, even for an unmigrated connection book', async () => {
+test('discovery with a saved connection returns only IDs and does not write the book', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state'));
   const relay = await listen((req, res) => {
     const second = req.url?.includes('after='), ids = second ? relayIds.slice(5) : relayIds.slice(0, 5);
-    assert.equal(req.headers.authorization, 'Bearer migration-key');
+    assert.equal(req.headers.authorization, 'Bearer discovery-fixture-key');
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ data: ids.map(id => ({ id, context_window: 200000 })), has_more: !second, last_id: ids.at(-1) }));
   });
-  const saved = oldBook(config, relay.url + '/v1');
   const app = await startServer(config);
   try {
-    assert.deepEqual(await request<DiscoverResult>(config.dataDir, '/connections/discover', { id: 'explicit', api: 'openai-responses', baseUrl: relay.url }), { ids: relayIds });
+    const { id } = await saveConnection(config, { name: 'Discovery', api: 'openai-responses', baseUrl: relay.url,
+      apiKey: 'discovery-fixture-key', models: ['fixture-auto'] });
+    const saved = readFileSync(bookPath(config.dataDir), 'utf8');
+    assert.deepEqual(await request<DiscoverResult>(config.dataDir, '/connections/discover', { id, api: 'openai-responses', baseUrl: relay.url }), { ids: relayIds });
     assert.equal(readFileSync(bookPath(config.dataDir), 'utf8'), saved);
   } finally { await app.close(); await relay.close(); tmp.cleanup(); }
 });
@@ -217,7 +183,7 @@ test('relay protocols and accounts stay isolated, and a pinned worker survives r
     res.end();
   });
   const baseUrl = relay.url + '/prefix/v1';
-  const app = await startServer(config, new PiSessionFactory(config));
+  let app = await startServer(config, new PiSessionFactory(config));
   const post = <T = unknown>(path: string, payload: object) => request<T>(config.dataDir, path, payload);
   try {
     const protocols: RelayApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages'];
@@ -236,6 +202,7 @@ test('relay protocols and accounts stay isolated, and a pinned worker survives r
     await post('/desktop-model', { role: 'worker', ...model });
     const task = app.work.delegate('pinned', 'before deletion', tmp.dir('project'));
     await app.work.wait(task.sessionId);
+    await app.work.wait(app.work.companionId);
     assert.equal(app.work.getRun(task.runId).result, 'ok', app.work.getRun(task.runId).error);
     listingStatus = 403;
     await assert.rejects(post('/connections/discover', draft), /403/);
@@ -253,23 +220,137 @@ test('relay protocols and accounts stay isolated, and a pinned worker survives r
     await post('/desktop-model/test', { ...model, provider: profiles[1] });
     assert.equal(calls.at(-1)?.key, 'fixture-only-1');
     await post('/connections/delete', { provider: model.provider });
+    await app.close();
+    app = await startServer(config, new PiSessionFactory(config));
     const catalog = await request<DesktopModels>(config.dataDir, '/desktop-models');
     assert.ok(!catalog.groups.some(g => g.provider === model.provider));
     assert.deepEqual(catalog.worker, { model, thinking: 'off' });
+    const before = calls.length;
     const continued = await app.work.send(task.sessionId, 'continue after deletion');
     await app.work.wait(task.sessionId);
+    await app.work.wait(app.work.companionId);
     assert.equal(app.work.getRun(continued.runId).result, 'ok', app.work.getRun(continued.runId).error);
-    assert.ok(calls.slice(-2).some(call => call.key === 'fixture-rotated-0'));
+    assert.deepEqual(calls.slice(before).map(call => call.key), ['fixture-rotated-0'], 'no new notification to the deleted companion service');
+    assert.equal(app.work.snapshot().tasks.find(t => t.id === task.id)?.noticePending, true);
     assert.deepEqual(app.work.getSession(task.sessionId).model, model);
   } finally { await app.close(); await relay.close(); tmp.cleanup(); }
 });
 
-test('legacy config connections retain their credential reference and require a new key at a different address', async () => {
+test('retiring a working model blocks new work and schedules while chat and already queued workers keep their routes', async () => {
+  const tmp = temporary(), dir = tmp.dir('state'), cwd = tmp.dir('project');
+  const config = { ...loadConfig(dir), maxWorkers: 1 };
+  const calls: string[] = [];
+  let release: (() => void) | undefined, offset = 0;
+  const relay = await listen(async (req, res) => {
+    if (req.method === 'GET') return void res.end('{"data":[]}');
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { model } = JSON.parse(Buffer.concat(chunks).toString());
+    calls.push(model);
+    if (calls.length === 1) await new Promise<void>(resolve => { release = resolve; });
+    answer(res, 'ok');
+  });
+  const app = await startServer(config, new PiSessionFactory(config), () => Date.now() + offset);
+  const { work } = app;
+  try {
+    const draft = { name: 'Local', baseUrl: relay.url + '/v1', api: 'openai-completions' };
+    const { id: provider } = await request<{ id: string }>(dir, '/connections', { ...draft, apiKey: 'fixture', models: ['chat', 'work'] });
+    await request(dir, '/desktop-model', { role: 'companion', provider, id: 'chat' });
+    await request(dir, '/desktop-model', { role: 'worker', provider, id: 'work' });
+    const running = work.delegate('busy', 'running', cwd);
+    await until(() => !!release);
+    const queued = work.delegate('waiting', 'queued', cwd);
+    assert.equal(work.getRun(queued.runId).status, 'queued');
+    work.saveSchedule({ title: 'scheduled', goal: 'later', cwd, when: 'every 1h' });
+    await request(dir, '/connections', { ...draft, id: provider, models: ['chat'] });
+    const project = join(work.getSession(work.companionId).cwd, 'projects', 'blocked');
+    assert.throws(() => work.delegate('blocked', 'must not run', project), /工作.*重新选择/);
+    assert.equal(existsSync(project), false);
+    await assert.rejects(request(dir, '/desktop-model/test', { provider, id: 'work' }), /重新选择/);
+    offset += 3600000;
+    work.backgroundTick();
+    const [job] = work.listSchedules();
+    assert.equal(job?.enabled, false);
+    assert.match(job!.lastError!, /工作.*重新选择/);
+    assert.equal(work.listTasks().length, 2);
+    release!();
+    await work.wait(running.sessionId);
+    await work.wait(queued.sessionId);
+    await work.wait(work.companionId);
+    assert.equal(work.getRun(queued.runId).result, 'ok');
+    const chat = await work.send(work.companionId, 'chat still works');
+    offset += 2001;
+    work.backgroundTick();
+    await work.wait(work.companionId);
+    assert.equal(work.getRun(chat.runId).result, 'ok');
+    assert.equal(calls.filter(id => id === 'work').length, 2);
+    assert.equal(calls.at(-1), 'chat');
+  } finally { release?.(); await app.close(); await relay.close(); tmp.cleanup(); }
+});
+
+test('deleting the last service blocks chat and inherited work across restart until reselected, even for a same-name replacement', async () => {
+  const tmp = temporary(), dir = tmp.dir('state'), cwd = tmp.dir('project'), config = loadConfig(dir);
+  const calls: string[] = [];
+  const relay = await listen((req, res) => {
+    if (req.method === 'GET') return void res.end('{"data":[]}');
+    calls.push(req.url!);
+    answer(res, 'ok');
+  });
+  let now = Date.now();
+  const factory = new PiSessionFactory(config);
+  let app = await startServer(config, factory, () => now);
+  const draft = { name: 'Local', api: 'openai-completions', apiKey: 'fixture', models: ['shared'] };
+  const save = (path: string) => request<{ id: string }>(dir, '/connections', { ...draft, baseUrl: relay.url + path + '/v1' });
+  const blocked = async () => {
+    const { work } = app;
+    await assert.rejects(work.send(work.companionId, 'blocked'), /Miku.*重新选择/);
+    assert.throws(() => work.delegate('blocked', 'must not run', cwd), /重新选择/);
+    assert.equal(work.listTasks().length, 0);
+    assert.deepEqual(calls, []);
+  };
+  try {
+    const { id: provider } = await save('/old');
+    const selected = { role: 'companion', provider, id: 'shared' };
+    await request(dir, '/desktop-model', selected);
+    const review = await factory.open({ id: 'pending-review', cwd, model: selected, memoryReview: true, onEvent() {} });
+    const waiting = await app.work.send(app.work.companionId, 'waiting for the composer');
+    await request(dir, '/connections/delete', { provider });
+    await assert.rejects(review.run('review after deletion'), /重新选择/);
+    await review.dispose();
+    now += 2100;
+    app.work.backgroundTick();
+    await app.work.wait(app.work.companionId);
+    assert.match(app.work.getRun(waiting.runId).error!, /Miku.*重新选择/);
+    await blocked();
+    await app.close();
+    app = await startServer(config, new PiSessionFactory(config));
+    app.work.reportPresence('here');
+    app.work.backgroundTick();
+    assert.equal(app.work.hasRunningWork(), false, 'no greeting on the deleted service');
+    app.work.reportPresence('away');
+    await request(dir, '/pomodoro', { owner: 'fixture', action: 'attach' });
+    await request(dir, '/pomodoro', { owner: 'fixture', action: 'start', settings: {} });
+    app.work.backgroundTick();
+    assert.equal(app.work.hasRunningWork(), false, 'focus does not start own time on the deleted service');
+    await blocked();
+    const replacement = await save('/new');
+    assert.notEqual(replacement.id, provider);
+    await blocked();
+    await request(dir, '/desktop-model', { ...selected, provider: replacement.id });
+    const task = app.work.delegate('new worker', 'use new service', cwd);
+    await app.work.wait(task.sessionId);
+    assert.equal(app.work.getRun(task.runId).result, 'ok');
+    assert.deepEqual(new Set(calls), new Set(['/new/v1/chat/completions']));
+  } finally { await app.close(); await relay.close(); tmp.cleanup(); }
+});
+
+test('direct config.json connections retain their credential reference and require a new key at a different address', async () => {
   const tmp = temporary(), dir = tmp.dir('state');
   const relay = await listen((_req, res) => { res.writeHead(503); res.end(); });
   try {
     const original = { provider: 'original', model: 'legacy', api: 'openai-responses' as const, baseUrl: relay.url + '/v1', apiKeyFile: 'model-key' };
-    saveModelConfig(dir, original, 'local-fixture');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ model: original }));
+    writeFileSync(join(dir, 'model-key'), 'local-fixture\n');
     const config = loadConfig(dir), book = readBook(config);
     assert.equal(connectionKey(config, book, original.provider), 'local-fixture');
     assert.deepEqual(book.connections[0]?.models, ['legacy']);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -7,8 +7,91 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { loadConfig } from '../src/config.js';
 import { PiFactory } from '../src/harness/index.js';
 import { configureModel } from '../src/harness/models.js';
+import { PiSessionFactory } from '../src/harness/pi.js';
 import { WorkService, type WorkEvent } from '../src/work/index.js';
 import { temporary, until, workClock } from './helpers.js';
+import { answer, fixture } from './model-fixture.js';
+
+const stopFixture = () => fixture({}, (input, response) => {
+  const message = input.messages.at(-1);
+  const prompt = message.role === 'user' ? JSON.stringify(message.content) : '';
+  if (prompt.includes('STOP_BEFORE_MODEL')) {
+    return answer(response, { name: 'write', args: { path: 'unexpected.txt', content: 'unexpected' } });
+  }
+  if (prompt.includes('STOP_IN_TOOL')) return answer(response, { name: 'hold', args: {} });
+  if (prompt.includes('STOP_IN_STREAM')) {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.write(`data: ${JSON.stringify({ id: 'stream', object: 'chat.completion.chunk', created: 1, model: 'fixture',
+      choices: [{ index: 0, delta: { role: 'assistant', content: 'PARTIAL' }, finish_reason: null }] })}\n\n`);
+    return; // Hold the stream open until the client cancels it.
+  }
+  answer(response, 'NEXT_OK');
+});
+
+test('stopping during attachment preparation skips the prompt and leaves the same Pi runtime usable', async () => {
+  const f = await stopFixture(), factory = new PiSessionFactory(f.config);
+  const file = join(f.cwd, 'input.txt');
+  writeFileSync(file, 'attachment');
+  try {
+    const handle = await factory.open({ id: 'worker', cwd: f.cwd, onEvent() {} });
+    // In process, run() is suspended at its first asynchronous file access until we yield.
+    const stopped = assert.rejects(handle.run('STOP_BEFORE_MODEL', [file]), /本轮已停止/);
+    await handle.abort();
+    await stopped;
+    assert.equal(f.requests.length, 0);
+    assert.equal(existsSync(join(f.cwd, 'unexpected.txt')), false);
+    assert.equal((await handle.run('NEXT')).text, 'NEXT_OK');
+    assert.equal(f.requests.length, 1);
+    assert.doesNotMatch(JSON.stringify(f.requests[0]!.messages), /STOP_BEFORE_MODEL/);
+  } finally { await factory.close(); await f.close(); }
+});
+
+test('a worker stopped in Pi input preflight, a tool or a stream makes no further requests and can continue', { timeout: 30000 }, async () => {
+  const f = await stopFixture();
+  writeFileSync(join(f.tmp.dir('state/pi/extensions'), 'hold.ts'), `export default pi => {
+    pi.on('input', async (event, ctx) => {
+      if (event.text === 'STOP_BEFORE_MODEL') await ctx.ui.confirm('INPUT_READY', 'Wait here until stopped');
+      return { action: 'continue' };
+    });
+    pi.registerTool({ name: 'hold', label: 'Hold', description: 'Hold', parameters: { type: 'object', properties: {} },
+      async execute(_id, _args, signal, _update, ctx) {
+        ctx.ui.notify('TOOL_READY');
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        return { content: [{ type: 'text', text: 'aborted' }] };
+      }
+    });
+  };`);
+  const work = new WorkService({ dataDir: f.config.dataDir, companionPrompt: '', factory: new PiFactory(f.config), notifyCompanion: false });
+  try {
+    const task = work.delegate('stop test', 'STOP_BEFORE_MODEL', f.cwd);
+    await until(() => work.snapshot().interactions.some(i => i.request.title === 'INPUT_READY'), 15000);
+    await work.stop(task.sessionId);
+    assert.equal(work.getRun(task.runId).status, 'stopped');
+    assert.equal(work.snapshot().interactions.length, 0);
+    assert.equal(f.requests.length, 0);
+    assert.equal(existsSync(join(f.cwd, 'unexpected.txt')), false);
+
+    const tool = await work.send(task.sessionId, 'STOP_IN_TOOL');
+    await until(() => Boolean(work.getRun(tool.runId).notices?.some(n => n.text === 'TOOL_READY')), 10000);
+    assert.equal(f.requests.length, 1);
+    await work.stop(task.sessionId);
+    assert.equal(work.getRun(tool.runId).status, 'stopped');
+    assert.equal(f.requests.length, 1);
+
+    const stream = await work.send(task.sessionId, 'STOP_IN_STREAM');
+    await until(() => work.snapshot().previews.some(p => p.runId === stream.runId && p.text === 'PARTIAL'), 10000);
+    assert.equal(f.requests.length, 2);
+    await work.stop(task.sessionId);
+    assert.equal(work.getRun(stream.runId).status, 'stopped');
+    assert.equal(work.getRun(stream.runId).result, 'PARTIAL');
+    assert.equal(f.requests.length, 2);
+
+    const next = await work.send(task.sessionId, 'NEXT');
+    await work.wait(task.sessionId);
+    assert.equal(work.getRun(next.runId).result, 'NEXT_OK');
+    assert.equal(f.requests.length, 3);
+  } finally { await work.close(); await f.close(); }
+});
 
 test('custom endpoints retain native model capabilities, siblings and protocol metadata; unknown models require a description', async () => {
   const tmp = temporary();
@@ -31,11 +114,20 @@ test('custom endpoints retain native model capabilities, siblings and protocol m
     const relay = runtime.getModel('relay', 'claude-opus-5-5')!;
     assert.deepEqual(relay.input, ['text', 'image']); assert.equal(relay.reasoning, true);
     assert.equal(relay.api, 'openai-completions');
-    assert.throws(() => configureModel(runtime, { provider: 'unknown', model: 'not-a-catalog-model', baseUrl: 'http://127.0.0.1:2/v1' }), /缺少能力描述/);
+    configureModel(runtime, { provider: 'unknown', model: 'not-a-catalog-model', baseUrl: 'http://127.0.0.1:2/v1' });
+    assert.equal(runtime.getModel('unknown', 'not-a-catalog-model'), undefined);
     configureModel(runtime, { provider: 'unknown', model: 'not-a-catalog-model', baseUrl: 'http://127.0.0.1:2/v1',
       input: ['text', 'image'], reasoning: true, contextWindow: 65536, maxTokens: 8192 });
     assert.equal(runtime.getModel('unknown', 'not-a-catalog-model')!.reasoning, true);
   } finally { tmp.cleanup(); }
+});
+
+test('the Pi child reports an unknown configured model before sending a prompt', async () => {
+  const tmp = temporary();
+  const factory = new PiFactory({ ...loadConfig(tmp.dir('state')), model: { provider: 'unknown', model: 'not-a-catalog-model' } });
+  try {
+    await assert.rejects(factory.open({ id: 'unknown', cwd: tmp.dir('project'), onEvent() {} }), /找不到所选模型/);
+  } finally { await factory.close(); tmp.cleanup(); }
 });
 
 // Scripted responses exercise real Pi request preparation, read tools and retry events.

@@ -71,6 +71,8 @@ export interface ExecutionSession {
   answer?(id: string, value: InteractionAnswer): void;
 }
 
+export interface ChatEntry { id: string; at: string; role: 'user' | 'assistant' | 'notification'; text: string }
+
 export interface ExecutionFactory {
   /** Close all live sessions, including idle tool connections, on backend shutdown. */
   close(): void | Promise<void>;
@@ -78,8 +80,6 @@ export interface ExecutionFactory {
   testModel?(selection: ModelSelection): Promise<void>;
   getLoginProviders?(): Promise<LoginProvider[]>;
   getModelPresets?(): Promise<ModelPreset[]>;
-  setModelConnection?(model: import('../config.js').ModelConfig, key: string | undefined): void;
-  checkModel?(model: import('../config.js').ModelConfig): Promise<void>;
   login?(provider: string, method: 'api_key' | 'oauth', interaction: {
     ask(request: Omit<Interaction, 'id'>, signal?: AbortSignal): Promise<InteractionAnswer>;
     notify(text: string): void; signal: AbortSignal;
@@ -92,6 +92,7 @@ export interface ExecutionFactory {
     cwd: string;
     ref?: string;
     model?: ModelSelection;
+    pinnedWorker?: boolean;
     thinking?: string;
     projectContext?: boolean;
     memoryReview?: boolean;
@@ -110,7 +111,7 @@ export interface ExecutionFactory {
   }): Promise<ExecutionSession>;
   readEvidence?(ref: string, turn: EvidenceRange): Promise<unknown[]>;
   readHistory(ref: string): Promise<string>;
-  readChat?(ref: string): Promise<{ id: string; at: string; role: 'user' | 'assistant' | 'notification'; text: string }[]>;
+  readChat?(ref: string): Promise<ChatEntry[]>;
   readEntries?(ref: string, displayWorkUpdates?: boolean): Promise<SessionDetails['entries']>;
   readSteps?(ref: string, options?: { range?: EvidenceRange }): Promise<SessionSteps>;
 }

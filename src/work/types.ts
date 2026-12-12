@@ -18,11 +18,9 @@ export interface SessionRecord {
   ownTime?: true;
   skillReview?: { sourceId: string; runIds: string[] };
   scheduledWorker?: boolean;
-  workspaceId?: string;
   createdAt: string;
   updatedAt?: string;
-  memoryProgress?: { through?: string; ownTimeThrough?: string; compactedThrough?: string; request?: string; forget?: string };
-  companionVisible?: boolean;
+  memoryProgress?: { through?: string; ownTimeThrough?: string; compactedThrough?: string; };
 }
 
 export type RunStatus = 'queued' | 'steered' | 'running' | 'returned' | 'failed' | 'stopped' | 'interrupted';
@@ -71,12 +69,12 @@ export interface RunRecord {
   earlierReplies?: { after: number; text: string }[];
   replyAfter?: number;
   stopRequested?: boolean;
-  revisionId?: string;
-  deliveryError?: string;
   notices?: { text: string; level: 'info' | 'warning' | 'error'; link?: string }[];
   /** Tasks reported by this notification run. */
   taskIds?: string[];
   reportedRuns?: Record<string, string>;
+  /** UTF-16 start of each task's block in the original notification input. */
+  noticeOffsets?: number[];
   files?: string[];
   changedFiles?: boolean;
 }

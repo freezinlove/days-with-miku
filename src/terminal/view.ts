@@ -87,7 +87,7 @@ export class TerminalView {
         preview?.toolOutput ? `${dim(`${safeText(preview.outputName ?? '')}${preview.toolError ? ' · 工具报错' : ''}`)}\n${safeText(preview.toolOutput.split('\n').slice(-12).join('\n'))}` : '',
         ...(run.notices ?? []).map(item => `${item.level === 'error' ? '错误' : item.level === 'warning' ? '提醒' : '提示'}：${safeText(item.text)}`),
       ].filter(Boolean).join('\n'));
-      block.status.setText(dim(`${runLabel(run)}${preview?.tool ? ` · 工具：${safeText(preview.tool)}` : ''}${preview?.truncated ? ' · 仅显示最近的执行输出，完整过程见 Pi 记录' : ''}${run.revisionId ? ' · /deliveries 历史版本' : ''}`) + (run.error ? `\n${safeText(run.error)}` : '') + (run.deliveryError ? `\n文件版本未保存：${safeText(run.deliveryError)}` : ''));
+      block.status.setText(dim(`${runLabel(run)}${preview?.tool ? ` · 工具：${safeText(preview.tool)}` : ''}${preview?.truncated ? ' · 仅显示最近的执行输出，完整过程见 Pi 记录' : ''}`) + (run.error ? `\n${safeText(run.error)}` : ''));
       this.transcript.addChild(block.container);
     }
     const tasks = state.tasks;

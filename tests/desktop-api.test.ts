@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { describeModel, loadConfig, modelFromSettings, saveModelConfig } from '../src/config.js';
+import { loadConfig } from '../src/config.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
 import { createStore } from '../web/app/store.js';
@@ -154,58 +154,5 @@ test('desktop routes: task steps, message context, notification task ids and the
     assert.equal(loadConfig(config.dataDir).personaPath, resolve(config.dataDir, 'persona.md'));
     await request(config.dataDir, '/persona', { reset: true });
     assert.equal(existsSync(resolve(config.dataDir, 'persona.md')), false);
-  } finally { await app.close(); tmp.cleanup(); }
-});
-
-test('model settings: compatible endpoints and Pi presets write one config section; keys stay unless replaced', async () => {
-  const tmp = temporary(), dir = tmp.dir('state');
-  try {
-    const previous = { provider: 'yoshub', model: 'claude-opus-5-5', baseUrl: 'https://api.example.com/v1', api: 'openai-completions' as const, apiKeyFile: 'X:/key.txt' };
-    assert.deepEqual(describeModel(previous), { kind: 'openai-compatible', provider: undefined, model: 'claude-opus-5-5', baseUrl: 'https://api.example.com/v1' });
-    const kept = modelFromSettings(previous, { kind: 'anthropic-compatible', model: ' m1 ', baseUrl: 'https://a.example.com/' }, dir);
-    assert.deepEqual(kept, { provider: 'anthropic-compatible', model: 'm1', baseUrl: 'https://a.example.com', api: 'anthropic-messages' });
-    const preset = modelFromSettings(previous, { kind: 'preset', provider: 'anthropic', model: 'claude-sonnet-5-5', apiKey: 'sk-test' }, dir);
-    assert.deepEqual(preset, { provider: 'anthropic', model: 'claude-sonnet-5-5', apiKeyFile: resolve(dir, 'model-key') });
-    assert.throws(() => modelFromSettings(previous, { kind: 'openai-compatible', model: 'x', baseUrl: 'ftp://x' }, dir), /http/);
-    saveModelConfig(dir, preset, 'sk-test');
-    assert.equal(readFileSync(resolve(dir, 'model-key'), 'utf8').trim(), 'sk-test');
-    assert.deepEqual(loadConfig(dir).model, { provider: 'anthropic', model: 'claude-sonnet-5-5', apiKeyFile: resolve(dir, 'model-key') });
-  } finally { tmp.cleanup(); }
-});
-
-test('model saves preserve running turns and apply the last connection once the worker queue drains', async () => {
-  const tmp = temporary(), applied: string[] = [];
-  const factory = Object.assign(new ControlledFactory(), {
-    setModelConnection(model: { model: string }, key?: string) { applied.push([model.model, key].join('/')); },
-  });
-  const config = { ...loadConfig(tmp.dir('state')), maxWorkers: 1 };
-  const original = { provider: 'private', model: 'a', baseUrl: 'http://localhost/v1/', api: 'openai-responses' as const, maxTokens: 6000 };
-  saveModelConfig(config.dataDir, original);
-  config.model = original;
-  const app = await startServer(config, factory);
-  const save = (model: string, apiKey?: string) => request<{ pending: boolean }>(config.dataDir, '/model-config',
-    { kind: 'openai-compatible', baseUrl: original.baseUrl, model, apiKey });
-  try {
-    const unchanged = { kind: 'openai-compatible', model: 'a', baseUrl: original.baseUrl };
-    await request(config.dataDir, '/model-config', unchanged);
-    assert.deepEqual(applied, []);
-    await request(config.dataDir, '/model-config', { ...unchanged, apiKey: 'fixture-1' });
-    assert.equal(loadConfig(config.dataDir).model.api, 'openai-responses');
-    const one = app.work.delegate('one', 'first', tmp.dir('project'));
-    const two = app.work.delegate('two', 'queued', tmp.dir('project'));
-    await app.work.send(app.work.companionId, 'in progress');
-    await until(() => factory.pending.has(one.sessionId) && factory.pending.has(app.work.companionId));
-    assert.equal((await save('a')).pending, false);
-    assert.equal((await save('b')).pending, true);
-    assert.equal((await save('a', 'fixture-2')).pending, true);
-    factory.finish(app.work.companionId);
-    factory.finish(one.sessionId);
-    await until(() => factory.pending.has(two.sessionId));
-    assert.deepEqual(applied, ['a/fixture-1']);
-    factory.finish(two.sessionId);
-    await until(() => applied.length === 2);
-    assert.deepEqual(applied, ['a/fixture-1', 'a/fixture-2']);
-    assert.equal((await save('a')).pending, false);
-    assert.equal(applied.length, 2);
   } finally { await app.close(); tmp.cleanup(); }
 });

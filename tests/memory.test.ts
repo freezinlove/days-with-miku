@@ -290,49 +290,6 @@ test('ordinary and proactive requests share a byte-identical system and tools wh
   } finally {await factory.close();await f.close();}
 });
 
-test('old read-only outreach transcripts recover prior or configured tools when reopened', async t => {
-  for (const firstMessage of [true, false]) await t.test(firstMessage ? 'outreach began the history' : 'outreach removed recorded tools', async () => {
-    const defaults = firstMessage ? ['read', 'write'] : ['read', 'write', 'edit'];
-    const f = await fixture({ defaultTools: defaults });
-    let factory = new PiFactory(f.config);
-    const options = { id:'main', cwd:f.cwd, rolePrompt:'## 工作', personalContext:'日记', onEvent:()=>{} };
-    try {
-      const initial = await factory.open({ ...options, speakingFirst: firstMessage });
-      await initial.run(firstMessage ? outreachOpening : '已有对话');
-      if (!firstMessage) await (await factory.open({ ...options, ref:initial.ref, speakingFirst:true })).run(outreachOpening);
-      await factory.close();
-
-      // Reproduce the two JSONL shapes saved by Pi 1.5.2 before the fix.
-      const records = readFileSync(initial.ref, 'utf8').trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
-      const firstSystem = records.find(entry => entry.message?.role === 'system');
-      const markerIndex = records.findIndex(entry => entry.customType === 'miku-outreach-message');
-      const marker = records[markerIndex];
-      marker.customType = 'miku-outreach';
-      marker.content = '[Miku 主动发言]';
-      const declarations = firstSystem.message.toolsAdded;
-      if (firstMessage) {
-        firstSystem.message.toolsAdded = declarations.filter((tool: {name: string}) => tool.name === 'read');
-      } else {
-        const patch = { type:'message', id:'badc0ffe', parentId:marker.parentId, timestamp:marker.timestamp,
-          message:{ role:'system', content:'', timestamp:Date.now(), toolsRemoved:declarations.filter((tool: {name: string}) => tool.name !== 'read') } };
-        marker.parentId = patch.id;
-        records.splice(markerIndex, 0, patch);
-      }
-      writeFileSync(initial.ref, records.map(entry => JSON.stringify(entry)).join('\n') + '\n');
-
-      factory = new PiFactory(f.config);
-      const resumed = await factory.open({ ...options, ref:initial.ref });
-      await resumed.run('从这里继续');
-      assert.equal(resumed.ref, initial.ref);
-      const request = f.requests.at(-1)!;
-      const restored = request.tools.map((tool: { function: { name: string } }) => tool.function.name);
-      assert.deepEqual(new Set(restored), new Set([...defaults, 'ls']));
-      assert.ok(request.messages.some((m: {role: string; content: {text: string}[]}) =>
-        m.role === 'user' && m.content[0]?.text === '[Miku 主动发言]'));
-    } finally { await factory.close(); await f.close(); }
-  });
-});
-
 test('a user message during a proactive reply runs separately even when the reply fails', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
   let now = Date.now();

@@ -4,7 +4,6 @@ import type { RunRecord, ScheduleRecord, SessionRecord, TaskRecord, WorkSnapshot
 // One local writer. Pi owns transcripts; these tables only hold product metadata.
 export class WorkStore {
   private readonly db: DatabaseSync;
-  readonly legacyReviewsEnabled: boolean;
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
@@ -13,9 +12,6 @@ export class WorkStore {
       this.db.exec(`CREATE TABLE IF NOT EXISTS ${table} (id TEXT PRIMARY KEY, body TEXT NOT NULL)`);
     }
     this.db.exec('CREATE TABLE IF NOT EXISTS life (id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_items (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
-    // Respect the old global opt-out when loading existing ordinary sessions.
-    const legacy = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attention'").get();
-    this.legacyReviewsEnabled = !legacy || this.db.prepare("SELECT json_extract(body,'$.enabled') AS enabled FROM attention WHERE id='ordinary-sessions'").get()?.enabled !== 0;
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_session ON runs(json_extract(body,'$.sessionId')); CREATE INDEX IF NOT EXISTS reviews_by_source ON sessions(json_extract(body,'$.skillReview.sourceId'))");
   }
 
@@ -47,7 +43,6 @@ export class WorkStore {
   }
   session(id: string) { return this.record<SessionRecord>('sessions', id); }
   run(id: string) { return this.record<RunRecord>('runs', id); }
-
   saveSession(value: SessionRecord): void { this.save('sessions', value); }
   saveRun(value: RunRecord): void { this.save('runs', value); }
   life<T>(id: string): T | undefined {

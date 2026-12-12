@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { contextSources, contextSummaryFallback, contextSummaryInput, contextSummaryLimit,
-  contextSummaryNote, contextSummaryPrompt, contextSummaryShorten, taskEndPrefix } from '../companion/index.js';
+  contextSummaryNote, contextSummaryPrompt, contextSummaryShorten } from '../companion/index.js';
 import { matchQuoteInput, type piNative } from './native.js';
 import type { AgentSession, ExtensionContext, ExtensionFactory, ModelRuntime,
   SessionBeforeCompactEvent, SettingsManager } from '@earendil-works/pi-coding-agent';
@@ -56,34 +56,7 @@ export function companionContext(companionPrompt: string | undefined, notes: () 
   };
 }
 
-export function restoreLegacyOutreachTools(session: AgentSession, defaults: readonly string[]) {
-  const branch = session.sessionManager.getBranch();
-  const configured = session.settingsManager.getDefaultTools();
-  const missing = new Set<string>();
-  let firstSystem = true;
-  for (const [i, entry] of branch.entries()) {
-    if (entry.type !== 'message' || entry.message.role !== 'system') continue;
-    const { toolsAdded = [], toolsRemoved = [] } = entry.message;
-    const next = branch[i + 1];
-    // Before request-only filtering, Pi saved the narrowed loadout just before this marker.
-    const legacyOutreach = next?.type === 'custom_message' && next.customType === 'miku-outreach' &&
-      toolsAdded.every(tool => tool.name === 'read') && toolsRemoved.every(tool => tool.name !== 'read');
-    if (legacyOutreach && firstSystem) for (const name of configured ?? defaults) missing.add(name);
-    for (const { name } of toolsRemoved) {
-      if (legacyOutreach) missing.add(name);
-      else missing.delete(name);
-    }
-    for (const { name } of toolsAdded) missing.delete(name);
-    firstSystem = false;
-  }
-  if (!missing.size) return;
-  const active = session.getActiveToolNames();
-  const restored = session.getAllTools().filter(tool => missing.has(tool.name) && !active.includes(tool.name) &&
-    (tool.sourceInfo.source !== 'builtin' || configured === undefined || configured.includes(tool.name)));
-  if (restored.length) session.setActiveToolsByName([...active, ...restored.map(tool => tool.name)]);
-}
-
-export async function promptReview(session: AgentSession, conversation: string) {
+export async function promptReview(session: AgentSession, conversation: string, signal: AbortSignal) {
   const model = session.model;
   if (!model) throw new Error('回顾会话还没有模型');
   const reserve = Math.min(session.settingsManager.getCompactionSettings(model).reserveTokens, model.maxTokens);
@@ -95,6 +68,7 @@ export async function promptReview(session: AgentSession, conversation: string) 
     const path = join(tmpdir(),'miku-review-' + randomUUID() + '.txt');
     await writeFile(path,conversation,{flag:'wx',mode:0o600});
     try {
+      signal.throwIfAborted();
       await session.prompt('这段聊天太长，放在这里了。分段读到最后，再写手记。\n' + path,{expandPromptTemplates:false});
     } finally { await rm(path,{force:true}); }
   }
@@ -146,15 +120,10 @@ export const environmentType = 'miku-environment';
 export const workUpdateType = 'miku-work-update';
 export const outreachType = 'miku-outreach-message';
 
-export function isWorkUpdate(text: string) {
-  return text.startsWith(taskEndPrefix) || text.startsWith('工作有更新：') || text.startsWith('后台工作有更新：');
-}
-
 function panelMessage(text: string) {
   // Pi's CLI attachment handling prepends <file> blocks to the user text.
   const prompt = text.replace(/^(?:<file name="[^"]+">[\s\S]*?<\/file>\n)+/, '');
-  // Older releases named the task ID with its worker, or the worker's sessionId alone.
-  return /^（用户在看任务「[\s\S]*?」，(?:taskId|任务 ID|sessionId)：[^\r\n]+。）(?:\r?\n|$)/.test(prompt);
+  return /^（用户在看任务「[\s\S]*?」，taskId：[^\r\n]+。）(?:\r?\n|$)/.test(prompt);
 }
 
 export interface CompanionAttachmentInput { prompt: string; attachments?: string[]; }
@@ -198,7 +167,7 @@ export function labelChatSearchResults(text: string, attachments?: (id: string) 
 function labelUserMessages(messages: Message[], manager: ExtensionContext['sessionManager'], inputs: ReturnType<typeof companionInputIndex>) {
   // Pi clones the projection before the hook. Match projected users back to their own Pi entry IDs.
   const sources = manager.buildSessionProjection().entries.flatMap(({ sourceEntry, messages }) =>
-    messages.flatMap(message => message.role === 'user' && !isWorkUpdate(contentText(message.content))
+    messages.flatMap(message => message.role === 'user'
       ? [{ id: sourceEntry.id, message }] : []));
   for (const [i, message] of messages.entries()) {
     if (message.role !== 'user') continue;
@@ -227,13 +196,13 @@ function summaryMaterial(messages: Message[]) {
     };
     if (message.role === 'user') {
       const text = contentText(message.content);
-      const source = isWorkUpdate(text) ? 'notification' : panelMessage(text) ? 'panel' : 'user';
+      const source = panelMessage(text) ? 'panel' : 'user';
       line(source, text);
       if (source === 'user' && text.trim()) userLines.push(clip(text, 100));
     } else if (message.role === 'custom') {
       if (message.customType === environmentType) continue;
       const source = message.customType === workUpdateType ? 'notification'
-        : message.customType === outreachType || message.customType === 'miku-outreach' ? 'outreach' : 'tool';
+        : message.customType === outreachType ? 'outreach' : 'tool';
       const text = contentText(message.content);
       const lead = source === 'outreach' ? text.replace(/^（现在 [^\r\n]*）\r?\n+/, '') : text;
       // Keep the trigger, but leave its attached Skill suggestions out of the summary material.

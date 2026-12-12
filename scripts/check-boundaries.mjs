@@ -41,9 +41,9 @@ for (const file of files) {
     if (path.startsWith('.')) {
       const target = resolve(dirname(file), path.replace(/\.js$/, '.ts'));
       const from = moduleOf(file), to = moduleOf(target);
-      if (['work', 'harness', 'companion', 'workspace', 'skills', 'terminal'].includes(to) && from !== to && !target.endsWith(`${sep}index.ts`)) errors.push(`${relative(root, file)} bypasses ${to}'s public entry`);
+      if (['work', 'harness', 'companion', 'skills', 'terminal'].includes(to) && from !== to && !target.endsWith(`${sep}index.ts`)) errors.push(`${relative(root, file)} bypasses ${to}'s public entry`);
       const frontend = ['client.ts', 'cli.ts', 'terminal'];
-      const backend = ['work', 'harness', 'companion', 'workspace', 'skills', 'server.ts'];
+      const backend = ['work', 'harness', 'companion', 'skills', 'server.ts'];
       if (frontend.includes(from) && backend.includes(to)) errors.push(`${from} imports backend ${to}; use protocol types and client transport`);
       if (backend.includes(from) && frontend.includes(to)) errors.push(`${from} imports frontend ${to}`);
       if (['protocol.ts', 'preview.ts'].includes(from) && !typeOnly) errors.push(`${from} must not import runtime implementation`);

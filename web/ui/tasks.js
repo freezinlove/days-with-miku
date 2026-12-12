@@ -14,7 +14,7 @@ export function rowHtml(task, preview) {
   const status = task.run.status, running = live.has(status);
   const si = running ? '<span class="si"><span class="spin"></span></span>'
     : status === 'returned' ? `<span class="si">${icon('check')}</span>` : `<span class="si stopped">${icon('stop')}</span>`;
-  const detail = running ? (status === 'queued' ? '排队中' : preview?.tool ? `${verbs[preview.tool] || preview.tool} ${preview.toolDetail || ''}` : '在想')
+  const detail = running ? (task.run.stopRequested ? '正在停止…' : status === 'queued' ? '排队中' : preview?.tool ? `${verbs[preview.tool] || preview.tool} ${preview.toolDetail || ''}` : '在想')
     : status === 'returned' ? '完成' : status === 'failed' ? '没有完成' : status === 'stopped' ? '停下了' : '中断了';
   let time = '';
   const minutes = Math.floor((Date.now() - Date.parse(task.run.startedAt)) / 60e3);
@@ -65,7 +65,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
       const tabs = params.tabs ??= [];
       let active, deliveryRunId, initialized = false, changesVisible = Boolean(params.changes);
       let steps = { steps: [], changes: [] }, loaded = false, mode = null, closed = false, request = 0;
-      let detachResult, displayedRun;
+      let detachResult, displayedRun, stoppingRun;
       const remember = () => {
         if (active && detachResult) active.scrollTop = el.querySelector('[data-result]')?.scrollTop ?? active.scrollTop;
         detachResult?.(); detachResult = null;
@@ -115,8 +115,10 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
           const preview = store.preview(task.runId);
           const now = preview?.tool ? stepRow({ tool: preview.tool, detail: preview.toolDetail || '' }, steps.steps.length, true) : '';
           const scroller = el.querySelector('.wb'), atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
-          el.innerHTML = header({ title: task.title, back: true, spin: true, right: `<button class="ib txt stop" data-stop>${icon('stop')}停下</button>` })
-            + `<div class="wb"><div class="steps">${steps.steps.map((s, i) => stepRow(s, i)).join('')}${now}${status === 'queued' ? '<p class="stopped-note">排队中，前面的工作做完就开始。</p>' : ''}</div></div>`;
+          const stopping = task.run.stopRequested || stoppingRun === task.runId;
+          el.innerHTML = header({ title: task.title, back: true, spin: true, sub: stopping ? '正在停止…' : '',
+            right: `<button class="ib txt stop" data-stop="${esc(task.runId)}">${icon('stop')}${stopping ? '强制停止' : '停下'}</button>` })
+            + `<div class="wb"><div class="steps">${steps.steps.map((s, i) => stepRow(s, i)).join('')}${now}${!stopping && status === 'queued' ? '<p class="stopped-note">排队中，前面的工作做完就开始。</p>' : ''}</div></div>`;
           const wb = el.querySelector('.wb'); if (atEnd) wb.scrollTop = wb.scrollHeight;
           mode = 'running'; return;
         }
@@ -227,9 +229,16 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
         }
         const quote = event.target.closest('[data-quote]');
         if (quote) { chat.reference({ taskId: id, step: +quote.dataset.quote }); chat.focus(); mode = null; draw(); return; }
-        if (event.target.closest('[data-stop]')) {
+        if (target.hasAttribute('data-stop')) {
           const task = currentTask();
-          await api(`/sessions/${encodeURIComponent(task.sessionId)}/stop`, {}).catch(error => chat.system(error.message));
+          if (!task || target.dataset.stop !== task.runId || !live.has(task.run.status)) return;
+          stoppingRun = task.runId;
+          draw();
+          try { await api(`/sessions/${encodeURIComponent(task.sessionId)}/stop`, {}); }
+          catch (error) {
+            if (!closed && stoppingRun === task.runId) { stoppingRun = undefined; draw(); }
+            chat.system(error.message);
+          }
           return;
         }
         const open = target.dataset.fileOpen;

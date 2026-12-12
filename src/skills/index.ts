@@ -62,7 +62,7 @@ export class SkillReview {
     }
   }
   private resources() {
-    if (!this.allowed()) throw new Error('此工作记录已排除或复盘已停止');
+    if (!this.allowed()) throw new Error('当前工作已结束或来源会话不支持复盘');
     return this.currentSkills;
   }
   private owned(path: string, packaged = false) {
@@ -299,7 +299,7 @@ export class SkillReview {
     // Pi can dispatch parallel tools from the same assistant message. A batch sees only complete earlier batches.
     return tools.map(tool => ({ ...tool, execute: args => {
       const result = this.pending.then(async () => {
-        if (!this.allowed()) throw new Error('此工作记录已排除或复盘已停止');
+        if (!this.allowed()) throw new Error('当前工作已结束或来源会话不支持复盘');
         this.currentSkills = [...await this.catalog()];
         for (const filePath of this.store.autoCreatedFiles(this.source.sessionId)) {
           // The loader's index may be stale, but the document must always come from disk.
@@ -326,7 +326,7 @@ export class SkillReview {
     for (const change of changes) this.owned(change.path);
     await scanChanges(changes, this.store.keyNames);
     const checks = await checkScripts(changes);
-    const authorize = () => { if (!this.allowed()) throw new Error('复盘已停止或来源会话已排除'); };
+    const authorize = () => { if (!this.allowed()) throw new Error('当前工作已结束或来源会话不支持复盘'); };
     authorize();
     if (!this.writeApproval) {
       // This transient candidate must be distinct from any manually staged proposal.

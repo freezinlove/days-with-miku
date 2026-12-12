@@ -44,22 +44,6 @@ await fixture(async ({ work, factory, cwd, path }) => {
   console.log({ refused, paused, executedAfterRefusal: factory.inputs.some(x => x.text === 'followup A') });
 });
 
-await fixture(async ({ work, factory, cwd, path, reopen }) => {
-  const task = work.delegate('old', 'initial', cwd);
-  await until(() => factory.pending.has(task.sessionId));
-  factory.finish(task.sessionId, 'fixture-marker');
-  await work.wait(task.sessionId);
-  const session = work.getSession(task.sessionId);
-  await work.close();
-  const db = new WorkStore(path);
-  try { db.saveSession({ ...session, companionVisible: false }); } finally { db.close(); }
-  const next = await reopen();
-  next.startBackground();
-  await next.wait(next.companionId);
-  console.log({ listed: next.companionTasks().length,
-    notified: factory.inputs.some(x => x.id === next.companionId && x.text.includes('fixture-marker')) });
-});
-
 await fixture(async ({ work, factory, cwd, reopen }) => {
   const a = work.delegate('Alpha', 'first', cwd);
   const b = work.delegate('Beta', 'second', cwd);

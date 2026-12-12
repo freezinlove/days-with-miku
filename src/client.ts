@@ -19,13 +19,21 @@ export function installSource(source: string): string {
 
 export async function request<T = unknown>(dataDir: string, path: string, body?: unknown, timeoutMs = 15000): Promise<T> {
   const info = connection(dataDir);
-  const response = await fetch(`http://127.0.0.1:${info.port}${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const result = await response.json() as T & { error?: string };
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  let response: Response, result: T & { error?: string };
+  try {
+    response = await fetch(`http://127.0.0.1:${info.port}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+      body: payload,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    result = await response.json() as T & { error?: string };
+  } catch (error) {
+    if (path === '/messages' && payload !== undefined)
+      throw new Error('发送结果待确认，请重连后核对聊天记录，再决定是否重发。', { cause: error });
+    throw error;
+  }
   if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
   return result;
 }

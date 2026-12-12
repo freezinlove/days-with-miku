@@ -18,6 +18,15 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
   signal.addEventListener('abort', () => { for (const fn of cleanup) fn(); }, { once: true });
   const $ = s => pg.querySelector(s);
   const reload = async () => { [providers] = await Promise.all([api('/desktop-providers'), models.refresh()]); };
+  const pinned = '已创建的工作（包括排队中和之后续做的工作）仍会使用原来的模型。';
+  function impact(provider, keep = []) {
+    const { companion, worker } = models.get();
+    const removed = model => model && model.provider === provider && !keep.includes(model.id);
+    const slots = [];
+    if (removed(companion.model)) slots.push('Miku 用的模型');
+    if (removed(worker.model ?? companion.model)) slots.push(worker.model ? '工作用的模型' : '工作用的模型（跟随 Miku）');
+    return slots.length ? slots.join('、') + '需重新选择。' : '';
+  }
 
   // ---- home: two model slots and the service list ----
   function home(message = '') {
@@ -48,7 +57,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
     cleanup.push(() => document.removeEventListener('pointerdown', outside));
     for (const button of pg.querySelectorAll('[data-provider-edit]')) button.onclick = () => openProvider(button.dataset.providerEdit);
     for (const button of pg.querySelectorAll('[data-provider-delete]')) button.onclick = async () => {
-      if (!window.confirm('删除这个服务商？已经在进行的工作会继续用原来的模型。')) return;
+      if (!window.confirm('删除这个服务商？\n' + impact(button.dataset.providerDelete) + pinned)) return;
       try { await api('/connections/delete', { provider: button.dataset.providerDelete }); await reload(); if (!signal.aborted) home(); }
       catch (error) { $('[data-provider-note]').textContent = error.message; }
     };
@@ -66,7 +75,8 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
     const follows = role === 'worker' && !slot.model;
     const effective = follows ? data.companion.model : slot.model;
     const chosen = models.find(effective);
-    const label = follows ? '跟 Miku 一样' + (chosen ? ' · ' + chosen.id : '') : chosen?.id ?? slot.model?.id ?? '请选择模型';
+    const label = effective && !chosen ? '需重新选择 · ' + (follows ? '跟 Miku 一样' : effective.id)
+      : follows ? '跟 Miku 一样' + (chosen ? ' · ' + chosen.id : '') : chosen?.id ?? '请选择模型';
     row.innerHTML = `<details class="combo"><summary>${esc(label)}</summary><div class="combo-pop">
       <input type="search" placeholder="搜索模型" aria-label="搜索模型"><div class="combo-list"></div></div></details>
       <div class="think" data-thinking hidden><span>思考</span><div class="seg" role="radiogroup" aria-label="思考强度"></div></div>`;
@@ -157,7 +167,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
     try {
       await api('/desktop-model/test', { provider: target, id });
       // A first working service becomes her model, so a new user can start talking right away.
-      if (!models.find(models.get().companion.model)?.available) await models.choose('companion', { provider: target, id }).catch(() => {});
+      if (!models.get().companion.model) await models.choose('companion', { provider: target, id }).catch(() => {});
       await reload();
       if (!signal.aborted) home('已保存，连接测试通过 · ' + id);
     } catch (error) {
@@ -240,7 +250,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
       <div class="fld"><label for="relay-model">模型 ID</label>
         <div class="model-ids" data-ids></div>
         <div class="row"><input id="relay-model" data-model list="relay-model-options" autocomplete="off" spellcheck="false" placeholder="从服务商网站复制模型名粘贴到这里"><button type="button" class="b2" data-add-model>添加</button></div>
-        <datalist id="relay-model-options"></datalist><small data-discover-note></small></div>
+        <datalist id="relay-model-options"></datalist><small data-discover-note></small><small data-model-impact role="status"></small></div>
       <div class="fld"><label>名称<input data-name value="${esc(p.name ?? '')}" placeholder="留空按地址自动命名"></label></div>
       ${advanced(ids, focusModel, openai ? `<div class="fld"><label>接口格式<select data-protocol>
         ${option('openai-completions', 'Chat Completions（大多数服务）', p.api !== 'openai-responses')}${option('openai-responses', 'Responses', p.api === 'openai-responses')}</select></label></div>` : '')}
@@ -264,6 +274,8 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
         chip.append(remove);
         return chip;
       }));
+      const warning = editing && impact(p.id, ids);
+      $('[data-model-impact]').textContent = warning ? '保存后，' + warning + pinned : '';
       overrides.setIds(ids);
     };
     const addModel = () => {

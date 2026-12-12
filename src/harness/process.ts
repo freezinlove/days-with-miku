@@ -142,17 +142,12 @@ class SessionProcess {
 export class PiFactory implements ExecutionFactory {
   private readonly sessions = new Map<string, SessionProcess>();
   private readonly catalog: PiSessionFactory;
-  private apiKey: string | undefined;
+  private readonly apiKey: string | undefined;
   readonly webAccess: boolean;
-  constructor(private config: AppConfig, { webAccess = false } = {}) {
+  constructor(private readonly config: AppConfig, { webAccess = false } = {}) {
     this.webAccess = webAccess;
     this.apiKey = readApiKey(config);
     this.catalog = new PiSessionFactory(config, this.apiKey);
-  }
-  setModelConnection(model: AppConfig['model'], key: string | undefined) {
-    this.catalog.setModelConnection(model, key);
-    this.config = { ...this.config, model };
-    this.apiKey = key;
   }
   getModels(currentThinking?: string) { return this.catalog.getModels(currentThinking); }
   testModel(selection: Parameters<PiSessionFactory['testModel']>[0]) { return this.catalog.testModel(selection); }
@@ -184,5 +179,4 @@ export class PiFactory implements ExecutionFactory {
   readEntries(ref: string, displayWorkUpdates?: boolean) { return this.catalog.readEntries(ref, displayWorkUpdates); }
   readSteps(...args: Parameters<NonNullable<ExecutionFactory['readSteps']>>) { return this.catalog.readSteps(...args); }
   getModelPresets() { return this.catalog.getModelPresets(); }
-  checkModel(model: AppConfig['model']) { return this.catalog.checkModel(model); }
 }

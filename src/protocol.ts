@@ -88,7 +88,6 @@ export interface AboutYou { text: string; }
 export interface TypingRequest { draft: boolean; }
 export interface TypingReceipt { ok: true; }
 export type { ScheduleInput, ScheduleRecord } from './work/index.js';
-export type { WorkspaceState, WorkspaceRecord, RevisionInfo, RevisionDiff, OperationInfo } from './workspace/index.js';
 export interface ResourceItem {
   id: string;
   kind: 'skill' | 'package' | 'mcp';

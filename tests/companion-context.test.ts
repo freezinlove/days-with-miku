@@ -104,15 +104,12 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   let trigger = false, offset = 0, review = '';
   const file = 'summary-material.txt';
   const notice = 'TYPED_NOTICE_' + '报'.repeat(650) + '_REPORT_END';
-  const noticePrefixes = ['工作有更新：LEGACY_FIRST', '后台工作有更新：LEGACY_SECOND', '任务结束：「Fixture」（taskId: notice）\n状态：已回复'];
+  const literal = '工作有更新：用户自己写的消息';
   const panelTask = { id: 'test-task', title: '作品', sessionId: 'test-worker' };
   const panelContext = { taskId: panelTask.id };
   const panelWords = 'PANEL_' + '批'.repeat(650) + '_PANEL_END';
   const panel = contextMessage(panelTask, panelContext, panelWords);
   const steeredPanel = contextMessage(panelTask, panelContext, 'STEERED_PANEL');
-  // Panel headers written by older releases: the task ID with its worker, then the worker's sessionId alone.
-  const legacyPanels = ['（用户在看任务「作品」，任务 ID：test-task，原 worker 的 sessionId：test-worker。）\n用户原话：LEGACY_PANEL',
-    '（用户在看任务「作品」，sessionId：test-worker。）\n用户原话：SESSION_PANEL'];
   const attachment = 'panel-material.txt';
   const materialFile = 'TOOL_START_' + 'z'.repeat(289) + 'NEVER_IN_SUMMARY';
   const outreachWithMaterial = outreachOpening + '\n\nOUTREACH_PRIVATE_MATERIAL';
@@ -149,13 +146,10 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await send('BEFORE_COMPACTION_SEARCH');
     await send('DB_INPUT');
     await submit(notice, 'notification');
-    for (const legacy of noticePrefixes) await submit(legacy, 'notification');
-    for (const legacy of legacyPanels) await send(legacy);
+    await send(literal);
     await work.send(id, panel, 'followUp', 'user', [join(f.cwd, attachment)], { ...panelContext, title: panelTask.title, text: panelWords });
     offset += 3000; work.backgroundTick();
     await work.wait(id);
-    await submit(outreachOpening, 'review');
-    await submit(outreachOpening, 'review');
     await submit(outreachOpening, 'review');
     await submit(outreachWithMaterial, 'review');
     steering = true;
@@ -171,17 +165,10 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await work.close();
     const records = entries(ref);
     for (const entry of records) {
-      if (entry.customType === 'miku-work-update' && noticePrefixes.includes(entry.content)) {
-        const { id, parentId, timestamp, content } = entry;
-        Object.keys(entry).forEach(key => delete entry[key]);
-        Object.assign(entry, { type: 'message', id, parentId, timestamp, message: { role: 'user', content, timestamp: Date.parse(timestamp) } });
-      }
       if (entry.message?.role === 'user' && text(entry.message) === 'DB_INPUT') entry.message.content = 'PI_ONLY_INPUT';
     }
-    const [oldOutreach, extension, oldMarker] = records.filter(entry => entry.customType === 'miku-outreach-message');
-    Object.assign(oldOutreach!, { customType: 'miku-outreach', content: 'LEGACY_OUTREACH' });
+    const extension = records.find(entry => entry.customType === 'miku-outreach-message');
     Object.assign(extension!, { customType: 'test-extension', content: 'EXTENSION_RECORD' });
-    oldMarker!.content = '[Miku 主动发言]';
     writeFileSync(ref, records.map(entry => JSON.stringify(entry)).join('\n') + '\n');
     work = openWork();
     trigger = true;
@@ -211,11 +198,10 @@ test('threshold compaction labels Pi messages, and review still receives the ori
         assert.ok(wireUsers.includes(entry.content));
       } else if (entry.message?.role === 'user') {
         const content = text(entry.message);
-        const isNotice = noticePrefixes.includes(content), isLegacyPanel = legacyPanels.includes(content);
-        const isPanel = isLegacyPanel || content.includes(panel) || content.includes(steeredPanel);
-        exactLine(isNotice ? '工作更新' : isPanel ? '面板消息' : '用户', content, entry.message.timestamp);
-        const label = '[u' + entry.id + (isPanel && !isLegacyPanel ? ' · 附件：' + attachment : '') + '] ';
-        assert.ok(wireUsers.includes(isNotice ? content : label + content), content.slice(0, 100));
+        const isPanel = content.includes(panel) || content.includes(steeredPanel);
+        exactLine(isPanel ? '面板消息' : '用户', content, entry.message.timestamp);
+        const label = '[u' + entry.id + (isPanel ? ' · 附件：' + attachment : '') + '] ';
+        assert.ok(wireUsers.includes(label + content), content.slice(0, 100));
       }
     }
     assert.match(body, /面板消息\] <file name="[^"]+panel-material\.txt">\s+ATTACHMENT_TEXT/);
@@ -226,7 +212,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     assert.ok(!body.includes('OUTREACH_PRIVATE_MATERIAL'));
     assert.ok(!body.includes('ENVIRONMENT_NOT_IN_SUMMARY'));
     assert.ok(!body.includes('RECENT_FOREGROUND'));
-    for (const internal of [notice, ...noticePrefixes, panel, steeredPanel, '[Miku 主动发言]', 'LEGACY_OUTREACH']) {
+    for (const internal of [notice, panel, steeredPanel]) {
       assert.ok(!body.includes('用户] ' + internal));
     }
     const d = new Date(persisted.find(entry => entry.message?.role === 'user' && text(entry.message) === 'THRESHOLD_SPLIT_PREFIX')!.message.timestamp);
@@ -237,10 +223,9 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await until(() => !!work.getSession(id).memoryProgress?.through, 8000);
     assert.ok(review.includes('用户：DB_INPUT'));
     assert.ok(!review.includes('ENVIRONMENT_NOT_IN_SUMMARY'));
-    for (const report of [notice, ...noticePrefixes]) {
-      assert.ok(review.includes('收到的工作回报：' + report));
-      assert.ok(!review.includes('用户：' + report));
-    }
+    assert.ok(review.includes('收到的工作回报：' + notice));
+    assert.ok(!review.includes('用户：' + notice));
+    assert.ok(review.includes('用户：' + literal));
     assert.ok(review.includes('用户：' + panel));
     assert.ok(review.includes('用户：' + steeredPanel));
     assert.ok(!review.includes('PI_ONLY_INPUT'));
@@ -255,9 +240,9 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     const nextTurn = f.requests.find(request => latestUser(request).includes('REVIEW_INTERVAL_0'))!;
     assert.doesNotMatch(JSON.stringify(nextTurn.messages), /BEFORE_COMPACTION_SEARCH/);
     assert.deepEqual(await work.companionQuotes(['u' + olderUser.id]), [{ prompt: 'BEFORE_COMPACTION_SEARCH' }]);
-    for (const marker of ['NEVER_IN_SUMMARY','OUTREACH_PRIVATE_MATERIAL','ENVIRONMENT_NOT_IN_SUMMARY','EXTENSION_RECORD','LEGACY_OUTREACH','ATTACHMENT_TEXT','阈值整理'])
+    for (const marker of ['NEVER_IN_SUMMARY','OUTREACH_PRIVATE_MATERIAL','ENVIRONMENT_NOT_IN_SUMMARY','EXTENSION_RECORD','ATTACHMENT_TEXT','阈值整理'])
       assert.equal(await search.execute({ query:marker }), '没找到。', marker);
-    assert.match(String(await search.execute({ query:'Fixture', limit:1 })), /任务结束：「Fixture」（taskId: notice）/);
+    assert.match(String(await search.execute({ query:'用户自己写的消息' })), /用户：工作有更新：用户自己写的消息/);
     assert.match(String(await search.execute({ query:'主对话答复', limit:1 })), /我：主对话答复\n还有 \d+ 条，缩小日期范围或换个词再找$/);
     assert.equal(await search.execute({ from:'2000-01-01', to:'2000-12-31' }), '没找到。');
   } finally { waitingTool?.destroy(); await work.close(); await f.close(); }

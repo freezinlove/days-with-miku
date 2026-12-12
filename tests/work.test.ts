@@ -36,7 +36,7 @@ test('storage failure releases execution bookkeeping, blocks new work and preser
   let work = new WorkService({ dataDir, companionPrompt: 'main', factory, notifyCompanion: false });
   const session = work.createSession('user', 'storage failure', tmp.dir('project'));
   const run = await work.send(session.id, 'work'); await until(() => factory.pending.has(session.id));
-  const db = (work as unknown as { store: { db: DatabaseSync } }).store.db;
+  const db = workDb(work);
   try {
     db.exec('PRAGMA query_only=ON');
     factory.finish(session.id, 'completion could not be saved'); await work.wait(session.id);
@@ -48,6 +48,185 @@ test('storage failure releases execution bookkeeping, blocks new work and preser
     work = new WorkService({ dataDir, companionPrompt: 'main', factory: new ControlledFactory(), notifyCompanion: false });
     assert.equal(work.getRun(run.runId).status, 'interrupted');
     assert.equal(work.snapshot().previews.length, 0);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+function workDb(work: WorkService) {
+  return (work as unknown as { store: { db: DatabaseSync } }).store.db;
+}
+
+function rejectWrite(work: WorkService, table: string, when = '1') {
+  workDb(work).exec(`CREATE TEMP TRIGGER reject_write BEFORE INSERT ON ${table} WHEN ${when}
+    BEGIN SELECT RAISE(ABORT, 'receipt fixture'); END`);
+}
+
+for (const table of ['runs', 'sessions', 'tasks']) test(`receipt rolls back a worker follow-up on ${table} failure`, async () => {
+  const tmp = temporary(), factory = new ControlledFactory(), cwd = tmp.dir('project');
+  const options = { dataDir: tmp.dir('state'), companionPrompt: '', factory, notifyCompanion: false, automaticSkillReviews: false };
+  let work = new WorkService(options);
+  try {
+    const task = work.delegate('original', 'first', cwd);
+    await until(() => factory.pending.has(task.sessionId));
+    factory.finish(task.sessionId); await work.wait(task.sessionId);
+    const before = work.snapshot(), events: string[] = [];
+    work.subscribe(e => events.push(e.type));
+    rejectWrite(work, table);
+    await assert.rejects(work.send(task.sessionId, 'refused'), /receipt fixture/);
+    assert.match(work.snapshot().storageError!, /receipt fixture/);
+    assert.deepEqual(events, ['status']);
+    assert.deepEqual(work.snapshot().runs, before.runs);
+    assert.deepEqual(work.snapshot().sessions, before.sessions);
+    assert.deepEqual(work.snapshot().tasks, before.tasks);
+    await assert.rejects(work.send(task.sessionId, 'retry'), /已暂停/);
+    assert.throws(() => work.delegate('other', 'task', cwd), /已暂停/);
+    await work.close();
+    work = new WorkService(options);
+    work.backgroundTick();
+    assert.deepEqual(work.snapshot().runs, before.runs);
+    assert.deepEqual(factory.inputs.map(i => i.text), ['first']);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+for (const stage of ['chat', 'outreach', 'merge', 'commit']) test(`companion receipt preserves earlier text and timing on ${stage} failure`, async () => {
+  const tmp = temporary(), factory = new ControlledFactory(), clock = workClock(), dataDir = tmp.dir('state');
+  const store = new WorkStore(join(dataDir, 'work.sqlite'));
+  store.saveLife('outreach', { awaitingAt: clock.now() - 12 * 60_000, unanswered: 1 });
+  const work = new WorkService({ dataDir, companionPrompt: '', factory, now: clock.now });
+  try {
+    const id = work.companionId;
+    await assert.rejects(work.send(id, 'invalid', undefined, 'user', ['relative']), /绝对文件路径/);
+    assert.equal(work.snapshot().storageError, undefined);
+    if (stage === 'merge') { await work.send(id, 'first'); clock.tick(work, 500); }
+    const before = work.snapshot(), outreach = store.life('outreach'), chat = store.life('chat');
+    // A deferred foreign key fails at COMMIT, after every write succeeded.
+    if (stage === 'commit') workDb(work).exec(`
+      CREATE TEMP TABLE required (id TEXT PRIMARY KEY);
+      CREATE TEMP TABLE deferred (id TEXT REFERENCES required(id) DEFERRABLE INITIALLY DEFERRED);
+      CREATE TEMP TRIGGER fail_commit AFTER INSERT ON runs BEGIN INSERT INTO deferred VALUES (NEW.id); END;`);
+    else if (stage === 'merge') rejectWrite(work, 'sessions');
+    else rejectWrite(work, 'life', `NEW.id = '${stage}'`);
+    const cause = stage === 'commit' ? /FOREIGN KEY/ : /receipt fixture/;
+    await assert.rejects(work.send(id, 'refused'), cause);
+    assert.deepEqual(work.snapshot().runs, before.runs);
+    assert.deepEqual(work.snapshot().sessions, before.sessions);
+    assert.deepEqual(store.life('outreach'), outreach);
+    assert.deepEqual(store.life('chat'), chat);
+    assert.match(work.snapshot().storageError!, cause);
+    clock.tick(work);
+    assert.deepEqual(factory.opened, []);
+  } finally { await work.close(); store.close(); tmp.cleanup(); }
+});
+
+test('receipt survives a storage failure when starting the committed run, without replay on restart', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const options = { dataDir: tmp.dir('state'), companionPrompt: '', factory, notifyCompanion: false };
+  let work = new WorkService(options);
+  try {
+    const session = work.createSession('user', '', tmp.dir('project'));
+    rejectWrite(work, 'runs', "json_extract(NEW.body, '$.status') = 'running'");
+    const receipt = await work.send(session.id, 'accepted');
+    assert.equal(receipt.delivery, 'queued');
+    assert.equal(work.getRun(receipt.runId).input, 'accepted');
+    assert.equal(work.getSession(session.id).autoTitle, receipt.runId);
+    assert.equal(work.getSession(session.id).title, 'accepted');
+    assert.match(work.snapshot().storageError!, /receipt fixture/);
+    await work.close();
+    work = new WorkService(options);
+    work.backgroundTick();
+    assert.equal(work.getRun(receipt.runId).status, 'interrupted');
+    assert.equal(work.snapshot().runs.length, 1);
+    assert.deepEqual(factory.opened, []);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('receipt survives a read failure building the first run event after commit', async t => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory });
+  try {
+    const session = work.createSession('user', 'test', tmp.dir('project'));
+    t.mock.method(work, 'getRun', () => { throw new Error('event read fixture'); }, { times: 1 });
+    const receipt = await work.send(session.id, 'accepted');
+    assert.equal(receipt.delivery, 'queued');
+    assert.equal(work.getRun(receipt.runId).input, 'accepted');
+    assert.match(work.snapshot().storageError!, /event read fixture/);
+    assert.deepEqual(factory.opened, []);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('receipt retains the run and the error when the model fails to open', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  let attempts = 0;
+  factory.open = async () => { attempts++; throw new Error('model unavailable'); };
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory });
+  try {
+    const s = work.createSession('user', 'test', tmp.dir('project'));
+    const receipt = await work.send(s.id, 'accepted');
+    await work.wait(s.id); work.backgroundTick();
+    assert.equal(work.getRun(receipt.runId).status, 'failed');
+    assert.match(work.getRun(receipt.runId).error!, /model unavailable/);
+    assert.equal(work.snapshot().runs.length, 1);
+    assert.equal(attempts, 1);
+    assert.equal(work.snapshot().storageError, undefined);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('receipt remains accepted if the runtime reference cannot be persisted before the prompt', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory });
+  try {
+    const session = work.createSession('user', 'test', tmp.dir('project'));
+    rejectWrite(work, 'sessions', "json_extract(NEW.body, '$.ref') IS NOT NULL");
+    const receipt = await work.send(session.id, 'accepted');
+    await work.wait(session.id);
+    assert.match(work.snapshot().storageError!, /receipt fixture/);
+    assert.equal(work.getRun(receipt.runId).input, 'accepted');
+    assert.match(work.getRun(receipt.runId).error!, /receipt fixture/);
+    assert.equal(work.getSession(session.id).ref, undefined);
+    assert.deepEqual(factory.inputs, []);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('failed receipt of a queued promotion leaks no directives, attachments or task references', async () => {
+  const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, now: clock.now });
+  try {
+    const id = work.companionId;
+    const first = await work.send(id, 'first');
+    clock.tick(work); await until(() => factory.pending.has(id));
+    const queued = await work.send(id, 'panel', 'followUp', 'user', [join(tmp.root, 'image.png')],
+      { taskId: 'task', title: 'title', text: 'panel' });
+    const before = work.getRun(queued.runId);
+    rejectWrite(work, 'runs', "json_extract(NEW.body, '$.status') = 'steered'");
+    await assert.rejects(work.send(id, { queuedRunId: queued.runId }, 'steer'), /receipt fixture/);
+    assert.match(work.snapshot().storageError!, /receipt fixture/);
+    await work.wait(id);
+    assert.deepEqual(work.getRun(queued.runId), before);
+    const run = work.getRun(first.runId);
+    assert.deepEqual(run.directives, []);
+    assert.equal(run.directiveAttachments, undefined);
+    assert.equal(run.taskMessages, undefined);
+    assert.deepEqual(factory.steering, []);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('a refused steer and its fallback stay together if requeueing fails', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const original = factory.open.bind(factory);
+  factory.open = async options => ({ ...await original(options), steer: async () => false });
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory });
+  try {
+    const { id } = work.createSession('user', 'test', tmp.dir('project'));
+    const first = await work.send(id, 'first');
+    await until(() => factory.pending.has(id));
+    const queued = await work.send(id, 'accepted');
+    rejectWrite(work, 'runs', "json_extract(NEW.body, '$.status') = 'queued'");
+    await assert.rejects(work.send(id, { queuedRunId: queued.runId }, 'steer'), /receipt fixture/);
+    await work.wait(id);
+    assert.deepEqual(work.getRun(first.runId).directives, ['accepted']);
+    assert.equal(work.getRun(queued.runId).status, 'steered');
+    assert.equal(work.getRun(first.runId).status, 'interrupted');
+    assert.equal(work.snapshot().runs.length, 2);
+    assert.deepEqual(factory.inputs.map(i => i.text), ['first']);
   } finally { await work.close(); tmp.cleanup(); }
 });
 
@@ -147,7 +326,6 @@ test('workers and user sessions share actual files, including overlapping direct
     await until(() => factory.pending.size === 4);
     for (const id of [a.sessionId, b.sessionId, user.id]) {
       assert.equal(work.getSession(id).cwd, project);
-      assert.equal(work.getSession(id).workspaceId, undefined);
       assert.equal(factory.opened.find(o => o.id === id)?.cwd, project);
     }
     writeFileSync(join(project, 'shared.txt'), 'visible immediately');
@@ -160,7 +338,6 @@ test('workers and user sessions share actual files, including overlapping direct
     finally { db.close(); }
     assert.equal(existsSync(join(state, 'workspaces')), false);
     assert.equal(existsSync(join(state, 'file-versions')), false);
-    assert.equal(work.taskResult(a.id).run.revisionId, undefined);
   } finally { await work.close(); tmp.cleanup(); }
 });
 
@@ -324,6 +501,7 @@ test('a failed initial steering delivery aborts the already-started execution be
     await work.send(task.sessionId, 'new requirement before initialization', 'steer');
     await work.wait(task.sessionId);
     assert.equal(work.taskResult(task.id).run.status, 'failed');
+    assert.deepEqual(work.taskResult(task.id).run.directives, ['new requirement before initialization']);
     assert.match(work.taskResult(task.id).run.error!, /steering failed/);
     assert.equal(factory.pending.size, 0);
   } finally { await work.close(); tmp.cleanup(); }
@@ -548,7 +726,7 @@ test('main task tools expose task IDs, status summaries, and apply existing hist
     const ordinary = work.createSession('user', '旧会话', cwd);
     await assert.rejects(tool('task_status').execute({ taskId: ordinary.id }), missingTask);
     const disk = new WorkStore(join(dataDir, 'work.sqlite'));
-    try { disk.saveSession({ ...work.getSession(task.sessionId), companionVisible: false }); }
+    try { disk.saveTask({ ...work.taskResult(task.id).task, parentSessionId: ordinary.id }); }
     finally { disk.close(); }
     await assert.rejects(tool('task_status').execute({ taskId: task.id }), missingTask);
     assert.equal(await tool('task_status').execute({}), '对话里还没有任务。');
@@ -745,15 +923,14 @@ test('the idle worker limit evicts by last completion, skipping queued and runni
   } finally { await work.close(); tmp.cleanup(); }
 });
 
-test('chat search keeps dates, original quote IDs, and legacy privacy exclusions', async () => {
+test('chat search keeps dates, original quote IDs and only reports tasks owned by this conversation', async () => {
   const tmp = temporary(), dataDir = tmp.dir('state'), cwd = tmp.dir('project');
   const factory = new ControlledFactory(), clock = workClock();
   const history = [
     { id:'older', at:new Date(2026,11,1,23,59).toISOString(), role:'user', text:'原句：奶茶\n少冰' },
     { id:'reply', at:new Date(2026,11,2,0,0).toISOString(), role:'assistant', text:'奶茶答复' },
     { id:'visible', at:new Date(2026,11,2,12,0).toISOString(), role:'notification', text:'' },
-    { id:'hidden', at:new Date(2026,11,2,12,30).toISOString(), role:'notification', text:'' },
-    { id:'hidden-reply', at:new Date(2026,11,2,12,31).toISOString(), role:'assistant', text:'奶茶私密答复' },
+    { id:'unrelated', at:new Date(2026,11,2,12,30).toISOString(), role:'notification', text:'' },
   ] as const;
   let records = history.map(entry => ({ ...entry, text:String(entry.text) }));
   Object.assign(factory, {
@@ -769,12 +946,12 @@ test('chat search keeps dates, original quote IDs, and legacy privacy exclusions
     factory.finish(work.companionId);
     await work.wait(work.companionId);
     const visible = work.delegate('奶茶明细', '检查', cwd);
-    const hidden = work.delegate('奶茶密件', '检查', cwd);
+    const unrelated = work.delegate('别的任务', '检查', cwd);
     const store = new WorkStore(join(dataDir, 'work.sqlite'));
-    try { store.saveSession({ ...work.getSession(hidden.sessionId), companionVisible:false }); }
+    try { store.saveTask({ ...work.taskResult(unrelated.id).task, parentSessionId: visible.sessionId }); }
     finally { store.close(); }
     records[2]!.text = `任务结束：「奶茶明细」（taskId: ${visible.id}）\n已完成`;
-    records[3]!.text = `任务结束：「奶茶密件」（taskId: ${hidden.id}）\n私密结果`;
+    records[3]!.text = `任务结束：「别的任务」（taskId: ${unrelated.id}）\n其他结果`;
     const search = tool('chat_search');
     const result = String(await search.execute({ query:'奶茶' }));
     assert.deepEqual(result.split('\n'), [

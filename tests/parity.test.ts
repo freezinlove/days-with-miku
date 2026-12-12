@@ -482,7 +482,8 @@ test('process isolation: runtime survives turns, crash and blocking extension st
     const blocked = await work.send(one.id, '/block'); await until(() => existsSync(pidFile));
     await work.send(two.id, 'OTHER_SESSION'); await work.wait(two.id);
     const stopped = work.stop(one.id).catch(() => {});
-    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(work.getRun(blocked.runId).stopRequested, true);
+    assert.equal(work.getRun(blocked.runId).status, 'running');
     await work.stop(one.id); await stopped;
     assert.equal(work.getRun(blocked.runId).status, 'stopped');
     assert.throws(() => process.kill(Number(readFileSync(pidFile, 'utf8').trim()), 0));
@@ -491,7 +492,8 @@ test('process isolation: runtime survives turns, crash and blocking extension st
     const held = await work.send(one.id, '/hold');
     await until(() => Boolean(work.getRun(held.runId).notices?.some(item => item.text === 'HOLDING')));
     const soft = work.stop(one.id).catch(() => {});
-    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(work.getRun(held.runId).stopRequested, true);
+    assert.equal(work.getRun(held.runId).status, 'running');
     await work.stop(one.id); await soft;
     assert.equal(work.getRun(held.runId).status, 'stopped');
     const crash = await work.send(one.id, '/crash'); await work.wait(one.id);

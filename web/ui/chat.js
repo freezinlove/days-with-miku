@@ -42,14 +42,7 @@ export function userWords(input, message) {
     const notes = message.notes?.length ? ' · ' + message.notes.length + ' 条批注' : '';
     return { text: message.text, ref: '关于 <b>' + esc(message.title) + '</b>' + file + step + notes };
   }
-  // Older histories stored the task context only in the model input.
-  if (!input.startsWith('（用户在看后台任务「')) return { text: input };
-  const title = /「(.+?)」/.exec(input)?.[1] ?? '';
-  const step = /引用第 (\d+) 步/.exec(input)?.[1];
-  const notes = (input.match(/^\d+\. /gm) || []).length;
-  const said = /用户原话：([\s\S]*)$/.exec(input)?.[1] ?? '';
-  const ref = `关于 <b>${esc(title)}</b>` + (step ? ` · 第 ${step} 步` : '') + (notes ? ` · ${notes} 条批注` : '');
-  return { text: said, ref };
+  return { text: input };
 }
 
 // In the user's own words an absolute path shows as a small chip with its name; the text is unchanged.

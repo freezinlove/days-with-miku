@@ -24,7 +24,11 @@ async function bench(root, count) {
   document.querySelector('#loading').hidden = true;
   const calls = [];
   const files = { pick: async () => Array.from({ length: 12 }, (_, i) => 'a' + (i + 1) + '.txt') };
-  const chat = createChat({ store, onSent() {}, api: async path => calls.push(path), desktop: { files } });
+  let failure;
+  const chat = createChat({ store, onSent() {}, api: async path => {
+    calls.push(path);
+    if (failure && path === '/messages') throw Error(failure);
+  }, desktop: { files } });
   const runs = Array.from({ length: count }, (_, i) => ({
     id: 'r' + i, sessionId: 'main', source: 'user', status: 'returned',
     startedAt: new Date(i * 60000).toISOString(), endedAt: new Date(i * 60000 + 3000).toISOString(),
@@ -55,7 +59,11 @@ async function bench(root, count) {
     const { taskPanel } = await import(root + 'web/ui/tasks.js');
     const panel = document.getElementById('ws');
     panel.hidden = false;
-    const api = async () => ({ steps: [{ tool: 'bash', detail: 'fixture', output: 'quoted output' }], changes: [] });
+    let stops = 0;
+    const api = async path => {
+      if (path === '/sessions/worker/stop') { stops++; return; }
+      return { steps: [{ tool: 'bash', detail: 'fixture', output: 'quoted output' }], changes: [] };
+    };
     const cleanup = taskPanel({ store, chat, api }).render(panel, { id: 't' }, {});
     await Promise.resolve();
     const source = panel.querySelector('.out');
@@ -71,11 +79,37 @@ async function bench(root, count) {
     store.apply({ type: 'text', text: 'x', sessionId: 'other', runId: 'other-run', seq: ++seq });
     await Promise.resolve();
     data.notePreserved = panel.querySelector('.quote textarea')?.value === 'draft';
+    panel.querySelector('[data-stop]').click();
+    if (!panel.querySelector('.tb').textContent.includes('正在停止') ||
+        !panel.querySelector('[data-stop]').textContent.includes('强制停止')) throw Error('Missing immediate stop feedback');
+    const update = status => store.apply({ type: 'run', seq: ++seq, runId: 'worker-run', sessionId: 'worker',
+      run: { ...runs.at(-1), status, stopRequested: true } });
+    update('running'); await Promise.resolve();
     cleanup();
+    const closeTask = taskPanel({ store, chat, api }).render(panel, { id: 't' }, {});
+    if (!panel.querySelector('[data-stop]').textContent.includes('强制停止')) throw Error('Missing persisted stop state');
+    panel.querySelector('[data-stop]').click();
+    update('stopped'); await Promise.resolve();
+    if (stops !== 2 || panel.querySelector('[data-stop]')) throw Error('Wrong stop count or stale action');
+    data.stopFeedback = true;
+    closeTask();
     document.getElementById('attach-btn').click();
     document.querySelector('[data-pick=file]').click();
     await Promise.resolve();
     data.fileWarning = document.getElementById('stream').textContent.includes('多出的 2 个没有加上');
+    chat.reference({ taskId: 't', quote: 'quoted output', step: 0 });
+    const input = document.getElementById('input');
+    input.value = 'kept draft';
+    for (failure of ['未接收原因', '发送结果待确认']) {
+      document.getElementById('send-btn').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (!document.getElementById('stream').textContent.includes(failure) || input.value !== 'kept draft' ||
+          chat.context()?.quote !== 'quoted output' || !document.querySelector('[data-clear-files]')) throw Error('Draft lost on ' + failure);
+    }
+    if (calls.filter(path => path === '/messages').length !== 2) throw Error('Unexpected retry');
+    data.draftPreserved = true;
+    failure = undefined;
+    calls.length = 0;
     chat.setEnabled(false, 'fixture');
     document.querySelector('[data-sticker]').click();
     data.stickerSentWhenDisabled = calls.includes('/messages');

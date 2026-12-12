@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
 import { loadConfig } from '../src/config.js';
@@ -8,6 +9,28 @@ import { events, request } from '../src/client.js';
 import type { AboutYou, ResourceInfo, ServerEvent, SkillsOverview } from '../src/protocol.js';
 import type { MessageReceipt, RunRecord, ScheduleRecord, TaskRecord } from '../src/work/index.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
+
+test('a lost message receipt is uncertain, never retried or confused with explicit rejection', async () => {
+  const tmp = temporary();
+  let posts = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      if (++posts === 1) return res.destroy();
+      res.writeHead(400); res.end(JSON.stringify({ error: '未接收原因' }));
+    });
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+    writeFileSync(join(tmp.root, 'server.json'), JSON.stringify({ port: addr.port, token: 'test' }));
+    const send = () => request(tmp.root, '/messages', { text: '同一段文字' });
+    await assert.rejects(send, /发送结果待确认/);
+    assert.equal(posts, 1);
+    await assert.rejects(send, /未接收原因/);
+    assert.equal(posts, 2);
+  } finally { server.closeAllConnections(); server.close(); tmp.cleanup(); }
+});
 
 test('about-you HTTP reads missing and exact text, saves and clears before invalidating', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state'));

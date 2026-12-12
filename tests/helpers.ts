@@ -1,32 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { copyFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout } from 'node:timers/promises';
 import type { ExecutionFactory, ExecutionSession, RunResult } from '../src/harness/index.js';
-import { Snapshots } from '../src/workspace/snapshots.js';
-import { WorkspaceStore, type WorkspaceRecord } from '../src/workspace/store.js';
 
 // Pi also discovers user-level resources such as ~/.agents/skills. Tests never see the real home.
 process.env.HOME = mkdtempSync(join(tmpdir(), 'miku-test-home-'));
-
-// Seed the old on-disk format directly. Production no longer creates copies.
-export async function legacyWorkspace(dataDir: string, source: string, title = 'legacy'): Promise<WorkspaceRecord> {
-  const id = randomUUID(), baselineId = randomUUID(), createdAt = new Date().toISOString();
-  const cwd = join(dataDir, 'workspaces', id);
-  mkdirSync(cwd, { recursive: true });
-  const files = await new Snapshots(dataDir).capture(source);
-  for (const name of Object.keys(files)) {
-    mkdirSync(dirname(join(cwd, name)), { recursive: true });
-    copyFileSync(join(source, name), join(cwd, name));
-  }
-  const workspace: WorkspaceRecord = { id, title, source, cwd, kind: 'copy', status: 'ready', baselineId, createdAt };
-  const store = new WorkspaceStore(join(dataDir, 'work.sqlite'));
-  try { store.saveRevision({ id: baselineId, workspaceId: id, createdAt, files }); store.saveWorkspace(workspace); }
-  finally { store.close(); }
-  return workspace;
-}
 
 export function temporary() {
   // Windows runners can supply TEMP as an 8.3 alias. Use the same path as fs.promises.realpath.

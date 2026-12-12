@@ -10,8 +10,7 @@ import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
 import type { Snapshot } from '../src/protocol.js';
 import { openTerminal } from '../src/terminal/index.js';
-import { ControlledFactory, legacyWorkspace, temporary, until } from './helpers.js';
-import { WorkspaceManager } from '../src/workspace/index.js';
+import { ControlledFactory, temporary, until } from './helpers.js';
 import type { ExecutionFactory, InteractionAnswer } from '../src/harness/index.js';
 
 // Real Pi rendering/input components on a virtual terminal. No real model or OS IME.
@@ -466,44 +465,6 @@ test('TUI queues next-turn input, continues a returned worker and shows direct r
     terminal.key('\r');
     assert.match(screen(app), /已经修改 note.md/);
     assert.equal(readFileSync(join(config.workspace, 'note.md'), 'utf8'), '直接生效');
-    assert.ok(!('files' in app.state.snapshot));
-    terminal.key('\x1b');
-    terminal.send('/deliveries');
-    await until(() => screen(app!).includes('暂无历史副本'));
-    assert.match(screen(app), /新任务直接修改项目文件/);
-  } finally { await app?.close(); await backend.close(); tmp.cleanup(); }
-});
-
-test('TUI loads legacy records separately and preserves apply/undo without putting files into conversation snapshots', async () => {
-  const tmp = temporary(), factory = new ControlledFactory();
-  const config = { ...loadConfig(tmp.dir('state')), workspace: tmp.dir('project') };
-  writeFileSync(join(config.workspace, 'note.txt'), 'original');
-  const copy = await legacyWorkspace(config.dataDir, config.workspace, '历史改动');
-  writeFileSync(join(copy.cwd, 'note.txt'), 'old candidate');
-  const legacy = new WorkspaceManager(config.dataDir);
-  try { await legacy.checkpoint(copy.id); } finally { await legacy.close(); }
-  const backend = await startServer(config, factory), terminal = new TestTerminal();
-  let app: App | undefined;
-  try {
-    app = await openTerminal({ dataDir: config.dataDir, terminal });
-    await until(() => app!.state.connected);
-    assert.ok(!('files' in app.state.snapshot));
-    terminal.send('/deliveries');
-    await until(() => screen(app!).includes('历史改动'));
-    terminal.key('\r');
-    terminal.key('\x1b[B'); // info, revision
-    terminal.key('\r');
-    await until(() => screen(app!).includes('应用到原项目'));
-    terminal.key('\x1b[B'); terminal.key('\r');
-    await until(() => app!.state.notice.includes('文件版本已应用'));
-    assert.equal(readFileSync(join(config.workspace, 'note.txt'), 'utf8'), 'old candidate');
-    terminal.send('/deliveries');
-    await until(() => screen(app!).includes('有已应用版本'));
-    terminal.key('\r');
-    terminal.key('\x1b[B'); // info, undo
-    terminal.key('\r');
-    await until(() => app!.state.notice.includes('文件操作已撤回'));
-    assert.equal(readFileSync(join(config.workspace, 'note.txt'), 'utf8'), 'original');
     assert.ok(!('files' in app.state.snapshot));
   } finally { await app?.close(); await backend.close(); tmp.cleanup(); }
 });

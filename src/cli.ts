@@ -82,7 +82,7 @@ async function chat(id?: string): Promise<void> {
       const value = line.trim();
       try {
         if (value === '/quit') break;
-        if (value === '/help') console.log('主对话可直接插话，工作会话忙时默认排队。/sessions  /tasks  /rename 新名称  /use ID  /main  /stop [ID]  /steer 新要求  /queue [下一轮要求]  /guide 排队消息ID  /cancel 排队消息ID  /resume [ID]  /result 任务ID  /skills  /refine  /resources  /mcp  /quit；其他命令交给 Pi。');
+        if (value === '/help') console.log('忙时普通输入排到下一轮，/steer 可引导当前轮。/sessions  /tasks  /rename 新名称  /use ID  /main  /stop [ID]  /steer 新要求  /queue [下一轮要求]  /guide 排队消息ID  /cancel 排队消息ID  /resume [ID]  /result 任务ID  /skills  /refine  /resources  /mcp  /quit；其他命令交给 Pi。');
         else if (value === '/sessions' || value === '/tasks') {
           const state = await request<Snapshot>(config.dataDir, '/snapshot');
           console.log(JSON.stringify(value === '/sessions' ? state.sessions : state.tasks.map(task => ({ ...task, status: state.runs.find(run => run.id === task.runId)?.status })), null, 2));
@@ -119,8 +119,6 @@ async function chat(id?: string): Promise<void> {
         else if (value.startsWith('/steer ')) console.log(await request(config.dataDir, '/messages', { sessionId: selected, text: value.slice(7), mode: 'steer' }));
         else if (value === '/resume' || value.startsWith('/resume ')) console.log(await request(config.dataDir, `/sessions/${value.slice(7).trim() || selected}/resume`, {}));
         else if (value.startsWith('/result ')) console.log(JSON.stringify(await request(config.dataDir, `/tasks/${value.slice(8).trim()}`), null, 2));
-        else if (value === '/deliveries') console.log(JSON.stringify(await request(config.dataDir, '/deliveries'), null, 2));
-        else if (value === '/checkpoint') console.log(await request(config.dataDir, `/sessions/${selected}/checkpoint`, {}));
         else if (value) {
           const receipt = await request<MessageReceipt>(config.dataDir, '/messages', { sessionId: selected, text: value });
           if (selected !== snapshot.companionId) console.log(`[已接收 ${receipt.runId} · ${receipt.delivery}]`);
@@ -160,12 +158,6 @@ try {
       console.log(await request(config.dataDir, '/messages', { sessionId: state.companionId, text: args.join(' ') })); break;
     }
     case 'rename': console.log(await request(config.dataDir, `/sessions/${args[0]}/title`, { title: args.slice(1).join(' ') })); break;
-    case 'deliveries': console.log(JSON.stringify(await request(config.dataDir, '/deliveries'), null, 2)); break;
-    case 'checkpoint': console.log(await request(config.dataDir, `/sessions/${args[0]}/checkpoint`, {})); break;
-    case 'diff': console.log(JSON.stringify(await request(config.dataDir, `/revisions/${args[0]}/diff`), null, 2)); break;
-    case 'apply': console.log(await request(config.dataDir, `/revisions/${args[0]}/apply`, {})); break;
-    case 'undo': console.log(await request(config.dataDir, `/operations/${args[0]}/undo`, {})); break;
-    case 'recover': console.log(await request(config.dataDir, `/operations/${args[0]}/recover`, { action: args[1] })); break;
     case 'skills': console.log(JSON.stringify(await skillCommand(args), null, 2)); break;
     case 'refine': console.log(await request(config.dataDir, '/skills/review', { sessionId: args[0], focus: args.slice(1).join(' ') || undefined })); break;
     case 'resources': console.log(JSON.stringify(await request(config.dataDir, '/resources'), null, 2)); break;
@@ -193,7 +185,7 @@ try {
     default:
       console.log('技能：skills | skills diff|approve|reject|undo <候选ID> | refine <sessionId> [关注点]');
       console.log('定时：schedules | schedule <名称> <工作目录> <when> <目标> [时区] | schedule-control <ID> pause|resume|remove');
-      console.log('资源：resources | install <Skill、MCP JSON 或 Pi 包来源> | uninstall <资源列表中的包来源>\n待发送：queue <sessionId> 查看；guide <sessionId> <消息ID> 立即引导；cancel <sessionId> <消息ID> 取消。主对话可直接插话，工作会话忙时默认排队。');
-      console.log('Days with Miku\n先 npm run build，然后 npm run cli -- <命令>\ninit | doctor | start | chat [sessionId] [--plain] | tui [sessionId] | status | shutdown\nsend <主对话输入> | rename <sessionId> <新名称> | message <sessionId> <输入>\nsteer <sessionId> <要求> | queue <sessionId> <下一轮要求> | stop <sessionId> | resume <sessionId>\nrun <runId> | task <taskId> | history <sessionId> [offset]\ndeliveries | checkpoint <sessionId> | diff <revisionId> | apply <revisionId>\nundo <operationId> | recover <operationId> finish|rollback');
+      console.log('资源：resources | install <Skill、MCP JSON 或 Pi 包来源> | uninstall <资源列表中的包来源>\n待发送：queue <sessionId> 查看；guide <sessionId> <消息ID> 立即引导；cancel <sessionId> <消息ID> 取消。忙时普通输入排到下一轮，/steer 可引导当前轮。');
+      console.log('Days with Miku\n先 npm run build，然后 npm run cli -- <命令>\ninit | doctor | start | chat [sessionId] [--plain] | tui [sessionId] | status | shutdown\nsend <主对话输入> | rename <sessionId> <新名称> | message <sessionId> <输入>\nsteer <sessionId> <要求> | queue <sessionId> <下一轮要求> | stop <sessionId> | resume <sessionId>\nrun <runId> | task <taskId> | history <sessionId> [offset]');
   }
 } catch (error) { console.error(redactError(error, config)); process.exitCode = 1; }

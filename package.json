@@ -13,7 +13,7 @@
     "cli": "node dist/cli.js",
     "check": "tsc -p tsconfig.check.json && node scripts/check-boundaries.mjs",
     "test": "tsx --test --test-force-exit tests/config.test.ts tests/work.test.ts",
-    "test:all": "tsx --test --test-force-exit tests/*.test.ts",
+    "test:all": "tsx --test tests/*.test.ts",
     "sim:day": "tsx --test tests/companion-day.test.ts",
     "scene": "node scripts/scene-preview.mjs",
     "scene:build": "python scripts/build-scene-assets.py",

@@ -31,7 +31,6 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
     config = first as AppConfig;
     activeKey = typeof third === 'string' ? third : undefined;
     factory ??= new PiSessionFactory(config, activeKey, webAccess === true);
-    factory.setModelConnection(config.model, activeKey);
     const options = second as Parameters<ExecutionFactory['open']>[0];
     session = await factory.open({ ...options,
       onEvent: event => send({ type: 'event', event }),

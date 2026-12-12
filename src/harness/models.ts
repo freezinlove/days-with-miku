@@ -30,22 +30,20 @@ function indexModels(runtime: ModelRuntime, relays: Set<string>) {
   return byId;
 }
 
-export function configureModel(runtime: ModelRuntime, config: ModelConfig, allowIncomplete = false): void {
+export function configureModel(runtime: ModelRuntime, config: ModelConfig): void {
   if (!config.baseUrl) return;
   const url = new URL(config.baseUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('模型 baseUrl 必须为不含凭据的 HTTP(S) 地址');
   const existing = runtime.getModel(config.provider, config.model);
   const model = describe(config, existing, existing ?? agrees(runtime.getModels().filter(m => m.id === config.model)));
-  if (!model && allowIncomplete) return;
-  if (!model) throw Error(`模型 ${config.provider}/${config.model} 缺少能力描述，请配置基础模型或补充能力。`);
+  if (!model) return;
   runtime.registerProvider(config.provider, { baseUrl: config.baseUrl, api: model.api,
     authHeader: existing ? runtime.getCompatibilityRequestConfig(existing).authHeader : model.api !== 'anthropic-messages',
     models: [...runtime.getAllModels(config.provider).filter(m => m.id !== model.id), model] });
 }
 
 export async function registerConnections(runtime: ModelRuntime, config: AppConfig) {
-  // Execution children consume the normalized book without migrating it on disk.
-  const book = readBook(config, false);
+  const book = readBook(config);
   const relays = new Set(book.connections.map(c => c.id));
   const byId = indexModels(runtime, relays);
   const catalogModel = (api: string, id: string) => byId.get(id)?.find(model => model.api === api);
@@ -60,8 +58,7 @@ export async function registerConnections(runtime: ModelRuntime, config: AppConf
     const models = [...new Set([...c.models, ...c.retired ?? []])].map(id => {
       const m = overrides.get(id);
       const existing = c.legacy ? runtime.getModel(c.id, id) : undefined;
-      const base = m?.base && !relays.has(m.base.provider) ? runtime.getModel(m.base.provider, m.base.id) : undefined;
-      const source = base ?? existing ?? catalogModel(c.api, id) ?? (id.includes('/') ? catalogModel(c.api, id.split('/').at(-1)!) : undefined);
+      const source = existing ?? catalogModel(c.api, id) ?? (id.includes('/') ? catalogModel(c.api, id.split('/').at(-1)!) : undefined);
       const remote = Object.hasOwn(c.metadata ?? {}, id) ? c.metadata?.[id] : undefined;
       const contextWindow = m?.contextWindow ?? source?.contextWindow ?? remote?.contextWindow ?? 272000;
       const maxTokens = Math.min(contextWindow, m?.maxTokens ?? source?.maxTokens ?? remote?.maxTokens ?? 32000);

@@ -578,7 +578,17 @@ export async function checkCompanionFlow(window, shotsDir) {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: files });
       try {
         await chat();
-        await click('#attach-btn'); await click('[data-pick="file"]');
+        await click('#attach-btn');
+        // The popover becomes visible before its toggle handler positions it.
+        const file = await until(`(() => {
+          const menu = document.querySelector('#attach-menu:popover-open');
+          if (!menu?.style.bottom) return;
+          const button = menu.querySelector('[data-pick="file"]');
+          const r = button.getBoundingClientRect();
+          const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
+          if (button.contains(document.elementFromPoint(x, y))) return { x, y };
+        })()`, '文件菜单定位且可点击');
+        clickAt(file);
         await until(has('#stream .sys', '一次最多 10 个附件，多出的 2 个没有加上'), '超出 10 个的提示');
         const names = await read('document.querySelector("[data-clear-files]")?.previousElementSibling?.textContent || ""');
         assert.equal(names.split('、').length, 10, '只加上 10 个');

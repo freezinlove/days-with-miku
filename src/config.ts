@@ -62,9 +62,7 @@ export function loadConfig(dataDir?: string): AppConfig {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('config.json 必须是对象');
   const model = input.model ?? {};
   if (typeof model !== 'object' || Array.isArray(model)) throw new Error('model 必须是对象');
-  for (const key of ['personaPath']) {
-    if (input[key] !== undefined && typeof input[key] !== 'string') throw new Error(`${key} 必须是字符串`);
-  }
+  if (input.personaPath !== undefined && typeof input.personaPath !== 'string') throw new Error('personaPath 必须是字符串');
   for (const key of ['provider', 'model', 'apiKeyEnv', 'apiKeyFile', 'baseUrl', 'api']) {
     if (model[key] !== undefined && typeof model[key] !== 'string') throw new Error(`model.${key} 必须是字符串`);
   }
@@ -84,7 +82,6 @@ export function loadConfig(dataDir?: string): AppConfig {
   if (model.input !== undefined && (!Array.isArray(model.input) || !model.input.length || model.input.some((value: unknown) => value !== 'text' && value !== 'image'))) throw new Error('model.input 必须为 text／image 数组');
   return {
     dataDir,
-    // Old workspace remains in the user's file but no longer chooses task cwd.
     // A persona edited in the desktop settings lives with the user's data, not in the installation.
     personaPath: input.personaPath ? resolve(installationDir, input.personaPath)
       : existsSync(resolve(dataDir, 'persona.md')) ? resolve(dataDir, 'persona.md') : resolve(installationDir, 'personas/miku.md'),
@@ -120,54 +117,9 @@ export function redactError(error: unknown, config: AppConfig, activeKey?: strin
   return text.replace(/(Bearer\s+)\S+/gi, '$1[redacted]');
 }
 
-/** What the desktop settings edit: one connection, either a Pi preset provider or a compatible endpoint. */
-export interface ModelSettings {
-  kind: 'preset' | 'openai-compatible' | 'anthropic-compatible';
-  provider?: string; model: string; baseUrl?: string; apiKey?: string;
-}
-const compatible = { 'openai-compatible': 'openai-completions', 'anthropic-compatible': 'anthropic-messages' } as const;
-
-export function describeModel(model: ModelConfig): Omit<ModelSettings, 'apiKey'> {
-  const kind = model.baseUrl ? (model.api === 'anthropic-messages' ? 'anthropic-compatible' : 'openai-compatible') : 'preset';
-  return { kind, provider: kind === 'preset' ? model.provider : undefined, model: model.model, baseUrl: model.baseUrl };
-}
-
-/** The model section that settings would write; existing key sources are kept unless a new key is given. */
-export function modelFromSettings(previous: ModelConfig, input: ModelSettings, dataDir: string): ModelConfig {
-  if (!input.model.trim()) throw new Error('请填写模型名');
-  const sameEndpoint = input.kind === 'preset'
-    ? !previous.baseUrl && previous.provider === input.provider
-    : !!previous.baseUrl && new URL(previous.baseUrl).href.replace(/\/$/, '') === new URL(input.baseUrl ?? '').href.replace(/\/$/, '');
-  const keep = input.apiKey ? { apiKeyFile: resolve(dataDir, 'model-key') }
-    : sameEndpoint ? { ...(previous.apiKeyFile && { apiKeyFile: previous.apiKeyFile }), ...(previous.apiKeyEnv && { apiKeyEnv: previous.apiKeyEnv }) } : {};
-  // Capabilities written for the same model stay with it.
-  const same = sameEndpoint && previous.model === input.model.trim()
-    ? Object.fromEntries((['contextWindow', 'maxTokens', 'input', 'reasoning'] as const).filter(key => previous[key] !== undefined).map(key => [key, previous[key]])) : {};
-  if (input.kind === 'preset') {
-    if (!input.provider) throw new Error('请选择服务商');
-    return { provider: input.provider, model: input.model.trim(), ...keep, ...same };
-  }
-  const url = new URL(input.baseUrl ?? '');
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('接口地址必须是不含凭据的 http(s) 地址');
-  return { provider: input.kind, model: input.model.trim(), baseUrl: url.toString().replace(/\/$/, ''), api: compatible[input.kind], ...keep, ...same };
-}
-
-function updateConfigFile(dataDir: string, update: (input: Record<string, unknown>) => Record<string, unknown>): void {
+export function saveSkillWriteApproval(dataDir: string, writeApproval: boolean): void {
   const path = resolve(dataDir, 'config.json');
   const input = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  writeFileSync(path, JSON.stringify(update(input), null, 2) + '\n');
-}
-
-/** Write the model section of config.json, and the key file when a new key is given. Other settings are kept. */
-export function saveModelConfig(dataDir: string, model: ModelConfig, apiKey?: string): void {
-  updateConfigFile(dataDir, input => {
-    if (apiKey) writeFileSync(resolve(dataDir, 'model-key'), apiKey.trim() + '\n', { mode: 0o600 });
-    return { ...input, model };
-  });
-}
-
-export function saveSkillWriteApproval(dataDir: string, writeApproval: boolean): void {
-  updateConfigFile(dataDir, input => ({ ...input,
-    skills: { ...(input.skills as Record<string, unknown> | undefined), write_approval: writeApproval },
-  }));
+  input.skills = { ...input.skills, write_approval: writeApproval };
+  writeFileSync(path, JSON.stringify(input, null, 2) + '\n');
 }

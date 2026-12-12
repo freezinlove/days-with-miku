@@ -1,14 +1,13 @@
-import { isDeepStrictEqual } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describeModel, loadConfig, modelFromSettings, readApiKey, redactError, saveModelConfig, type AppConfig, type ModelSettings } from './config.js';
+import { loadConfig, readApiKey, redactError, type AppConfig } from './config.js';
 import { companionTools, contextMessage, loadCompanionPrompt, type MessageContext } from './companion/index.js';
 import { configuredModel, PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
 import { WorkService } from './work/index.js';
-import { deleteConnection, desktopProviders, discoverDraft, recordModelTest, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
+import { deleteConnection, desktopProviders, discoverDraft, recordModelTest, requireActiveModel, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
 import { Arcade } from './arcade.js';
 import { Pomodoro } from './pomodoro.js';
 import type { AboutYou, ConnectionInfo, DesktopModelRequest, DiscoverRequest, PresetSaveRequest, RelaySaveRequest, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
@@ -53,7 +52,7 @@ function acquireLock(path: string): void {
 }
 
 export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number) {
-  let activeKey = readApiKey(config);
+  const activeKey = readApiKey(config);
   const formatError = (error: unknown) => redactError(error, config, activeKey);
   const accounts = new PiAccounts(factory, formatError);
   const lockPath = resolve(config.dataDir, 'server.lock');
@@ -120,14 +119,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'details') return json(response, 200, await work.details(parts[1]));
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'entries') return json(response, 200, await work.entries(parts[1]));
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'models') return json(response, 200, await work.models(parts[1]));
-      if (url.pathname === '/deliveries') return json(response, 200, work.listWorkspaces());
-      if (parts[0] === 'revisions' && parts[1] && parts[2] === 'diff') return json(response, 200, await work.revisionDiff(parts[1]));
       if (parts[0] === 'runs' && parts[1]) return json(response, 200, work.getRun(parts[1]));
       if (parts[0] === 'tasks' && parts[1] && parts[2] === 'steps') return json(response, 200, await work.taskSteps(parts[1], url.searchParams.get('runId') ?? undefined));
       if (parts[0] === 'tasks' && parts[1]) return json(response, 200, work.taskResult(parts[1]));
       if (url.pathname === '/persona') return json(response, 200, persona());
       if (url.pathname === '/about-you') return json(response, 200, work.aboutYou() satisfies AboutYou);
-      if (url.pathname === '/model-config') return json(response, 200, await modelSettings());
       if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
       if (url.pathname === '/desktop-providers' || url.pathname === '/desktop-models') {
         await modelSave;
@@ -188,12 +184,15 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         const save = modelSave.then(() => deleteConnection(config, text(input, 'provider')));
         modelSave = save.catch(() => {});
         await save;
+        work.connectionsChanged();
         return json(response, 200, { ok: true });
       }
       if (url.pathname === '/connections') {
         const save = modelSave.then(() => saveConnection(config, input as unknown as RelaySaveRequest));
         modelSave = save.then(() => {}, () => {});
-        return json(response, 200, await save);
+        const saved = await save;
+        work.connectionsChanged();
+        return json(response, 200, saved);
       }
       if (url.pathname === '/connections/preset') {
         const save = modelSave.then(() => savePresetKey(config, factory, input as unknown as PresetSaveRequest));
@@ -210,7 +209,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         const model = { provider: text(input, 'provider'), id: text(input, 'id') };
         if (!factory.testModel) throw Error('当前执行器不支持连接测试');
         const test = factory.testModel.bind(factory);
-        const save = modelSave.then(async () => { await test(model); recordModelTest(config, model.provider, model.id); });
+        const save = modelSave.then(async () => {
+          requireActiveModel(config.dataDir, model);
+          await test(model);
+          recordModelTest(config, model.provider, model.id);
+        });
         modelSave = save.catch(() => {});
         await save;
         return json(response, 200, { ok: true });
@@ -272,16 +275,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         }
         throw new Error('未知资源操作。');
       }
-      const workspaceId = input.workspaceId === undefined ? undefined : text(input, 'workspaceId');
-      if (url.pathname === '/tasks') return json(response, 202, work.delegate(text(input, 'title'), text(input, 'goal'), workspaceId ? undefined : text(input, 'cwd'),
-        { workspaceId, attachments: input.attachments as string[] | undefined }));
-      if (parts[0] === 'sessions' && parts[1] && parts[2] === 'checkpoint') return json(response, 201, await work.checkpoint(parts[1]));
-      if (parts[0] === 'revisions' && parts[1] && parts[2] === 'apply') return json(response, 200, await work.applyRevision(parts[1]));
-      if (parts[0] === 'operations' && parts[1] && parts[2] === 'undo') return json(response, 200, await work.undoOperation(parts[1]));
-      if (parts[0] === 'operations' && parts[1] && parts[2] === 'recover') {
-        if (input.action !== 'finish' && input.action !== 'rollback') throw new Error('action 必须为 finish 或 rollback');
-        return json(response, 200, await work.recoverOperation(parts[1], input.action));
-      }
+      if (url.pathname === '/tasks') return json(response, 202, work.delegate(text(input, 'title'), text(input, 'goal'), text(input, 'cwd'),
+        { attachments: input.attachments as string[] | undefined }));
       if (url.pathname === '/messages') {
         const id = text(input, 'sessionId', work.companionId);
         if (input.mode !== undefined && input.mode !== 'steer' && input.mode !== 'followUp') throw new Error('mode 必须为 steer 或 followUp');
@@ -304,12 +299,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 202, { accepted: true, message: '已请求停止；最终状态以运行记录为准' });
       }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'resume') return json(response, 202, await work.resume(parts[1]));
-      if (url.pathname === '/model-config') {
-        const save = modelSave.then(() => updateModel(input as unknown as ModelSettings));
-        modelSave = save.catch(() => {});
-        await save;
-        return json(response, 200, await modelSettings());
-      }
       if (url.pathname === '/persona') {
         const custom = resolve(config.dataDir, 'persona.md');
         if (input.reset === true) { if (existsSync(custom)) unlinkSync(custom); }
@@ -323,43 +312,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       }
     }
     json(response, 404, { error: '接口不存在' });
-  }
-
-  async function updateModel(settings: ModelSettings) {
-    if (!['preset', 'openai-compatible', 'anthropic-compatible'].includes(settings.kind)) throw new Error('未知的服务商类型');
-    if (typeof settings.model !== 'string' || !settings.model.trim()) throw new Error('请填写模型名');
-    if (settings.apiKey !== undefined && typeof settings.apiKey !== 'string') throw new Error('API Key 必须为文本');
-    settings = { ...settings, apiKey: settings.apiKey?.trim() || undefined };
-    const saved = loadConfig(config.dataDir);
-    const savedKey = readApiKey(saved);
-    let next = modelFromSettings(saved.model, settings, config.dataDir);
-    const key = settings.apiKey ?? readApiKey({ ...saved, model: next });
-    const previous = describeModel(saved.model);
-    const sameConnection = previous.kind === settings.kind && previous.model === next.model && (settings.kind === 'preset'
-      ? previous.provider === next.provider : previous.baseUrl === settings.baseUrl?.trim() || previous.baseUrl === next.baseUrl);
-    if (sameConnection) {
-      if (key === savedKey) return;
-      // The desktop form exposes only a subset of a custom connection.
-      next = { ...saved.model, apiKeyFile: next.apiKeyFile };
-      delete next.apiKeyEnv;
-    }
-    await factory.checkModel?.(next);
-    saveModelConfig(config.dataDir, next, settings.apiKey);
-    if (isDeepStrictEqual(next, config.model) && key === activeKey) {
-      work.setModelWhenIdle(undefined);
-      return;
-    }
-    work.setModelWhenIdle(() => {
-      factory.setModelConnection?.(next, key);
-      config.model = next;
-      activeKey = key;
-    });
-  }
-
-  async function modelSettings() {
-    const saved = loadConfig(config.dataDir).model;
-    const key = Boolean(saved.apiKeyEnv && process.env[saved.apiKeyEnv]) || Boolean(saved.apiKeyFile && existsSync(resolve(config.dataDir, saved.apiKeyFile)));
-    return { pending: work.modelChangePending, current: { ...describeModel(saved), hasKey: key }, running: describeModel(config.model), presets: await factory.getModelPresets?.() ?? [] };
   }
 
   // The running companion keeps the persona it started with; an edit applies from the next backend start.
@@ -380,7 +332,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   }
 
   async function withContext(context: MessageContext, said: string) {
-    const { task } = work.taskResult(context.taskId);
+    const { task } = work.companionTask(context.taskId);
     const step = context.step === undefined ? undefined : (await work.taskSteps(task.id)).steps[context.step];
     if (context.step !== undefined && !step) throw new Error('引用的步骤不存在');
     if (!said.trim() && context.step === undefined && !context.notes?.length) throw new Error('输入不能为空');

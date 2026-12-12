@@ -39,6 +39,7 @@ export class WorkMemory {
 
   constructor(dir: string, private store: WorkStore, private id: string, private options: {
     now(): number; busy(): boolean; open(): Promise<ExecutionSession>; openReview(dir: string): Promise<ExecutionSession>;
+    modelRemoved?(): boolean;
     tidyChanged(): void; warn(error: unknown): void;
   }) { this.notes = new PersonalNotes(dir); }
 
@@ -72,19 +73,19 @@ export class WorkMemory {
     await this.reviewer?.abort().catch(() => {});
     await Promise.all([this.review,this.tidyJob]);
   }
-  private async reviewNotes(runs: RunRecord[], ownTime: RunRecord[], request?: string) {
+  private async reviewNotes(runs: RunRecord[], ownTime: RunRecord[]) {
     const pages = this.notes.reviewContext(new Date(this.options.now()));
     const entries = [...runs.flatMap(conversation), ...ownTime.map(run => ({
       at: run.endedAt!, text: ownTimeMaterial(new Date(run.endedAt!), run.result ?? ''),
     }))].sort((a, b) => a.at.localeCompare(b.at));
-    const material = [pages, ...entries.map(entry => entry.text), request].filter(Boolean).join('\n\n');
+    const material = [pages, ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
     const handle = await this.options.openReview(this.notes.dir);
     this.reviewer = handle;
     try {
       if (this.closing) return;
       await handle.run(material);
       if (!this.closing) this.save({ through:runs.at(-1)?.id ?? this.progress().through,
-        ownTimeThrough: ownTime.at(-1)?.id ?? this.progress().ownTimeThrough, request:undefined, forget:undefined });
+        ownTimeThrough: ownTime.at(-1)?.id ?? this.progress().ownTimeThrough });
     } finally { this.reviewer = undefined; await handle.dispose(); }
   }
   private async tidy(last: RunRecord, context: string) {
@@ -103,14 +104,13 @@ export class WorkMemory {
     const now = this.options.now();
     if (this.closing || now < this.nextCheck) return;
     this.nextCheck = now + minute;
+    if (this.options.modelRemoved?.()) return;
     const progress = this.progress();
     if (!this.review) {
-      // Finish any explicit request left pending by an older installation.
-      const previousRequest = progress.request ?? progress.forget;
       const runs = this.store.memoryRuns(this.id,progress.through);
       const ownTime = this.store.ownTimeRuns(progress.ownTimeThrough);
-      if (previousRequest || ownTime.length >= 3 || runs.filter(r => r.source === 'user' && r.status === 'returned').length >= 10) {
-        this.review = this.reviewNotes(runs, ownTime, previousRequest).catch(e => {
+      if (ownTime.length >= 3 || runs.filter(r => r.source === 'user' && r.status === 'returned').length >= 10) {
+        this.review = this.reviewNotes(runs, ownTime).catch(e => {
           if (!this.closing) this.options.warn(e);
         }).finally(() => { this.review = undefined; });
       }

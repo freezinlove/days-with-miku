@@ -179,25 +179,42 @@ test('while the companion replies, the next batch still waits two seconds after 
   factory.finish(id); await work.wait(id);
 });
 
-test('a completed task queues behind the waiting user turn and ignores typing once it is next', async t => {
+test('promoting a waiting batch keeps text accepted while steering was serialized', async t => {
+  const { work, id, factory, clock } = setup(t);
+  const first = await work.send(id, '开始');
+  clock.tick(work);
+  await until(() => factory.pending.has(id));
+  const queued = await work.send(id, '先说这句');
+  const promotion = work.send(id, { queuedRunId: queued.runId }, 'steer');
+  assert.deepEqual(await work.send(id, '再补一句'), queued);
+  assert.deepEqual(await promotion, { runId: first.runId, delivery: 'steering' });
+  assert.deepEqual(factory.steering, [{ id, text: '先说这句\n\n再补一句' }]);
+  assert.deepEqual(work.getRun(queued.runId).directives, ['再补一句']);
+  factory.finish(id); await work.wait(id);
+  clock.tick(work);
+  assert.equal(factory.inputs.length, 1);
+});
+
+test('a completed task stays pending through the waiting user turn, but a draft alone does not delay delivery', async t => {
   const { work, id, factory, clock, tmp } = setup(t, true);
   const user = await work.send(id, '我先说完');
   const task = work.delegate('任务', '立即开始', tmp.dir('project'));
   await until(() => factory.pending.has(task.sessionId));
-  factory.finish(task.sessionId, '任务结果'); await work.wait(task.sessionId);
+  factory.finish(task.sessionId, '任务结果'); await work.wait(task.sessionId); await work.wait(id);
   const mainRuns = () => work.snapshot().runs.filter(run => run.sessionId === id);
-  assert.deepEqual(mainRuns().map(run => [run.source, run.status]), [['user', 'queued'], ['notification', 'queued']]);
-  const notice = mainRuns()[1]!;
-  assert.deepEqual(notice.taskIds, [task.id]);
-  assert.equal(notice.reportedRuns?.[task.id], task.runId);
+  assert.deepEqual(mainRuns().map(run => [run.source, run.status]), [['user', 'queued']]);
+  assert.equal(work.taskResult(task.id).task.noticePending, true);
   assert.deepEqual(await work.send(id, '最后一句'), user);
   clock.tick(work, 1999);
-  assert.equal(mainRuns().length, 2);
+  assert.equal(mainRuns().length, 1);
   assert.equal(factory.inputs.filter(input => input.id === id).length, 0);
   clock.tick(work, 1);
   await until(() => factory.pending.has(id));
   work.typing(true);
   factory.finish(id); await work.wait(id);
+  const notice = mainRuns()[1]!;
+  assert.deepEqual(notice.taskIds, [task.id]);
+  assert.equal(notice.reportedRuns?.[task.id], task.runId);
   assert.deepEqual(factory.inputs.filter(input => input.id === id).map(input => input.text), ['我先说完\n\n最后一句', notice.input]);
   assert.match(notice.input, /任务结果/);
   assert.equal(work.taskResult(task.id).task.noticePending, false);

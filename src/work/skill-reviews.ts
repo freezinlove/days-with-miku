@@ -65,7 +65,7 @@ export class WorkSkillReviews {
   }
   diff(id: string, forCompanion = false) {
     const details = this.candidates.details(id);
-    if (forCompanion && !details.sources.every(s => this.allowed(s.sessionId))) throw new Error('候选的来源会话已排除');
+    if (forCompanion && !details.sources.every(s => this.allowed(s.sessionId))) throw new Error('这项候选的来源不支持复盘');
     return details;
   }
   decide(id: string, action: 'approve' | 'reject' | 'undo', forCompanion = false) {
@@ -82,8 +82,7 @@ export class WorkSkillReviews {
 
   allowed(id: string) {
     const session = this.store.session(id);
-    return !session.skillReview && !session.ownTime && (session.role === 'worker' || (session.role === 'user'
-      && session.companionVisible !== false && this.store.legacyReviewsEnabled));
+    return !session.skillReview && !session.ownTime && (session.role === 'worker' || session.role === 'user');
   }
 
   sources() {
@@ -177,15 +176,15 @@ export class WorkSkillReviews {
     const { sourceId, runIds } = session.skillReview!;
     const { ref, role } = this.store.session(sourceId);
     const end = this.store.run(runIds.at(-1)!).evidence?.end;
-    if (!ref || !end) return { text: () => this.legacyInput(session) };
+    if (!ref || !end) return { text: () => this.reviewFromRuns(session) };
     return { reviewSource: { ref, end }, text: () => [skillReviewPrompt, skillReviewToolNotice,
       role === 'worker' && skillReviewDelegationNote,
       focus && skillReviewFocus + '\n' + focus].filter(Boolean).join('\n\n') };
   }
 
-  private async legacyInput(session: SessionRecord) {
+  // A manual review can include turns without a Pi branch point.
+  private async reviewFromRuns(session: SessionRecord) {
     const { sourceId, runIds } = session.skillReview!;
-    if (!this.allowed(sourceId)) throw new Error('来源会话已排除');
     const source = this.store.session(sourceId);
     const materials = [];
     for (const id of runIds) {
@@ -195,7 +194,6 @@ export class WorkSkillReviews {
         ? await this.options.factory.readEvidence(source.ref, range) : undefined;
       materials.push(trace?.length ? { trace } : { input: run.input, corrections: run.directives, finalReply: run.result });
     }
-    if (!this.allowed(sourceId)) throw new Error('来源会话已排除');
     return JSON.stringify({ work: materials });
   }
 

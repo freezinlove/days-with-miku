@@ -418,8 +418,10 @@ test('outreach uses one 25–35 minute draw, 45–90 minute musing, and doubles 
           assert.deepEqual(o.unanswered(at + wait), { count: misses, sinceMs: wait });
           o.attempt(); at += wait; o.finished(at, true, true);
         }
-        assert.equal(o.userMessage(at + 10 * min), 10 * min);
-        assert.equal(o.userMessage(at + 11 * min), undefined);
+        const afterCommit = o.saveUserMessage(at + 10 * min);
+        assert.ok(o.unanswered(at + 10 * min));
+        assert.equal(afterCommit?.(), 10 * min);
+        assert.equal(o.saveUserMessage(at + 11 * min)?.(), undefined);
         assert.equal(o.unanswered(at + 11 * min), undefined);
         assert.equal(o.eligible(at + muse, false), true);
       } finally { store.close(); }
@@ -544,31 +546,6 @@ test('the told flag is computed at handoff, and expiry and rollback do not mark 
     store.transaction(() => o.tell('next', now + 1));
     assert.deepEqual(store.life('told-projects'), { same: now, constructor: now + 1 });
   } finally { store.close(); tmp.cleanup(); }
-});
-
-test('startup backfills mentioned project names only from told legacy own-time items, once', async () => {
-  const tmp = temporary(), dataDir = tmp.dir('state');
-  const store = new WorkStore(join(dataDir, 'work.sqlite'));
-  const studio = join(dataDir, 'companion-workspace', 'studio'), now = new Date(2026, 11, 8, 12).getTime();
-  const at = new Date(now - min).toISOString();
-  store.saveSession({ id: 'own', role: 'worker', ownTime: true, title: 'old', cwd: studio, createdAt: at });
-  const seed = (id: string, mark: 'told' | 'mentioned' | undefined, files: string[]) => {
-    store.saveRun({ id, sessionId: 'own', source: 'review', input: 'old', startedAt: at, endedAt: at, status: 'returned', directives: [], files });
-    store.savePendingItem({ id, kind: 'own-time', summary: 'old', at: now - min, ...(mark && { [mark]: true }) });
-  };
-  seed('a', 'told', [join(studio, 'known', 'nested', 'song.wav'), join(studio, 'log', 'summary.md'),
-    join(studio, 'reading', 'reading.md'), join(dataDir, 'outside', 'song.wav'), join(studio, 'root.md'), 'relative/note.md']);
-  seed('b', 'mentioned', [join(studio, 'another', 'index.html')]);
-  seed('c', undefined, [join(studio, 'unknown', 'index.html')]);
-  const boot = () => new WorkService({ dataDir, companionPrompt: '', factory: new ControlledFactory(), now: () => now });
-  let work = boot();
-  try {
-    assert.deepEqual(store.life('told-projects'), { known: now - min, another: now - min });
-    await work.close();
-    seed('later', 'told', [join(studio, 'not-replayed', 'index.html')]);
-    work = boot();
-    assert.deepEqual(store.life('told-projects'), { known: now - min, another: now - min });
-  } finally { await work.close(); store.close(); tmp.cleanup(); }
 });
 
 test('speaking first hands off one oldest item, retries failures and stops, and consumes silent returns', async () => {

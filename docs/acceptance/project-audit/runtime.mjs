@@ -3,6 +3,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import assert from 'node:assert/strict';
 import { fixture, answer } from '../../../tests/model-fixture.ts';
 import { PiFactory } from '../../../src/harness/index.ts';
 import { WorkService } from '../../../src/work/index.ts';
@@ -71,9 +72,7 @@ await trial(undefined, async ({ work, factory, config, cwd }) => {
     deleteConnection(config, p.id);
     const catalog = await work.desktopModels(await desktopProviders(config, factory));
     const baseline = requests;
-    const x = work.delegate('after delete', 'read', cwd);
-    await work.wait(x.sessionId);
-    console.log({ listed: catalog.groups.some(g => g.provider === p.id),
-      inherited: work.getSession(x.sessionId).model?.provider === p.id, requestsAfterDelete: requests - baseline });
+    assert.throws(() => work.delegate('after delete', 'read', cwd), /重新选择模型/);
+    console.log({ listed: catalog.groups.some(g => g.provider === p.id), rejected: true, requestsAfterDelete: requests - baseline });
   } finally { relay.closeAllConnections(); relay.close(); }
 });

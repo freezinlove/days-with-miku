@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { clampModelThinking, companionInputIndex, companionUserLabel, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
 import { updateRunPreview } from '../preview.js';
-import { workspacePath, WorkspaceManager } from '../workspace/index.js';
+import { modelRemoved, requireActiveModel } from '../model-connections.js';
+import { workingDirectory } from './directory.js';
 import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
-import { companionRole, environmentLine, focusInput, greetingInput, outreachInput, outreachOpening, ownTimeRole, reflectionPrompt, taskEndPrefix, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode, type PendingItem } from '../companion/index.js';
+import { companionRole, environmentLine, focusInput, greetingInput, outreachInput, ownTimeRole, reflectionPrompt, taskEndPrefix, taskStatuses, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode, type PendingItem } from '../companion/index.js';
 import { WorkMemory } from './personal-memory.js';
+import { batchNotice, noticeParts } from './notices.js';
 import { Outreach } from './outreach.js';
 import { OwnTime } from './own-time.js';
 import { Presence } from './presence.js';
@@ -23,7 +25,7 @@ interface ActiveRun {
   abort: AbortController;
   record: RunRecord;
   handle?: ExecutionSession;
-  pending: { text: string; source: RunRecord['source']; queuedId?: string; attachments?: string[]; message?: TaskMessage; index: number }[];
+  pending: { text: string; source: RunRecord['source']; queuedId?: string; attachments?: string[]; message?: TaskMessage; replyAfterMs?: number }[];
   done: Promise<void>;
   deliveries: Promise<unknown>;
   accepting: boolean;
@@ -54,10 +56,6 @@ interface WorkOptions {
   random?: () => number;
 }
 
-function isOutreach(run?: RunRecord) {
-  return run?.source === 'review' && (!!run.trigger || run.input === outreachOpening || run.input.startsWith(outreachOpening + '\n\n'));
-}
-
 const replyWaitMs = 2000;
 const minute = 60_000;
 
@@ -70,10 +68,7 @@ interface CompanionInput { prompt: string; attachments?: string[]; context?: str
 function panelInput(prompt: string, panel: TaskMessage): CompanionInput {
   const suffix = panel.text.trim() ? '用户原话：' + panel.text : '用户没有另外说话。';
   const context = prompt.endsWith('\n' + suffix) ? prompt.slice(0, -suffix.length - 1) : prompt;
-  const headerEnd = context.indexOf('\n');
-  const header = context.slice(0, headerEnd < 0 ? undefined : headerEnd);
-  return { prompt: panel.text, attachments: panel.attachments,
-    context: header.replace(/，原 worker 的 sessionId：[^\r\n]+(?=。）)/, '') + (headerEnd < 0 ? '' : context.slice(headerEnd)) };
+  return { prompt: panel.text, attachments: panel.attachments, context };
 }
 
 function canMergeInput(text: string, attachments?: string[], message?: TaskMessage | null): boolean {
@@ -104,9 +99,6 @@ export class WorkService {
   private readonly systemNotices = new Map<string, string>();
   private readonly store: WorkStore;
   readonly skills: WorkSkillReviews;
-  private files?: WorkspaceManager;
-  private readonly fileJobs = new Set<Promise<unknown>>();
-  private pendingModelChange?: () => void;
   private readonly active = new Map<string, ActiveRun>();
   private readonly idleWorkers = new Map<string, { handle: ExecutionSession; endedAt: string }>();
   private readonly evictingWorkers = new Map<string, Promise<void>>();
@@ -144,12 +136,6 @@ export class WorkService {
           interrupted.add(run.sessionId);
         }
       }
-      // Older records identify their last scheduled occurrence through the schedule's task.
-      const lastOccurrences = new Set(this.store.schedules().map(s => s.lastTaskId).filter(Boolean));
-      if (lastOccurrences.size) for (const task of this.store.tasks()) if (lastOccurrences.has(task.id)) {
-        const session = this.store.session(task.sessionId);
-        if (!session.scheduledWorker) this.store.saveSession({...session, scheduledWorker:true});
-      }
       this.pauseInterruptedSchedules(interrupted);
     });
     const existing = this.store.sessions().find(session => session.role === 'companion');
@@ -162,7 +148,7 @@ export class WorkService {
     const time = (value?: string) => value ? Date.parse(value) : undefined;
     const lastUser = history.findLast(run => run.source === 'user' || run.directives.length);
     const lastReply = history.findLast(run => run.status === 'returned' && run.result?.trim());
-    const firstSpeech = history.filter(run => isOutreach(run) && run.status === 'returned' && run.result);
+    const firstSpeech = history.filter(run => this.isOutreach(run) && run.status === 'returned' && run.result);
     const contact = firstSpeech.findLast(run => !run.trigger?.startsWith('focus-'));
     const lastOutreach = history.findLast(run => run.trigger === 'outreach');
     this.chat = this.store.life('chat') ?? { userAt: time(lastUser?.startedAt) };
@@ -173,6 +159,7 @@ export class WorkService {
     });
     this.memory = new WorkMemory(options.dataDir,this.store,this.companionId,{
       now:()=>this.now(),
+      modelRemoved:()=>modelRemoved(options.dataDir,this.getSession(this.companionId).model ?? options.defaultModel?.()),
       openReview:(dir) => {
         const main = this.getSession(this.companionId);
         return this.options.factory.open({ id:randomUUID(), cwd:dir, model:main.model, thinking:main.thinking,
@@ -197,7 +184,6 @@ export class WorkService {
       warn: text => this.systemNotice(text),
       storageError: error => this.failStorage(error),
     });
-    this.outreach.backfillProjects(this.ownTime.studio, history);
     try {
       const conflicts = this.memory.notes.migrate();
       if (conflicts.length) this.systemNotice('新旧手记同时存在，已使用新路径并保留旧文件：' + conflicts.join('、'), 'memory-path-conflicts');
@@ -206,6 +192,7 @@ export class WorkService {
     }
   }
 
+  private isOutreach(run?: RunRecord) { return run?.source === 'review' && run.sessionId === this.companionId; }
   private now(): number { return this.options.now?.() ?? Date.now(); }
   private timestamp(): string { return new Date(this.now()).toISOString(); }
 
@@ -271,12 +258,38 @@ export class WorkService {
     return environment;
   }
 
-  private userMessage() {
-    const now = this.now();
-    this.chat.userAt = now;
-    this.userRevision++;
-    this.store.saveLife('chat', this.chat);
-    return this.outreach.userMessage(now);
+  // Validation precedes this boundary. Neither live state nor observers may see
+  // the input until the run, its owner and any companion timing commit together.
+  private acceptMessage(write: () => void, user = false) {
+    if (this.storageError) throw new Error(this.storageError);
+    const chat = user ? { ...this.chat, userAt: this.now() } : undefined;
+    let afterCommit;
+    try {
+      afterCommit = this.store.transaction(() => {
+        write();
+        if (!chat) return;
+        this.store.saveLife('chat', chat);
+        return this.outreach.saveUserMessage(chat.userAt);
+      });
+    } catch (error) {
+      this.failStorage(error);
+      throw new Error(this.storageError, { cause: error });
+    }
+    if (chat) { this.chat = chat; this.userRevision++; }
+    return afterCommit?.();
+  }
+
+  private publishMessage(run: RunRecord, options: { touch?: boolean; previousId?: string; task?: boolean } = {}) {
+    const { sessionId, id: runId } = run;
+    try {
+      if (options.touch !== false) this.emit({ type: 'session', sessionId });
+      if (options.previousId) this.emit({ type: 'run', sessionId, runId: options.previousId });
+      this.emit({ type: 'run', sessionId, runId });
+      if (options.task) this.emit({ type: 'task', sessionId, runId });
+    } catch (error) {
+      // Building an event rereads the committed records. Keep the receipt even if that read fails.
+      this.failStorage(error);
+    }
   }
 
   private lifeTick(now: number) {
@@ -285,15 +298,20 @@ export class WorkService {
     const main = this.getSession(this.companionId);
     const quietFor = now - Math.max(this.chat.userAt ?? -Infinity, this.chat.replyAt ?? -Infinity);
     const phase = this.focusState?.phase;
-    const configured = () => main.model ?? this.options.defaultModel?.();
-    if (this.presence.here && configured()) {
+    const configured = () => {
+      const model = main.model ?? this.options.defaultModel?.();
+      return modelRemoved(this.options.dataDir, model) ? undefined : model;
+    };
+    if (this.presence.here) {
       if (this.focusNode) {
+        if (!configured()) return;
         const node = this.focusNode, todayMs = this.focusState?.todayMs;
         this.focusNode = undefined;
         this.speak(main, `focus-${node}`, environment => focusInput({ environment, node, todayMs }));
         return;
       }
       if (this.greeting) {
+        if (!configured()) return;
         const greeting = this.greeting;
         this.greeting = undefined;
         this.outreach.attempt();
@@ -302,7 +320,7 @@ export class WorkService {
       }
       if (!phase && quietFor >= 3 * minute && !this.store.hasWorkerWork()) {
         const next = this.outreach.next(now);
-        if (this.outreach.eligible(now, !!next)) {
+        if (this.outreach.eligible(now, !!next) && configured()) {
           const unanswered = this.outreach.unanswered(now);
           this.outreach.attempt();
           this.speak(main, 'outreach', environment => outreachInput({ environment, item: next?.item, unanswered }), next?.id);
@@ -344,6 +362,7 @@ export class WorkService {
   }
 
   resourcesChanged() { if (!this.closing) this.emit({ type: 'resources', sessionId: this.companionId }); }
+  connectionsChanged() { if (!this.closing) this.emit({ type: 'model-config', sessionId: this.companionId }); }
   hasRunningWork() { return this.active.size > 0 || this.ownTime.running; }
 
   private emit(event: Omit<WorkEvent, 'seq'>): void {
@@ -403,6 +422,12 @@ export class WorkService {
     else handle?.answer?.(id, value);
   }
 
+  private checkSessionModel(session: SessionRecord) {
+    // A worker keeps the model it was assigned, including while waiting for capacity.
+    if (session.role === 'worker' || session.skillReview) return;
+    requireActiveModel(this.options.dataDir, session.model ?? this.options.defaultModel?.(), session.role === 'companion' ? 'Miku 用的模型' : '模型');
+  }
+
   private openSession(session: SessionRecord, review?: SkillReview, reviewSource?: Parameters<ExecutionFactory['open']>[0]['reviewSource']): Promise<ExecutionSession> {
     if (session.ownTime) throw new Error('她自己的时间仅保留运行记录');
     if (session.skillReview && !review) throw new Error('后台复盘只通过 Skill 入口查看');
@@ -415,10 +440,11 @@ export class WorkService {
       tools: review.tools(), onEvent: event => this.executionEvent(session.id, event) });
     const role = review ? this.getSession(session.skillReview!.sourceId).role : session.role;
     return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model,
+      pinnedWorker: session.role === 'worker' && !review && !!session.model,
       thinking: session.thinking ?? (role === 'companion' ? 'low' : undefined),
       ...(role === 'companion' ? {
         rolePrompt: companionRole,
-        speakingFirst: isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
+        speakingFirst: this.isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
         personalContext: this.options.personalMemory ? this.personalContext() : undefined,
         companionInputs: this.companionQuoteInputs().map(({ prompt, attachments }) => ({ prompt, attachments })),
         projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
@@ -493,6 +519,7 @@ export class WorkService {
 
   async selectModel(sessionId: string, model: ModelSelection): Promise<SessionRecord> {
     const catalog = await this.models(sessionId);
+    requireActiveModel(this.options.dataDir, model);
     if (!catalog.models.some(item => item.provider === model.provider && item.id === model.id)) throw new Error('模型不可用，请重新打开 /model 核对模型及凭据');
     if (this.closing) throw new Error('后台正在关闭');
     const session = { ...this.getSession(sessionId), model: { provider: model.provider, id: model.id } };
@@ -542,6 +569,7 @@ export class WorkService {
     if (thinking !== undefined && (typeof thinking !== 'string' || !thinking.trim())) throw Error('思考档位必须为非空文本');
     const desktop = await this.desktopModels(providers);
     const find = (selection?: ModelSelection) => desktop.groups.find(g => g.provider === selection?.provider)?.models.find(m => m.id === selection?.id);
+    requireActiveModel(this.options.dataDir, model);
     if (model && !find(model)?.available) throw Error('模型不可用，请检查连接和凭据');
     const current = this.getSession(this.companionId);
     const companion = role === 'companion';
@@ -554,8 +582,8 @@ export class WorkService {
     return { pending: companion && this.active.has(current.id) };
   }
 
-  createSession(role: SessionRole, title: string | undefined, cwd?: string, options: { workspaceId?: string } = {}): SessionRecord {
-    const session = this.newSession(role, title || '新会话', cwd, options);
+  createSession(role: SessionRole, title: string | undefined, cwd?: string): SessionRecord {
+    const session = this.newSession(role, title || '新会话', cwd);
     if (role === 'user' && !title) session.autoTitle = true;
     this.store.saveSession(session);
     this.emit({ type: 'session', sessionId: session.id });
@@ -578,18 +606,15 @@ export class WorkService {
     if (session.autoTitle === run.id) this.renameSession(session.id, title ? Array.from(title).slice(0, 48).join('') : session.title);
   }
 
-  private newSession(role: SessionRole, title: string, cwd?: string, options: { workspaceId?: string } = {}): SessionRecord {
+  private newSession(role: SessionRole, title: string, cwd?: string): SessionRecord {
     if (this.closing) throw new Error('后台正在关闭');
-    // workspaceId only reopens an existing legacy copy. New sessions use cwd directly.
-    const workspace = options.workspaceId ? this.getFiles().get(options.workspaceId) : undefined;
-    if (workspace && workspace.status !== 'ready') throw new Error('历史副本尚未准备完成；请先核对其已有文件，不自动重建');
-    const directory = workspace?.cwd ?? cwd;
-    if (!directory?.trim() || !isAbsolute(directory)) throw new Error('请明确指定工作目录的绝对路径');
     const main = role === 'worker' ? this.getSession(this.companionId) : undefined;
+    const model = main && (main.newWorkerModel?.model ?? main.model ?? this.options.defaultModel?.());
+    if (main) requireActiveModel(this.options.dataDir, model, '工作用的模型');
     return {
-      ...(main && { model: main.newWorkerModel?.model ?? main.model ?? this.options.defaultModel?.(),
+      ...(main && { model,
         thinking: main.newWorkerModel?.thinking ?? 'medium' }),
-      id: randomUUID(), role, title, cwd: workspacePath(directory), workspaceId: workspace?.id, createdAt: this.timestamp(),
+      id: randomUUID(), role, title, cwd: workingDirectory(cwd, main?.cwd), createdAt: this.timestamp(),
     };
   }
 
@@ -614,20 +639,6 @@ export class WorkService {
       }).finally(() => { this.evictingWorkers.delete(id); });
       this.evictingWorkers.set(id, closing);
     }
-  }
-
-  get modelChangePending() { return !!this.pendingModelChange; }
-
-  setModelWhenIdle(change: (() => void) | undefined) {
-    this.pendingModelChange = change;
-    this.applyPendingModel();
-  }
-
-  private applyPendingModel() {
-    if (!this.pendingModelChange || this.closing || this.hasRunningWork() || this.store.runs().some(r => r.status === 'queued')) return;
-    this.pendingModelChange();
-    this.pendingModelChange = undefined;
-    this.emit({ type: 'model-config', sessionId: this.companionId });
   }
 
   private pumpQueue(): void {
@@ -661,17 +672,20 @@ export class WorkService {
         }
         if (this.hasCapacity(session)) this.startRun(session, run);
       }
+    } catch (error) {
+      // The queued run already committed. A startup write failure must not turn
+      // its receipt into a rejection that invites a second submission.
+      this.failStorage(error);
+      return;
     } finally { this.pumping = false; }
-    this.applyPendingModel();
   }
 
   submit(sessionId: string, text: string, source: RunRecord['source'] = 'user'): RunRecord {
     if (this.closing) throw new Error('后台正在关闭');
     if (!text.trim()) throw new Error('输入不能为空');
-    this.getSession(sessionId);
+    this.checkSessionModel(this.getSession(sessionId));
     if (this.active.has(sessionId)) throw new Error('该 session 正在运行；请使用统一消息入口');
-    const replyAfterMs = sessionId === this.companionId && source === 'user' ? this.userMessage() : undefined;
-    const receipt = this.queueMessage(sessionId, text, source, { replyAfterMs });
+    const receipt = this.queueMessage(sessionId, text, source);
     return this.getRun(receipt.runId);
   }
 
@@ -699,41 +713,33 @@ export class WorkService {
   }
 
   private failStorage(error: unknown): void {
+    if (this.storageError) return;
     this.storageError = `工作状态无法保存，已暂停接收新执行。请修复存储后重启并核对 Pi 历史。${this.options.formatError?.(error) ?? String(error)}`;
     console.error(this.storageError);
     // A failed database cannot record its own failure. Do not fabricate a durable success.
     for (const listener of this.listeners) try {
       listener({ seq: ++this.seq, type: 'status', sessionId: this.companionId, storageError: this.storageError });
     } catch { this.listeners.delete(listener); }
-    for (const [id, other] of this.active) void (this.options.factory.stop?.(id) ?? other.handle?.abort())?.catch(() => {});
+    for (const [id, other] of this.active) {
+      other.shutdown = true;
+      other.abort.abort();
+      void (this.options.factory.stop?.(id) ?? other.handle?.abort())?.catch(() => {});
+    }
   }
 
-  delegate(title: string, goal: string, cwd?: string, options: { workspaceId?: string; attachments?: string[] } = {}): TaskRecord {
+  delegate(title: string, goal: string, cwd?: string, options: { attachments?: string[] } = {}): TaskRecord {
     return this.createWorker(title, goal, cwd, options);
   }
 
-  private createWorker(title: string, goal: string, cwd?: string, options: { workspaceId?: string; attachments?: string[] } = {}, schedule?: ScheduleRecord): TaskRecord {
+  private createWorker(title: string, goal: string, cwd?: string, options: { attachments?: string[] } = {}, schedule?: ScheduleRecord): TaskRecord {
+    if (this.storageError) throw new Error(this.storageError);
     if (!title.trim() || !goal.trim()) throw new Error('任务名称和目标不能为空');
     validateAttachments(options.attachments);
-    const directory = options.workspaceId ? this.getFiles().get(options.workspaceId).cwd : cwd;
-    if (!directory?.trim() || !isAbsolute(directory)) throw new Error('请明确指定工作目录的绝对路径');
     let session: SessionRecord;
     try {
-      if (!this.closing && !options.workspaceId && !lstatSync(directory, { throwIfNoEntry: false })) {
-        const companion = this.getSession(this.companionId).cwd;
-        const projects = resolve(companion, 'projects');
-        const name = relative(projects, directory);
-        if (/^[a-z0-9._-]+$/i.test(name) && !name.endsWith('.') && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name)
-          && !directory.split(/[\\/]/).includes('..')
-          && lstatSync(projects, { throwIfNoEntry: false })?.isDirectory()
-          && !relative(resolve(realpathSync(companion), 'projects'), realpathSync(projects))) {
-          try { mkdirSync(resolve(projects, name)); }
-          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-        }
-      }
-      session = this.newSession('worker', title, cwd, options);
+      session = this.newSession('worker', title, cwd);
     } catch (error) {
-      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new Error('目录不存在：' + directory);
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new Error('目录不存在：' + cwd);
       throw error;
     }
     if (schedule) session.scheduledWorker = true;
@@ -742,13 +748,11 @@ export class WorkService {
       id: randomUUID(), sessionId: session.id, parentSessionId: this.companionId,
       title, goal, runId: run.id, noticePending: false,
     };
-    this.store.transaction(() => {
+    this.acceptMessage(() => {
       this.store.saveSession(session); this.store.saveRun(run); this.store.saveTask(task);
       if (schedule) this.store.saveSchedule({ ...schedule, lastTaskId: task.id, lastError: undefined });
     });
-    this.emit({ type: 'session', sessionId: session.id });
-    this.emit({ type: 'run', sessionId: session.id, runId: run.id });
-    this.emit({ type: 'task', sessionId: session.id, runId: run.id });
+    this.publishMessage(run, { task: true });
     this.pumpQueue();
     return task;
   }
@@ -757,12 +761,13 @@ export class WorkService {
     const task = this.store.tasks().find(item => item.id === id);
     if (!task) throw new Error('找不到任务');
     const session = this.getSession(task.sessionId);
-    return { task, session, run: this.getRun(task.runId), workspace: session.workspaceId ? this.getFiles().get(session.workspaceId) : undefined };
+    return { task, session, run: this.getRun(task.runId) };
   }
 
   private canReadTask(task: TaskRecord) {
+    if (task.parentSessionId !== this.companionId) return false;
     const session = this.getSession(task.sessionId);
-    return task.parentSessionId === this.companionId && !session.skillReview && !session.ownTime && session.companionVisible !== false;
+    return session.role === 'worker' && !session.skillReview && !session.ownTime;
   }
 
   companionTasks() {
@@ -832,60 +837,41 @@ export class WorkService {
     const inputs = companionInputIndex(this.companionQuoteInputs());
     const runs = this.store.memoryRuns(this.companionId);
     const notices = new Map(runs.filter(run => run.source === 'notification').map(run => [run.input, run]));
-    const tasks = this.store.tasks();
-    const visible = new Set(tasks.filter(task => this.canReadTask(task)).map(task => task.id));
-    const excluded = new Set(this.store.sessions().filter(session => session.companionVisible === false).map(session => session.id));
-    for (const task of tasks) if (!visible.has(task.id)) {
-      excluded.add(task.id);
-      excluded.add(task.sessionId);
-      excluded.add(task.runId);
-    }
-    if (excluded.size) for (const run of this.store.runs()) if (excluded.has(run.sessionId)) excluded.add(run.id);
+    const owned = new Set(this.store.tasks().filter(task => this.canReadTask(task)).map(task => task.id));
 
     const words = query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
     const matches: { at: string; line: string }[] = [];
-    let excludedTurn = false;
-    for (const entry of history) {
-      let text = entry.text;
-      let label: string;
-      let prefix = '';
-      if (entry.role === 'user') {
-        const match = inputs.match(text);
-        const panel = (match?.input ?? match?.latest)?.panel;
-        excludedTurn = !!panel && !visible.has(panel.taskId);
-        if (!match || excludedTurn) continue;
-        text = panel ? panel.text : match.prompt;
-        prefix = companionUserLabel(entry.id, match.input?.attachments);
-        label = '用户：';
-      } else if (entry.role === 'notification') {
-        const notice = notices.get(text);
-        const taskIds = [...notice?.taskIds ?? [], ...Object.keys(notice?.reportedRuns ?? {})];
-        excludedTurn = taskIds.some(id => !visible.has(id)) || [...excluded].some(id => text.includes(id));
-        if (excludedTurn) continue;
-        label = '';
-      } else {
-        if (excludedTurn) continue;
-        label = '我：';
-      }
-      const date = new Date(entry.at);
+    function add(at: string, text: string, label: string, prefix = '') {
+      const date = new Date(at);
       const pad = (n: number) => String(n).padStart(2, '0');
       const day = pad(date.getMonth() + 1) + '-' + pad(date.getDate());
       const ymd = date.getFullYear() + '-' + day;
-      if ((from && ymd < from) || (to && ymd > to)) continue;
+      if ((from && ymd < from) || (to && ymd > to)) return;
       const oneLine = (value: string) => value.replace(/\s+/g, ' ').trim();
       const body = oneLine(text);
       const lower = body.toLowerCase();
-      if (!body || !words.every(word => lower.includes(word))) continue;
+      if (!body || !words.every(word => lower.includes(word))) return;
       const firstMatch = words.length ? Math.min(...words.map(word => lower.indexOf(word))) : 0;
       const start = Math.max(0, firstMatch - 80);
       const end = firstMatch + Math.max(0, ...words.map(word => word.length)) + 80;
       // Keep the notice header (and taskId) even if the hit is inside its reply.
-      const head = entry.role === 'notification' ? oneLine(text.split(/\r?\n/, 1)[0]!) : '';
+      const head = !label ? oneLine(text.split(/\r?\n/, 1)[0]!) : '';
       const snippetStart = Math.max(start, head.length);
       const snippetEnd = Math.max(end, snippetStart);
       const snippet = head + (head && snippetStart === head.length ? '' : head ? ' …' : start ? '…' : '');
-      matches.push({ at: entry.at, line: prefix + day + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) +
+      matches.push({ at, line: prefix + day + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) +
         ' ' + label + snippet + body.slice(snippetStart, snippetEnd) + (snippetEnd < body.length ? '…' : '') });
+    }
+    for (const entry of history) {
+      if (entry.role === 'user') {
+        const match = inputs.match(entry.text);
+        const panel = (match?.input ?? match?.latest)?.panel;
+        if (match && (!panel || owned.has(panel.taskId))) add(entry.at, panel ? panel.text : match.prompt, '用户：', companionUserLabel(entry.id, match.input?.attachments));
+      } else if (entry.role === 'notification') {
+        for (const part of noticeParts(entry.text, notices.get(entry.text))) {
+          if (!part.id || owned.has(part.id)) add(entry.at, part.text, '');
+        }
+      } else add(entry.at, entry.text, '我：');
     }
     matches.sort((a, b) => a.at.localeCompare(b.at));
     const lines = matches.slice(-limit).map(match => match.line);
@@ -941,14 +927,14 @@ export class WorkService {
     if (mode !== 'steer' && mode !== 'followUp') throw new Error('消息模式必须为 steer 或 followUp');
     const queued = typeof input === 'string' ? undefined : this.getRun(input.queuedRunId);
     if (queued && (queued.sessionId !== sessionId || mode !== 'steer')) throw new Error('只能引导当前会话的排队消息');
-    const previousDelivery = () => {
-      if (!queued) return;
-      const current = this.getRun(queued.id);
+    if (queued?.source === 'notification') throw new Error('工作通知不能作为用户消息引导。');
+    const previousDelivery = (current?: RunRecord) => {
+      if (!current) return;
       if (current.status === 'steered') return { runId: current.id, delivery: 'steering' as const };
       if (current.status === 'running' || current.status === 'returned') return { runId: current.id, delivery: 'started' as const };
       if (current.status !== 'queued') throw new Error('这条消息已停止或中断；请核对后重新发送');
     };
-    const previous = previousDelivery();
+    const previous = previousDelivery(queued);
     if (previous) return previous;
     const text = queued ? initialInput(queued) : input as string;
     attachments = queued?.attachments ?? attachments;
@@ -958,76 +944,95 @@ export class WorkService {
     if (!text.trim()) throw new Error('输入不能为空');
     const active = this.active.get(sessionId);
     if (active?.record.stopRequested) throw new Error('该会话正在停止；停止完成后可继续发送消息');
-    const replyAfterMs = sessionId === this.companionId && source === 'user' && !queued ? this.userMessage() : undefined;
+    this.checkSessionModel(session);
     if (!active) {
-      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message, replyAfterMs });
+      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message });
       this.pumpQueue();
       return { runId: queued.id, delivery: this.getRun(queued.id).status === 'queued' ? 'queued' : 'started' };
     }
-    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message, replyAfterMs });
-    if (mode === 'followUp' || !active.accepting || isOutreach(active.record)) return enqueue();
+    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message });
+    if (mode === 'followUp' || !active.accepting || this.isOutreach(active.record)) return enqueue();
     // Serialize input delivery only, never other sessions or the shared directory.
     const delivery = active.deliveries.then(async (): Promise<MessageReceipt> => {
       if (this.closing) throw new Error('后台正在关闭');
-      const previous = previousDelivery();
+      if (this.storageError) throw new Error(this.storageError);
+      // Another message can merge into the batch while an earlier steer is in flight.
+      const pending = queued && this.getRun(queued.id);
+      const previous = previousDelivery(pending);
       if (previous) return previous;
       if (active.record.stopRequested) throw new Error('该会话正在停止；消息未发送');
       if (!active.accepting) return enqueue();
       const index = active.record.directives.length;
-      active.record.directives.push(text);
-      if (sessionId === this.companionId && attachments?.length) (active.record.directiveAttachments ??= [])[index] = attachments;
-      if (message) (active.record.taskMessages ??= [null])[index + 1] = message;
-      this.touchSession(sessionId);
-      this.store.transaction(() => {
-        this.store.saveRun(active.record);
+      const directive = pending ? initialInput(pending) : text;
+      const next = { ...active.record, directives: [...active.record.directives, directive] };
+      if (sessionId === this.companionId && attachments?.length) {
+        next.directiveAttachments = [...next.directiveAttachments ?? []];
+        next.directiveAttachments[index] = attachments;
+      }
+      if (message) {
+        next.taskMessages = [...next.taskMessages ?? [null]];
+        next.taskMessages[index + 1] = message;
+      }
+      const replyAfterMs = this.acceptMessage(() => {
+        this.store.saveRun(next);
+        this.store.saveSession({ ...this.getSession(sessionId), updatedAt: this.timestamp() });
         // Accepted into the active run, not a second executable turn. This also
         // makes repeated clicks safe; acceptance does not prove model consumption.
-        if (queued) this.store.saveRun({ ...queued, status: 'steered', endedAt: new Date().toISOString() });
-      });
+        if (pending) this.store.saveRun({ ...pending, status: 'steered', endedAt: this.timestamp() });
+      }, sessionId === this.companionId && source === 'user' && !queued) ?? (queued && this.firstReplies.get(queued.id));
+      Object.assign(active.record, next);
       if (queued) {
         this.waitingUserRuns.delete(queued.id);
-        this.emit({ type: 'run', sessionId, runId: queued.id });
+        this.firstReplies.delete(queued.id);
       }
-      this.emit({ type: 'run', sessionId, runId: active.record.id });
-      let removed = false;
-      const removeDirective = () => {
-        if (removed) return;
-        removed = true;
-        if (active.record.directives[index] === text) {
-          active.record.directives.splice(index, 1);
-          active.record.directiveAttachments?.splice(index, 1);
-          active.record.taskMessages?.splice(index + 1, 1);
-        }
-        this.store.saveRun(active.record);
-        this.emit({ type: 'run', sessionId, runId: active.record.id });
-      };
-      try {
-        // Keep startup messages ahead of later input until the initial buffer is drained.
-        if (!active.handle || active.pending.length) active.pending.push({ text, source: queued?.source ?? source, queuedId: queued?.id, attachments, message, index });
-        else if (!await active.handle.steer(text, attachments)) {
-          removeDirective();
-          if (active.record.stopRequested || active.shutdown || this.closing) throw new Error('执行已停止，消息未发送；可核对后重新发送');
-          return enqueue();
-        }
-      } catch (error) {
-        removeDirective();
-        if (queued) {
-          this.store.saveRun({ ...queued, status: active.record.stopRequested ? 'stopped' : 'interrupted',
-            endedAt: new Date().toISOString(), error: '引导未确认送达；核对当前记录后再发送，不自动重试。' });
-          this.emit({ type: 'run', sessionId, runId: queued.id });
-        }
-        throw error;
-      }
+      this.publishMessage(active.record, { previousId: queued?.id });
+      if (this.storageError) return { runId: active.record.id, delivery: 'steering' };
+      const steering = { text: directive, source: queued?.source ?? source, queuedId: queued?.id, attachments, message, replyAfterMs };
+      // Keep startup messages ahead of later input until the initial buffer is drained.
+      if (active.handle && !active.pending.length) return this.deliverSteer(active, steering);
+      active.pending.push(steering);
       return { runId: active.record.id, delivery: 'steering' };
     });
     active.deliveries = delivery.catch(() => {});
     return delivery;
   }
 
+  private async deliverSteer(active: ActiveRun, input: ActiveRun['pending'][number]): Promise<MessageReceipt> {
+    const { text, source, queuedId, attachments, message, replyAfterMs } = input;
+    const run = active.record, { sessionId } = run;
+    // The startup buffer occupies the tail of directives. A live steer is serialized alone.
+    const index = run.directives.length - (active.pending.length || 1);
+    let failure: unknown;
+    try {
+      if (await active.handle!.steer(text, attachments)) return { runId: run.id, delivery: 'steering' };
+    } catch (error) { failure = error ?? new Error('引导未确认送达'); }
+    // Only an explicit refusal can fall back to a queued turn. Keep the old
+    // directive until its replacement is durable, including during startup.
+    const next = { ...run, directives: run.directives.toSpliced(index, 1),
+      directiveAttachments: run.directiveAttachments?.toSpliced(index, 1),
+      taskMessages: run.taskMessages?.toSpliced(index + 1, 1) };
+    if (failure === undefined && !run.stopRequested && !active.shutdown && !this.closing) {
+      return this.queueMessage(sessionId, text, source, { existingId: queuedId, attachments, message,
+        fallback: { run, next, replyAfterMs } });
+    }
+    // A buffered input already has a receipt. Keep its only copy on the failed run.
+    if (active.pending.length && !queuedId) throw failure ?? new Error('执行已停止，引导未送达。');
+    this.acceptMessage(() => {
+      this.store.saveRun(next);
+      if (queuedId) this.store.saveRun({ ...this.getRun(queuedId), status: run.stopRequested ? 'stopped' : 'interrupted',
+        endedAt: this.timestamp(), error: '引导未确认送达；核对当前记录后再发送，不自动重试。' });
+    });
+    Object.assign(run, next);
+    this.emit({ type: 'run', sessionId, runId: run.id });
+    if (queuedId) this.emit({ type: 'run', sessionId, runId: queuedId });
+    throw failure ?? new Error('执行已停止，消息未发送；可核对后重新发送');
+  }
+
   private queueMessage(sessionId: string, text: string, source: RunRecord['source'], options: {
-    existingId?: string; attachments?: string[]; message?: TaskMessage; replyAfterMs?: number; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns'>;
+    existingId?: string; attachments?: string[]; message?: TaskMessage; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns' | 'noticeOffsets'>;
+    fallback?: { run: RunRecord; next: RunRecord; replyAfterMs?: number };
   } = {}): MessageReceipt {
-    const { existingId, attachments, message, notice } = options;
+    const { existingId, attachments, message, notice, fallback } = options;
     const wait = sessionId === this.companionId && source === 'user';
     const latest = wait && !existingId && this.waitingUserRuns.size && canMergeInput(text, attachments, message)
       ? this.store.runs().findLast(item => item.sessionId === sessionId && item.status === 'queued' && item.source === 'user') : undefined;
@@ -1036,28 +1041,28 @@ export class WorkService {
       : existingId
         ? { ...this.getRun(existingId), status: 'queued', endedAt: undefined, error: undefined }
         : { id: randomUUID(), sessionId, input: text, attachments, ...(message && { taskMessages: [message] }), ...notice, source, status: 'queued', startedAt: '', queuedAt: this.timestamp(), directives: [] };
-    if (options.replyAfterMs !== undefined) this.firstReplies.set(run.id, options.replyAfterMs);
     const session = this.getSession(sessionId);
+    const touch = source !== 'notification' && source !== 'review';
     if (session.autoTitle === true && source === 'user') {
-      this.store.transaction(() => {
-        this.store.saveRun(run);
-        this.store.saveSession({ ...session, autoTitle: run.id, updatedAt: this.timestamp(),
-          title: Array.from(text.trim().split(/\r?\n/, 1)[0]!).slice(0, 48).join('') });
-      });
-      this.emit({ type: 'session', sessionId });
-    } else {
+      session.autoTitle = run.id;
+      session.title = Array.from(text.trim().split(/\r?\n/, 1)[0]!).slice(0, 48).join('');
+    }
+    const replyAfterMs = this.acceptMessage(() => {
+      if (fallback) this.store.saveRun(fallback.next);
       this.store.saveRun(run);
-      if (wait) this.waitingUserRuns.add(run.id);
-      if (source !== 'notification' && source !== 'review') this.touchSession(sessionId);
-    }
-    if (!this.active.has(sessionId)) {
-      const task = this.store.tasks().find(item => item.sessionId === sessionId);
-      const first = this.store.runs().find(item => item.sessionId === sessionId && item.status === 'queued');
-      if (task && first) this.store.saveTask({ ...task, runId: first.id });
-    }
-    this.emit({ type: 'run', sessionId, runId: run.id });
+      if (touch) this.store.saveSession({ ...session, updatedAt: this.timestamp() });
+      if (!this.active.has(sessionId) && session.role === 'worker') {
+        const task = this.store.tasks().find(item => item.sessionId === sessionId);
+        const first = this.store.runs().find(item => item.sessionId === sessionId && item.status === 'queued');
+        if (task && first) this.store.saveTask({ ...task, runId: first.id });
+      }
+    }, wait && !existingId && !fallback) ?? fallback?.replyAfterMs;
+    if (replyAfterMs !== undefined) this.firstReplies.set(run.id, replyAfterMs);
+    if (wait) this.waitingUserRuns.add(run.id);
+    if (fallback) Object.assign(fallback.run, fallback.next);
+    this.publishMessage(run, { touch, previousId: fallback?.run.id });
     this.pumpQueue();
-    return { runId: run.id, delivery: this.getRun(run.id).status === 'queued' ? 'queued' : 'started' };
+    return { runId: run.id, delivery: this.active.get(sessionId)?.record.id === run.id ? 'started' : 'queued' };
   }
 
   cancelQueued(sessionId: string, runId: string): void {
@@ -1084,7 +1089,7 @@ export class WorkService {
       run.status = status; run.error = reason; run.endedAt = new Date().toISOString();
       this.store.transaction(() => {
         this.store.saveRun(run);
-        if (task?.runId === run.id) this.store.saveTask({ ...task, noticePending: true });
+        if (task?.runId === run.id) this.store.saveTask({ ...task, noticePending: this.canReadTask(task) });
       });
       this.waitingUserRuns.delete(run.id);
       this.firstReplies.delete(run.id);
@@ -1099,7 +1104,6 @@ export class WorkService {
     this.endQueued(sessionId, 'stopped', '排队消息未执行；已随本次停止取消，可按需重新发送。');
     const active = this.active.get(sessionId);
     if (!active) {
-      this.applyPendingModel();
       this.drainNotifications();
       return;
     }
@@ -1187,7 +1191,7 @@ export class WorkService {
       if (event.type === 'tool-end' && !event.isError && (event.name === 'write' || event.name === 'edit')) run.changedFiles = true;
       if (event.type === 'next-reply') {
         if (sessionId !== this.companionId) return;
-        if (event.text && (run.source !== 'review' || isOutreach(run))) {
+        if (event.text && (run.source !== 'review' || this.isOutreach(run))) {
           (run.earlierReplies ??= []).push({ after: active.preview.after ?? run.directives.length, text: event.text });
           this.store.saveRun(run);
         }
@@ -1203,25 +1207,38 @@ export class WorkService {
 
   private async execute(session: SessionRecord, active: ActiveRun): Promise<void> {
     const run = active.record;
+    let noticeChanged = false;
     const previousRef = session.ref;
     const source = session.skillReview;
     const review = this.skills.prepare(session, () => active.handle?.reviewSkills?.() ?? [], () => !this.closing && !active.abort.signal.aborted);
     try {
       active.abort.signal.throwIfAborted();
       // Old sessions retain their actual cwd; never rebuild or relocate their files.
-      workspacePath(session.cwd);
-      if (source && !this.skills.allowed(source.sourceId)) throw new Error('来源会话已排除');
+      workingDirectory(session.cwd);
+      if (source && !this.skills.allowed(source.sourceId)) throw new Error('来源会话不支持复盘');
       const input = review ? this.skills.input(session, run.input) : undefined;
       const reviewSource = input?.reviewSource;
+      this.checkSessionModel(session);
       active.handle = await this.openSession(session, review, reviewSource);
       const mayRun = !run.stopRequested && !active.shutdown && !active.yielding;
       if (mayRun || (reviewSource && active.yielding && !run.stopRequested && !active.shutdown)) {
         session.ref = active.handle.ref;
         // Model selection may have changed while this execution was opening.
-        this.store.saveSession({ ...this.getSession(session.id), ref: session.ref });
+        try { this.store.saveSession({ ...this.getSession(session.id), ref: session.ref }); }
+        catch (error) { this.failStorage(error); throw error; }
         this.emit({ type: 'session', sessionId: session.id });
       }
       if (mayRun) {
+        // A queued batch can become obsolete while the main session is opening.
+        // Rebuild it from pending tasks without interrupting queued user messages.
+        if (run.source === 'notification' && run.reportedRuns) {
+          const tasks = new Map(this.store.tasks().map(task => [task.id, task]));
+          noticeChanged = Object.entries(run.reportedRuns).some(([id, runId]) => {
+            const task = tasks.get(id);
+            return !task?.noticePending || task.runId !== runId || !this.canReadTask(task);
+          });
+          if (noticeChanged) { run.status = 'interrupted'; return; }
+        }
         const fork = run.input.match(/^\/fork\s+(\S+)$/);
         const compact = run.input.match(/^\/compact(?:\s+([\s\S]*))?$/);
         const pending = input ? (async () => {
@@ -1257,24 +1274,10 @@ export class WorkService {
         }
         // Steering is queued by Pi and takes effect at its documented turn boundary.
         await active.deliveries;
-        let removed = 0;
-        for (const { text, source, queuedId, attachments, message, index } of active.pending) {
-          if (!await active.handle.steer(text, attachments)) {
-            run.directives.splice(index - removed, 1);
-            run.directiveAttachments?.splice(index - removed, 1);
-            run.taskMessages?.splice(index - removed + 1, 1);
-            removed++;
-            this.store.saveRun(run);
-            this.emit({ type: 'run', sessionId: session.id, runId: run.id });
-            if (!run.stopRequested && !active.shutdown && !this.closing) this.queueMessage(session.id, text, source, { existingId: queuedId, attachments, message });
-            else if (queuedId) {
-              this.store.saveRun({ ...this.getRun(queuedId), status: run.stopRequested ? 'stopped' : 'interrupted',
-                endedAt: new Date().toISOString(), error: '执行已停止，引导未送达。' });
-              this.emit({ type: 'run', sessionId: session.id, runId: queuedId });
-            }
-          }
+        while (active.pending.length && !this.storageError) {
+          await this.deliverSteer(active, active.pending[0]!);
+          active.pending.shift();
         }
-        active.pending.length = 0;
         const result: RunResult = await pending;
         if (result.evidence && !review && this.skills.allowed(session.id)) run.evidence = result.evidence;
         if (review && source && !active.abort.signal.aborted && !this.closing) {
@@ -1321,7 +1324,7 @@ export class WorkService {
       this.store.transaction(() => {
         this.store.saveRun(run);
         const task = this.store.tasks().find(item => item.sessionId === session.id);
-        if (task) this.store.saveTask({ ...task, noticePending: true });
+        if (task) this.store.saveTask({ ...task, noticePending: this.canReadTask(task) });
         if (run.source === 'notification' && run.status === 'returned') {
           for (const item of this.store.tasks()) if (run.reportedRuns?.[item.id] === item.runId) {
             this.store.saveTask({ ...item, noticePending: false });
@@ -1329,7 +1332,7 @@ export class WorkService {
         }
         if (run.trigger === 'outreach' && run.status === 'returned' && run.pendingItemId) this.outreach.tell(run.pendingItemId, Date.parse(run.endedAt!));
       });
-      const outreach = isOutreach(run);
+      const outreach = this.isOutreach(run);
       if (session.id === this.companionId && !this.closing) {
         const spoken = run.status === 'returned' && !!run.result?.trim();
         if (run.trigger) {
@@ -1347,7 +1350,7 @@ export class WorkService {
       for (const [id, item] of this.interactions) if (item.sessionId === session.id) this.interactions.delete(id);
       this.emit({ type: 'run', sessionId: session.id, runId: run.id });
       if (review) this.skills.candidates.changed();
-      if (this.closing || (!outreach && (run.status === 'failed' || run.status === 'interrupted'))) {
+      if (!this.storageError && (this.closing || (!outreach && !noticeChanged && (run.status === 'failed' || run.status === 'interrupted')))) {
         this.endQueued(session.id, 'interrupted', '前一轮未正常完成，排队消息未执行；核对记录后显式继续。');
       }
       this.pumpQueue();
@@ -1357,21 +1360,32 @@ export class WorkService {
         else if (run.status === 'returned' && session.role !== 'companion') {
           this.skills.afterDelivery(session.id, !!run.evidence && !!run.result?.trim());
         }
-        if (run.source !== 'notification' || run.status === 'returned') this.drainNotifications();
+        if (run.source !== 'notification' || run.status === 'returned' || noticeChanged) this.drainNotifications();
       }
     }
   }
 
   private pendingNotifications() {
     if (this.options.notifyCompanion === false || this.active.has(this.companionId) || this.closing || this.storageError) return;
-    const lastNotice = this.store.runs().findLast(run => run.source === 'notification');
-    const lastUser = this.store.runs().findLast(run => run.sessionId === this.companionId && run.source === 'user');
-    if (lastNotice?.status === 'queued') return;
+    // A queued user turn may continue the worker. Keep its result pending until then.
+    if (!this.store.hasPendingNotice() || this.store.hasQueuedCompanion(this.companionId)) return;
+    const eligible = this.store.tasks().filter(task => {
+      if (!task.noticePending) return false;
+      if (this.canReadTask(task)) return true;
+      this.store.saveTask({ ...task, noticePending: false });
+      return false;
+    });
+    if (!eligible.length) return;
+    const runs = this.store.runs();
+    const lastNotice = runs.findLast(run => run.source === 'notification');
+    const lastUser = runs.findLast(run => run.sessionId === this.companionId && run.source === 'user');
     if (lastNotice?.status === 'stopped' && (!lastUser || lastUser.startedAt <= (lastNotice.startedAt || lastNotice.endedAt || ''))) return;
     // Retry delivery using the existing notification run, never replay worker work.
     if (lastNotice?.status === 'failed' && this.now() - Date.parse(lastNotice.endedAt ?? lastNotice.startedAt) < 60000) return;
-    const queued = new Set(this.store.runs().filter(run => run.status === 'queued').map(run => run.sessionId));
-    return this.store.tasks().filter(task => task.noticePending && !this.active.has(task.sessionId) && !queued.has(task.sessionId));
+    const queued = new Set(runs.filter(run => run.status === 'queued').map(run => run.sessionId));
+    const pending = eligible.filter(task => !this.active.has(task.sessionId) && !queued.has(task.sessionId));
+    if (pending.length && modelRemoved(this.options.dataDir, this.getSession(this.companionId).model ?? this.options.defaultModel?.())) return;
+    return pending;
   }
 
   private drainNotifications(): void {
@@ -1381,14 +1395,15 @@ export class WorkService {
     this.notificationReading = Promise.all(pending.map(async task => {
       const run = this.getRun(task.runId);
       const changes = await this.taskSteps(task.id, run.id).then(result => result.changes, () => []);
-      const status = run.status === 'returned' ? '已回复' : run.status === 'stopped' ? '已停止' : '失败';
+      const status = taskStatuses[run.status];
       // Rounds are counted by the system so the companion never has to count her own sends.
       const runs = this.store.runs().filter(other => other.sessionId === task.sessionId);
       const round = runs.slice(0, runs.findIndex(other => other.id === run.id) + 1).filter(other => other.startedAt || other.id === run.id).length;
-      const lines = [taskEndPrefix + `「${task.title}」（taskId: ${task.id}）`, '状态：' + status, `轮次：第 ${round} 轮（交出去是第 1 轮，之后每发一次加一轮）`];
+      const title = task.title.replace(/[\r\n]+/g, ' ');
+      const lines = [taskEndPrefix + `「${title}」（taskId: ${task.id}）`, '状态：' + status, `轮次：第 ${round} 轮（交出去是第 1 轮，之后每发一次加一轮）`];
       if (changes.length) lines.push(changedFilesLabel + changes.map(change => change.path).join('、'));
       if (run.files?.length) lines.push('交付的文件：' + run.files.join('、'));
-      if (status === '失败' && run.error) lines.push('出错：' + run.error);
+      if ((run.status === 'failed' || run.status === 'interrupted') && run.error) lines.push('出错：' + run.error);
       if (run.result) lines.push('答复：\n' + run.result);
       return [task.runId, lines.join('\n')] as const;
     })).then(blocks => {
@@ -1396,10 +1411,8 @@ export class WorkService {
       const results = new Map(blocks);
       const current = this.pendingNotifications()?.filter(task => results.has(task.runId));
       if (!current?.length) return;
-      this.queueMessage(this.companionId, current.map(task => results.get(task.runId)!).join('\n\n'), 'notification', { notice: {
-        taskIds: current.map(task => task.id),
-        reportedRuns: Object.fromEntries(current.map(task => [task.id, task.runId])),
-      } });
+      const { input, ...notice } = batchNotice(current, results);
+      this.queueMessage(this.companionId, input, 'notification', { notice });
     }).catch(error => { if (!this.closing) this.failStorage(error); }).finally(() => {
       this.notificationReading = undefined;
       this.drainNotifications();
@@ -1412,11 +1425,6 @@ export class WorkService {
       if (!pending) return;
       await pending;
     }
-  }
-
-  private touchSession(id: string): void {
-    this.store.saveSession({ ...this.getSession(id), updatedAt: this.timestamp() });
-    this.emit({ type: 'session', sessionId: id });
   }
 
   listSchedules() { return this.store.schedules(); }
@@ -1493,7 +1501,6 @@ export class WorkService {
     }
     this.drainNotifications();
     if (this.waitingUserRuns.size) this.pumpQueue();
-    else this.applyPendingModel();
     try {
       this.skills.library.tick(now, cutoff => !this.active.size && this.store.skillCuratorIdle(cutoff), error => this.skillLibraryWarning(error));
     } catch (error) { this.skillLibraryWarning(error); }
@@ -1505,30 +1512,6 @@ export class WorkService {
     this.emit({ type: 'notice', sessionId: this.companionId, level: 'warning',
       text: 'Skill 库维护失败：' + (this.options.formatError?.(error) ?? String(error)) });
   }
-
-  private getFiles(): WorkspaceManager { return this.files ??= new WorkspaceManager(this.options.dataDir); }
-  listWorkspaces() { return this.getFiles().snapshot(); }
-  private fileJob<T>(action: () => Promise<T>): Promise<T> {
-    if (this.closing) return Promise.reject(new Error('后台正在关闭'));
-    const promise = action(); this.fileJobs.add(promise);
-    void promise.finally(() => this.fileJobs.delete(promise)).catch(() => {});
-    return promise;
-  }
-  checkpoint(sessionId: string) {
-    return this.fileJob(async () => {
-      const session = this.getSession(sessionId);
-      if (!session.workspaceId) throw new Error('此会话直接修改项目，不生成副本快照；checkpoint 仅用于保留的历史副本');
-      const workspace = this.getFiles().get(session.workspaceId);
-      if (workspace.status !== 'ready') throw new Error('历史副本未准备完成，不自动重建');
-      if ([...this.active.keys()].some(id => this.getFiles().conflicts(this.getSession(id).cwd, workspace.cwd))) throw new Error('请等待使用此历史副本的会话结束后再手动保存');
-      const release = await this.getFiles().acquire(workspace.cwd);
-      try { return await this.getFiles().checkpoint(workspace.id); } finally { release(); }
-    });
-  }
-  revisionDiff(id: string) { return this.fileJob(() => this.getFiles().diff(id)); }
-  applyRevision(id: string) { return this.fileJob(() => this.getFiles().apply(id)); }
-  undoOperation(id: string) { return this.fileJob(() => this.getFiles().undo(id)); }
-  recoverOperation(id: string, action: 'finish' | 'rollback') { return this.fileJob(() => this.getFiles().recover(id, action)); }
 
   async close(): Promise<void> {
     if (this.closing) return;
@@ -1550,10 +1533,8 @@ export class WorkService {
       await this.options.factory.close();
       await Promise.all([memoryStopped, ownTimeStopped]);
       await Promise.allSettled(running.map(active => active.done));
-      await Promise.allSettled([...this.fileJobs]);
     }
     finally {
-      await this.files?.close();
       this.skills.candidates.close();
       this.store.close();
       this.listeners.clear();

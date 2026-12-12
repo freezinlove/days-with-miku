@@ -340,12 +340,8 @@ test('ordinary session counts model iterations including final text, Pi review t
     await until(()=>work.skills.status().find(r=>r.sourceId===worker.sessionId)?.status==='returned',20000);
     assert.equal(work.skills.status().find(r=>r.sourceId===worker.sessionId)?.result, '复盘完成，没有需要改的做法。');
     assert.equal(work.skills.list().length,1);
-    // Existing per-session privacy choices still apply after upgrading.
-    const db = new DatabaseSync(join(f.config.dataDir, 'work.sqlite'));
-    try { db.prepare("UPDATE sessions SET body=json_set(body,'$.companionVisible',json('false')) WHERE id=?").run(user.id); }
-    finally { db.close(); }
-    await assert.rejects(request(f.config.dataDir,'/skills/review',{sessionId:user.id}),/允许复盘/);
-    assert.equal(work.skills.list(true).length,0);
+    await assert.rejects(request(f.config.dataDir,'/skills/review',{sessionId:work.companionId}),/允许复盘/);
+    assert.equal(work.skills.list(true).length,1);
     const all=await request<SkillsOverview>(f.config.dataDir,'/skills');
     assert.equal(all.candidates.length,1);
     const hidden=work.skills.status()[0]!.id;
@@ -836,7 +832,7 @@ test('review changes only appear once in the main environment, never in own time
   const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory,
     now: clock.now, random: () => 0, defaultModel: () => ({ provider: 'fake', id: 'fake' }) });
   const db = work.skills.candidates, cwd = tmp.dir('project'), root = tmp.dir('state/pi/miku-skills');
-  const open = work.createSession('user', '可提及', cwd), hidden = work.createSession('user', '私有', cwd);
+  const open = work.createSession('user', '普通会话', cwd), hidden = work.getSession(work.companionId);
   const seed = (name: string, id = open.id, title?: string, review = true) => db.stage(name, 'reason', { ...source, sessionId: id }, [
     { path: join(root, name, 'SKILL.md'), before: null, after: createSkill(name).content },
   ], [], title === undefined ? undefined : { title }, true, review)!;
@@ -849,14 +845,11 @@ test('review changes only appear once in the main environment, never in own time
     seed('pending-method');
     const auto = seed('auto-method'), manual = seed('manual-method'), rejected = seed('rejected-method');
     seed('hidden-method', hidden.id);
-    seed('pending-method', hidden.id); // A shared proposal with any excluded source stays private.
+    seed('pending-method', hidden.id); // All sources of a proposal must be eligible for review.
     const visiblePending = seed('visible-pending', open.id, '周报格式');
     const others = Array.from({ length: 3 }, (_, i) => 'extra-method-' + i);
     for (const name of others) seed(name);
     seed('direct-method', open.id, undefined, false);
-    const privacy = new DatabaseSync(join(tmp.root, 'state/work.sqlite'));
-    try { privacy.prepare("UPDATE sessions SET body=json_set(body,'$.companionVisible',json('false')) WHERE id=?").run(hidden.id); }
-    finally { privacy.close(); }
     await db.decide(auto, 'approve', undefined, true);
     await db.decide(manual, 'approve');
     await db.decide(rejected, 'reject');

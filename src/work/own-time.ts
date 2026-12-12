@@ -25,7 +25,7 @@ function newest(path: string): number {
   return time;
 }
 
-export function isStudioProject(name: string) { return name !== 'log' && name !== 'reading'; }
+function isStudioProject(name: string) { return name !== 'log' && name !== 'reading'; }
 
 const fields = '植物、菌类、昆虫、海洋生物、鸟类、天气与云、天文、地质与矿物、河流与地图、桥梁、老建筑、城市交通、铁路、灯塔、字体与排版、纸与印刷、颜色与染料、纺织与编织、陶瓷、木工、钟表、锁与钥匙、早期计算机、密码与暗号、数学谜题、折纸、棋类与桌游、体育规则、魔术、电影剪辑、动画、漫画分镜、摄影、广播与电台、乐器制作、各地民歌、舞蹈记谱、某个国家的家常菜、发酵与酿造、甜点、香料、茶与咖啡、语言与方言、文字的起源、博物馆里的冷门藏品、古代发明、航海、太空探索、机器人、游戏史'.split('、');
 
