@@ -1,4 +1,4 @@
-"""Pack the four Blender-authored desk finishes into a local daylight preview."""
+"""Pack the Blender-authored desk and optional pegboards into a daylight preview."""
 import json
 from pathlib import Path
 import struct
@@ -7,9 +7,9 @@ import numpy as np
 from PIL import Image
 
 
-def pack_desk(room: Path, approved: Path, dst: Path):
-    # Keep the published atlas and GLB read-only. The overlay replaces one
-    # colour page and reuses the room's existing batches, positions and parts.
+def pack_desk(room: Path, approved: Path, dst: Path, *, pegboards=False):
+    # Keep the published atlas and GLB read-only. Reuse the room's existing
+    # batches, positions and parts, including the handheld animation parent.
     desk = np.load(room / "desk-finishes.npz")
     data = np.load(room / "geometry.npz")
     baked = np.load(room / "surface-uv.npz")
@@ -54,6 +54,22 @@ def pack_desk(room: Path, approved: Path, dst: Path):
         if "min" in a:
             a.update(min=values.min(axis=0).tolist(), max=values.max(axis=0).tolist())
 
+    def write_batch(key, node_index, p, t, idx, triangles):
+        if not len(triangles):
+            # The old title screen batch is redundant when it shares a page.
+            doc["scenes"][0]["nodes"].remove(node_index)
+            return
+        vertices, indices = np.unique(triangles.reshape(-1,5),axis=0,return_inverse=True)
+        dtype = array(idx).dtype
+        if len(vertices) > np.iinfo(dtype).max:
+            # The collection wall already uses 32-bit indices on its large
+            # mesh. Its vertex count can move with the UV page assignment.
+            dtype = np.dtype("<u4")
+            slots[idx]["componentType"] = 5125
+        replace(p,vertices[:,:3])
+        replace(t,vertices[:,3:])
+        replace(idx,indices.ravel().astype(dtype))
+
     batches = {}
     for node_index,node in enumerate(doc["nodes"]):
         tag = node["extras"]
@@ -79,20 +95,14 @@ def pack_desk(room: Path, approved: Path, dst: Path):
     pages[selected] = page
     for key,(node_index,p,t,idx) in batches.items():
         ix = np.flatnonzero((parts == key[0]) & (pages == key[1]))
-        if not len(ix):
-            # The original title screen batch is redundant once the handheld
-            # shell and LCD share a page. Do not draw its old triangles again.
-            doc["scenes"][0]["nodes"].remove(node_index)
-            continue
-        values = np.concatenate([xyz[faces[ix]], uv[ix]], axis=2).reshape(-1,5)
-        vertices, indices = np.unique(values, axis=0, return_inverse=True)
-        if len(vertices) > np.iinfo(array(idx).dtype).max:
-            raise ValueError(f"Desk vertex index overflow {key}")
-        replace(p,vertices[:,:3])
-        replace(t,vertices[:,3:])
-        replace(idx,indices.ravel().astype(array(idx).dtype))
+        values = np.concatenate([xyz[faces[ix]], uv[ix]], axis=2)
+        write_batch(key,node_index,p,t,idx,values)
     if not all((part,page) in batches for part in target_parts):
         raise ValueError("A prop has no matching destination batch")
+
+    if pegboards:
+        with np.load(room/"pegboard-finishes.npz") as board:
+            pack_boards(board,doc,array,write_batch,xyz[faces],uv,pages,dst)
 
     payload = bytearray()
     for v, block in zip(views,blocks):
@@ -110,3 +120,49 @@ def pack_desk(room: Path, approved: Path, dst: Path):
         f.write(payload)
     # Avoid another lossy encode of the other objects sharing the page.
     Image.fromarray(colours).save(path,lossless=True,method=4)
+
+
+def pack_boards(board, doc, array, write_batch, tri, uv, pages, dst):
+    # Day and night captures may disagree on the board-light mask. Use the
+    # published position + UV triplets to extract only the two collections.
+    def keys(values):
+        return np.ascontiguousarray(values, dtype="<f4").reshape(-1,15).view("V60").ravel()
+
+    selected = board["faces"]
+    island = board["uv"]
+    atlas = dst/"surface-1.webp"
+    image = np.array(Image.open(atlas).convert("RGB"))
+    used = pages==1
+    used[selected]=False
+    occupied = uv[used]*2048
+    for i,(x,y,w,h) in enumerate(board["rects"]):
+        # Refuse to overwrite unrelated islands if the room layout changes.
+        if np.any(((occupied.max(1)>[x-1,y-1]) & (occupied.min(1)<[x+w+1,y+h+1])).all(1)):
+            raise ValueError(f"Pegboard finish overlaps another UV island at {x},{y}")
+        image[y:y+h,x:x+w]=board[f"patch{i}"]
+
+    source = np.concatenate([tri[selected],uv[selected]],axis=2)
+    painted = np.concatenate([tri[selected],island],axis=2)
+    count = 0
+    placed = False
+    for node_index,node in enumerate(doc["nodes"]):
+        tag = node["extras"]
+        if tag.get("part")!="夜航 · 墙饰与椅面":
+            continue
+        page = tag["page"]
+        primitive = doc["meshes"][node["mesh"]]["primitives"][0]
+        attrs = primitive["attributes"]
+        p,t,idx = attrs["POSITION"],attrs["TEXCOORD_0"],primitive["indices"]
+        original = np.column_stack((array(p),array(t)))[array(idx).reshape(-1,3)]
+        match = np.isin(keys(original),keys(source[pages[selected]==page]))
+        if not match.any():
+            continue
+        count += match.sum()
+        remaining = original[~match]
+        if page==1 and not tag["board"]:
+            remaining = np.concatenate([remaining,painted])
+            placed = True
+        write_batch(node["name"],node_index,p,t,idx,remaining)
+    if not placed or count!=len(selected):
+        raise ValueError("Pegboard geometry does not match the approved room")
+    Image.fromarray(image).save(atlas,lossless=True,method=4)

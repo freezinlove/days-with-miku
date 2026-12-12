@@ -105,7 +105,10 @@ def main():
     parser.add_argument("--output",type=Path,help="Destination for the local preview overlay")
     parser.add_argument("--reuse-captures",action="store_true",help="Assemble from completed captures and UV bake in the work directory")
     parser.add_argument("--desk-finishes",action="store_true",help="Bake the four daytime desk samples on the existing atlas")
+    parser.add_argument("--pegboard-finishes",action="store_true",help="Include the desk samples and both daylight pegboards")
     opt=parser.parse_args()
+    if opt.pegboard_finishes:
+        opt.desk_finishes=True
     if opt.desk_finishes and opt.lighting!="daylight":
         parser.error("--desk-finishes requires daylight")
     work=opt.work.resolve()
@@ -121,6 +124,10 @@ def main():
             capture(opt.blender,"exterior-layers",room,opt.lighting)
         subprocess.run([sys.executable,str(ROOT/"scripts/bake-room-atlas.py"),str(room),str(atlas)],check=True)
     verify_layout(room,opt.reference_room.resolve())
+    if opt.desk_finishes:
+        capture(opt.blender,"desk-finishes",room,opt.lighting)
+    if opt.pegboard_finishes:
+        capture(opt.blender,"pegboard-finishes",room,opt.lighting)
     lock=json.loads((ROOT/"scene-assets.lock.json").read_text("utf8"))
     night=ROOT/"scene-assets"/lock["bundle"]
     dst=(opt.output or ROOT/"scene-assets"/f"{opt.lighting}-preview").resolve()
@@ -144,8 +151,7 @@ def main():
             shutil.copyfile(atlas/name,dst/name)
     if opt.desk_finishes:
         from daylight_props import pack_desk
-        capture(opt.blender,"desk-finishes",room,opt.lighting)
-        pack_desk(room,night,dst)
+        pack_desk(room,night,dst,pegboards=opt.pegboard_finishes)
         original["deskFinishes"]=True
     (dst/"room.json").write_text(json.dumps(original,ensure_ascii=False),"utf8")
     Image.open(room/"keyboard-bare.png").convert("RGB").save(dst/"keyboard-bare.webp",quality=97,method=4)
