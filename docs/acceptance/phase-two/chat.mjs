@@ -3,6 +3,7 @@ import { checkWindow } from './window.mjs';
 
 async function check(root) {
   const { createChat } = await import(root + 'web/ui/chat.js');
+  const { createAnnotator } = await import(root + 'web/ui/annotate.js');
   const { createStore } = await import(root + 'web/app/store.js');
   const { updateRunPreview } = await import(root + 'dist/preview.js');
   const store = createStore(updateRunPreview);
@@ -11,14 +12,20 @@ async function check(root) {
   const expect = (ok, name) => { if (!ok) throw Error(name); };
   $('#loading').hidden = true;
   const sent = [], typing = [];
-  let hold, waitForTyping, file;
+  let hold, waitForTyping, file, sounds = 0, failures = 0;
   const api = async (path, body) => {
-    if (path === '/typing') { typing.push(body.draft); return waitForTyping?.promise; }
+    if (path === '/typing') {
+      typing.push(body.draft);
+      if (failures) { failures--; throw Error('typing unavailable'); }
+      return waitForTyping?.promise;
+    }
     if (path !== '/messages') throw Error('Unexpected route ' + path);
     sent.push(body);
     return hold?.promise;
   };
-  const chat = createChat({ store, api, desktop: { files: { pick: async () => [file] } }, onSent() {} });
+  const desktop = { files: { pick: async () => [file] } };
+  const chat = createChat({ store, api, desktop, onSent() {}, onHer() { sounds++; } });
+  store.setConnected(true);
   $('#chat-open').click();
   const input = $('#input');
   const write = text => { input.value = text; input.dispatchEvent(new Event('input')); };
@@ -39,14 +46,43 @@ async function check(root) {
   waitForTyping.resolve(); waitForTyping = null;
   await tick();
   expect(typing.join() === 'true,false', 'typing final state');
+  const settle = () => new Promise(resolve => setTimeout(resolve, 600));
+  write('typing'); await tick();
+  failures = 1; write(''); await settle();
+  expect(typing.slice(-3).join() === 'true,false,false', 'missed clear was not resynchronized');
+  const before = typing.length;
+  failures = 1; write('typing'); await tick(); write(''); await settle();
+  expect(typing.slice(before).join() === 'true,false', 'outdated retry after input changed');
+  failures = 2; write('typing'); await settle();
+  expect(typing.length === before + 4 && !sent.length, 'retry loop or repeated message');
+  write(''); await tick();
   write('first');
   connect(); await tick();
   expect(typing.slice(-2).join() === 'true,true', 'resync live draft');
   chat.reference({taskId:'task',step:0});
   await add('one.txt');
-  const draft = {file:'demo.html',notes:[{text:'note one'}],shot:Promise.resolve('first.png'),
-    consume(sent) { this.notes = this.notes.filter(note => !sent.includes(note)); }};
-  chat.updateAnnotation(task.id,draft);
+  // Inspect the real overlay at capture time, before any HTTP receipt.
+  const annotate = createAnnotator({ chat, desktop });
+  const viewport = document.createElement('div'), canvas = document.createElement('div');
+  canvas.style.cssText = 'width:640px;height:480px;position:fixed;left:0;top:0';
+  viewport.append(canvas); document.body.append(viewport);
+  const close = annotate(canvas,task,'demo.html',viewport);
+  const draft = annotate.draftFor(task.id,'demo.html');
+  const marks = () => [...canvas.querySelectorAll('.cm.saved')].map(el => el.textContent).join();
+  const shots = [];
+  desktop.files.capture = async () => { shots.push(marks()); return 'shot-' + shots.length + '.png'; };
+  viewport.querySelector('[data-annotate]').click();
+  const ink = canvas.querySelector('.ink');
+  ink.setPointerCapture = () => {}; // Synthetic pointer events have no native capture.
+  function note(text) {
+    for (const [type,x] of [['pointerdown',50],['pointermove',230],['pointerup',230]]) {
+      ink.dispatchEvent(new PointerEvent(type,{clientX:x,clientY:50,pointerId:1}));
+    }
+    canvas.querySelector('textarea').value = text;
+    canvas.querySelector('.cm.open .add').click();
+    return draft.shot;
+  }
+  const first = note('note one');
   chat.setEnabled(false, 'no model');
   send(); $('[data-sticker]').click(); enter(); await tick();
   expect(!sent.length && input.value === 'first' && chat.context().step === 0 && $('[data-clear-files]').checkVisibility(), 'disabled');
@@ -54,17 +90,17 @@ async function check(root) {
   enter(true); await tick();
   expect(!sent.length, 'IME');
   hold = Promise.withResolvers();
-  enter(); enter(); send(); await tick();
+  enter(); enter(); send(); await first; await tick();
   expect(sent.length === 1 && !input.value && typing.at(-1) && $('#send-btn').ariaBusy === 'true', 'duplicate or early release');
   write('second'); await add('two.txt');
-  draft.notes.push({text:'note two'}); draft.shot = Promise.resolve('second.png');
-  chat.updateAnnotation(task.id,draft);
+  const second = note('note two');
   send(); write('third'); enter(); write('still editing');
-  await tick();
+  await second; await tick();
+  expect(shots.join() === '1note one,1note two' && !marks(), 'mixed marks or numbering in capture');
   expect(sent.length === 1, 'ordered send');
   hold.resolve(); hold = null; await tick();
   expect(sent.map(m => m.text).join() === 'first,second,third' && input.value === 'still editing', 'lost text');
-  expect(sent[0].attachments.join() === 'one.txt,first.png' && sent[1].attachments.join() === 'two.txt,second.png' &&
+  expect(sent[0].attachments.join() === 'one.txt,shot-1.png' && sent[1].attachments.join() === 'two.txt,shot-2.png' &&
     !sent[2].attachments && !sent[2].context, 'crossed attachments');
   expect(sent[0].context.notes.join() === 'demo.html：note one' && sent[1].context.notes.join() === 'demo.html：note two' &&
     !draft.notes.length, 'overlapping annotations');
@@ -74,27 +110,34 @@ async function check(root) {
   expect(sent.length === 4 && sent[3].text.startsWith('[表情:') && !sent[3].context && !sent[3].attachments &&
     chat.context().file === 'data.csv' && input.value === 'still editing', 'sticker content');
   hold = Promise.withResolvers();
-  send(); write('next'); chat.reference({taskId:task.id,quote:'an excerpt'}); send();
+  await note('recover first'); send();
+  write('next'); chat.reference({taskId:task.id,quote:'an excerpt'});
+  await note('recover second'); send();
   await tick();
   hold.reject(Error('发送结果待确认')); hold = null; await tick();
-  expect(sent.length === 5 && input.value === 'still editing' && chat.context().file === 'data.csv' &&
+  expect(sent.length === 5 && marks() === '1recover first' && input.value === 'still editing' && chat.context().file === 'data.csv' &&
     $('#ctx').textContent.includes('three.txt') && $('#stream').textContent.includes('发送结果待确认'), 'failed draft');
   connect(); await tick();
   $('[data-restore-draft]').click();
-  expect(input.value === 'next' && chat.context().quote === 'an excerpt' && !$('#ctx').textContent.includes('three.txt'), 'restore later click');
+  expect(marks() === '1recover second' && input.value === 'next' && chat.context().quote === 'an excerpt' &&
+    !$('#ctx').textContent.includes('three.txt'), 'restore later click');
   $('[data-restore-draft]').click();
-  expect(input.value === 'still editing' && chat.context().file === 'data.csv' && sent.length === 5, 'no automatic retry');
+  expect(marks() === '1recover first' && input.value === 'still editing' && chat.context().file === 'data.csv' && sent.length === 5, 'no automatic retry');
   $('[data-dismiss-draft]').click(); send(); await tick();
-  expect(sent.length === 6 && sent.at(-1).attachments.join() === 'three.txt' && !input.value &&
+  expect(sent.length === 6 && sent.at(-1).attachments.join() === 'three.txt,shot-3.png' && !input.value &&
     !typing.at(-1) && !$('#send-btn').ariaBusy, 'explicit retry');
-  draft.notes.push({text:'keep this mark'});
-  draft.shot = Promise.resolve(null);
-  chat.updateAnnotation(task.id,draft); send(); await tick();
-  expect(sent.length === 6 && draft.notes.length && chat.context()?.taskId === task.id, 'failed capture lost annotation');
-  // Reopening an annotated result refreshes the screenshot on its draft without editing the marks.
-  draft.shot = Promise.resolve('reopened.png');
+  desktop.files.capture = async () => null;
+  const missing = note('keep this mark');
+  send(); await missing; await tick();
+  expect(sent.length === 6 && marks() === '1keep this mark' && chat.context()?.taskId === task.id, 'failed capture lost annotation');
+  desktop.files.capture = async () => 'reopened.png';
+  close(); canvas.replaceChildren(document.createElement('img'));
+  const dispose = annotate(canvas,task,'demo.html',viewport);
+  canvas.querySelector('img').dispatchEvent(new Event('load'));
+  await draft.shot;
   send(); await tick();
   expect(sent.length === 7 && sent.at(-1).attachments.join() === 'reopened.png' && !draft.notes.length, 'retry capture');
+  dispose(); viewport.remove();
   hold = Promise.withResolvers();
   write('pending'); send(); $('[data-sticker]').click(); write('keep typing'); await add('later.txt');
   chat.reference({taskId:task.id,step:1});
@@ -115,18 +158,38 @@ async function check(root) {
   let hidden = false;
   Object.defineProperty(document, 'hidden', { configurable:true, get:() => hidden });
   chat.holdReply(true);
-  const reply = async (id, source, status = 'returned') => {
+  const reply = async (id, source, status = 'returned', extra = {}) => {
     const at = new Date().toISOString();
     store.apply({ type:'run', sessionId:main.id, runId:id, seq:++seq,
-      run:{id, sessionId:main.id, source, input:'question', result:id, status, directives:[], startedAt:at, endedAt:at} });
+      run:{id, sessionId:main.id, source, input:'question', result:id, status, directives:[], startedAt:at, endedAt:at, ...extra} });
     await tick();
   };
   const shows = text => $('#stream').textContent.includes(text);
-  await reply('DIRECT_ANSWER', 'user');
-  expect(shows('DIRECT_ANSWER'), 'open chat waited for phone');
+  const earlierReplies = [{ after:0, text:'BEFORE_TOOL' }];
+  await reply('DIRECT_ANSWER', 'user', 'running', { earlierReplies });
+  expect(!shows('BEFORE_TOOL') && !sounds, 'premature tool preamble');
+  await reply('DIRECT_ANSWER', 'user', 'returned', { earlierReplies });
+  expect(!shows('BEFORE_TOOL') && !shows('DIRECT_ANSWER') && !sounds, 'open chat bypassed phone timing');
+  chat.holdReply(false);
+  expect(shows('BEFORE_TOOL') && shows('DIRECT_ANSWER') && sounds === 2, 'missing replies or sound');
+  await reply('DIRECT_ANSWER', 'user', 'returned', { earlierReplies });
+  expect(sounds === 2, 'repeated reply sound');
+  const runId = 'STREAM';
+  await reply(runId, 'user', 'running');
+  store.apply({type:'text', runId, seq:++seq, text:'ALREADY_VISIBLE'});
+  store.apply({type:'text-end', runId, seq:++seq});
+  await tick();
+  expect(shows('ALREADY_VISIBLE') && sounds === 3, 'missing live preamble');
+  store.apply({type:'next-reply', runId, seq:++seq, run:{...store.state.runs.get(runId),
+    earlierReplies:[{after:0, text:'ALREADY_VISIBLE'}]}});
+  await tick();
+  expect(shows('ALREADY_VISIBLE') && sounds === 3, 'repeated sound at tool boundary');
+  chat.holdReply(true);
   $('#stage').dispatchEvent(new PointerEvent('pointerdown', { bubbles:true }));
   await reply('WORK_ANSWER', 'notification');
   expect(shows('DIRECT_ANSWER') && !shows('WORK_ANSWER'), 'lost displayed answer or skipped peek timing');
+  $('#chat-open').click();
+  expect(!shows('WORK_ANSWER'), 'opening chat bypassed phone timing');
   await reply('STOPPED_REPLY', 'user', 'stopped');
   expect(shows('已停止'), 'stopping waited for phone');
   hidden = true;

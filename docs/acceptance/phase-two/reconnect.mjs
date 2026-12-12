@@ -106,7 +106,8 @@ if (!process.versions.electron) {
         const start = Date.parse(run.startedAt), first = Date.parse(run.endedAt);
         console.log(label, { reaction:timeline.react - timeline.click, phone:timeline.phone && timeline.phone - timeline.click,
           queue:start - Date.parse(run.queuedAt), response:first - start, toScreen:timeline.visible - first });
-        assert.ok(timeline.visible - first < 1000, 'an open chat should not wait for the phone');
+        assert.ok(timeline.phone && timeline.visible >= timeline.phone, 'reply appeared before phone-reading');
+        assert.ok(timeline.visible - Math.max(timeline.phone, first) < 1000, 'extra delay after both phone and reply were ready');
       }
       win.close();
     }

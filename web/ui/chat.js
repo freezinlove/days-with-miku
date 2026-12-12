@@ -103,8 +103,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   const sendButton = $('send-btn');
   // Only explicit clicks awaiting an HTTP receipt. Never persist or replay these on reconnect.
   const sending = [], unsent = [];
-  // Let an open chat show the answer to a sent message while she picks up the phone.
-  // New peeks and proactive lines still follow the scene. Never hide text already shown.
+  // The director times new replies to the phone action, even with chat open.
+  // A hidden window or a stalled animation must not block them indefinitely.
   const textSeen = new Map();
   let hold = false, holdTimer = 0;
   function held(run, text) {
@@ -112,7 +112,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (!textSeen.has(run.id)) textSeen.set(run.id, primed ? Date.now() : 0);
     const left = textSeen.get(run.id) + HOLD_MAX - Date.now();
     if (left <= 0) return false;
-    if (!hold || document.hidden || (expanded && run.source === 'user')) {
+    if (!hold || document.hidden) {
       textSeen.set(run.id, 0);
       return false;
     }
@@ -201,18 +201,21 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       const outreachLike = run.source === 'review';
       if (run.source === 'user') user(run.id + '/in', run.input, run.taskMessages?.[0], started);
       const arrived = liveRun ? (outreachLike ? '' : preview?.text) : run.result;
-      const waiting = held(run, arrived);
+      // Tool calls can move a live reply into earlierReplies before the phone is ready.
+      // Keep one hold for the turn and the same bubble key when that happens.
+      const waiting = held(run, run.earlierReplies?.[0]?.text || arrived);
       const text = waiting ? '' : arrived;
       const after = Math.min(preview?.after ?? run.replyAfter ?? run.directives.length, run.directives.length);
       let pending = false, more = false;
       for (let i = 0; i <= run.directives.length; i++) {
         if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i], started);
-        run.earlierReplies?.forEach((item, n) => {
+        if (!waiting) run.earlierReplies?.forEach((item, n) => {
           if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, undefined, seenAt(`${run.id}/e${n}`, started)).more || more;
         });
         if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) {
           split = list.length;
-          const shown = herReply(list, run.id + '/out', text, !liveRun || !!preview?.textDone, run, seenAt(run.id + '/out', Date.parse(run.endedAt) || started));
+          const key = run.id + '/e' + (run.earlierReplies?.length ?? 0);
+          const shown = herReply(list, key, text, !liveRun || !!preview?.textDone, run, seenAt(key, Date.parse(run.endedAt) || started));
           pending = shown.pending; more = shown.more || more;
         }
       }
@@ -410,18 +413,26 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   });
 
   // ---- draft: whether the box holds text. While it does, she waits for the message to be sent. ----
-  let draft = false, revealing = false, reporting = false, reportAgain = false;
+  let draft = false, revealing = false, reporting = false, reportAgain = false, draftRetry;
   // She is waiting on the user: a sent message is queued for her and she is not in the middle of a turn.
   const waitingForUser = () => {
     const runs = store.companionRuns();
     return runs.some(run => run.source === 'user' && run.status === 'queued') && !runs.some(run => run.status === 'running');
   };
-  async function reportDraft() {
+  async function reportDraft(retry = true) {
+    clearTimeout(draftRetry);
     if (reporting) { reportAgain = true; return; }
     reporting = true;
     do {
       reportAgain = false;
-      await api('/typing', { draft }).catch(() => {});
+      try { await api('/typing', { draft }); }
+      catch {
+        // Only the idempotent draft flag gets a second attempt. Reconnect sends a fresh snapshot.
+        if (retry && !reportAgain) draftRetry = setTimeout(() => {
+          if (store.state.connected) void reportDraft(false);
+        }, 250);
+      }
+      retry = true;
     } while (reportAgain);
     reporting = false;
   }
@@ -480,12 +491,12 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
         if (input.disabled) return;
         const [saved] = unsent.splice(+button.dataset.restoreDraft,1);
         if (saved.sticker) { send(saved.value); renderContext(); return; }
-        if (input.value || context || attachments.length) unsent.push(snapshot());
+        if (input.value || context || attachments.length) unsent.push(takeDraft());
         restore(saved); input.focus(); return;
       }
       if (button.hasAttribute('data-dismiss-draft')) {
-        const [saved] = unsent.splice(+button.dataset.dismissDraft,1);
-        consume(saved.ctx); renderContext(); return;
+        unsent.splice(+button.dataset.dismissDraft,1);
+        renderContext(); return;
       }
       if (button.hasAttribute('data-remove')) {
         // Removing them here removes the marks on the result too.
@@ -503,9 +514,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     setContext(annotations.length || context.file || context.quote || context.step !== undefined ? {...context,annotations} : null);
   }
   function updateAnnotation(taskId,draft) {
-    // New marks can arrive on the same file while earlier marks await a receipt.
-    const taken = [...sending, ...unsent].flatMap(item => item.ctx?.annotations?.find(g => g.draft === draft)?.notes || []);
-    const notes = draft.notes.filter(note => !taken.includes(note));
+    const notes = [...draft.notes];
     if (!notes.length) return removeAnnotation(draft);
     const base = context?.taskId === taskId ? context : {taskId};
     const annotations = [...(base.annotations || [])];
@@ -593,23 +602,23 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     send(stickerText(tag));
   };
 
-  function snapshot() {
+  function takeDraft() {
     const ctx = context?.annotations?.length ? { ...context,
       annotations: context.annotations.map(group => ({ ...group, shot: group.shot || group.draft.shot })) } : context;
+    // Each pending message owns its marks and screenshot. Start the next canvas at mark 1.
+    for (const {draft,notes,shot} of ctx?.annotations || []) draft.consume(notes, shot);
     return { value: input.value, ctx, files: attachments };
   }
   function restore({value,ctx,files}) {
+    for (const group of ctx?.annotations || []) group.draft = group.draft.restore(group.notes, group.shot);
     input.value = value;
     attachments = files;
     setContext(ctx);
     autosize(); syncDraft();
   }
-  function consume(ctx) {
-    for (const {draft,notes} of ctx?.annotations || []) draft.consume(notes);
-  }
   function send(sticker) {
     if (input.disabled) return;
-    const item = sticker ? { value: sticker, sticker: true, ctx: null, files: [] } : snapshot();
+    const item = sticker ? { value: sticker, sticker: true, ctx: null, files: [] } : takeDraft();
     if (!item.value.trim() && !item.ctx?.quote && !item.ctx?.annotations?.length && !item.files.length) return;
     sending.push(item);
     // Reserve this exact draft until its receipt. Changes from here belong to the next click.
@@ -660,7 +669,6 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
         break;
       }
       sending.shift();
-      consume(item.ctx);
       onSent(item.ctx);
     }
     sendButton.removeAttribute('aria-busy');

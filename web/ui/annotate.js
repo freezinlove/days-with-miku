@@ -8,13 +8,23 @@ export function createAnnotator({ chat, desktop }) {
   function newDraft(key, file) {
     return {
       file, notes: [], shot: null, refresh: null,
-      consume(sent) {
-        this.notes = this.notes.filter(note => !sent.includes(note));
-        if (!this.notes.length) {
-          this.shot = null;
-          if (!this.editor && drafts.get(key) === this) drafts.delete(key);
-        }
-        this.refresh?.();
+      consume(sent, capture) {
+        const remaining = this.notes.filter(note => !sent.includes(note));
+        this.notes = remaining;
+        this.shot = null;
+        if (!this.notes.length && !this.editor && !this.refresh && drafts.get(key) === this) drafts.delete(key);
+        // Detach now, but keep the ink painted until the local screenshot has finished.
+        if (capture) capture.then(() => { if (this.notes === remaining && !remaining.length) this.refresh?.(); });
+        else this.refresh?.();
+      },
+      restore(notes, shot) {
+        // The result might have been reopened while the request was in flight.
+        const active = drafts.get(key) ?? this;
+        active.notes = [...notes];
+        active.shot = shot;
+        drafts.set(key, active);
+        active.refresh?.();
+        return active;
       },
     };
   }
@@ -43,18 +53,23 @@ export function createAnnotator({ chat, desktop }) {
     const ink = canvas.querySelector('.ink');
     const offset = () => { const c = canvas.getBoundingClientRect(), f = frame?.getBoundingClientRect() ?? c; return { x: f.left - c.left, y: f.top - c.top }; };
 
-    function capture() {
+    async function capture() {
+      // capturePage reads the last painted frame. Let the saved marks reach it first.
+      const pin = canvas.querySelector('.pin');
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (!pin?.isConnected) return null;
       const r = (canvas.closest('.image-scroll') || canvas).getBoundingClientRect();
-      return desktop.files.capture({ x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }).catch(() => null);
+      const shot = await desktop.files.capture({ x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }).catch(() => null);
+      return pin.isConnected ? shot : null;
     }
     function sync(attach = true) {
       toggle.title = draft.notes.length ? '批注（'+draft.notes.length+'）' : '批注';
       if (attach) draft.shot = draft.notes.length ? capture() : null;
-      if (draft.notes.length || draft.editor) drafts.set(key, draft); else drafts.delete(key);
+      drafts.set(key, draft);
       if (!canvas.isConnected || !attach) return;
       chat.updateAnnotation(task.id,draft);
     }
-    draft.refresh = () => { restoreText(); draw(); if (draft.notes.length) draft.shot = capture(); sync(false); };
+    draft.refresh = () => { restoreText(); draw(); if (draft.notes.length && !draft.shot) draft.shot = capture(); sync(false); };
     function draw() {
       canvas.querySelectorAll('.mark,.pin,.cm.saved').forEach(e => e.remove());
       ink.innerHTML = '';
@@ -102,7 +117,11 @@ export function createAnnotator({ chat, desktop }) {
       hl?.remove(); hl = null;
     }
     tools.addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool); });
-    canvas.addEventListener('click', e => { const s = e.target.closest('.cm.saved, .pin[data-note]'); if (s) openEditor(draft.notes[+s.dataset.note], false); });
+    canvas.addEventListener('click', e => {
+      const s = e.target.closest('.cm.saved, .pin[data-note]');
+      const note = s && draft.notes[+s.dataset.note];
+      if (note) openEditor(note, false);
+    });
 
     function restoreText() {
       if (!frame?.src) return;
