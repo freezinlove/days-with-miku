@@ -113,7 +113,9 @@ export interface ExecutionFactory {
     reviewUsage?: { iterations: number; inputTokens: number };
     appendPrompt?: string;
     personalContext?: string;
-    /** Note used to compose this turn, with its conditional writer in work. */
+    /** Read-only part of personalContext that may change between ordinary turns. */
+    aboutYouText?: string;
+    /** Only the memory reviewer receives a conditional writer. */
     aboutYou?: { text: string; save(text: string, expected: string): void | Promise<void> };
     companionInputs?: (through?: string) => Promise<CompanionInputBatch>;
     tools?: AppTool[];

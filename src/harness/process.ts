@@ -67,7 +67,7 @@ class SessionProcess {
           if (!this.options.companionInputs) throw new Error('当前会话不能读取主聊原话');
           value = await this.options.companionInputs(message.through);
         } else if (message.type === 'about-you') {
-          if (!this.options.aboutYou) throw new Error('当前会话不能修改关于你的手记');
+          if (!this.options.memoryReview || !this.options.aboutYou) throw new Error('当前会话不能修改关于你的手记');
           await this.options.aboutYou.save(message.text, message.expected);
         } else {
           const tool = this.options.tools?.find(tool => tool.name === message.name);

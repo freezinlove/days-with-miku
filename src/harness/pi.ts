@@ -55,37 +55,17 @@ function validWritePaths(root: string, input: unknown, pathFor: (path: string, c
   } catch { /* Unresolvable paths are blocked. */ }
 }
 
-function privateWriteGuard(cwd: string, aboutYou: string, pathFor: (path: string, cwd: string) => string,
-  web: { read: boolean }): ExtensionFactory {
+function privateWriteGuard(cwd: string, pathFor: (path: string, cwd: string) => string): ExtensionFactory {
   return pi => {
-    pi.on('tool_result', ({ toolName, isError }) => {
-      if (!isError && toolSource(pi, toolName)?.path === webAccessId) web.read = true;
-    });
     pi.on('tool_call', ({ toolName, input }) => {
       if (toolName !== 'edit' && toolName !== 'write') return;
       const paths = validWritePaths(cwd, input.path, pathFor);
-      const updatesAboutYou = isAboutYou(cwd, aboutYou, input.path, pathFor);
-      if (web.read && (updatesAboutYou || paths?.some(path => !relative(aboutYou, path))))
-        return { block: true, reason: '读过网页后，这一轮不能修改关于你的手记。' };
-      if (!paths) {
-        if (updatesAboutYou) return;
-        return { block: true, reason: '只能写你的私人目录。要改用户的文件，交给任务去做。' };
-      }
+      if (!paths) return { block: true, reason: '只能写你的私人目录。长期手记留到回顾时整理，其他工作文件交给任务去改。' };
       if (paths.some(path => extname(path).toLowerCase() !== '.md')) {
         return { block: true, reason: '你只能写 .md 文件（方案、笔记）。要做出来的东西，交给任务去做。' };
       }
     });
   };
-}
-
-function isAboutYou(cwd: string, file: string, input: unknown, pathFor: (path: string, cwd: string) => string) {
-  if (typeof input !== 'string') return false;
-  try {
-    const path = pathFor(input, cwd);
-    if (relative(file, path) !== '') return false;
-    const dataDir = dirname(dirname(file));
-    return relative(resolve(realpathSync(dataDir), 'memory', 'about-you.md'), realToolPath(dataDir, path)) === '';
-  } catch { return false; }
 }
 
 // Use Pi's actual edit matching and final content, including its multi-edit and line-ending handling.
@@ -442,9 +422,9 @@ export class PiSessionFactory implements ExecutionFactory {
     const isolatedResources = privateReview && !reviewSource;
     const isCompanion = !!options.rolePrompt || options.personalContext !== undefined;
     const isMain = isCompanion && !privateReview && !options.ownTime;
-    // Work supplies fresh notes on activation, but only a context boundary changes the request prefix.
-    const aboutYou = resolve(options.memoryReview ? options.cwd : resolve(this.config.dataDir, 'memory'), 'about-you.md');
-    let aboutYouSnapshot = isMain && options.personalContext !== undefined ? options.aboutYou?.text ?? fileContent(aboutYou) : undefined;
+    // Changes to the user's note take effect on the next turn, without reopening the runtime.
+    const aboutYou = resolve(options.cwd, 'about-you.md');
+    let aboutYouSnapshot = options.aboutYouText;
     let notesSnapshot = options.personalContext;
     const refreshNotes = () => { notesSnapshot = current.personalContext; };
     const sessionDir = resolve(this.config.dataDir, 'sessions', options.id);
@@ -460,7 +440,6 @@ export class PiSessionFactory implements ExecutionFactory {
     const native = await piNative();
     const summarize = companionSummarizer(runtime);
     const webAccess = this.webAccess && !privateReview;
-    const mainWeb = { read: false };
     const extensionsWithWeb = webAccess ? [...native.extensions, webAccessExtension] : native.extensions;
     const extensionFactories: (ExtensionFactory | InlineExtension)[] = options.memoryReview
       ? [memoryReviewGuard(options.cwd, native.resolveToolPath)] : isolatedResources ? [] : reviewSource ? [...native.extensions, pi => {
@@ -470,12 +449,12 @@ export class PiSessionFactory implements ExecutionFactory {
             `Background review denied non-whitelisted tool: ${toolName}. Allowed here: skill_view/skills_list/read/grep/find/ls to read, skill_manage(action='patch'|...) to change skills. Do not retry ${toolName}.` };
         });
       }] : isMain
-        ? [...extensionsWithWeb, privateWriteGuard(options.cwd, aboutYou, native.resolveToolPath, mainWeb), companionContext(options.appendPrompt, () => notesSnapshot, () => speakingFirst,
+        ? [...extensionsWithWeb, privateWriteGuard(options.cwd, native.resolveToolPath), companionContext(options.appendPrompt, () => notesSnapshot, () => speakingFirst,
           async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings,
           inputs)]
         : options.ownTime ? [...extensionsWithWeb, studioGuard(options.ownTime.studio, native.resolveToolPath)] : [...extensionsWithWeb];
     if (options.memoryReview || !isolatedResources) extensionFactories.push(media);
-    if (options.aboutYou) extensionFactories.push(pi => {
+    if (options.memoryReview && options.aboutYou) extensionFactories.push(pi => {
       // Only a subsequent model step can use a read as its basis, never another
       // tool call generated alongside that read. An edit's own disk read doesn't count.
       let read: string | undefined;
@@ -562,7 +541,7 @@ export class PiSessionFactory implements ExecutionFactory {
         return { content: [{ type: 'text', text: isMain && tool.name === 'chat_search' ? labelChatSearchResults(text) : text }], details: {} };
       },
     }));
-    if (isMain || options.memoryReview)
+    if (options.memoryReview)
       customTools.push(...memoryFileTools(options.cwd, aboutYou, () => current.aboutYou));
     const ref = options.memoryReview ? options.id : manager.getSessionFile();
     if (!ref) throw new Error('Pi 未提供持久会话路径');
@@ -742,7 +721,6 @@ export class PiSessionFactory implements ExecutionFactory {
         .map(({ name, description, filePath, sourceInfo }) => ({ name, description, filePath: realpathSync(filePath), packaged: sourceInfo.origin === 'package' })),
       run: async (text, attachments, environment) => {
         maintenance?.cancelMaintenance();
-        mainWeb.read = false;
         const turn = new AbortController();
         running = turn;
         const start = manager.getLeafId();
@@ -857,12 +835,9 @@ export class PiSessionFactory implements ExecutionFactory {
       if (running) throw new Error('该 Pi 会话仍在运行');
       current = next;
       await refreshInputs(next);
-      if (aboutYouSnapshot !== undefined) {
-        const latest = next.aboutYou?.text ?? fileContent(aboutYou);
-        if (latest !== aboutYouSnapshot) {
-          aboutYouSnapshot = latest;
-          refreshNotes();
-        }
+      if (next.aboutYouText !== aboutYouSnapshot) {
+        aboutYouSnapshot = next.aboutYouText;
+        refreshNotes();
       }
       // work has already persisted any unconsumed steering as a subsequent message.
       session.clearQueue();

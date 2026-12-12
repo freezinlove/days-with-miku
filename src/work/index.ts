@@ -496,7 +496,7 @@ export class WorkService {
       ...(role === 'companion' ? {
         rolePrompt: companionRole,
         speakingFirst: this.isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
-        ...(this.options.personalMemory ? this.noteSnapshot() : { aboutYou: this.aboutYouWriter('') }),
+        ...(this.options.personalMemory ? this.noteSnapshot() : {}),
         companionInputs: this.companionInputReader(active?.record),
         projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
       } : this.foregroundOptions(session, role, review)),
@@ -561,11 +561,11 @@ export class WorkService {
   private noteSnapshot() {
     try {
       const text = this.memory.readAboutYou();
-      return { personalContext: this.memory.notes.context(text), aboutYou: this.aboutYouWriter(text) };
+      return { personalContext: this.memory.notes.context(text), aboutYouText: text };
     }
     catch (error) {
       this.emit({type:'notice',level:'warning',sessionId:this.companionId,text:this.options.formatError?.(error) ?? String(error)});
-      return { personalContext: '', aboutYou: this.aboutYouWriter('') };
+      return { personalContext: '', aboutYouText: '' };
     }
   }
   getRun(id: string) { return this.store.run(id); }

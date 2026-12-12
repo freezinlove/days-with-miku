@@ -125,7 +125,7 @@ test('main chat keeps file tools inside its private cwd even after reload and re
       for (const name of ['bash', 'work_delegate', ...tools]) assert.ok(!active.includes(name), name);
     }
     const results = requests.filter(request => request.messages.at(-1).role === 'tool').map(request => text(request.messages.at(-1)));
-    assert.equal(results.filter(result => result.includes('只能写你的私人目录。要改用户的文件，交给任务去做。')).length, 3);
+    assert.equal(results.filter(result => result.includes('只能写你的私人目录。')).length, 3);
     assert.ok(results.includes('outside'));
     assert.ok(results.some(result => result.includes('这次只主动说一句，可以读取资料')));
     assert.equal(readFileSync(join(outside, 'out.md'), 'utf8'), 'outside');
@@ -167,13 +167,14 @@ test('only workers can see or call shared extension tools, including late regist
   } finally { await factory.close(); await f.close(); }
 });
 
-test('main chat blocks both about-you writes after successful web use only until the next run', async t => {
+test('about-you stays read-only before and after web use and on a reused work update', async t => {
   const f = await fixture({}, (_request, response) => answer(response, steps.shift() ?? 'ok'));
   const cwd = f.tmp.dir('state/companion-workspace');
-  const note = join(f.config.dataDir, 'memory', 'about-you.md');
+  const note = join(f.tmp.dir('state/memory'), 'about-you.md');
+  writeFileSync(note, 'first');
   const steps = [
     { name: 'web_search', args: { query: 'fail' } },
-    { name: 'write', args: { path: note, content: 'first' } },
+    { name: 'write', args: { path: note, content: 'blocked' } },
     { name: 'fixture_web_tool', args: { url: 'https://example.test' } },
     { name: 'write', args: { path: '../memory/about-you.md', content: 'blocked' } },
     { name: 'edit', args: { path: note, edits: [{ oldText: 'first', newText: 'blocked' }] } },
@@ -192,11 +193,12 @@ test('main chat blocks both about-you writes after successful web use only until
     const results = f.requests.map(r => r.messages.at(-1)).filter(m => m.role === 'tool').map(text);
     assert.ok(results.some(result => result.includes('fixture web failure')));
     assert.ok(results.includes('WEB_READ_OK'));
-    assert.equal(results.filter(result => result.includes('读过网页后，这一轮不能修改关于你的手记。')).length, 2);
+    assert.equal(results.filter(result => result.includes('只能写你的私人目录。')).length, 3);
     const notification = await factory.open({ ...options, workUpdate: true });
-    assert.equal(notification, main, 'the guard is reset on the reused runtime');
+    assert.equal(notification, main);
     await notification.run('work update');
-    assert.equal(readFileSync(note, 'utf8'), 'next');
+    assert.match(text(f.requests.at(-1)!.messages.at(-1)), /只能写你的私人目录/);
+    assert.equal(readFileSync(note, 'utf8'), 'first');
   } finally { await factory.close(); await f.close(); }
 });
 
