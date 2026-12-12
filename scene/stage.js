@@ -51,7 +51,9 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   const [info, specs, preset, fufu, room] = await Promise.all([
     roomInfo, json('materials.json'), json('transitions.json'), gltf.loadAsync(assets + 'fufu-idle.glb'),
     roomInfo.then(data=>loadRoom(scene,gltf,textures,displayGeometry,renderer.capabilities.getMaxAnisotropy(),
-      shadowFar-shadowNear,assets,{boardLighting:!daylight,layeredDaylightExterior:lightingMode==='daylight'&&data.layeredDaylightExterior})),
+      shadowFar-shadowNear,assets,{boardLighting:!daylight,
+        layeredDaylightExterior:daylightCharacter&&data.layeredDaylightExterior,
+        deskFinishes:daylightCharacter&&data.deskFinishes})),
   ]);
   const tickClouds = lightingMode==='daylight' && info.daylightClouds
     ? await addDaylightClouds(scene,textures,assets,info.daylightClouds,info.layeredDaylightExterior) : null;

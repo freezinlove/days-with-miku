@@ -144,9 +144,9 @@ async function layerExterior(mesh,tex,exterior) {
   mesh.material=new T.MeshBasicMaterial({map:skyMap,side:T.DoubleSide});
 }
 
-export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true,layeredDaylightExterior=false}={}) {
+export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true,layeredDaylightExterior=false,deskFinishes=false}={}) {
   const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages,exterior]=await Promise.all([
-    gltf.loadAsync(directory+'surfaces.glb'),gltf.loadAsync(directory+'performer.glb'),
+    gltf.loadAsync(directory+(deskFinishes?'desk-surfaces.glb':'surfaces.glb')),gltf.loadAsync(directory+'performer.glb'),
     gltf.loadAsync(directory+'phone.glb'),json(directory+'performance.json'),json(directory+'radio.json'),
     textures.loadAsync(directory+'radio.png'),textures.loadAsync(directory+'key-print.png'),
     textures.loadAsync(directory+'crt-glass.png'),gltf.loadAsync(directory+'message-bubble.glb'),json(new URL('./message-response.json',import.meta.url)),
@@ -212,6 +212,7 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
   screen.computeVertexNormals();
   glassMap.colorSpace=T.SRGBColorSpace;
   const tube=new T.Mesh(screen,new T.ShaderMaterial({
+    defines:deskFinishes ? {DESK_DAYLIGHT:1} : {},
     side:T.DoubleSide,uniforms:{signal:{value:radioMap},glass:{value:glassMap}},
     vertexShader:`varying vec2 st; varying float sheen;
       void main(){st=uv;vec3 p=(modelViewMatrix*vec4(position,1.)).xyz;
@@ -220,6 +221,15 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     fragmentShader:`varying vec2 st; varying float sheen; uniform sampler2D signal,glass;
       void main(){vec4 ink=texture2D(glass,st);vec3 rgb=texture2D(signal,st).rgb*vec3(.65,.56,.47);
       gl_FragColor=vec4(mix(rgb,ink.rgb,ink.a*(.2+.8*sheen)),1.);
+      #ifdef DESK_DAYLIGHT
+        // A narrow pair of window reflections rakes across the convex glass.
+        // Limit it to dark phosphor so it never bleaches the tuner lettering.
+        float edge = st.x + .32*st.y + .14*sheen;
+        float window = smoothstep(1.016,1.039,edge) - smoothstep(1.128,1.15,edge)
+                     + .56*(smoothstep(1.164,1.175,edge) - smoothstep(1.192,1.21,edge));
+        float sky = (.016 + .055*window + .048*sheen)*smoothstep(.13,1.,st.y);
+        gl_FragColor.rgb += vec3(.36,.62,1.)*sky*(1.-smoothstep(.025,.18,rgb.g));
+      #endif
       #include <colorspace_fragment>
       }`,
   }));

@@ -104,7 +104,10 @@ def main():
     parser.add_argument("--lighting",choices=("daylight","dusk"),default="daylight")
     parser.add_argument("--output",type=Path,help="Destination for the local preview overlay")
     parser.add_argument("--reuse-captures",action="store_true",help="Assemble from completed captures and UV bake in the work directory")
+    parser.add_argument("--desk-finishes",action="store_true",help="Bake the four daytime desk samples on the existing atlas")
     opt=parser.parse_args()
+    if opt.desk_finishes and opt.lighting!="daylight":
+        parser.error("--desk-finishes requires daylight")
     work=opt.work.resolve()
     room=work/"room-final"
     atlas=work/"assets"
@@ -136,10 +139,15 @@ def main():
         original["daylightClouds"]="bank"
         pack_daylight_exterior(room,dst)
         original["layeredDaylightExterior"]=True
-    (dst/"room.json").write_text(json.dumps(original,ensure_ascii=False),"utf8")
     for name in lock["files"]:
         if name.startswith(("surface-","outside-")) or name=="chair-shadow.webp":
             shutil.copyfile(atlas/name,dst/name)
+    if opt.desk_finishes:
+        from daylight_props import pack_desk
+        capture(opt.blender,"desk-finishes",room,opt.lighting)
+        pack_desk(room,night,dst)
+        original["deskFinishes"]=True
+    (dst/"room.json").write_text(json.dumps(original,ensure_ascii=False),"utf8")
     Image.open(room/"keyboard-bare.png").convert("RGB").save(dst/"keyboard-bare.webp",quality=97,method=4)
     print(f"{opt.lighting.capitalize()} preview overlay ready: {dst}")
 
