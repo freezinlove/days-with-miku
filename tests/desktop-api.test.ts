@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { createEditTool } from '@earendil-works/pi-coding-agent';
 import { loadConfig } from '../src/config.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
@@ -14,10 +15,10 @@ import { stepsFromMessages, toolDetail } from '../src/harness/steps.js';
 import type { RunRecord, TaskRecord } from '../src/work/index.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
-test('tool use becomes display steps; only successful write/edit calls list changed files', () => {
+test('tool use becomes display steps; only successful write/edit calls list changed files', async () => {
   const call = (id: string, name: string, args: Record<string, unknown>) => ({ type: 'toolCall', id, name, arguments: args });
   const result = (id: string, isError = false, text = 'ok') => ({ role: 'toolResult', toolCallId: id, isError, content: [{ type: 'text', text }] });
-  const { steps, changes } = stepsFromMessages([
+  const { steps, changes } = await stepsFromMessages([
     { role: 'assistant', content: [{ type: 'text', text: '先看看' }, call('a', 'read', { path: 'src/a.ts' })] }, result('a'),
     { role: 'assistant', content: [call('b', 'edit', { path: 'src/a.ts', edits: [{ oldText: 'x', newText: 'y' }] })] },
     { ...result('b'), details:{diff:'-17 x\n+17 y'} },
@@ -35,8 +36,38 @@ test('tool use becomes display steps; only successful write/edit calls list chan
     { path: 'notes.md', kind: 'write', content: 'one three' },
   ]);
   assert.equal(toolDetail({ url: 'https://example.com' }), 'https://example.com');
-  assert.deepEqual(stepsFromMessages([{ role: 'assistant', content: [call('pending', 'write', { path: 'pending.txt', content: 'x' })] }]).changes, []);
+  assert.deepEqual((await stepsFromMessages([{ role: 'assistant', content: [call('pending', 'write', { path: 'pending.txt', content: 'x' })] }])).changes, []);
   assert.equal(toolDetail(undefined), '');
+});
+
+test('a write preview agrees with Pi for simultaneous edits and falls back to evidence on divergence', async t => {
+  const tmp = temporary(), cwd = tmp.dir('project'), path = 'sample.txt', file = resolve(cwd, path);
+  t.after(tmp.cleanup);
+  const content = '\uFEFFA B\r\n中文\n下一行\r\n';
+  writeFileSync(file, content);
+  const messages = [
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'write', name: 'write', arguments: { path, content } }] },
+    { role: 'toolResult', toolCallId: 'write', isError: false, content: [] },
+  ] as Parameters<typeof stepsFromMessages>[0];
+  async function edit(id: string, edits: { oldText: string; newText: string }[]) {
+    const args = { path, edits };
+    const result = await createEditTool(cwd).execute(id, args);
+    messages.push({ role: 'assistant', content: [{ type: 'toolCall', id, name: 'edit', arguments: args }] },
+      { role: 'toolResult', toolCallId: id, isError: false, details: result.details as { diff: string } });
+    return (await stepsFromMessages(messages)).changes[0]!;
+  }
+  const batch = await edit('batch', [{ oldText: 'A', newText: 'B' }, { oldText: 'B', newText: 'C' }]);
+  assert.equal(batch.content, readFileSync(file, 'utf8'));
+  assert.match(batch.content!, /B C/);
+  const next = await edit('next', [{ oldText: '中文\n下一行', newText: '更新\n另一行' }]);
+  assert.equal(next.content, readFileSync(file, 'utf8'));
+  // The recorded write is no longer the base of this edit.
+  writeFileSync(file, '中文 中文\n外部修改');
+  const diffOnly = await edit('external', [{oldText:'外部修改', newText:'保留'}]);
+  assert.equal(diffOnly.kind, 'edit');
+  assert.equal(diffOnly.content, undefined);
+  assert.match(diffOnly.diff!, /保留/);
+  assert.equal(readFileSync(file, 'utf8'), '中文 中文\n保留');
 });
 
 test('saved Pi write and edit paths project to a single task result', async () => {

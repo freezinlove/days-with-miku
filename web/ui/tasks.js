@@ -3,7 +3,7 @@
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { showResult } from './results.js';
 import { changesHtml, expandWrittenFile, fileTab, openTaskResult, resultHeader } from './result-tabs.js';
-import { header, icon } from './panel.js';
+import { header, icon, rerender } from './panel.js';
 
 const live = new Set(['queued', 'running']);
 const verbs = { read: '读取', write: '写入', edit: '修改', bash: '运行', powershell: '运行', grep: '搜索', find: '查找', ls: '列出' };
@@ -15,7 +15,7 @@ export function rowHtml(task, preview) {
   const si = running ? '<span class="si"><span class="spin"></span></span>'
     : status === 'returned' ? `<span class="si">${icon('check')}</span>` : `<span class="si stopped">${icon('stop')}</span>`;
   const detail = running ? (task.run.stopRequested ? '正在停止…' : status === 'queued' ? '排队中' : preview?.tool ? `${verbs[preview.tool] || preview.tool} ${preview.toolDetail || ''}` : '在想')
-    : status === 'returned' ? '完成' : status === 'failed' ? '没有完成' : status === 'stopped' ? '停下了' : '中断了';
+    : status === 'returned' ? '已返回' : status === 'failed' ? '未能完成' : status === 'stopped' ? '已停止' : '已中断';
   let time = '';
   const minutes = Math.floor((Date.now() - Date.parse(task.run.startedAt)) / 60e3);
   const end = task.run.endedAt || task.run.startedAt;
@@ -50,8 +50,11 @@ export function tasksPanel({ store }) {
         if (row) nav.open('task', { id: row.dataset.task });
         if (event.target.closest('[data-older]')) { older = !older; draw(); }
       };
-      const stop = store.subscribe(draw);
-      const timer = setInterval(draw, 30_000);
+      const refresh = () => rerender(el, draw);
+      const stop = store.subscribe((_state, events) => {
+        if (events.some(e => e.type === 'snapshot' || e.task || e.type === 'tool-start' || e.type === 'tool-end')) refresh();
+      });
+      const timer = setInterval(refresh, 30_000);
       return () => { stop(); clearInterval(timer); el.onclick = null; };
     },
   };
@@ -63,16 +66,24 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
     render(el, params, nav) {
       const { id, file, runId } = params;
       const tabs = params.tabs ??= [];
+      // The quote editor is a sibling of the changing task contents, even after the result arrives.
+      const surface = document.createElement('div');
+      surface.style.display = 'contents';
+      el.replaceChildren(surface);
       let active, deliveryRunId, initialized = false, changesVisible = Boolean(params.changes);
       let steps = { steps: [], changes: [] }, loaded = false, mode = null, closed = false, request = 0;
-      let detachResult, displayedRun, stoppingRun;
+      let detachResult, displayedRun, stoppingRun, runningHeader, rows = [];
       const remember = () => {
         if (active && detachResult) active.scrollTop = el.querySelector('[data-result]')?.scrollTop ?? active.scrollTop;
         detachResult?.(); detachResult = null;
       };
       const syncReference = () => {
+        const ctx = chat.context();
+        surface.querySelector('.st.quoted')?.classList.remove('quoted');
+        if (ctx?.taskId === id && Number.isInteger(ctx.step))
+          surface.querySelector(`[data-quote="${ctx.step}"]`)?.closest('.st').classList.add('quoted');
         const button = el.querySelector('[data-reference]');
-        if (button) button.setAttribute('aria-pressed',String(chat.context()?.taskId === id && (chat.context()?.file === active?.file || chat.context()?.annotations?.some(a => a.file === active?.file))));
+        if (button) button.setAttribute('aria-pressed',String(ctx?.taskId === id && (ctx.file === active?.file || ctx.annotations?.some(a => a.file === active?.file))));
       };
       const historical = Boolean(runId);
       let lastFinished = store.task(id)?.run.endedAt;
@@ -97,29 +108,46 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
           }
         }
       };
-      const quoted = () => { const c = chat.context(); return c?.taskId === id ? c.step : undefined; };
       function stepRow(step, i, now) {
         const verb = verbs[step.tool] || step.tool;
-        return `<div class="st ${now ? 'now' : ''} ${quoted() === i ? 'quoted' : ''}"><span class="k">${now ? '<span class="spin"></span>' : icon(stepIcon[step.tool] || 'term')}</span>
+        return `<div class="st ${now ? 'now' : ''}"><span class="k">${now ? '<span class="spin"></span>' : icon(stepIcon[step.tool] || 'term')}</span>
           <span class="lb"><b>${esc(verb)}</b> <span>${esc(step.detail)}</span>${step.isError ? ' · 出错' : ''}</span>
           ${now ? '' : `<button class="q" data-quote="${i}">${icon('quote')}引用</button>`}
           ${step.output && (step.isError || step.tool === 'bash' || step.tool === 'powershell') ? `<div class="out">${esc(step.output.split('\n').slice(-6).join('\n'))}</div>` : ''}</div>`;
       }
       function draw() {
         const task = currentTask();
-        if (!task) { el.innerHTML = header({ title: '任务', back: true }) + '<div class="wb"><div class="empty">找不到这件任务</div></div>'; return; }
+        if (!task) { surface.innerHTML = header({ title: '任务', back: true }) + '<div class="wb"><div class="empty">找不到这件任务</div></div>'; return; }
         const status = task.run.status, running = live.has(status);
         if (running && mode === 'result' && el.querySelector('[data-result]') && active) return;
         if (running) {
           remember();
           const preview = store.preview(task.runId);
-          const now = preview?.tool ? stepRow({ tool: preview.tool, detail: preview.toolDetail || '' }, steps.steps.length, true) : '';
-          const scroller = el.querySelector('.wb'), atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
           const stopping = task.run.stopRequested || stoppingRun === task.runId;
-          el.innerHTML = header({ title: task.title, back: true, spin: true, sub: stopping ? '正在停止…' : '',
-            right: `<button class="ib txt stop" data-stop="${esc(task.runId)}">${icon('stop')}${stopping ? '强制停止' : '停下'}</button>` })
-            + `<div class="wb"><div class="steps">${steps.steps.map((s, i) => stepRow(s, i)).join('')}${now}${!stopping && status === 'queued' ? '<p class="stopped-note">排队中，前面的工作做完就开始。</p>' : ''}</div></div>`;
-          const wb = el.querySelector('.wb'); if (atEnd) wb.scrollTop = wb.scrollHeight;
+          const top = header({ title: task.title, back: true, spin: true, sub: stopping ? '正在停止…' : '',
+            right: `<button class="ib txt stop" data-stop="${esc(task.runId)}">${icon('stop')}${stopping ? '强制停止' : '停下'}</button>` });
+          if (mode !== 'running' || !surface.querySelector('.steps')) {
+            surface.innerHTML = top + '<div class="wb"><div class="steps"></div></div>';
+            rows = [];
+          } else if (top !== runningHeader) surface.querySelector('.wh').outerHTML = top;
+          runningHeader = top;
+          displayedRun = task.runId;
+          const wb = surface.querySelector('.wb'), list = wb.querySelector('.steps');
+          const atEnd = wb.scrollHeight - wb.scrollTop - wb.clientHeight < 40;
+          const next = steps.steps.map((step, i) => stepRow(step, i));
+          if (preview?.tool) next.push(stepRow({ tool: preview.tool, detail: preview.toolDetail || '' }, next.length, true));
+          if (!stopping && status === 'queued') next.push('<p class="stopped-note">排队中，前面的工作做完就开始。</p>');
+          next.forEach((html,i) => {
+            if (rows[i] === html) return;
+            if (list.children[i]) list.children[i].outerHTML = html;
+            else list.insertAdjacentHTML('beforeend', html);
+          });
+          while (list.childElementCount > next.length) list.lastElementChild.remove();
+          rows = next;
+          syncReference();
+          const selection = getSelection();
+          if (atEnd && !el.querySelector('.quote, .pop') && (selection.isCollapsed || !wb.contains(selection.anchorNode)))
+            wb.scrollTop = wb.scrollHeight;
           mode = 'running'; return;
         }
         if (mode === 'result' && displayedRun === task.runId && el.querySelector('[data-result]')) return;
@@ -127,7 +155,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
         mode = 'result';
         remember();
         if (!loaded) {
-          el.innerHTML = header({title:task.title,back:true}) + '<div class="wb"><div class="empty">正在读取成果…</div></div>';
+          surface.innerHTML = header({title:task.title,back:true}) + '<div class="wb"><div class="empty">正在读取成果…</div></div>';
           return;
         }
         // A chat link selects its delivery. Opening the task uses its latest delivery.
@@ -146,7 +174,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
         const cwd = store.state.sessions.get(task.sessionId)?.cwd;
         const shell = resultHeader({tabs, active, files, changes:hasChanges, viewingChanges:changesVisible, taskTitle:task.title, cwd});
         const summary = task.run.result ? '<article class="doc md">' + markdown(task.run.result) + '</article>' : '';
-        el.innerHTML = shell + '<div class="wb" data-result>' +
+        surface.innerHTML = shell + '<div class="wb" data-result>' +
           (active ? '' : changesVisible && hasChanges ? changesHtml(steps.changes) : summary) +
           (status !== 'returned' ? '<p class="stopped-note">' + esc(task.run.error || '这件事停在了这里。') + '</p>' : '') + '</div>';
         const holder = el.querySelector('[data-result]');
@@ -228,7 +256,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
           chat.focus(); return;
         }
         const quote = event.target.closest('[data-quote]');
-        if (quote) { chat.reference({ taskId: id, step: +quote.dataset.quote }); chat.focus(); mode = null; draw(); return; }
+        if (quote) { chat.reference({ taskId: id, runId: displayedRun, step: +quote.dataset.quote }); chat.focus(); return; }
         if (target.hasAttribute('data-stop')) {
           const task = currentTask();
           if (!task || target.dataset.stop !== task.runId || !live.has(task.run.status)) return;
@@ -247,17 +275,28 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
           catch (error) { chat.system(error.message.replace(/^Error invoking remote method .*?: Error: /,'')); }
         }
       };
-      quoteSelection(el,(text,source,note) => {
+      quoteSelection(el,(text,source) => {
         const file = active?.file ?? source.closest('.file-change')?.querySelector('[data-change-file]')?.dataset.changeFile;
-        chat.reference({ taskId: id, file, quote: text, note }); chat.focus();
+        const step = source.closest('.st')?.querySelector('[data-quote]')?.dataset.quote;
+        const ref = { taskId: id, runId: active?.runId ?? displayedRun, file, quote: text, step: step === undefined ? undefined : +step };
+        return note => { chat.reference({ ...ref, note }); chat.focus(); };
       });
       const stopContext = chat.onContextChange(syncReference);
       draw();
       fetchSteps();
       const stop = store.subscribe((_state, events) => {
         const task = currentTask();
-        const changed = events.some(e => e.type === 'snapshot' || (e.sessionId === task?.sessionId && e.type === 'tool-end'));
+        const relevant = events.filter(e => e.type === 'snapshot' || (e.sessionId === task?.sessionId &&
+          ['task','run','tool-start','tool-end'].includes(e.type)));
+        if (!relevant.length) return;
+        const changed = displayedRun !== task?.runId || relevant.some(e => e.type === 'snapshot' || e.type === 'tool-end');
         const finished = task && !live.has(task.run.status);
+        if (task && !finished && mode === 'result') {
+          if (active && el.querySelector('[data-result]')) return;
+          // A result has run-local steps. Live references use the full session's indices.
+          steps = { steps: [], changes: [] };
+          loaded = false;
+        }
         const latestEnd = store.task(id)?.run.endedAt;
         const updatedFile = historical && latestEnd && latestEnd !== lastFinished;
         if (latestEnd) lastFinished = latestEnd;
@@ -266,7 +305,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
         if (ended || changed) void fetchSteps();
         if (task && (!finished || mode === 'running')) draw();
       });
-      return () => { closed = true; delete params.openDelivery; remember(); stopContext(); stop(); el.onclick = el.onmouseup = null; };
+      return () => { closed = true; delete params.openDelivery; remember(); stopContext(); stop(); el.onclick = el.onmouseup = null; CSS.highlights?.delete('miku-quote'); };
     },
   };
 }
@@ -274,26 +313,27 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
 // A companion can reference a known local file without a task or a worker run.
 // Selecting text in a written result offers "问 Miku": like an annotation, a small box beside the
 // selection takes a note, and the quote with the note goes to the composer, which sends it.
-function quoteSelection(el,onQuote) {
-  el.onmouseup = event => setTimeout(() => {
-    if (event.target.closest?.('.cm.quote')) return;
+function quoteSelection(el,prepare) {
+  el.onmouseup = event => {
+    if (event.target.closest?.('.pop') || el.querySelector('.cm.quote')) return;
     const selection = getSelection(), text = selection.toString().trim();
     el.querySelector('.pop')?.remove();
     const source = selection.anchorNode?.parentElement?.closest('.doc, pre, .out, .result-table');
     if (!text || !source || !el.contains(source)) return;
+    const onAdd = prepare(text,source);
     const range = selection.getRangeAt(0).cloneRange();
     const r = range.getBoundingClientRect(), w = el.getBoundingClientRect();
     const pop = document.createElement('div');
-    pop.className = 'pop'; pop.style.left = Math.max(8, r.left - w.left) + 'px'; pop.style.top = (r.top - w.top - 40) + 'px';
+    pop.className = 'pop'; pop.style.left = Math.max(8, Math.min(w.width - 100, r.left - w.left)) + 'px';
+    pop.style.top = `clamp(8px, ${r.top - w.top - 40}px, 100% - 40px)`;
     pop.innerHTML = '<button>问 Miku</button>';
     pop.onmousedown = e => e.preventDefault();
-    pop.onclick = () => { pop.remove(); askAbout(el, range, note => onQuote(text, source, note)); };
+    pop.onclick = () => { pop.remove(); askAbout(el, range, onAdd); };
     el.append(pop);
-  }, 0);
+  };
 }
 
 function askAbout(el, range, onAdd) {
-  el.querySelector('.cm.quote')?.remove();
   // The selection stays marked while the note box has the focus.
   CSS.highlights?.set('miku-quote', new Highlight(range));
   getSelection().removeAllRanges();
@@ -303,7 +343,7 @@ function askAbout(el, range, onAdd) {
   box.className = 'cm open quote';
   box.style.left = Math.max(8, Math.min(r.left - w.left, w.width - 19 * rem)) + 'px';
   const below = r.bottom - w.top + 8;
-  box.style.top = (below + 8 * rem < w.height ? below : Math.max(8, r.top - w.top - 8 * rem)) + 'px';
+  box.style.top = `clamp(8px, ${below + 8 * rem < w.height ? below : r.top - w.top - 8 * rem}px, 100% - 8rem)`;
   box.innerHTML = '<textarea placeholder="想问什么？也可以不写"></textarea><div class="ft"><button class="cancel">取消</button><button class="add">添加</button></div>';
   el.append(box);
   const ta = box.querySelector('textarea');
@@ -324,7 +364,7 @@ export function localFilePanel({desktop,chat,onPlayback}) {
     el.innerHTML = resultHeader({tabs:[tab],active:tab,files:[]}) + '<div class="wb" data-result></div>';
     const close = showResult(el.querySelector('[data-result]'),{file,desktop,onPlayback,pagePosition:{},
       onMissing(value) { el.querySelector('.file-tab').dataset.missing = String(value); }});
-    quoteSelection(el,(text,_source,note) => { chat.reference({file,quote:text,note}); chat.focus(); });
+    quoteSelection(el,text => note => { chat.reference({file,quote:text,note}); chat.focus(); });
     el.onclick = async event => {
       const button = event.target.closest('button');
       if (button?.hasAttribute('data-close-tab')) nav.close();
@@ -334,6 +374,6 @@ export function localFilePanel({desktop,chat,onPlayback}) {
         catch (error) { chat.system(error.message); }
       }
     };
-    return () => { close(); el.onclick = el.onmouseup = null; };
+    return () => { close(); el.onclick = el.onmouseup = null; CSS.highlights?.delete('miku-quote'); };
   }};
 }

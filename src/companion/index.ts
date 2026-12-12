@@ -39,6 +39,8 @@ const sameAsStart = paths('（可选）同 task_start。');
 export const taskStatuses: Record<RunStatus, string> = {
   queued: '排队中', steered: '已引导', running: '进行中', returned: '已回复', failed: '失败', stopped: '已停止', interrupted: '已中断',
 };
+const progress = (run: { status: RunStatus; stopRequested?: boolean }) =>
+  run.status === 'running' && run.stopRequested ? '正在停止' : taskStatuses[run.status];
 export const taskEndPrefix = '任务结束：';
 export const workerBackground = 'Miku 的交代：';
 export const scheduledUserWords = '用户的原话（设定时说的）：';
@@ -116,7 +118,8 @@ export function companionTools(work: WorkService): AppTool[] {
         const input = await workerInput(string(args, 'brief'), args);
         const cwd = string(args, 'cwd');
         const task = inDirectory(cwd, () => work.delegate(string(args, 'title'), input.text, cwd, { attachments: input.attachments }));
-        return `已开始：${task.title}（${task.id}）。做完会通知你。`;
+        const run = work.getRun(task.runId);
+        return `${run.status === 'running' ? '已开始' : progress(run)}：${task.title}（${task.id}）。做完会通知你。`;
       },
     },
     {
@@ -144,18 +147,18 @@ export function companionTools(work: WorkService): AppTool[] {
         if (args.taskId === undefined) return work.companionTasks().reverse()
           .sort((a, b) => Number(b.run.status === 'running') - Number(a.run.status === 'running')).slice(0, 20)
           .map(({ task, run, startedAt }) =>
-          `${taskReference(task.id, task.title)}：${taskStatuses[run.status]}，${startedAt ? '开始时间：' + localTime(new Date(startedAt)) : '尚未开始'}。`).join('\n')
+          `${taskReference(task.id, task.title)}：${progress(run)}，${startedAt ? '开始时间：' + localTime(new Date(startedAt)) : '尚未开始'}。`).join('\n')
           || '对话里还没有任务。';
         const { task, run, elapsed, preview, reply } = work.companionTask(string(args, 'taskId'));
         const { steps, changes } = await work.taskSteps(task.id, run.id);
         const current = preview?.tool && [preview.tool, preview.toolDetail].filter(Boolean).join(' ');
         const last = steps.at(-1);
         const step = steps.length + (last && last.tool === preview?.tool && last.isError === undefined ? 0 : 1);
-        const status = taskStatuses[run.status] + (elapsed === undefined ? '' : '，已做 ' + duration(elapsed))
+        const status = progress(run) + (elapsed === undefined ? '' : '，已做 ' + duration(elapsed))
           + (current ? `，第 ${step} 步在跑 ${current}` : '');
         return `${task.title}：${status}。`
           + (changes.length ? changedFilesLabel + changes.map(change => change.path).join('、') + '。' : '')
-          + (run.status === 'failed' && run.error ? '出错：' + run.error + '。' : '')
+          + ((run.status === 'failed' || run.status === 'interrupted') && run.error ? '出错：' + run.error + '。' : '')
           + (reply ? '答复：' + reply : '');
       },
     },

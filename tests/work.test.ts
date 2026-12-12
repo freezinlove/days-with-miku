@@ -642,6 +642,26 @@ test('companion task tools leave current and quoted user attachments unchecked',
   } finally { await work.close(); tmp.cleanup(); }
 });
 
+test('task_start reports a full worker queue and task_status follows the actual transition', async t => {
+  const tmp = temporary(), factory = new ControlledFactory(), cwd = tmp.dir('project');
+  const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, maxWorkers: 1, notifyCompanion: false });
+  t.after(async () => { await work.close(); tmp.cleanup(); });
+  const first = work.delegate('first', 'hold', cwd);
+  const tools = companionTools(work);
+  const receipt = await tools.find(t => t.name === 'task_start')!.execute({ title:'second', cwd, brief:'check' });
+  const second = work.snapshot().tasks.at(-1)!;
+  const status = () => tools.find(t => t.name === 'task_status')!.execute({ taskId:second.id });
+  assert.equal(receipt, `排队中：second（${second.id}）。做完会通知你。`);
+  assert.match(String(await status()), /排队中/);
+  assert.ok(!factory.opened.some(o => o.id === second.sessionId));
+  await work.stop(first.sessionId);
+  await until(() => factory.pending.has(second.sessionId));
+  assert.match(String(await status()), /进行中/);
+  factory.finish(second.sessionId);
+  await work.wait(second.sessionId);
+  assert.match(String(await status()), /已回复/);
+});
+
 test('task_start creates only a missing first-level private project directory', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
   const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory, notifyCompanion: false });

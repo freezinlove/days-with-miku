@@ -1,5 +1,6 @@
 // Presentation of a session's tool use: one line per call, and the files that write/edit touched.
 // Display truncation here never reaches model inputs.
+import { createEditTool } from '@earendil-works/pi-coding-agent';
 
 export interface ToolStep { tool: string; detail: string; isError?: boolean; output?: string; }
 export interface FileChange { path: string; kind: 'write' | 'edit'; edits?: { oldText: string; newText: string }[]; content?: string; diff?: string; }
@@ -21,7 +22,23 @@ interface Part { type: string; id?: string; name?: string; arguments?: Record<st
 interface Message { role: string; content?: unknown; toolCallId?: string; isError?: boolean; details?: { diff?: unknown }; }
 type Edit = { oldText: string; newText: string };
 
-export function stepsFromMessages(messages: Message[], resultPath: (path: string) => string = path => path): SessionSteps {
+// Ask the same Pi editor to apply a batch against the recorded write, entirely
+// in memory. A mismatch with its recorded diff means we cannot infer the file.
+async function previewEdit(before: string, edits: Edit[], diff?: string) {
+  if (!edits.length) return;
+  let after: string | undefined;
+  const editor = createEditTool('.', { operations: {
+    access: async () => {},
+    readFile: async () => Buffer.from(before),
+    writeFile: async (_path, text) => { after = text; },
+  } });
+  try {
+    const result = await editor.execute('preview', { path: 'preview.txt', edits });
+    if (diff === undefined || (result.details as { diff?: string })?.diff === diff) return after;
+  } catch { /* The successful edit may have used a different revision. */ }
+}
+
+export async function stepsFromMessages(messages: Message[], resultPath: (path: string) => string = path => path): Promise<SessionSteps> {
   const steps: ToolStep[] = [], byCall = new Map<string, ToolStep>();
   const editDiffs = new Map<ToolStep, string>();
   const mutations: { step: ToolStep; path: string; content?: string; edits?: Edit[] }[] = [];
@@ -35,10 +52,10 @@ export function stepsFromMessages(messages: Message[], resultPath: (path: string
         if (part.id) byCall.set(part.id, step);
         const path = typeof args.path === 'string' ? args.path : undefined;
         if (path && part.name === 'write' && typeof args.content === 'string') mutations.push({ step, path, content: args.content });
-        else if (path && part.name === 'edit' && Array.isArray(args.edits)) {
-          const edits = (args.edits as Partial<Edit>[]).filter((edit): edit is Edit =>
-            typeof edit.oldText === 'string' && typeof edit.newText === 'string');
-          mutations.push({ step, path, edits });
+        else if (path && part.name === 'edit') {
+          const edits = Array.isArray(args.edits) ? args.edits : [];
+          const valid = edits.every(edit => typeof edit?.oldText === 'string' && typeof edit?.newText === 'string');
+          mutations.push({ step, path, edits: valid ? edits : [] });
         }
       }
     } else if (message.role === 'toolResult' && message.toolCallId) {
@@ -57,12 +74,14 @@ export function stepsFromMessages(messages: Message[], resultPath: (path: string
     const path = resultPath(mutation.path);
     const prior = changes.get(path);
     if (mutation.content !== undefined) changes.set(path, { path, kind: 'write', content: mutation.content });
-    else if (prior?.kind === 'write') {
-      prior.content = mutation.edits!.reduce((text, edit) => text.replace(edit.oldText, () => edit.newText), prior.content ?? '');
-    } else {
+    else {
       const diff = editDiffs.get(mutation.step);
+      if (prior?.content !== undefined) {
+        const content = await previewEdit(prior.content, mutation.edits!, diff);
+        if (content !== undefined) { prior.content = content; continue; }
+      }
       changes.set(path, { path, kind:'edit', edits:[...(prior?.edits ?? []), ...mutation.edits!],
-        ...(diff && (!prior || prior.diff) ? { diff:prior ? prior.diff + '\n' + diff : diff } : {}) });
+        ...(diff && (prior?.kind !== 'edit' || prior.diff) ? { diff:prior?.diff ? prior.diff + '\n' + diff : diff } : {}) });
     }
   }
   return { steps, changes: [...changes.values()] };

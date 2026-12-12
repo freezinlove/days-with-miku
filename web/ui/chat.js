@@ -463,9 +463,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     const groups = context?.annotations || [];
     const rows = groups.map((draft,i) => `<div class="annotation-item"><span><b>${esc(draft.file)}</b> · ${draft.notes.length} 条批注</span><button class="x" data-remove="${i}" aria-label="移除 ${esc(draft.file)} 的批注">${icon('x')}</button></div>`).join('');
     const ordinary = label ? `<div class="annotation-item"><span class="tx">${label}</span><button class="x" data-clear title="移除引用">${icon('x')}</button></div>` : '';
-    const saved = unsent.map(({value,ctx,files},i) => {
+    const saved = unsent.map(({value,ctx,files,sticker},i) => {
       const name = value || ctx?.quote || ctx?.file || ctx?.annotations?.[0]?.file || (files.length ? baseName(files[0].path) : '任务引用');
-      return `<div class="annotation-item"><button class="tx" data-restore-draft="${i}">取回草稿 · ${esc(name)}</button>
+      return `<div class="annotation-item"><button class="tx" data-restore-draft="${i}">${sticker ? '重发表情 · '+esc(stickerTag(value)) : '取回草稿 · '+esc(name)}</button>
         <button class="x" data-dismiss-draft="${i}" aria-label="丢弃这条草稿">${icon('x')}</button></div>`;
     }).join('');
     ctxRow.innerHTML = icon(mark) + '<div class="annotation-list">'+saved+rows+ordinary+attachmentRow+'</div>';
@@ -473,7 +473,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       const button = event.target.closest('button');
       if (!button) return;
       if (button.hasAttribute('data-restore-draft')) {
+        if (input.disabled) return;
         const [saved] = unsent.splice(+button.dataset.restoreDraft,1);
+        if (saved.sticker) { send(saved.value); renderContext(); return; }
         if (input.value || context || attachments.length) unsent.push(snapshot());
         restore(saved); input.focus(); return;
       }
@@ -603,7 +605,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   }
   function send(sticker) {
     if (input.disabled) return;
-    const item = sticker ? { value: sticker, ctx: null, files: [] } : snapshot();
+    const item = sticker ? { value: sticker, sticker: true, ctx: null, files: [] } : snapshot();
     if (!item.value.trim() && !item.ctx?.quote && !item.ctx?.annotations?.length && !item.files.length) return;
     sending.push(item);
     // Reserve this exact draft until its receipt. Changes from here belong to the next click.
@@ -621,7 +623,11 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (ctx?.quote) text = [(ctx.taskId || !ctx.file ? '' : ctx.file + ' 里的') + `「${ctx.quote}」`, ctx.note, text].filter(Boolean).join('\n');
     const groups = ctx?.annotations || [];
     const shots = await Promise.all(groups.map(group => group.shot));
-    if (shots.some(shot => !shot)) throw new Error('未能截取批注画面，请打开成果后重试。');
+    if (shots.some(shot => !shot)) {
+      // Reopening the result gives the original draft a fresh capture.
+      groups.forEach((group,i) => { if (!shots[i]) group.shot = null; });
+      throw new Error('未能截取批注画面，请打开成果后重试。');
+    }
     const notes = groups.flatMap(({file,notes},i) => notes.map(n => file +
       (groups.length > 1 ? '（截图 '+shots[i].split(/[\\/]/).pop()+'）' : '') +
       (n.sel ? ' [' + n.sel + ']' : '') + '：' + (n.text || '见截图')));
@@ -644,7 +650,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       catch (error) {
         // The backend may have received this request. Any later clicks become editable drafts.
         unsent.unshift(...sending.splice(0));
-        if (!input.value && !context && !attachments.length) restore(unsent.shift());
+        if (!unsent[0].sticker && !input.value && !context && !attachments.length) restore(unsent.shift());
         else renderContext();
         system(error.message);
         break;

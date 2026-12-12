@@ -87,8 +87,31 @@ async function check(root) {
   $('[data-dismiss-draft]').click(); send(); await tick();
   expect(sent.length === 6 && sent.at(-1).attachments.join() === 'three.txt' && !input.value &&
     !typing.at(-1) && !$('#send-btn').ariaBusy, 'explicit retry');
+  draft.notes.push({text:'keep this mark'});
+  draft.shot = Promise.resolve(null);
+  chat.updateAnnotation(task.id,draft); send(); await tick();
+  expect(sent.length === 6 && draft.notes.length && chat.context()?.taskId === task.id, 'failed capture lost annotation');
+  // Reopening an annotated result refreshes the screenshot on its draft without editing the marks.
+  draft.shot = Promise.resolve('reopened.png');
+  send(); await tick();
+  expect(sent.length === 7 && sent.at(-1).attachments.join() === 'reopened.png' && !draft.notes.length, 'retry capture');
+  hold = Promise.withResolvers();
+  write('pending'); send(); $('[data-sticker]').click(); write('keep typing'); await add('later.txt');
+  chat.reference({taskId:task.id,step:1});
+  hold.reject(Error('未接收')); hold = null; await tick();
+  expect(sent.length === 8 && document.querySelectorAll('[data-restore-draft]').length === 2, 'failed to pause sticker');
+  const retrySticker = () => [...document.querySelectorAll('[data-restore-draft]')].find(b => b.textContent.includes('重发表情'));
+  chat.setEnabled(false, 'unavailable'); retrySticker()?.click(); await tick();
+  expect(sent.length === 8 && retrySticker(), 'disabled retry');
+  chat.setEnabled(true); retrySticker().click(); await tick();
+  expect(sent.length === 9 && sent.at(-1).text === sent[3].text && !sent.at(-1).context && !sent.at(-1).attachments &&
+    input.value === 'keep typing' && chat.context().step === 1 && $('#ctx').textContent.includes('later.txt'), 'retried sticker disturbed draft');
+  $('[data-restore-draft]').click();
+  expect(input.value === 'pending' && !chat.context() && !$('#ctx').textContent.includes('later.txt'), 'recover older draft');
+  $('[data-restore-draft]').click();
+  expect(input.value === 'keep typing' && chat.context().step === 1 && $('#ctx').textContent.includes('later.txt'), 'recover current draft');
 
-  return 'PASS typing, disabled, IME, ordered clicks, attachments, annotations, stickers, uncertain receipt';
+  return 'PASS typing, disabled, IME, ordered clicks, attachments, annotations, stickers, uncertain receipt, retry capture and sticker';
 }
 
 checkWindow(check);
