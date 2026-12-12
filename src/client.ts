@@ -38,16 +38,16 @@ export async function request<T = unknown>(dataDir: string, path: string, body?:
   return result;
 }
 
-export function sendTyping(dataDir: string, draft: boolean): Promise<TypingReceipt> {
-  return request<TypingReceipt>(dataDir, '/typing', { draft } satisfies TypingRequest);
+export function sendTyping(dataDir: string, draft: boolean, composerId: string): Promise<TypingReceipt> {
+  return request<TypingReceipt>(dataDir, '/typing', { draft, composerId } satisfies TypingRequest);
 }
 
 export async function events(dataDir: string, receive: (event: ServerEvent) => void, signal: AbortSignal,
-  onConnection?: (connected: boolean) => void): Promise<void> {
+  onConnection?: (connected: boolean) => void, options?: { desktop: boolean }): Promise<void> {
   while (!signal.aborted) {
     try {
       const info = connection(dataDir);
-      const response = await fetch(`http://127.0.0.1:${info.port}/events`, { headers: { Authorization: `Bearer ${info.token}` }, signal });
+      const response = await fetch(`http://127.0.0.1:${info.port}/events${options?.desktop ? '?client=desktop' : ''}`, { headers: { Authorization: `Bearer ${info.token}` }, signal });
       if (!response.ok || !response.body) throw new Error('事件连接不可用');
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = '';

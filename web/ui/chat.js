@@ -99,7 +99,10 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   const chat = $('chat'), stream = $('stream'), input = $('input'), ctxRow = $('ctx'), comp = $('comp');
   const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
   const nodes = new Map(), thumbs = new Map();
-  let context = null, sending = false, pinned = true;
+  let context = null, pinned = true;
+  const sendButton = $('send-btn');
+  // Only explicit clicks awaiting an HTTP receipt. Never persist or replay these on reconnect.
+  const sending = [], unsent = [];
   // Her new reply waits until the room shows her reading the phone. A hidden window shows it at once;
   // HOLD_MAX only guards against a stuck animation.
   const textSeen = new Map();
@@ -403,18 +406,29 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   });
 
   // ---- draft: whether the box holds text. While it does, she waits for the message to be sent. ----
-  let draft = false, revealing = false;
+  let draft = false, revealing = false, reporting = false, reportAgain = false;
   // She is waiting on the user: a sent message is queued for her and she is not in the middle of a turn.
   const waitingForUser = () => {
     const runs = store.companionRuns();
     return runs.some(run => run.source === 'user' && run.status === 'queued') && !runs.some(run => run.status === 'running');
   };
+  async function reportDraft() {
+    if (reporting) { reportAgain = true; return; }
+    reporting = true;
+    do {
+      reportAgain = false;
+      await api('/typing', { draft }).catch(() => {});
+    } while (reportAgain);
+    reporting = false;
+  }
   function syncDraft(force = false) {
     const next = !!input.value.trim();
+    // Clearing the composer for a click must not release an older waiting turn before the POST lands.
+    if (!force && !next && sending.length) return;
     if (next === draft && !force) return;
     draft = next;
-    api('/typing', { draft }).catch(() => {});
-    render(store.state);
+    void reportDraft();
+    if (!force) render(store.state);
   }
   store.subscribe((state, events = []) => {
     // A new connection may be a restarted backend: tell it again.
@@ -427,9 +441,11 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   // ---- composer ----
   const maxAttachments = 10;
   let attachments = [];
+  const hint = () => context?.annotations?.length ? '再补一句（可以不写）' : '和 Miku 说点什么';
   function renderContext() {
-    ctxRow.hidden = !context && !attachments.length;
-    if (ctxRow.hidden) { input.placeholder = '和 Miku 说点什么'; return; }
+    ctxRow.hidden = !context && !attachments.length && !unsent.length;
+    if (!input.disabled) input.placeholder = hint();
+    if (ctxRow.hidden) return;
     let label = '', mark = 'list';
     if (context?.taskId && (context.file || context.step !== undefined || !context.annotations?.length)) {
       const task = store.task(context.taskId);
@@ -447,31 +463,48 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     const groups = context?.annotations || [];
     const rows = groups.map((draft,i) => `<div class="annotation-item"><span><b>${esc(draft.file)}</b> · ${draft.notes.length} 条批注</span><button class="x" data-remove="${i}" aria-label="移除 ${esc(draft.file)} 的批注">${icon('x')}</button></div>`).join('');
     const ordinary = label ? `<div class="annotation-item"><span class="tx">${label}</span><button class="x" data-clear title="移除引用">${icon('x')}</button></div>` : '';
-    ctxRow.innerHTML = icon(mark) + '<div class="annotation-list">'+rows+ordinary+attachmentRow+'</div>';
+    const saved = unsent.map(({value,ctx,files},i) => {
+      const name = value || ctx?.quote || ctx?.file || ctx?.annotations?.[0]?.file || (files.length ? baseName(files[0].path) : '任务引用');
+      return `<div class="annotation-item"><button class="tx" data-restore-draft="${i}">取回草稿 · ${esc(name)}</button>
+        <button class="x" data-dismiss-draft="${i}" aria-label="丢弃这条草稿">${icon('x')}</button></div>`;
+    }).join('');
+    ctxRow.innerHTML = icon(mark) + '<div class="annotation-list">'+saved+rows+ordinary+attachmentRow+'</div>';
     ctxRow.onclick = event => {
       const button = event.target.closest('button');
       if (!button) return;
+      if (button.hasAttribute('data-restore-draft')) {
+        const [saved] = unsent.splice(+button.dataset.restoreDraft,1);
+        if (input.value || context || attachments.length) unsent.push(snapshot());
+        restore(saved); input.focus(); return;
+      }
+      if (button.hasAttribute('data-dismiss-draft')) {
+        const [saved] = unsent.splice(+button.dataset.dismissDraft,1);
+        consume(saved.ctx); renderContext(); return;
+      }
       if (button.hasAttribute('data-remove')) {
         // Removing them here removes the marks on the result too.
-        const draft = groups[Number(button.dataset.remove)];
-        draft.consume([...draft.notes]);
-        return removeAnnotation(draft);
+        const group = groups[Number(button.dataset.remove)];
+        group.draft.consume(group.notes);
+        return removeAnnotation(group.draft);
       }
       if (button.hasAttribute('data-clear-files')) { attachments = []; renderContext(); return; }
       if (context) setContext(groups.length ? {taskId:context.taskId,annotations:groups} : null);
     };
-    input.placeholder = groups.length ? '再补一句（可以不写）' : '和 Miku 说点什么';
   }
   function removeAnnotation(draft) {
-    if (!context?.annotations?.includes(draft)) return;
-    const annotations = context.annotations.filter(item => item !== draft);
+    if (!context?.annotations?.some(item => item.draft === draft)) return;
+    const annotations = context.annotations.filter(item => item.draft !== draft);
     setContext(annotations.length || context.file || context.quote || context.step !== undefined ? {...context,annotations} : null);
   }
   function updateAnnotation(taskId,draft) {
-    if (!draft.notes.length) return removeAnnotation(draft);
+    // New marks can arrive on the same file while earlier marks await a receipt.
+    const taken = [...sending, ...unsent].flatMap(item => item.ctx?.annotations?.find(g => g.draft === draft)?.notes || []);
+    const notes = draft.notes.filter(note => !taken.includes(note));
+    if (!notes.length) return removeAnnotation(draft);
     const base = context?.taskId === taskId ? context : {taskId};
     const annotations = [...(base.annotations || [])];
-    if (!annotations.includes(draft)) annotations.push(draft);
+    const index = annotations.findIndex(item => item.draft === draft);
+    annotations[index < 0 ? annotations.length : index] = { draft, file: draft.file, notes };
     setContext({...base,file:base.file === draft.file ? undefined : base.file,annotations});
   }
   const contextListeners = new Set();
@@ -493,7 +526,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send(); }
   });
-  $('send-btn').onclick = () => void send();
+  sendButton.onclick = () => send();
 
   // A folder goes with the message as its path, part of the user's own words; a file is an attachment.
   function insertPath(path) {
@@ -547,51 +580,82 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
 
   // Stickers: ten emotion tags. Picking one sends it at once, like any other message.
   picker.innerHTML = stickers.map(([tag]) => `<button data-sticker="${tag}" title="${tag}">${stickerHtml(tag)}</button>`).join('');
-  picker.onclick = async event => {
+  picker.onclick = event => {
     const tag = event.target.closest('[data-sticker]')?.dataset.sticker;
     if (!tag) return;
     picker.hidePopover();
-    try { await api('/messages', { text: stickerText(tag) }); onSent(null); }
-    catch (error) { system(error.message); }
+    send(stickerText(tag));
   };
 
-  async function send() {
-    if (sending) return;
-    const original = input.value;
-    let text = original.trim();
-    const ctx = context;
+  function snapshot() {
+    const ctx = context?.annotations?.length ? { ...context,
+      annotations: context.annotations.map(group => ({ ...group, shot: group.shot || group.draft.shot })) } : context;
+    return { value: input.value, ctx, files: attachments };
+  }
+  function restore({value,ctx,files}) {
+    input.value = value;
+    attachments = files;
+    setContext(ctx);
+    autosize(); syncDraft();
+  }
+  function consume(ctx) {
+    for (const {draft,notes} of ctx?.annotations || []) draft.consume(notes);
+  }
+  function send(sticker) {
+    if (input.disabled) return;
+    const item = sticker ? { value: sticker, ctx: null, files: [] } : snapshot();
+    if (!item.value.trim() && !item.ctx?.quote && !item.ctx?.annotations?.length && !item.files.length) return;
+    sending.push(item);
+    // Reserve this exact draft until its receipt. Changes from here belong to the next click.
+    if (!sticker) {
+      input.value = '';
+      attachments = [];
+      setContext(null);
+      autosize();
+    }
+    if (sending.length === 1) void submit();
+  }
+  async function post({value,ctx,files}) {
+    let text = value.trim();
     // A quote from a file outside any task names that file, so she knows where it came from.
     if (ctx?.quote) text = [(ctx.taskId || !ctx.file ? '' : ctx.file + ' 里的') + `「${ctx.quote}」`, ctx.note, text].filter(Boolean).join('\n');
-    const groups = (ctx?.annotations || []).map(draft => ({draft, marks:[...draft.notes], shot:draft.shot}));
-    const submitted = attachments.slice();
-    const files = submitted.map(file => file.path);
-    if (!text && !groups.length && !files.length) return;
-    sending = true;
-    try {
-      const shots = await Promise.all(groups.map(group => group.shot));
-      if (shots.some(shot => !shot)) throw new Error('未能截取批注画面，请打开成果后重试。');
-      const notes = groups.flatMap(({draft,marks},i) => marks.map(n => draft.file +
-        (groups.length > 1 ? '（截图 '+shots[i].split(/[\\/]/).pop()+'）' : '') +
-        (n.sel ? ' [' + n.sel + ']' : '') + '：' + (n.text || '见截图')));
-      const body = { text: text || '看一下这些附件', attachments:[...files,...shots] };
-      if (!body.attachments.length) delete body.attachments;
-      if (ctx?.taskId) body.context = { taskId: ctx.taskId, file: ctx.file || (groups.length === 1 ? groups[0].draft.file : undefined), step: ctx.step, notes };
-      if (ctx?.taskId) body.text = text;
-      await api('/messages', body);
-      if (input.value.startsWith(original)) { input.value = input.value.slice(original.length); autosize(); }
-      syncDraft();
-      attachments = attachments.filter(file => !submitted.includes(file));
-      for (const {draft,marks} of groups) draft.consume(marks);
-      if (context === ctx) {
-        const remaining = groups.filter(({draft}) => draft.notes.length).map(({draft}) => draft);
-        setContext(remaining.length ? {taskId:ctx.taskId,annotations:remaining} : null);
-      } else {
-        for (const {draft} of groups) if (!draft.notes.length) removeAnnotation(draft);
-        renderContext();
+    const groups = ctx?.annotations || [];
+    const shots = await Promise.all(groups.map(group => group.shot));
+    if (shots.some(shot => !shot)) throw new Error('未能截取批注画面，请打开成果后重试。');
+    const notes = groups.flatMap(({file,notes},i) => notes.map(n => file +
+      (groups.length > 1 ? '（截图 '+shots[i].split(/[\\/]/).pop()+'）' : '') +
+      (n.sel ? ' [' + n.sel + ']' : '') + '：' + (n.text || '见截图')));
+    const body = { text: text || '看一下这些附件', attachments:[...files.map(file => file.path),...shots] };
+    if (!body.attachments.length) delete body.attachments;
+    if (ctx?.taskId) {
+      body.context = { taskId: ctx.taskId, file: ctx.file || (groups.length === 1 ? groups[0].file : undefined), step: ctx.step, notes };
+      body.text = text;
+    }
+    if (input.disabled) throw new Error('当前无法发送，请先在设置里选好模型。');
+    await api('/messages', body);
+  }
+
+  async function submit() {
+    sendButton.setAttribute('aria-busy','true');
+    sendButton.title = '发送中';
+    while (sending.length) {
+      const item = sending[0];
+      try { await post(item); }
+      catch (error) {
+        // The backend may have received this request. Any later clicks become editable drafts.
+        unsent.unshift(...sending.splice(0));
+        if (!input.value && !context && !attachments.length) restore(unsent.shift());
+        else renderContext();
+        system(error.message);
+        break;
       }
-      onSent(ctx);
-    } catch (error) { system(error.message); }
-    finally { sending = false; }
+      sending.shift();
+      consume(item.ctx);
+      onSent(item.ctx);
+    }
+    sendButton.removeAttribute('aria-busy');
+    sendButton.title = '发送';
+    syncDraft();
   }
 
   // System failures are plain text, never her voice.
@@ -627,8 +691,10 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     revealing: () => revealing,
     focus: () => { setExpanded(true); input.focus(); },
     setEnabled(on, placeholder) {
-      input.disabled = !on; comp.classList.toggle('disabled', !on);
-      input.placeholder = on ? '和 Miku 说点什么' : placeholder;
+      input.disabled = sendButton.disabled = $('sticker-btn').disabled = !on;
+      comp.classList.toggle('disabled', !on);
+      if (!on && picker.matches(':popover-open')) picker.hidePopover();
+      input.placeholder = on ? hint() : placeholder;
     },
   };
 }

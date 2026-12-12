@@ -193,6 +193,8 @@ body.panel-open .chat{width:28rem}
 .ctx .annotation-item{display:flex;align-items:center;gap:.5rem}
 .ctx .annotation-item span{overflow-wrap:anywhere}
 .ctx .tx{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctx [data-restore-draft]{color:var(--amber);text-align:left}
+.ctx [data-restore-draft]:hover{text-decoration:underline}
 .ctx .x{margin-left:auto;color:var(--faint);display:flex;flex:none}
 .ctx .x:hover{color:var(--ink)}
 .ctx svg.i{width:1.15rem;height:1.15rem}
@@ -205,6 +207,8 @@ body.panel-open .chat{width:28rem}
 #mic.on{color:var(--amber)}
 .send{width:2.3rem;height:2.3rem;border-radius:50%;background:var(--paper-2);color:var(--paper-ink);display:flex;align-items:center;justify-content:center;flex:none}
 .send svg.i{width:1.1rem;height:1.1rem}
+.send[aria-busy]{position:relative}
+.send[aria-busy]::after{content:"";position:absolute;inset:-.2rem;border-radius:50%;border:.14rem solid transparent;border-top-color:var(--teal);animation:sp 1s linear infinite}
 .send:disabled{opacity:.35;cursor:default}
 .comp.listening .row1 textarea::placeholder{color:var(--amber)}
 .comp.disabled{opacity:.6}
@@ -427,7 +431,7 @@ body.panel-open .chat{width:28rem}
 .sk .removed em{margin-right:.5em}
 .sk strong{overflow-wrap:anywhere}
 
-@media (prefers-reduced-motion:reduce){.spin,.dots i{animation:none}.m,.ws,.st{animation:none}}
+@media (prefers-reduced-motion:reduce){.spin,.dots i,.send[aria-busy]::after{animation:none}.m,.ws,.st{animation:none}}
 
 /* ---------- desktop additions ---------- */
 body[data-shot="crt"] .chat,body[data-shot="crt"] #rail-top,body[data-shot="crt"] .ws{display:none}

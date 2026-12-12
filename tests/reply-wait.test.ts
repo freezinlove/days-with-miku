@@ -17,6 +17,18 @@ function setup(t: TestContext, withNotices = false) {
   return { tmp, factory, clock, options, work, id: work.companionId };
 }
 
+async function desktopStream(t: TestContext, dataDir: string) {
+  const abort = new AbortController();
+  let owner: string | undefined;
+  const stream = events(dataDir, event => {
+    if (event.type === 'snapshot') owner = event.composerId;
+  }, abort.signal, undefined, { desktop: true });
+  const close = async () => { abort.abort(); await stream; };
+  t.after(close);
+  await until(() => !!owner);
+  return { close, type: (draft: boolean) => sendTyping(dataDir, draft, owner!) };
+}
+
 test('idle companion persists a single message immediately and opens no runtime before two seconds', async t => {
   const { work, id, factory, clock } = setup(t);
   const first = await work.send(id, '只说一句');
@@ -75,7 +87,7 @@ test('POST typing waits indefinitely on a draft and measures two seconds from th
   const config = loadConfig(tmp.dir('state'));
   const { work, close } = await startServer(config, factory, clock.now);
   t.after(async () => { await close(); tmp.cleanup(); });
-  const type = (draft: boolean) => sendTyping(config.dataDir, draft);
+  const { type } = await desktopStream(t, config.dataDir);
   const send = (text: string) => request<MessageReceipt>(config.dataDir, '/messages', { text });
   const before = work.snapshot();
   assert.deepEqual(await type(true), { ok: true });
@@ -100,24 +112,28 @@ test('POST typing waits indefinitely on a draft and measures two seconds from th
   factory.finish(work.companionId); await work.wait(work.companionId);
 });
 
-test('the last SSE disconnect clears the draft, but closing one of two streams does not', async t => {
+test('only the current desktop stream owns typing, even with a terminal connected', async t => {
   const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
   const config = loadConfig(tmp.dir('state'));
   const { work, close } = await startServer(config, factory, clock.now);
-  const controllers = [new AbortController(), new AbortController()];
-  const ready = new Set<number>();
-  const streams = controllers.map(({ signal }, i) => events(config.dataDir, event => {
-    if (event.type === 'snapshot') ready.add(i);
-  }, signal));
-  t.after(async () => { controllers.forEach(a => a.abort()); await Promise.all(streams); await close(); tmp.cleanup(); });
-  await until(() => ready.size === 2);
-  await sendTyping(config.dataDir, true);
+  const abort = new AbortController();
+  let snapshot: Snapshot | undefined;
+  const terminal = events(config.dataDir, event => { if (event.type === 'snapshot') snapshot = event; }, abort.signal);
+  t.after(async () => { abort.abort(); await terminal; await close(); tmp.cleanup(); });
+  await until(() => !!snapshot);
+  assert.equal(snapshot?.composerId, undefined);
+  const old = await desktopStream(t, config.dataDir);
+  await old.type(true);
+  const current = await desktopStream(t, config.dataDir);
+  await current.type(true);
   const receipt = await request<MessageReceipt>(config.dataDir, '/messages', { text: '等窗口关闭' });
-  controllers[0]!.abort(); await streams[0];
+  await old.close();
+  await assert.rejects(old.type(false), /连接已失效/);
   clock.tick(work, 60_000);
   assert.equal(work.getRun(receipt.runId).status, 'queued');
-  controllers[1]!.abort(); await streams[1];
-  await until(() => { clock.tick(work, 0); return factory.pending.has(work.companionId); });
+  await current.close();
+  await until(() => factory.pending.has(work.companionId));
+  await assert.rejects(current.type(true), /连接已失效/);
   assert.equal(factory.inputs[0]?.text, '等窗口关闭');
   factory.finish(work.companionId); await work.wait(work.companionId);
 });
@@ -275,18 +291,19 @@ test('closing a waiting batch keeps its messages interrupted and never replays t
   } finally { await reopened.close(); }
 });
 
-test('round 2 #11: clearing a long-held draft releases an overdue message by the next one-second tick', async t => {
+test('clearing a long-held draft releases an overdue message without another clock tick', async t => {
   const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
   const config = loadConfig(tmp.dir('state'));
   const { work, close } = await startServer(config, factory, clock.now);
   t.after(async () => { await close(); tmp.cleanup(); });
-  await sendTyping(config.dataDir, true);
+  const { type } = await desktopStream(t, config.dataDir);
+  await type(true);
   const receipt = await request<MessageReceipt>(config.dataDir, '/messages', { text: '等我把草稿清空' });
   clock.tick(work, 24 * 60 * 60_000);
   assert.equal(work.getRun(receipt.runId).status, 'queued');
   assert.deepEqual(factory.opened, []);
-  await sendTyping(config.dataDir, false);
-  clock.tick(work, 1000); // WorkService starts its background poll at this cadence.
+  await type(false);
+  assert.equal(work.getRun(receipt.runId).status, 'running');
   await until(() => factory.pending.has(work.companionId));
   assert.equal(factory.inputs[0]?.text, '等我把草稿清空');
   factory.finish(work.companionId); await work.wait(work.companionId);

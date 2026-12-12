@@ -81,6 +81,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   } catch (error) { unlinkSync(lockPath); throw error; }
   const token = randomBytes(32).toString('hex');
   const streams = new Set<ServerResponse>();
+  let composerId: string | undefined;
   let closed = false;
   let modelSave = Promise.resolve();
   const server = createServer((request, response) => {
@@ -148,7 +149,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
           response.write(`data: ${JSON.stringify(value)}\n\n`);
         };
         // Snapshot and subscription are synchronous; no awaited gap can lose a transition.
-        write({ type: 'snapshot', ...work.snapshot() });
+        const owner = url.searchParams.get('client') === 'desktop' ? randomBytes(12).toString('hex') : undefined;
+        if (owner) composerId = owner;
+        write({ type: 'snapshot', ...work.snapshot(), composerId: owner });
         const unsubscribe = work.subscribe(write);
         const heartbeat = setInterval(() => { if (!response.write(': alive\n\n')) response.destroy(); }, 20000);
         heartbeat.unref();
@@ -156,7 +159,10 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
           unsubscribe();
           clearInterval(heartbeat);
           streams.delete(response);
-          if (!streams.size) work.typing(false);
+          if (owner && owner === composerId) {
+            composerId = undefined;
+            if (!closed) work.typing(false);
+          }
         });
         return;
       }
@@ -169,6 +175,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       }
       if (url.pathname === '/typing') {
         if (typeof input.draft !== 'boolean') throw new Error('draft 必须为布尔值');
+        if (!composerId || input.composerId !== composerId) throw new Error('输入窗口连接已失效');
         work.typing(input.draft);
         return json(response, 200, { ok: true } satisfies TypingReceipt);
       }

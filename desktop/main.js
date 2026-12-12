@@ -11,16 +11,23 @@ import { loadConfig } from '../dist/config.js';
 import { closePreview, openPreview, resultOpenPath, servePreview } from './preview.js';
 import { desktopPomodoro } from './pomodoro.js';
 import { desktopPresence } from './presence.js';
-import { events, request } from '../dist/client.js';
+import { events, request, sendTyping } from '../dist/client.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Own name, so preferences live in their own user-data folder.
 app.setName('Days with Miku');
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (mainWindow.isVisible()) mainWindow.focus();
+  // A window still loading will show itself at ready-to-show.
+});
 const config = loadConfig();
 const prefsPath = () => join(app.getPath('userData'), 'desktop.json');
 const audio = new Set(['.mp3', '.ogg', '.flac', '.wav', '.m4a', '.aac', '.opus']);
 const desktopUrl = 'miku://app/web/index.html';
-let pomodoro, presence, mainWindow;
+let pomodoro, presence, mainWindow, composerId;
 
 function prefs() {
   try { return JSON.parse(readFileSync(prefsPath(), 'utf8')); } catch { return {}; }
@@ -89,9 +96,14 @@ function serve() {
 }
 
 function relay(window, abort) {
-  void events(config.dataDir, event => { if (!window.isDestroyed()) window.webContents.send('api:event', event); },
-    abort.signal, connected => { if (!window.isDestroyed()) window.webContents.send('api:connection', connected); });
-
+  void events(config.dataDir, event => {
+    if (window.isDestroyed() || abort.signal.aborted) return;
+    if (event.type === 'snapshot') composerId = event.composerId;
+    window.webContents.send('api:event', event);
+  }, abort.signal, connected => {
+    if (!connected) composerId = undefined;
+    if (!window.isDestroyed()) window.webContents.send('api:connection', connected);
+  }, { desktop: true });
 }
 
 function handle(channel, action) {
@@ -103,6 +115,7 @@ function handle(channel, action) {
 
 handle('api:request', async (_event, path, body) => {
   if (typeof path !== 'string' || !path.startsWith('/')) throw new Error('无效的请求路径');
+  if (path === '/typing') return sendTyping(config.dataDir, body?.draft, composerId);
   return request(config.dataDir, path, body, 60000);
 });
 handle('music:list', async () => {

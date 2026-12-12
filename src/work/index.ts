@@ -103,6 +103,7 @@ export class WorkService {
   private readonly idleWorkers = new Map<string, { handle: ExecutionSession; endedAt: string }>();
   private readonly evictingWorkers = new Map<string, Promise<void>>();
   private readonly waitingUserRuns = new Set<string>();
+  private replyWake?: ReturnType<typeof setTimeout>;
   private draft = false;
   private readonly listeners = new Set<(event: WorkEvent) => void>();
   private companionTools: AppTool[] = [];
@@ -196,7 +197,12 @@ export class WorkService {
   private now(): number { return this.options.now?.() ?? Date.now(); }
   private timestamp(): string { return new Date(this.now()).toISOString(); }
 
-  typing(draft: boolean): void { this.draft = draft; }
+  typing(draft: boolean): void {
+    if (this.draft === draft) return;
+    this.draft = draft;
+    if (draft) clearTimeout(this.replyWake);
+    else if (this.waitingUserRuns.size) this.pumpQueue();
+  }
 
   private companionBusy(): boolean {
     return this.closing || !!this.storageError || this.active.has(this.companionId) ||
@@ -643,6 +649,7 @@ export class WorkService {
 
   private pumpQueue(): void {
     if (this.closing || this.pumping || this.storageError) return;
+    clearTimeout(this.replyWake);
     this.pumping = true;
     try {
       const queued = this.store.runs().filter(run => run.status === 'queued');
@@ -654,9 +661,14 @@ export class WorkService {
         const session = this.getSession(run.sessionId);
         if (session.id === this.companionId) {
           if (companionBlocked) continue;
-          if (this.waitingUserRuns.has(id) && (this.draft || this.now() < (this.chat.userAt ?? -Infinity) + replyWaitMs)) {
+          const remaining = (this.chat.userAt ?? -Infinity) + replyWaitMs - this.now();
+          if (this.waitingUserRuns.has(id) && (this.draft || remaining > 0)) {
             // Only this session's queue is blocked. Later notifications cannot overtake it.
             companionBlocked = true;
+            // Finishing a turn or clearing the draft also pumps the queue.
+            if (!this.draft && !this.active.has(session.id)) {
+              this.replyWake = setTimeout(() => this.pumpQueue(), remaining).unref();
+            }
             continue;
           }
         }
@@ -714,6 +726,7 @@ export class WorkService {
 
   private failStorage(error: unknown): void {
     if (this.storageError) return;
+    clearTimeout(this.replyWake);
     this.storageError = `工作状态无法保存，已暂停接收新执行。请修复存储后重启并核对 Pi 历史。${this.options.formatError?.(error) ?? String(error)}`;
     console.error(this.storageError);
     // A failed database cannot record its own failure. Do not fabricate a durable success.
@@ -1084,6 +1097,7 @@ export class WorkService {
   }
 
   private endQueued(sessionId: string, status: 'stopped' | 'interrupted', reason: string): void {
+    if (sessionId === this.companionId) clearTimeout(this.replyWake);
     const task = this.store.tasks().find(item => item.sessionId === sessionId);
     for (const run of this.store.runs().filter(item => item.sessionId === sessionId && item.status === 'queued')) {
       run.status = status; run.error = reason; run.endedAt = new Date().toISOString();
@@ -1517,6 +1531,7 @@ export class WorkService {
     if (this.closing) return;
     this.closing = true;
     clearInterval(this.timer);
+    clearTimeout(this.replyWake);
     const ownTimeStopped = this.ownTime.close();
     const memoryStopped = this.memory.close();
     try {

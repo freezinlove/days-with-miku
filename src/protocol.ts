@@ -85,7 +85,7 @@ export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, Ses
 /** GET and POST /about-you: the whole of memory/about-you.md. */
 export interface AboutYou { text: string; }
 /** POST /typing reports whether the composer contains a draft, only when that changes. */
-export interface TypingRequest { draft: boolean; }
+export interface TypingRequest { draft: boolean; composerId: string; }
 export interface TypingReceipt { ok: true; }
 export type { ScheduleInput, ScheduleRecord } from './work/index.js';
 export interface ResourceItem {
@@ -141,6 +141,8 @@ export interface SkillsOverview extends SkillsSettings { candidates: import('./s
 export interface ConnectionInfo { port: number; token: string; pid: number; }
 
 export interface Snapshot extends WorkSnapshot {
+  /** Only the desktop event stream owns the chat composer. */
+  composerId?: string;
   companionId: string;
   seq: number;
   previews: RunPreview[];
