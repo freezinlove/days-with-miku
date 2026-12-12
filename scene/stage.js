@@ -20,7 +20,7 @@ function displayGeometry(surface) {
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, daylight?:boolean, lighting?:'night'|'daylight'|'dusk', characterLook?:'midtone'|'bands'}} options
+ * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, daylight?:boolean, lighting?:'night'|'daylight'|'dusk', characterLook?:'midtone'|'bands'|'clear'|'cel'}} options
  */
 export async function createStage(canvas, {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60, daylight=false, lighting=daylight ? 'daylight' : 'night', characterLook}={}) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});
@@ -163,6 +163,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     const {material, depth} = characterMaterial(spec, maps, lighting, {
       faceShadowFade: isFace ? faceShadowFade : null,
       daylight, daylightCharacter, characterLook,
+      crown: spec === specs.hair || spec === specs.hair_b,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,
       alphaCutout: spec === specs.sode_tr,

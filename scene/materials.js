@@ -3,13 +3,25 @@ import * as T from 'three';
 // Reuse Three's skinning, morph and shadow chunks for the PMX material pass.
 const vertex = T.ShaderLib.shadow.vertexShader
   .replace('void main()', `varying vec2 authorUv; varying vec3 worldN; varying vec3 worldP;
-    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
+    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW) || defined(DAYLIGHT_CROWN)
       varying vec3 bindPosition;
+    #endif
+    #ifdef DAYLIGHT_CROWN
+      varying vec3 crownN;
     #endif
     void main()`)
   .replace('#include <project_vertex>', `authorUv = uv;
-    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
+    #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW) || defined(DAYLIGHT_CROWN)
       bindPosition = position;
+    #endif
+    #ifdef DAYLIGHT_CROWN
+      // A single curved light field across the layered bangs. Rotate it with
+      // the same bones as the underlying hair, without editing mesh normals.
+      vec3 guide = position - vec3(0., 1.45, 0.);
+      #ifdef USE_SKINNING
+        guide = mat3(skinMatrix) * guide;
+      #endif
+      crownN = inverseTransformDirection(normalMatrix * guide, viewMatrix);
     #endif
     worldP = (modelMatrix * vec4(transformed, 1.)).xyz;
     worldN = inverseTransformDirection(normalize(transformedNormal), viewMatrix);
@@ -249,6 +261,108 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
   });
 }
 
+// Author the swatches in sRGB. Only convert when building the shader, never per pixel.
+function swatch(hex) {
+  return 'vec3(' + new T.Color(hex).toArray().map(v=>v.toFixed(5)).join(',') + ')';
+}
+
+const illustratedDaylight = `
+  #ifdef DAYLIGHT_CROWN
+    varying vec3 crownN;
+  #endif
+  #ifdef DAYLIGHT_ILLUSTRATED
+    float celStep(float center, float width, float value) {
+      #ifdef DAYLIGHT_CEL
+        width *= 0.24;
+      #endif
+      float feather = max(width, fwidth(value) * 0.85);
+      return smoothstep(center - feather, center + feather, value);
+    }
+
+    vec3 palette(vec3 shadow, vec3 mid, vec3 lit, vec2 weights) {
+      return mix(mix(shadow, mid, weights.x), lit, weights.y);
+    }
+
+    // Split reflected room light from direct window light. Use the masked
+    // visibility and filtered collar/shoulder bands from the regular PMX pass.
+    vec3 illustrate(vec3 shaded, vec3 paint, float facing, float visibility, float band, float grazing) {
+      #ifdef DAYLIGHT_CEL
+        const float coverage = 0.93;
+      #else
+        const float coverage = 0.69;
+      #endif
+      float reflected = facing + 0.24 * (visibility - 0.5);
+      float rim = celStep(0.63, 0.16, grazing) * smoothstep(0.08, 0.54, facing) * visibility;
+      #ifdef PMX_HAIR
+        float strand = smoothstep(0.035, 0.40, paint.g);
+        float sheen = 0.;
+        #ifdef DAYLIGHT_CROWN
+          float sky = dot(normalize(crownN), keyDirection);
+          float flow = mix(sky, facing, 0.21) + 0.13 * (strand - 0.5);
+          vec2 weights = vec2(celStep(-0.23, 0.12, flow), celStep(0.45, 0.14, flow) * visibility);
+          // A broken arc of reflected sky follows the upper fringe.
+          float x = bindPosition.x;
+          float arc = bindPosition.y + 3.8*x*x - 1.531;
+          float u = x + 0.52 * arc;
+          float taper = 0.0036 + 0.0016 * sin(210.*u) - 0.001 * sin(390.*u);
+          float glints = celStep(0.05, 0.28, cos(156.*u) + 0.54 * sin(555.*u));
+          sheen = glints * (1. - celStep(taper, 0.002, abs(arc))) *
+            (1. - smoothstep(0.061, 0.092, abs(x))) * smoothstep(0.02, 0.054, bindPosition.z) *
+            smoothstep(-0.56, 0.22, flow);
+        #else
+          vec2 weights = vec2(celStep(-0.48, 0.18, facing), celStep(0.71, 0.18, band));
+        #endif
+        #ifdef DAYLIGHT_CEL
+          vec3 color = palette(${swatch(0x135c90)}, ${swatch(0x17b7bb)}, ${swatch(0x83f1df)}, weights);
+        #else
+          vec3 color = palette(${swatch(0x338ba0)}, ${swatch(0x51d2cb)}, ${swatch(0xbcfff0)}, weights);
+        #endif
+        color *= mix(0.39, 1.12, strand);
+        color = mix(color, ${swatch(0xacfff1)}, max(0.68*sheen, 0.84*rim));
+        return mix(shaded, color, coverage);
+      #elif defined(PMX_SKIN)
+        #ifdef CHARACTER_FACE
+          vec2 weights = vec2(celStep(-0.73, 0.26, reflected), celStep(0.74, 0.22, band));
+          float fringe = smoothstep(1.411, 1.468, bindPosition.y);
+          weights.x *= 1. - 0.47 * fringe * (1. - visibility);
+          vec3 color = palette(${swatch(0xe7a7b4)}, ${swatch(0xffdaca)}, ${swatch(0xfff1da)}, weights);
+        #else
+          vec2 weights = vec2(celStep(-0.45, 0.20, reflected), celStep(0.68, 0.16, band));
+          vec3 color = palette(${swatch(0xe6a9ad)}, ${swatch(0xffd6c2)}, ${swatch(0xfff0d4)}, weights);
+        #endif
+        // Preserve the authored expression, brows and the markings on the arm.
+        float skin = smoothstep(0.36, 0.8, paint.r) * smoothstep(0.18, 0.65, paint.g);
+        color = mix(color, ${swatch(0xfff2da)}, 0.7 * rim);
+        return mix(shaded, color * min(vec3(1.), paint / ${swatch(0xf8ebdb)}), coverage * skin);
+      #elif defined(PMX_EYE)
+        float blue = smoothstep(0.015, 0.19, paint.b - paint.r);
+        vec3 iris = mix(${swatch(0x10306b)}, ${swatch(0x50e9f7)}, smoothstep(0.02, 0.58, paint.g));
+        return mix(shaded, mix(paint, iris, blue), 0.82 * coverage);
+      #elif defined(DAYLIGHT_FABRIC)
+        vec2 weights = vec2(celStep(-0.30, 0.15, reflected), celStep(0.68, 0.16, band));
+        vec3 dark = palette(${swatch(0x141432)}, ${swatch(0x292855)}, ${swatch(0x545889)}, weights);
+        #ifdef DAYLIGHT_CEL
+          vec3 white = palette(${swatch(0x9795c8)}, ${swatch(0xe7e8fc)}, ${swatch(0xfff9df)}, weights);
+        #else
+          vec3 white = palette(${swatch(0xbbc3df)}, ${swatch(0xf3f4ff)}, ${swatch(0xfffcec)}, weights);
+        #endif
+        vec3 teal = palette(${swatch(0x155f9a)}, ${swatch(0x10b8c9)}, ${swatch(0x63eee0)}, weights);
+        vec3 pink = palette(${swatch(0x9b124b)}, ${swatch(0xef206e)}, ${swatch(0xff8ead)}, weights);
+        // PMX shares one atlas between the shirt, sleeves and accessories.
+        float neutral = 1. - smoothstep(0.04, 0.14, abs(paint.r - paint.g));
+        float cyan = smoothstep(0.04, 0.19, min(paint.b,paint.g) - paint.r);
+        float red = smoothstep(0.16, 0.43, paint.r - paint.g);
+        vec3 color = mix(dark * mix(0.38,1.,smoothstep(0.,0.034,paint.b)), white, smoothstep(0.11, 0.58, paint.r));
+        color = mix(mix(color, teal, cyan), pink, red);
+        color = mix(color, ${swatch(0xffdec0)}, 0.54 * rim);
+        return mix(shaded, color, coverage * max(neutral, max(cyan, red)));
+      #else
+        return shaded;
+      #endif
+    }
+  #endif
+`;
+
 const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   varying vec2 authorUv;
   varying vec3 worldN;
@@ -258,12 +372,13 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
   uniform vec3 windowPos, windowColor;
   uniform vec3 ambientColor, skinBounceColor;
   uniform float sphereMode, hasShade, alpha, shadeLift;
-  #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW)
+  #if defined(CHARACTER_FACE) || defined(SHIRT_FRONT) || defined(SHOULDER_SHADOW) || defined(DAYLIGHT_CROWN)
     varying vec3 bindPosition;
   #endif
   #ifdef CHARACTER_FACE
     uniform float faceShadowFade;
   #endif
+  ${illustratedDaylight}
   #ifdef DAYLIGHT_CHARACTER
     // Each surface shares the window direction, with broader transitions on skin.
     float daylightBand(float light, float mid, float bright, float edge, float midValue) {
@@ -505,6 +620,10 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
         surface = colorCharacterBands(surface, band, facingKey, visibility);
       #endif
     #endif
+    #ifdef DAYLIGHT_ILLUSTRATED
+      surface = illustrate(surface, base.rgb, facingKey, visibility, band,
+        1. - abs(dot(n, normalize(cameraPosition - worldP))));
+    #endif
     gl_FragColor = vec4(surface, opacity);` + colorOutput;
 
 const nightMaterialDefines = {
@@ -513,14 +632,19 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, characterLook, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
+  const illustrated = daylightCharacter && (characterLook === 'clear' || characterLook === 'cel');
   const colorBands = daylightCharacter && characterLook === 'bands';
   const midtone = colorBands || (daylightCharacter && characterLook === 'midtone');
   const material = new T.ShaderMaterial({
     defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
       ...(daylight && {DAYLIGHT_WINDOW:1}),
       ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
+      ...(illustrated && {DAYLIGHT_ILLUSTRATED:1}),
+      ...(illustrated && characterLook === 'cel' && {DAYLIGHT_CEL:1}),
+      ...(illustrated && crown && {DAYLIGHT_CROWN:1}),
+      ...(illustrated && spec.shd === 'clo_shd.png' && {DAYLIGHT_FABRIC:1}),
       ...(midtone && {DAYLIGHT_MIDTONE:1}), ...(colorBands && {DAYLIGHT_COLOR_BANDS:1}),
       ...(softenShirtShadow && {SHIRT_FRONT:1}), ...(refineShoulderShadow && {SHOULDER_SHADOW:1}),
       ...(alphaCutout && {PMX_ALPHA_CUTOUT:1})},

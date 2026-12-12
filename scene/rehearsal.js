@@ -14,13 +14,15 @@ const preset = presets.get(lighting);
 const capture = query.has('capture');
 const requestedLook = query.get('character');
 const characterLook = lighting === 'daylight' &&
-  (requestedLook === 'midtone' || requestedLook === 'bands') ? requestedLook : undefined;
+  ['midtone','bands','clear','cel'].includes(requestedLook) ? requestedLook : undefined;
 
 async function start() {
   const canvas = document.querySelector('canvas');
   if (preset) {
-    const lookLabel = characterLook === 'midtone' ? ' · A 提亮中间调' :
-      characterLook === 'bands' ? ' · B 强化三档分色' : '';
+    const lookLabel = {
+      midtone:' · A 提亮中间调', bands:' · B 强化三档分色',
+      clear:' · C 清透动画', cel:' · D 鲜艳赛璐璐',
+    }[characterLook] || '';
     document.title = preset.label + lookLabel + '试演 · Days with Miku';
     canvas.setAttribute('aria-label','Miku ' + preset.label + '房间实时试演');
   }
