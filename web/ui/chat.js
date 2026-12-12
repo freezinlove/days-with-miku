@@ -103,15 +103,19 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   const sendButton = $('send-btn');
   // Only explicit clicks awaiting an HTTP receipt. Never persist or replay these on reconnect.
   const sending = [], unsent = [];
-  // Her new reply waits until the room shows her reading the phone. A hidden window shows it at once;
-  // HOLD_MAX only guards against a stuck animation.
+  // Let an open chat show the answer to a sent message while she picks up the phone.
+  // New peeks and proactive lines still follow the scene. Never hide text already shown.
   const textSeen = new Map();
   let hold = false, holdTimer = 0;
   function held(run, text) {
     if (!text || /^\s*NO_REPLY\s*$/.test(text)) return false;
     if (!textSeen.has(run.id)) textSeen.set(run.id, primed ? Date.now() : 0);
     const left = textSeen.get(run.id) + HOLD_MAX - Date.now();
-    if (!hold || document.hidden || left <= 0) return false;
+    if (left <= 0) return false;
+    if (!hold || document.hidden || (expanded && run.source === 'user')) {
+      textSeen.set(run.id, 0);
+      return false;
+    }
     clearTimeout(holdTimer);
     holdTimer = setTimeout(() => render(store.state), left + 20);
     return true;

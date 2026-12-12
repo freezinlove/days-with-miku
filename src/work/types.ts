@@ -81,6 +81,7 @@ export interface RunRecord {
 
 export interface TaskRecord {
   id: string;
+  scheduleId?: string;
   sessionId: string;
   parentSessionId: string;
   title: string;

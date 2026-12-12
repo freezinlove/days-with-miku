@@ -59,7 +59,7 @@ export interface PomodoroState {
 
 /** POST /presence from the desktop main process. here = the window is visible on screen. */
 export type PresenceState = 'here' | 'away';
-export interface PresenceRequest { state: PresenceState }
+export interface PresenceRequest { state: PresenceState; restored?: boolean }
 /** POST /listening from the page. Memory only; an empty file clears it. */
 export interface ListeningRequest { file: string; title: string; artist?: string; playing: boolean }
 /** GET and POST /own-time. */

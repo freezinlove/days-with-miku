@@ -111,7 +111,29 @@ async function check(root) {
   $('[data-restore-draft]').click();
   expect(input.value === 'keep typing' && chat.context().step === 1 && $('#ctx').textContent.includes('later.txt'), 'recover current draft');
 
-  return 'PASS typing, disabled, IME, ordered clicks, attachments, annotations, stickers, uncertain receipt, retry capture and sticker';
+  // Exercise both visibility states in the same isolated renderer.
+  let hidden = false;
+  Object.defineProperty(document, 'hidden', { configurable:true, get:() => hidden });
+  chat.holdReply(true);
+  const reply = async (id, source, status = 'returned') => {
+    const at = new Date().toISOString();
+    store.apply({ type:'run', sessionId:main.id, runId:id, seq:++seq,
+      run:{id, sessionId:main.id, source, input:'question', result:id, status, directives:[], startedAt:at, endedAt:at} });
+    await tick();
+  };
+  const shows = text => $('#stream').textContent.includes(text);
+  await reply('DIRECT_ANSWER', 'user');
+  expect(shows('DIRECT_ANSWER'), 'open chat waited for phone');
+  $('#stage').dispatchEvent(new PointerEvent('pointerdown', { bubbles:true }));
+  await reply('WORK_ANSWER', 'notification');
+  expect(shows('DIRECT_ANSWER') && !shows('WORK_ANSWER'), 'lost displayed answer or skipped peek timing');
+  await reply('STOPPED_REPLY', 'user', 'stopped');
+  expect(shows('已停止'), 'stopping waited for phone');
+  hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(shows('WORK_ANSWER'), 'hidden scene held a reply');
+  delete document.hidden;
+  return 'PASS typing, disabled, IME, ordered clicks, materials, uncertain receipt, retry, reply timing';
 }
 
 checkWindow(check);

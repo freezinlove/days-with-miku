@@ -213,11 +213,11 @@ export class WorkService {
 
   private lifeBusy() { return this.companionBusy() || this.memory.tidying || this.memory.reviewing; }
 
-  reportPresence(state: unknown) {
+  reportPresence(state: unknown, restored = false) {
     if (state !== 'here' && state !== 'away') throw new Error('无效的在场状态');
     const greeting = this.presence.report(state, this.now());
     if (state === 'away' || this.focusState?.phase && !this.focusState.phase.paused) this.greeting = undefined;
-    else if (greeting) this.greeting = greeting;
+    else if (!restored && greeting) this.greeting = greeting;
   }
 
   reportListening({ file, title, artist, playing }: Record<string, unknown>) {
@@ -773,6 +773,7 @@ export class WorkService {
     const run: RunRecord = { id: randomUUID(), sessionId: session.id, input: goal, attachments: options.attachments, source: 'delegation', status: 'queued', startedAt: '', directives: [] };
     const task: TaskRecord = {
       id: randomUUID(), sessionId: session.id, parentSessionId: this.companionId,
+      scheduleId: schedule?.id,
       title, goal, runId: run.id, noticePending: false,
     };
     this.acceptMessage(() => {
@@ -1472,10 +1473,17 @@ export class WorkService {
     return job;
   }
 
+  private scheduleSessions(job: ScheduleRecord) {
+    // Older records identify only the last occurrence. Never infer ownership from a title or directory.
+    return new Set(this.store.tasks().filter(task => task.scheduleId === job.id || task.id === job.lastTaskId)
+      .map(task => task.sessionId));
+  }
+
   private pauseInterruptedSchedules(sessionIds: Set<string>): void {
+    if (!sessionIds.size) return;
     for (const job of this.store.schedules()) {
-      const task = this.store.tasks().find(item => item.id === job.lastTaskId);
-      if (task && sessionIds.has(task.sessionId)) this.store.saveSchedule({ ...job, enabled: false,
+      const sessions = this.scheduleSessions(job);
+      if ([...sessionIds].some(id => sessions.has(id))) this.store.saveSchedule({ ...job, enabled: false,
         lastError: '上次定时工作已中断；核对现状后再恢复安排。' });
     }
   }
@@ -1511,10 +1519,9 @@ export class WorkService {
     const now = this.now();
     for (const job of this.store.schedules()) {
       if (!job.enabled || job.nextRunAt === undefined || job.nextRunAt > now) continue;
-      const task = this.store.tasks().find(item => item.id === job.lastTaskId);
-      // Includes queued work and follow-up turns in the same worker.
-      if (task && (this.active.has(task.sessionId)
-        || this.store.runs().some(run => run.sessionId === task.sessionId && run.status === 'queued'))) continue;
+      const sessions = this.scheduleSessions(job);
+      if (sessions.size && ([...this.active.keys()].some(id => sessions.has(id))
+        || this.store.runs().some(run => run.status === 'queued' && sessions.has(run.sessionId)))) continue;
       try {
         const nextRunAt = nextSchedule(job.when, job.timezone, now);
         const advanced = { ...job, nextRunAt, enabled: nextRunAt !== undefined };

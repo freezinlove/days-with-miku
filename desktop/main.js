@@ -96,13 +96,17 @@ function serve() {
 }
 
 function relay(window, abort) {
+  let initialized = false;
   void events(config.dataDir, event => {
     if (window.isDestroyed() || abort.signal.aborted) return;
     if (event.type === 'snapshot') composerId = event.composerId;
     window.webContents.send('api:event', event);
   }, abort.signal, connected => {
+    if (window.isDestroyed() || abort.signal.aborted) return;
+    if (connected && initialized) presence.reconnect();
+    if (connected) initialized = true;
     if (!connected) composerId = undefined;
-    if (!window.isDestroyed()) window.webContents.send('api:connection', connected);
+    window.webContents.send('api:connection', connected);
   }, { desktop: true });
 }
 
@@ -277,7 +281,7 @@ app.whenReady().then(async () => {
   serve();
   if (process.platform === 'win32' && !app.isPackaged) app.setAppUserModelId(process.execPath);
   pomodoro = desktopPomodoro((path, body) => request(config.dataDir, path, body, 2500));
-  presence = desktopPresence(state => request(config.dataDir, '/presence', { state }, 2500));
+  presence = desktopPresence((state, restored) => request(config.dataDir, '/presence', { state, restored }, 2500));
   try { await ensureBackend(); }
   catch (error) { dialog.showErrorBox('Days with Miku', String(error.message ?? error)); }
   await open();

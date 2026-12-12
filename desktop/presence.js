@@ -8,11 +8,11 @@ export function desktopPresence(report, delay = 5000) {
   let window, visible = false, locked = false, asleep = false, sent, timer;
   const current = () => window && !window.isDestroyed() && !window.isMinimized() && visible && !locked && !asleep ? 'here' : 'away';
 
-  function send(state) {
+  function send(state, restored = false) {
     clearTimeout(timer);
-    if (state === sent) return Promise.resolve();
+    if (!restored && state === sent) return Promise.resolve();
     sent = state;
-    return report(state).catch(() => {
+    return report(state, restored).catch(() => {
       // The backend may be restarting; try again with whatever holds then.
       sent = undefined;
       timer = setTimeout(update, delay);
@@ -37,6 +37,8 @@ export function desktopPresence(report, delay = 5000) {
     },
     /** The page's document.visibilityState, through the preload bridge. */
     visible(value) { visible = !!value; update(); },
+    // A pending real change still has to pass the normal debounce.
+    reconnect() { if (sent && current() === sent) void send(sent, true); },
     /** The window is closing: report away before the app quits. */
     async close() { window = undefined; await send('away'); },
   };

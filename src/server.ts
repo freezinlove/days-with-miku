@@ -183,7 +183,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, { ok: true } satisfies TypingReceipt);
       }
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
-      if (url.pathname === '/presence') { work.reportPresence(input.state); return json(response, 200, { ok: true }); }
+      if (url.pathname === '/presence') { work.reportPresence(input.state, input.restored === true); return json(response, 200, { ok: true }); }
       if (url.pathname === '/listening') { work.reportListening(input); return json(response, 200, { ok: true }); }
       if (url.pathname === '/own-time') return json(response, 200, work.setOwnTimeLevel(input.level));
       if (url.pathname === '/arcade') return json(response, 200, arcade.play(input));

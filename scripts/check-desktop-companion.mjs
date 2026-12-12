@@ -500,6 +500,8 @@ export async function checkCompanionFlow(window, shotsDir) {
       await until('!!document.querySelector(' + js(red) + ') && !document.querySelector(' + js(ring) + ')', '完成未看时有红点无旋转');
       await shot('r2-24-unread');
       await click('[data-open=tasks]');
+      // sendInputEvent queues native mouse events. Observe the opened list before checking its unread state.
+      await until('!!document.querySelector(' + js('[data-task="' + worker.id + '"]') + ')?.checkVisibility()', '任务列表已打开');
       assert.equal(await read('!!document.querySelector(' + js(red) + ')'), false);
       await shot('r2-24-read');
       await click('[data-nav=close]');

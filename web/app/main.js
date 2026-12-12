@@ -257,6 +257,7 @@ async function start() {
   // ---- connection and first use ----
   store.subscribe((state, events = []) => {
     document.body.classList.toggle('offline', !state.connected);
+    if (events.some(event => event.type === 'snapshot')) music.reconnect();
     const kind = nav.current()?.kind, { busy, fresh } = taskSignals();
     if ([kind, busy, fresh && kind !== 'tasks' && kind !== 'task', pendingSkills].join('|') !== railKey) renderRail();
     // The backend announces candidate changes; a fresh snapshot (reconnect) may hide one.

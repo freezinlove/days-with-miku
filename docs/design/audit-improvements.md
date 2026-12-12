@@ -1,6 +1,6 @@
 # Days with Miku 优化实施方案
 
-2026-12-12 · 基于应用提交 `eea12a1` 和[全项目审计](../acceptance/project-audit/README.md) · 第 2 节四项已完成，见[第一阶段验收](../acceptance/phase-one/README.md)。后续阶段仍按原计划评估。
+2026-12-12 · 基于应用提交 `eea12a1` 和[全项目审计](../acceptance/project-audit/README.md)。第 2 节见[第一阶段验收](../acceptance/phase-one/README.md)，第 3、4 节的实施取舍见[第二阶段验收](../acceptance/phase-two/README.md)。下文保留原建议。最终桌面只允许单开，只有桌面连接持有草稿。编辑预览使用 Pi 公开的内存文件操作接口，冷启动对照没有显示出值得保留的预读收益。第三阶段的长期性能优化尚未开始。
 
 **目标是让用户放心交出去、随时停得下、隔天接得上、长期用得流畅。** 先修确定的错误，再消除重复工作。保留单一聊天入口、主 Agent 与 worker 分工、同目录并行、Pi 运行时复用、现有 SQLite、HTTP/SSE 和 Three.js 房间。正常路径不多一次确认，不多一块常驻界面，不要求用户管理 worker。
 

@@ -186,6 +186,43 @@ test('each scheduled occurrence uses a fresh ordinary worker, queues normally, r
   } finally { await work.close(); tmp.cleanup(); }
 });
 
+test('continuing an older occurrence holds only its own schedule while queued and running', async t => {
+  const tmp = temporary(), factory = new ControlledFactory(), cwd = tmp.dir('project');
+  let now = epoch;
+  const work = new WorkService({ dataDir: tmp.dir('state'), factory, companionPrompt: '', maxWorkers: 1,
+    now: () => now, notifyCompanion: false });
+  t.after(async () => { await work.close(); tmp.cleanup(); });
+  const input = { cwd, goal:'check', title:'report', when:'every 1h' };
+  const schedule = work.saveSchedule(input);
+  const latest = () => work.listSchedules().find(s => s.id === schedule.id)!.lastTaskId!;
+  async function finish(session: string) {
+    await until(() => factory.pending.has(session));
+    factory.finish(session); await work.wait(session);
+  }
+  now += 3600000; work.backgroundTick();
+  const first = work.taskResult(latest()).session.id;
+  await finish(first);
+  now += 3600000; work.backgroundTick();
+  const second = latest();
+  await finish(work.taskResult(second).session.id);
+  const busy = work.delegate('hold', 'busy', cwd);
+  assert.equal((await work.send(first, 'continue')).delivery, 'queued');
+  work.saveSchedule({ ...input, title:'other' });
+  now += day; work.backgroundTick();
+  assert.equal(latest(), second);
+  assert.ok(work.listSchedules().find(s => s.title === 'other')?.lastTaskId);
+  await finish(busy.sessionId);
+  await until(() => factory.pending.has(first));
+  work.backgroundTick();
+  assert.equal(latest(), second);
+  await finish(first);
+  work.backgroundTick();
+  assert.notEqual(latest(), second);
+  assert.equal(work.listTasks().length, 5);
+  work.backgroundTick();
+  assert.equal(work.listTasks().length, 5);
+});
+
 test('schedule cancellation, persisted timing and interrupted work remain explicit across backend restarts', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
   let now = epoch;
