@@ -98,17 +98,22 @@ async function layerExterior(mesh,tex,exterior) {
     // Older previews sample every vertex of the approved exterior grid.
     const stride=tile.stride ?? 1;
     const row=(width-1)/stride;
+    const [x0,y0,x1,y1]=tile.crop ?? [0,0,row,row];
+    const cols=x1-x0, rows=y1-y0, count=(cols+1)*(rows+1);
+    if (tile.depth.length!==count) throw Error('城市深度网格与采集范围不匹配 '+index);
     const relief=new T.BufferGeometry();
-    const positions=new T.BufferAttribute(new Float32Array((row+1)**2*3),3);
+    const positions=new T.BufferAttribute(new Float32Array(count*3),3);
     const projected=tile.stride!==undefined;
     const channels=projected ? 3 : 2;
-    const uv=new T.BufferAttribute(new Float32Array((row+1)**2*channels),channels);
+    const uv=new T.BufferAttribute(new Float32Array(count*channels),channels);
     const sourceUV=source.getAttribute('uv');
-    for(let y=0;y<=row;y++)for(let x=0;x<=row;x++){
-      const from=(y*width+x)*stride, to=y*(row+1)+x;
+    for(let y=0;y<=rows;y++)for(let x=0;x<=cols;x++){
+      // Keep the original sightlines, but address the cropped image locally.
+      const from=((y+y0)*width+x+x0)*stride, to=y*(cols+1)+x;
       positions.copyAt(to,cityPosition,from);
       const d=tile.depth[to];
-      if (projected) uv.setXYZ(to,sourceUV.getX(from)*d,sourceUV.getY(from)*d,d);
+      if (tile.crop) uv.setXYZ(to,x/cols*d,y/rows*d,d);
+      else if (projected) uv.setXYZ(to,sourceUV.getX(from)*d,sourceUV.getY(from)*d,d);
       else uv.copyAt(to,sourceUV,from);
     }
     projectExterior(positions,exterior.origin,tile.depth);
@@ -116,7 +121,7 @@ async function layerExterior(mesh,tex,exterior) {
     relief.setAttribute(projected?'captureUV':'uv',uv);
     const indices=new Uint16Array(tile.cells.length*6);
     tile.cells.forEach((cell,i)=>{
-      const corner=cell+Math.floor(cell/row), below=corner+row+1;
+      const corner=cell+Math.floor(cell/cols), below=corner+cols+1;
       indices.set([corner,below,corner+1,corner+1,below,below+1],i*6);
     });
     relief.setIndex(new T.BufferAttribute(indices,1));

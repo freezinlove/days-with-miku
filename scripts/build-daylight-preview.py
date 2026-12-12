@@ -13,6 +13,11 @@ from scipy.ndimage import distance_transform_edt, maximum_filter
 ROOT=Path(__file__).resolve().parents[1]
 ART=ROOT/"animation"
 
+# Visible bounds on the 80 x 80 parallax grid, including a guard around the
+# union of the main, phone, CRT and board shots with movable props hidden.
+# Coordinates run from the top left. The two faces meet at x=80 / x=0.
+WINDOW_CROPS={1:(48,35,80,59), 2:(0,36,26,59)}
+
 
 def capture(blender, mode, directory, lighting):
     subprocess.run([blender,"-b","--disable-autoexec",str(ART/"scene/dayswithmiku.blend"),
@@ -61,16 +66,25 @@ def pack_daylight_exterior(room, output):
         nearest=distance_transform_edt(~on_building,return_distances=False,return_indices=True)
         depth=depth[tuple(nearest)]
         # Coverage, including antennas, stays in the full-resolution alpha.
-        # The grid only supplies parallax on camera moves. Collapse a flat tile
-        # to four corners and sample distant buildings at most every 16 pixels.
+        # The grid supplies parallax. Its density is independent of the
+        # resolution of the colour pass. Collapse a flat tile to four corners.
         depth=np.minimum(np.rint(depth),3900).astype(int)
-        stride=intervals if depth.min()==depth.max() else (2 if step==8 else 1)
+        stride=intervals if depth.min()==depth.max() else (2 if intervals==160 else 1)
         row=intervals//stride
         block=step*stride
+        tile={"stride":stride}
+        depth=depth[::stride,::stride]
+        if index in WINDOW_CROPS and size>1280:
+            if row!=80 or block*row!=size or alpha.shape!=(size,size):
+                raise ValueError(f"Unexpected city projection on tile {index}")
+            x0,y0,x1,y1=tile["crop"]=WINDOW_CROPS[index]
+            city=city[y0*block:y1*block,x0*block:x1*block].copy()
+            alpha=city[:,:,3]
+            depth=depth[y0:y1+1,x0:x1+1]
         # Retain the support of the linear texture filter at cell boundaries.
-        active=maximum_filter(alpha,3).reshape(row,block,row,block).max(axis=(1,3))>0
-        relief.append({"stride":stride,"depth":depth[::stride,::stride].ravel().tolist(),
-                       "cells":np.flatnonzero(active).tolist()})
+        rows,cols=depth.shape
+        active=maximum_filter(alpha,3).reshape(rows-1,block,cols-1,block).max(axis=(1,3))>0
+        relief.append({**tile,"depth":depth.ravel().tolist(),"cells":np.flatnonzero(active).tolist()})
 
         # Give transparent edge samples their neighbouring building colour, keeping
         # the renderer's coverage intact through texture filtering and mipmaps.
