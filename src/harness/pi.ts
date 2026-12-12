@@ -16,9 +16,10 @@ import { configureModel, registerConnections } from './models.js';
 import { bookPath, connectionKey, modelRemoved, readBook, requireActiveModel } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
+import { readSession } from './history.js';
 import { compressImages, media } from './media.js';
 import { configureSessionShell } from './shell.js';
-import { applyCompanionContextWindow, companionContext, companionMaintenance, companionSummarizer, environmentType, labelChatSearchResults, outreachType, promptReview, workUpdateType } from './companion-context.js';
+import { applyCompanionContextWindow, companionContext, companionInputIndex, companionMaintenance, companionSummarizer, environmentType, labelChatSearchResults, outreachType, promptReview, workUpdateType, type CompanionAttachmentInput } from './companion-context.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 const skillReviewTools = new Set(['skills_list', 'skill_view', 'skill_manage', 'read', 'grep', 'find', 'ls']);
@@ -359,7 +360,6 @@ export class PiSessionFactory implements ExecutionFactory {
 
   async open(options: OpenOptions): Promise<ExecutionSession> {
     let current = options;
-    const steeredInputs: NonNullable<OpenOptions['companionInputs']> = [];
     const reviewSource = options.skillReview ? options.reviewSource : undefined;
     let speakingFirst = false;
     let running: AbortController | undefined;
@@ -425,6 +425,19 @@ export class PiSessionFactory implements ExecutionFactory {
       return cached.handle;
     }
     if (cached) await cached.handle.dispose();
+    // This index only supplies attachment labels. Its lifetime is the live Pi session.
+    const activeInputs: CompanionAttachmentInput[] = [];
+    const inputs = companionInputIndex([], activeInputs);
+    let through: string | undefined;
+    async function refreshInputs(next: OpenOptions) {
+      if (!next.companionInputs) return;
+      const batch = await next.companionInputs(through);
+      inputs.append(batch.completed);
+      through = batch.through;
+      activeInputs.length = 0;
+      for (const item of batch.active) activeInputs.push(item);
+    }
+    await refreshInputs(options);
     const privateReview = options.memoryReview || options.skillReview;
     const isolatedResources = privateReview && !reviewSource;
     const isCompanion = !!options.rolePrompt || options.personalContext !== undefined;
@@ -459,7 +472,7 @@ export class PiSessionFactory implements ExecutionFactory {
       }] : isMain
         ? [...extensionsWithWeb, privateWriteGuard(options.cwd, aboutYou, native.resolveToolPath, mainWeb), companionContext(options.appendPrompt, () => notesSnapshot, () => speakingFirst,
           async (event, model) => (await summarize(event.preparation, model, event.signal, true))!, settings,
-          () => [...(current.companionInputs ?? []), ...steeredInputs])]
+          inputs)]
         : options.ownTime ? [...extensionsWithWeb, studioGuard(options.ownTime.studio, native.resolveToolPath)] : [...extensionsWithWeb];
     if (options.memoryReview || !isolatedResources) extensionFactories.push(media);
     if (options.aboutYou) extensionFactories.push(pi => {
@@ -794,7 +807,7 @@ export class PiSessionFactory implements ExecutionFactory {
         if (turn !== running || turn.signal.aborted || speakingFirst || !session.isStreaming) return false;
         const input = (files?.text ?? '') + text;
         const reference = { prompt: text, attachments };
-        if (isMain) steeredInputs.push(reference);
+        if (isMain) activeInputs.push(reference);
         let queued = false;
         try {
           const disposition = await session.steer(input, files?.images);
@@ -805,7 +818,7 @@ export class PiSessionFactory implements ExecutionFactory {
           if (queued) trackSkillCommand(text);
           return delivered;
         } finally {
-          if (isMain && !queued) steeredInputs.splice(steeredInputs.indexOf(reference), 1);
+          if (isMain && !queued) activeInputs.splice(activeInputs.indexOf(reference), 1);
         }
       },
       abort: async () => {
@@ -843,7 +856,7 @@ export class PiSessionFactory implements ExecutionFactory {
     this.sessions.set(options.id, { stamp, runtime, handle, activate: async (next, nextModel) => {
       if (running) throw new Error('该 Pi 会话仍在运行');
       current = next;
-      steeredInputs.length = 0;
+      await refreshInputs(next);
       if (aboutYouSnapshot !== undefined) {
         const latest = next.aboutYou?.text ?? fileContent(aboutYou);
         if (latest !== aboutYouSnapshot) {
@@ -874,7 +887,7 @@ export class PiSessionFactory implements ExecutionFactory {
   readHistory(ref: string): Promise<string> { return readFile(ref, 'utf8'); }
   async readEvidence(ref: string, turn: EvidenceRange) {
     if (!existsSync(ref)) throw new Error('本轮 Pi 记录不可用');
-    const manager = SessionManager.open(ref);
+    const manager = await readSession(ref);
     const entries = turnEntries(manager, turn);
     const messages = entries.flatMap(entry => entry.type === 'message' ? [entry.message] : []);
     return messages.map(message => ({
@@ -888,7 +901,7 @@ export class PiSessionFactory implements ExecutionFactory {
   async readChat(ref: string): Promise<ChatEntry[]> {
     if (!existsSync(ref)) throw new Error('原 Pi 会话文件不存在，无法读取历史');
     // Unlike the context projection, the branch includes entries before every compaction.
-    return SessionManager.open(ref).getBranch().flatMap<ChatEntry>(entry => {
+    return (await readSession(ref)).getBranch().flatMap<ChatEntry>(entry => {
       const base = { id: entry.id, at: entry.timestamp };
       if (entry.type === 'custom_message' && entry.customType === workUpdateType) {
         const text = typeof entry.content === 'string' ? entry.content : entry.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
@@ -903,11 +916,11 @@ export class PiSessionFactory implements ExecutionFactory {
 
   async readEntries(ref: string, displayWorkUpdates?: boolean) {
     if (!existsSync(ref)) throw new Error('原 Pi 会话文件不存在，无法读取历史');
-    return historyEntries(SessionManager.open(ref), displayWorkUpdates);
+    return historyEntries(await readSession(ref), displayWorkUpdates);
   }
   async readSteps(ref: string, options?: Parameters<NonNullable<ExecutionFactory['readSteps']>>[1]) {
     if (!existsSync(ref)) return { steps: [], changes: [] };
-    const manager = SessionManager.open(ref);
+    const manager = await readSession(ref);
     const cwd = manager.getHeader()?.cwd;
     const entries = options?.range ? turnEntries(manager, options.range) : manager.getEntries();
     const messages = entries.flatMap(entry => entry.type === 'message' ? [entry.message as Parameters<typeof stepsFromMessages>[0][number]] : []);

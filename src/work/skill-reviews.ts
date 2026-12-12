@@ -96,15 +96,14 @@ export class WorkSkillReviews {
   }
 
   sources() {
-    const recorded = new Set(this.store.runs().filter(r => deliveredWork(r) || r.status === 'queued').map(run => run.sessionId));
-    return this.store.sessions().filter(s => this.allowed(s.id) && (recorded.has(s.id) || this.queue.busy(s.id)))
+    return this.store.sessions().filter(s => this.allowed(s.id) &&
+      (this.queue.busy(s.id) || this.store.runs(s.id).some(r => deliveredWork(r) || r.status === 'queued')))
       .map(({id, title, cwd}) => ({id, title, cwd}));
   }
 
   status() {
-    const runs = this.store.runs();
     return this.store.sessions().filter(s => s.skillReview && this.allowed(s.skillReview.sourceId)).reverse().map(s => {
-      const run = runs.find(item => item.sessionId === s.id);
+      const run = this.store.runs(s.id)[0];
       return { id: s.id, sourceId: s.skillReview!.sourceId, title: this.store.session(s.skillReview!.sourceId).title,
         status: run?.status, result: run?.result, error: run?.error, notices: run?.notices, usage: run?.reviewUsage };
     });

@@ -991,3 +991,33 @@ test('chat search keeps dates, original quote IDs and only reports tasks owned b
     assert.match(sent.input, /用户之前说的原话：\n原句：奶茶\n少冰/);
   } finally { await work.close(); tmp.cleanup(); }
 });
+
+test('long chat search yields to stopping a worker and keeps matches across batches', async () => {
+  const tmp = temporary(), dataDir = tmp.dir('state'), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir, factory, companionPrompt:'', notifyCompanion:false });
+  const sessionId = work.companionId, db = new WorkStore(join(dataDir,'work.sqlite'));
+  const at = new Date(2026,11,2,12).toISOString();
+  const history = Array.from({length:1025}, (_,i) => ({id:String(i),at,role:'user',text:'消息 '+i}));
+  Object.assign(factory, {readChat:async () => history});
+  try {
+    db.transaction(() => {
+      db.saveSession({...db.session(sessionId), ref:'controlled'});
+      for (const {id,text} of history) db.saveRun({id,sessionId,source:'user',input:text,
+        status:'returned',startedAt:at,endedAt:at,directives:[]});
+    });
+    const task = work.delegate('stop','wait',tmp.dir('project'));
+    await until(() => factory.pending.has(task.sessionId));
+    let done = false;
+    const search = work.searchCompanionChat({query:'消息',limit:2}).then(result => { done = true; return result; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await work.stop(task.sessionId);
+    await work.wait(task.sessionId);
+    assert.equal(work.getRun(task.runId).status,'stopped');
+    assert.equal(done,false);
+    assert.deepEqual((await search).split('\n'), [
+      '[u1023] 12-02 12:00 用户：消息 1023',
+      '[u1024] 12-02 12:00 用户：消息 1024',
+      '还有 1023 条，缩小日期范围或换个词再找',
+    ]);
+  } finally { db.close(); await work.close(); tmp.cleanup(); }
+});

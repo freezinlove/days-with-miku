@@ -11,6 +11,7 @@ import { PiSessionFactory } from './pi.js';
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 export type ProcessRequest = { id: number; method: 'open' | 'run' | 'steer' | 'abort' | 'dispose' | 'inspect' | 'compact' | 'fork' | 'answer' | 'title' | 'tidy' | 'cancelMaintenance' | 'reviewSkills'; args: unknown[] };
 export type WorkCall = { type: 'about-you'; text: string; expected: string }
+  | { type: 'companion-inputs'; through?: string }
   | { type: 'tool'; name: string; args: Record<string, unknown> };
 export type ProcessMessage = { type: 'response'; id: number; value?: unknown; error?: string }
   | { type: 'event'; event: HarnessEvent }
@@ -62,7 +63,10 @@ class SessionProcess {
     else {
       let value: unknown, error: string | undefined;
       try {
-        if (message.type === 'about-you') {
+        if (message.type === 'companion-inputs') {
+          if (!this.options.companionInputs) throw new Error('当前会话不能读取主聊原话');
+          value = await this.options.companionInputs(message.through);
+        } else if (message.type === 'about-you') {
           if (!this.options.aboutYou) throw new Error('当前会话不能修改关于你的手记');
           await this.options.aboutYou.save(message.text, message.expected);
         } else {
@@ -91,9 +95,10 @@ class SessionProcess {
     this.config = config;
     this.apiKey = key;
     this.options = options;
-    const { onEvent: _onEvent, tools, aboutYou, ...rest } = options;
+    const { onEvent: _onEvent, tools, aboutYou, companionInputs, ...rest } = options;
     const { ref } = await this.request<Pick<ExecutionSession, 'ref'>>('open', config, { ...rest,
       aboutYou: aboutYou && { text: aboutYou.text },
+      hasCompanionInputs: !!companionInputs,
       tools: tools?.map(({ execute: _execute, ...tool }) => tool) }, key, webAccess);
     this.opened = true;
     return {

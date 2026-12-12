@@ -88,9 +88,7 @@ async function start() {
   if (!localStorage.getItem('tasks-seen-at')) localStorage.setItem('tasks-seen-at', String(Date.now()));
   function taskSignals() {
     const seenAt = Number(localStorage.getItem('tasks-seen-at'));
-    const tasks = store.tasks();
-    return { busy: tasks.some(task => store.isLive(task.run)),
-      fresh: tasks.some(task => Math.max(Date.parse(task.run.startedAt) || 0, Date.parse(task.run.endedAt) || 0) > seenAt) };
+    return { busy: store.activeWorkers() > 0, fresh: store.latestTaskAt() > seenAt };
   }
   let railKey = '';
   function renderRail() {

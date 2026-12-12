@@ -1,6 +1,6 @@
 import { PiSessionFactory } from './pi.js';
 import { piNative } from './native.js';
-import type { ExecutionFactory, ExecutionSession } from './index.js';
+import type { CompanionInputBatch, ExecutionFactory, ExecutionSession } from './index.js';
 import type { AppConfig } from '../config.js';
 import { redactError } from '../config.js';
 import type { ProcessMessage, ProcessRequest, WorkCall } from './process.js';
@@ -39,8 +39,10 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
     config = first as AppConfig;
     activeKey = typeof third === 'string' ? third : undefined;
     factory ??= new PiSessionFactory(config, activeKey, webAccess === true);
-    const options = second as Parameters<ExecutionFactory['open']>[0];
+    const options = second as Parameters<ExecutionFactory['open']>[0] & { hasCompanionInputs?: boolean };
     session = await factory.open({ ...options,
+      companionInputs: options.hasCompanionInputs
+        ? through => callWork({ type: 'companion-inputs', through }) as Promise<CompanionInputBatch> : undefined,
       onEvent: event => send({ type: 'event', event }),
       aboutYou: options.aboutYou && { text: options.aboutYou.text,
         save: async (text, expected) => { await callWork({ type: 'about-you', text, expected }); } },

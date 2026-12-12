@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export function checkWindow(check) {
+export function checkWindow(check, ...args) {
   const dir = mkdtempSync(join(tmpdir(), 'miku-ui-check-'));
   app.setPath('userData', dir);
   const url = path => pathToFileURL(resolve(path)).href;
@@ -15,7 +15,7 @@ export function checkWindow(check) {
   app.whenReady().then(async () => {
     const win = new BrowserWindow({show:false,width:1366,height:800,webPreferences:{backgroundThrottling:false}});
     await win.loadFile(join(dir,'check.html'));
-    console.log(await win.webContents.executeJavaScript('(' + check.toString() + ')(' + JSON.stringify(url('.')+'/') + ')'));
+    console.log(await win.webContents.executeJavaScript('(' + check.toString() + ')(...' + JSON.stringify([url('.')+'/', ...args]) + ')'));
     app.exit(0);
   }).catch(error => { console.error(error); app.exit(1); });
 }

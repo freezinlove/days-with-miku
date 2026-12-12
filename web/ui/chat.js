@@ -1,5 +1,5 @@
 // The one conversation. Collapsed, it is her avatar with an unread count and a one-line peek;
-// expanded, the full history floats over the room. Her reply is one text shown as several
+// expanded, scrolling up brings older turns into view. Her reply is one text shown as several
 // messages (bubbles, cards, stickers); extension dialogs and failures are plain system text.
 import { deliveryContext } from './chat-results.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
@@ -107,9 +107,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   // A hidden window or a stalled animation must not block them indefinitely.
   const textSeen = new Map();
   let hold = false, holdTimer = 0;
-  function held(run, text) {
+  function held(run, text, history) {
     if (!text || /^\s*NO_REPLY\s*$/.test(text)) return false;
-    if (!textSeen.has(run.id)) textSeen.set(run.id, primed ? Date.now() : 0);
+    if (!textSeen.has(run.id)) textSeen.set(run.id, history ? 0 : Date.now());
     const left = textSeen.get(run.id) + HOLD_MAX - Date.now();
     if (left <= 0) return false;
     if (!hold || document.hidden) {
@@ -124,9 +124,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
 
   // New replies come out one bubble at a time; what was there when the window opened shows at once.
   const paced = new Map();
-  function reveal(key, parts) {
+  function reveal(key, parts, history) {
     let pace = paced.get(key);
-    if (!pace) paced.set(key, pace = { shown: primed ? 1 : Infinity, heard: primed ? 0 : Infinity, timer: 0 });
+    if (!pace) paced.set(key, pace = { shown: history ? Infinity : 1, heard: history ? Infinity : 0, timer: 0 });
     if (pace.shown < parts.length && !pace.timer) {
       const next = parts[pace.shown];
       pace.timer = setTimeout(() => { pace.timer = 0; pace.shown++; render(store.state); },
@@ -139,12 +139,12 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   }
 
   // ---- transcript ----
-  function herReply(list, key, text, done, run, at) {
+  function herReply(list, key, text, done, run, at, history) {
     const ctx = run ? deliveryContext(store, run) : {};
     const cwd = store.state.sessions.get(store.state.companionId)?.cwd;
     const md = source => bareUrls(markdown(source, chipLinks(ctx.renderFile, cwd)));
     const { parts: all, pending } = segments(text, done);
-    const parts = all.slice(0, reveal(key, all));
+    const parts = all.slice(0, reveal(key, all, history));
     const more = parts.length < all.length;
     const bodies = parts.map(part => part.kind === 'sticker' ? '' : md(part.text));
     // Entries into reported work go at the bottom of her last card, or after her last message.
@@ -169,20 +169,22 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   // A new message never sorts above one that showed before it, even if the clock was set back.
   const shownAt = new Map();
   let lastShown = 0;
-  const seenAt = (key, recorded) => {
+  const seenAt = (key, recorded, history) => {
     if (!shownAt.has(key)) {
-      const at = primed ? Math.max(Date.now(), lastShown) : recorded || Date.now();
+      const at = history ? recorded || Date.now() : Math.max(Date.now(), lastShown);
       shownAt.set(key, at);
-      if (primed) lastShown = at;
+      if (!history) lastShown = at;
     }
     return shownAt.get(key);
   };
-  function items(state) {
+  // Store replaces changed runs. Reuse settled bubbles until their run or delivery changes.
+  const settled = new WeakMap();
+  function items(state, older) {
     const list = [];
-    const user = (key, input, message, recorded) => {
+    const user = (key, input, message, recorded, history) => {
       const words = userWords(input, message);
       const tag = !words.ref && stickerTag(words.text || '');
-      list.push({ key, me: true, at: seenAt(key, recorded), html: `<div class="av you"></div>` + (tag ? stickerHtml(tag) :
+      list.push({ key, me: true, at: seenAt(key, recorded, history), html: `<div class="av you"></div>` + (tag ? stickerHtml(tag) :
         `<div class="bub">${words.ref ? `<span class="rf">${words.ref}</span>` : ''}${withPathChips(words.text || '（看一下这些批注）')}</div>`) });
     };
     // After a message has gone, text in the box means the user is writing the next one: she waits, and says so.
@@ -192,34 +194,49 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     // reply stays above that reply. Each run is split where her reply begins; her part is placed by
     // when it showed (or last, while it has not), the user's part by when it was sent.
     const segments = [];
+    const cwd = state.sessions.get(state.companionId)?.cwd;
+    let pacing = false;
     for (const run of store.companionRuns()) {
+      const cached = settled.get(run);
+      if (cached && cached.cwd === cwd && (!cached.links || cached.links.every(({id,task,report,session}) =>
+        state.tasks.get(id) === task && state.runs.get(run.reportedRuns?.[id]) === report &&
+        state.sessions.get(task?.sessionId) === session))) {
+        segments.push(...cached.segments);
+        continue;
+      }
+      const history = !primed || older?.has(run.id);
+      const start = segments.length;
       const begin = list.length;
       let split;
       const started = Date.parse(run.queuedAt || run.startedAt) || 0;
       const preview = store.preview(run.id);
       const liveRun = store.isLive(run);
       const outreachLike = run.source === 'review';
-      if (run.source === 'user') user(run.id + '/in', run.input, run.taskMessages?.[0], started);
+      if (run.source === 'user') user(run.id + '/in', run.input, run.taskMessages?.[0], started, history);
       const arrived = liveRun ? (outreachLike ? '' : preview?.text) : run.result;
       // Tool calls can move a live reply into earlierReplies before the phone is ready.
       // Keep one hold for the turn and the same bubble key when that happens.
-      const waiting = held(run, run.earlierReplies?.[0]?.text || arrived);
+      const firstReply = run.earlierReplies?.[0]?.text || arrived;
+      // A quick next answer must not overtake the last timed bubble of the previous turn.
+      const waiting = held(run, firstReply, history) ||
+        (pacing && firstReply && !history && !shownAt.has(run.id + '/e0'));
       const text = waiting ? '' : arrived;
       const after = Math.min(preview?.after ?? run.replyAfter ?? run.directives.length, run.directives.length);
       let pending = false, more = false;
       for (let i = 0; i <= run.directives.length; i++) {
-        if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i], started);
+        if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i], started, history);
         if (!waiting) run.earlierReplies?.forEach((item, n) => {
-          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, undefined, seenAt(`${run.id}/e${n}`, started)).more || more;
+          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, undefined, seenAt(`${run.id}/e${n}`, started, history), history).more || more;
         });
         if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) {
           split = list.length;
           const key = run.id + '/e' + (run.earlierReplies?.length ?? 0);
-          const shown = herReply(list, key, text, !liveRun || !!preview?.textDone, run, seenAt(key, Date.parse(run.endedAt) || started));
+          const shown = herReply(list, key, text, !liveRun || !!preview?.textDone, run, seenAt(key, Date.parse(run.endedAt) || started, history), history);
           pending = shown.pending; more = shown.more || more;
         }
       }
       split ??= list.length;
+      pacing ||= more;
       if (waiting || more) revealing = true;
       // While a sent message waits for the user to stop writing, she has not started: no dots yet.
       if (waiting || more || run.status === 'running' && (!text || pending || preview?.textDone) && !outreachLike) {
@@ -241,15 +258,28 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
         text: run.error ? '出错了：' + firstLine : failure,
         html: run.error ? `<span title="${esc(run.error)}">${esc('出错了：' + firstLine)}</span>${fix}` : esc(failure) });
       const mine = list.splice(begin), hers = mine.splice(split - begin);
+      if (history) for (const item of [...mine, ...hers]) {
+        item.history = true;
+        if (item.peek !== undefined || item.urgent) seen.add(item.key);
+      }
       if (mine.length) segments.push({ at: mine.find(item => item.at)?.at ?? 0, items: mine });
       if (hers.length) segments.push({ at: hers.find(item => item.her && item.at)?.at
         ?? (liveRun ? Infinity : Date.parse(run.endedAt || run.startedAt) || 0), items: hers });
+      if (!liveRun && !waiting && !more) {
+        const links = run.taskIds?.map(id => {
+          const task = state.tasks.get(id);
+          return { id, task, report:state.runs.get(run.reportedRuns?.[id]), session:state.sessions.get(task?.sessionId) };
+        });
+        settled.set(run, { cwd, links, segments:segments.slice(start) });
+      }
     }
     segments.sort((a, b) => a.at - b.at);
     // One "she is writing" mark at most, at the bottom.
     const ordered = segments.flatMap(segment => segment.items);
     const lastTyping = ordered.findLastIndex(item => item.her && item.key.endsWith('/typing'));
-    list.push(...ordered.filter((item, i) => !(item.her && item.key.endsWith('/typing')) || i === lastTyping));
+    ordered.forEach((item, i) => {
+      if (!item.her || !item.key.endsWith('/typing') || i === lastTyping) list.push(item);
+    });
     if (userTyping) list.push({ key: 'me/typing', me: true, html: `<div class="av you"></div><div class="bub">${dots}</div>` });
     stampTimes(list);
     for (const [id, text] of state.notices) list.push({ key: 'notice/' + id, sys: true, urgent: true, text, html: esc(text) });
@@ -277,23 +307,71 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     else body = `<input data-field type="${request.secret ? 'password' : 'text'}" value="${esc(request.initial || '')}"><button data-answer-field>提交</button><button data-answer="">取消</button>`;
     return `<div class="ask" data-ask="${esc(id)}" data-session="${esc(sessionId)}">${head}<div class="ask-acts">${body}</div></div>`;
   }
-  function render(state) {
-    const list = items(state);
+  let loadingPage, pageError = false, frame;
+  function checkHistory() {
+    // The CRT hides chat with display:none. A zero-height viewport cannot need another page.
+    if (!expanded || !store.state.before || pageError || loadingPage || !stream.clientHeight) return;
+    if (stream.scrollHeight <= stream.clientHeight || (!pinned && stream.scrollTop < 180)) void loadOlder();
+  }
+  async function loadOlder() {
+    const { before, runs } = store.state;
+    if (loadingPage || !expanded || !before) return;
+    // A reconnect replaces the snapshot. Never splice an old response into a new timeline.
+    loadingPage = runs;
+    try {
+      const page = await api('/conversation?before=' + encodeURIComponent(before));
+      if (runs !== store.state.runs) return;
+      pageError = false;
+      store.prependHistory(page);
+    } catch {
+      if (runs !== store.state.runs) return;
+      pageError = true;
+      render(store.state);
+    } finally {
+      if (loadingPage === runs) loadingPage = undefined;
+    }
+  }
+
+  function readingAnchor() {
+    // An older answer can land after the first queued question. Anchor what is
+    // still visible below the fade when the page arrives, not when it was requested.
+    const view = stream.getBoundingClientRect();
+    const top = view.top + parseFloat(getComputedStyle(stream).paddingTop);
+    for (const el of stream.children) {
+      if (!el.classList.contains('m')) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.top >= view.bottom) break;
+      if (rect.bottom > top) return { el, top:rect.top };
+    }
+  }
+
+  function render(state, older) {
+    if (frame) { cancelAnimationFrame(frame); frame = undefined; }
+    const anchor = older && expanded && !pinned && readingAnchor();
+    const list = items(state, older);
+    if (pageError) list.unshift({key:'history-error',sys:true,html:'<button data-retry-history>未能加载更早的消息，点击重试</button>'});
     const keep = new Set(list.map(item => item.key));
     for (const [key, el] of nodes) if (!keep.has(key)) { el.remove(); nodes.delete(key); dropThumb(key); }
     let previous = null;
     list.forEach((item, i) => {
       let el = nodes.get(item.key);
       const html = item.ask ? askHtml(item.ask) : item.html;
-      if (!el) { el = document.createElement('div'); nodes.set(item.key, el); }
+      if (!el) {
+        el = document.createElement('div');
+        if (item.history) el.style.animation = 'none';
+        nodes.set(item.key, el);
+      }
       // Her consecutive messages share one avatar, shown beside the last of them.
-      el.className = item.time ? 'ts' : item.sys ? 'sys' : item.me ? 'm me' + (list[i + 1]?.me ? '' : ' tail') : 'm her' + (list[i + 1]?.her ? '' : ' tail');
+      const cls = item.time ? 'ts' : item.sys ? 'sys' : item.me ? 'm me' + (list[i + 1]?.me ? '' : ' tail') : 'm her' + (list[i + 1]?.her ? '' : ' tail');
+      if (el.className !== cls) el.className = cls;
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; fillThumb(item.key, el); }
       if (previous ? previous.nextSibling !== el : stream.firstChild !== el) (previous ? previous.after(el) : stream.prepend(el));
       previous = el;
     });
     attention(list);
     if (pinned) stream.scrollTop = stream.scrollHeight;
+    else if (anchor && anchor.el.isConnected) stream.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top;
+    checkHistory();
   }
 
   // A card's preview image comes from the task's own output through the result preview.
@@ -322,7 +400,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   function attention(list) {
     // History that was already there when the window opened is not news.
     if (!primed || expanded) for (const item of list) if (item.peek !== undefined || item.urgent) seen.add(item.key);
-    primed = true;
+    primed = !!store.state.companionId;
     const unread = list.filter(item => item.peek !== undefined && !seen.has(item.key));
     badge.hidden = expanded || !unread.length;
     // The dot pops when it appears or its count goes up.
@@ -373,14 +451,20 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (!expanded) return;
     const bottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 4;
     if (bottom) pinned = true;
-    else if (!layoutMoved()) pinned = false;
+    else if (!pinned || stream.scrollTop < 180 || !layoutMoved()) pinned = false;
     else stream.scrollTop = stream.scrollHeight;
     latest.hidden = pinned;
+    checkHistory();
   });
-  new ResizeObserver(() => { layoutAt = Date.now(); if (pinned) stream.scrollTop = stream.scrollHeight; }).observe(stream);
+  new ResizeObserver(() => {
+    layoutAt = Date.now();
+    if (pinned) stream.scrollTop = stream.scrollHeight;
+    checkHistory();
+  }).observe(stream);
   latest.onclick = () => { pinned = true; stream.scrollTop = stream.scrollHeight; latest.hidden = true; };
 
   stream.addEventListener('click', async event => {
+    if (event.target.closest('[data-retry-history]')) return loadOlder();
     const task = event.target.closest('[data-task]');
     if (task) return onOpenTask({id:task.dataset.task,file:task.dataset.file,runId:task.dataset.run,
       changes:task.hasAttribute('data-changes'),listFiles:task.hasAttribute('data-list-files')});
@@ -447,8 +531,20 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   }
   store.subscribe((state, events = []) => {
     // A new connection may be a restarted backend: tell it again.
-    if (events.some(event => event.type === 'snapshot')) syncDraft(true);
-    render(state, events);
+    if (events.some(event => event.type === 'snapshot')) {
+      loadingPage = undefined;
+      pageError = false;
+      syncDraft(true);
+    }
+    // Worker previews belong in the task panel. Never skip a mixed batch with a notice or dialog.
+    if (events.length && events.every(e => e.sessionId && e.sessionId !== state.companionId && !e.storageError &&
+      ['text','text-end','tool-start','tool-update','tool-end','status'].includes(e.type))) return;
+    if (!document.hidden && events.length && events.every(e => e.type === 'text' && !e.storageError)) {
+      frame ??= requestAnimationFrame(() => render(state));
+      return;
+    }
+    const page = events.find(e => e.type === 'history');
+    render(state, page && new Set(page.runs.map(run => run.id)));
   });
   layout();
   render(store.state);

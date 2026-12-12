@@ -18,7 +18,7 @@ type Summarize = (event: SessionBeforeCompactEvent, model: Model | undefined) =>
 
 export function companionContext(companionPrompt: string | undefined, notes: () => string | undefined,
   isOutreach: () => boolean, summarize: Summarize, settings: SettingsManager,
-  attachmentInputs: () => CompanionAttachmentInput[]): ExtensionFactory {
+  inputs: ReturnType<typeof companionInputIndex>): ExtensionFactory {
   const companion = ['## 陪伴', companionPrompt].filter(Boolean).join('\n\n');
   return pi => {
     pi.on('session_before_compact', async (event, ctx) => ({ compaction: await summarize(event, ctx.model) }));
@@ -34,7 +34,6 @@ export function companionContext(companionPrompt: string | undefined, notes: () 
       // Pi can update a named section later in a resumed conversation. Enrich the
       // current section only, keeping the notebook snapshot out of the transcript.
       const messages = event.messages.slice();
-      const inputs = companionInputIndex(attachmentInputs());
       labelUserMessages(messages, ctx.sessionManager, inputs);
       for (const [i, message] of messages.entries()) {
         if (message.role !== 'toolResult' || message.toolName !== 'chat_search') continue;
@@ -128,18 +127,24 @@ function panelMessage(text: string) {
 
 export interface CompanionAttachmentInput { prompt: string; attachments?: string[]; }
 
-export function companionInputIndex<T extends CompanionAttachmentInput>(inputs: T[]) {
+export function companionInputIndex<T extends CompanionAttachmentInput>(inputs: T[], active: T[] = []) {
   const byPrompt = new Map<string, T[]>();
-  for (const input of inputs) {
-    const matches = byPrompt.get(input.prompt);
-    if (matches) matches.push(input);
-    else byPrompt.set(input.prompt, [input]);
+  function append(batch: T[]) {
+    for (const input of batch) {
+      const matches = byPrompt.get(input.prompt);
+      if (matches) matches.push(input);
+      else byPrompt.set(input.prompt, [input]);
+    }
   }
+  append(inputs);
+  const prompts = { has: (prompt: string) => byPrompt.has(prompt) || active.some(input => input.prompt === prompt) };
   return {
+    append,
     match(text: string) {
-      const match = matchQuoteInput(text, byPrompt);
+      const match = matchQuoteInput(text, prompts);
       if (!match) return;
-      const candidates = byPrompt.get(match.prompt)!;
+      const saved = byPrompt.get(match.prompt) ?? [];
+      const candidates = active.length ? saved.concat(active.filter(input => input.prompt === match.prompt)) : saved;
       const paths = [...match.paths].map(path => resolve(path));
       // Identical words can be sent with different files. Use Pi's file blocks
       // to identify the input, but always display names from the saved paths.

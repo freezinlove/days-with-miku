@@ -111,6 +111,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/own-time') return json(response, 200, work.ownTimeSettings());
       if (url.pathname === '/arcade') return json(response, 200, arcade.board());
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
+      if (url.pathname === '/conversation') return json(response, 200, work.conversationPage(url.searchParams.get('before') ?? undefined));
       if (url.pathname === '/resources') return json(response, 200, await resources.list());
       if (url.pathname === '/resources/import-sources') return json(response, 200, await resources.importSources());
       if (parts[0] === 'resources' && parts.length === 2) return json(response, 200, await resources.detail(parts[1]!));
@@ -151,7 +152,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         // Snapshot and subscription are synchronous; no awaited gap can lose a transition.
         const owner = url.searchParams.get('client') === 'desktop' ? randomBytes(12).toString('hex') : undefined;
         if (owner) composerId = owner;
-        write({ type: 'snapshot', ...work.snapshot(), composerId: owner });
+        write({ type: 'snapshot', ...work.snapshot(owner !== undefined), composerId: owner });
         const unsubscribe = work.subscribe(write);
         const heartbeat = setInterval(() => { if (!response.write(': alive\n\n')) response.destroy(); }, 20000);
         heartbeat.unref();

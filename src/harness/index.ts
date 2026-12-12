@@ -73,6 +73,12 @@ export interface ExecutionSession {
 
 export interface ChatEntry { id: string; at: string; role: 'user' | 'assistant' | 'notification'; text: string }
 
+export interface CompanionInputBatch {
+  through?: string;
+  completed: CompanionAttachmentInput[];
+  active: CompanionAttachmentInput[];
+}
+
 export interface ExecutionFactory {
   /** Close all live sessions, including idle tool connections, on backend shutdown. */
   close(): void | Promise<void>;
@@ -109,7 +115,7 @@ export interface ExecutionFactory {
     personalContext?: string;
     /** Note used to compose this turn, with its conditional writer in work. */
     aboutYou?: { text: string; save(text: string, expected: string): void | Promise<void> };
-    companionInputs?: CompanionAttachmentInput[];
+    companionInputs?: (through?: string) => Promise<CompanionInputBatch>;
     tools?: AppTool[];
     onEvent(event: HarnessEvent): void;
   }): Promise<ExecutionSession>;

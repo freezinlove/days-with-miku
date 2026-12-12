@@ -13,6 +13,11 @@ export class WorkStore {
     }
     this.db.exec('CREATE TABLE IF NOT EXISTS life (id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_items (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_session ON runs(json_extract(body,'$.sessionId')); CREATE INDEX IF NOT EXISTS reviews_by_source ON sessions(json_extract(body,'$.skillReview.sourceId'))");
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS runs_by_status ON runs(json_extract(body,'$.status'),json_extract(body,'$.sessionId'));
+      CREATE INDEX IF NOT EXISTS runs_by_source ON runs(json_extract(body,'$.sessionId'),json_extract(body,'$.source'));
+      CREATE INDEX IF NOT EXISTS tasks_by_session ON tasks(json_extract(body,'$.sessionId'));
+    `);
   }
 
   transaction<T>(fn: () => T): T {
@@ -79,24 +84,52 @@ export class WorkStore {
       WHERE json_extract(runs.body,'$.status') IN ('queued','running') AND json_extract(sessions.body,'$.role') IN ('worker','user')
       AND json_extract(sessions.body,'$.ownTime') IS NULL AND json_extract(sessions.body,'$.skillReview') IS NULL LIMIT 1`).get();
   }
-  memoryRuns(sessionId: string, through?: string) {
+  memoryRuns(sessionId: string, through?: string, limit = -1) {
     // The companion executes its queue in arrival order. A steered message lives inside its receiving run.
     return this.db.prepare(`SELECT body FROM runs WHERE json_extract(body,'$.sessionId')=?
       AND json_extract(body,'$.startedAt')<>'' AND json_extract(body,'$.status') IN ('returned','failed','stopped','interrupted')
       AND rowid>coalesce((SELECT rowid FROM runs WHERE id=?),0)
-      ORDER BY rowid`).all(sessionId,through ?? null)
+      ORDER BY rowid LIMIT ?`).all(sessionId,through ?? null,limit)
       .map(row => JSON.parse(String(row.body)) as RunRecord);
+  }
+  // On startup read backwards only until the last relevant timestamps have been found.
+  *recentRuns(sessionId: string, source?: RunRecord['source']) {
+    const rows = this.db.prepare(`SELECT rowid,body FROM runs WHERE json_extract(body,'$.sessionId')=?
+      ${source ? "AND json_extract(body,'$.source')=?" : ''} ORDER BY rowid DESC`).iterate(sessionId, ...(source ? [source] : []));
+    for (const row of rows) yield { run: JSON.parse(String(row.body)) as RunRecord, position: Number(row.rowid) };
   }
   hasPendingNotice() {
     return !!this.db.prepare("SELECT 1 FROM tasks WHERE json_extract(body,'$.noticePending')=1 LIMIT 1").get();
   }
-  lastRun(sessionId: string) {
-    const row = this.db.prepare("SELECT body FROM runs WHERE json_extract(body,'$.sessionId')=? ORDER BY rowid DESC LIMIT 1").get(sessionId);
-    return row && JSON.parse(String(row.body)) as RunRecord;
+  lastRun(sessionId: string, source?: RunRecord['source']) {
+    for (const { run } of this.recentRuns(sessionId, source)) return run;
   }
   saveTask(value: TaskRecord): void { this.save('tasks', value); }
+  task(id: string) {
+    const row = this.db.prepare('SELECT body FROM tasks WHERE id=?').get(id);
+    return row && JSON.parse(String(row.body)) as TaskRecord;
+  }
+  taskForSession(sessionId: string) {
+    const row = this.db.prepare("SELECT body FROM tasks WHERE json_extract(body,'$.sessionId')=? LIMIT 1").get(sessionId);
+    return row && JSON.parse(String(row.body)) as TaskRecord;
+  }
+  pendingTasks(): TaskRecord[] {
+    return this.db.prepare("SELECT body FROM tasks WHERE json_extract(body,'$.noticePending')=1 ORDER BY rowid")
+      .all().map(row => JSON.parse(String(row.body)) as TaskRecord);
+  }
   sessions(): SessionRecord[] { return this.list('sessions'); }
-  runs(): RunRecord[] { return this.list('runs'); }
+  runs(sessionId?: string): RunRecord[] {
+    if (sessionId === undefined) return this.list('runs');
+    return this.db.prepare("SELECT body FROM runs WHERE json_extract(body,'$.sessionId')=? ORDER BY rowid")
+      .all(sessionId).map(row => JSON.parse(String(row.body)) as RunRecord);
+  }
+  unfinished(sessionId?: string): RunRecord[] {
+    // With a long main chat, using runs_by_session for ORDER BY rowid would scan all past turns.
+    return this.db.prepare(`SELECT body FROM runs INDEXED BY runs_by_status WHERE json_extract(body,'$.status') IN ('queued','running')
+      ${sessionId === undefined ? '' : "AND json_extract(body,'$.sessionId')=?"} ORDER BY rowid`).all(...(sessionId === undefined ? [] : [sessionId]))
+      .map(row => JSON.parse(String(row.body)) as RunRecord);
+  }
+  queued(sessionId?: string) { return this.unfinished(sessionId).filter(run => run.status === 'queued'); }
   skillCuratorIdle(cutoff: string): boolean {
     // Across every session, including companion, scheduled workers and reviews.
     // Cancelling a message that never started is not a completed execution.
@@ -113,18 +146,31 @@ export class WorkStore {
       .all(sourceId, sourceId).map(row => JSON.parse(String(row.body)) as RunRecord);
     return { sessions, runs };
   }
-  conversationRuns(sessionId: string, before?: string): RunRecord[] {
-    // Row IDs survive run updates. New messages don't shift an older page.
+  conversationRuns(sessionId: string, before?: string, count = 3, desktop = false): RunRecord[] {
+    // Bound by rowid rather than a shifting offset. Live desktop turns arrive separately.
+    const visible = desktop ? `json_extract(body,'$.status') NOT IN ('steered','queued','running')
+      AND (json_extract(body,'$.source')='user'
+        OR (json_extract(body,'$.source')<>'review' AND json_extract(body,'$.status')<>'returned')
+        OR trim(json_extract(body,'$.result'),char(9,10,13,32)) NOT IN ('','NO_REPLY')
+        OR json_array_length(body,'$.directives') OR json_array_length(body,'$.earlierReplies')
+        OR json_array_length(body,'$.notices'))`
+      : "json_extract(body,'$.startedAt')<>'' AND json_extract(body,'$.status')<>'steered'";
     return this.db.prepare(`SELECT body FROM runs WHERE json_extract(body, '$.sessionId') = ?
-      AND json_extract(body, '$.startedAt') <> '' AND json_extract(body, '$.status') <> 'steered'
-      AND (? IS NULL OR rowid < (SELECT rowid FROM runs WHERE id = ? AND json_extract(body, '$.sessionId') = ?))
-      ORDER BY rowid DESC LIMIT 4`).all(sessionId, before ?? null, before ?? null, sessionId)
+      AND ${visible}
+      ${before === undefined ? '' : "AND rowid < (SELECT rowid FROM runs WHERE id=? AND json_extract(body,'$.sessionId')=?)"}
+      ORDER BY rowid DESC LIMIT ?`).all(sessionId, ...(before === undefined ? [] : [before, sessionId]), count + 1)
       .map(row => JSON.parse(String(row.body)) as RunRecord);
   }
   tasks(): TaskRecord[] { return this.list('tasks'); }
   schedules(): ScheduleRecord[] { return this.list('schedules'); }
   saveSchedule(value: ScheduleRecord): void { this.save('schedules', value); }
   deleteSchedule(id: string): void { this.db.prepare('DELETE FROM schedules WHERE id=?').run(id); }
-  snapshot(): WorkSnapshot { return { sessions: this.sessions(), runs: this.runs(), tasks: this.tasks() }; }
+  snapshot(pagedSession?: string): WorkSnapshot {
+    // Unary + removes TEXT affinity so SQLite can seek runs_by_session for each other session.
+    const runs = pagedSession === undefined ? this.runs() : this.db.prepare(`SELECT body FROM runs
+      WHERE json_extract(body,'$.sessionId') IN (SELECT +id FROM sessions WHERE id<>?) ORDER BY rowid`)
+      .all(pagedSession).map(row => JSON.parse(String(row.body)) as RunRecord);
+    return { sessions: this.sessions(), runs, tasks: this.tasks() };
+  }
   close(): void { this.db.close(); }
 }

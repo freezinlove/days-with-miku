@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { clampModelThinking, companionInputIndex, companionUserLabel, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
 import { updateRunPreview } from '../preview.js';
 import { modelRemoved, requireActiveModel } from '../model-connections.js';
@@ -16,7 +17,7 @@ import { OwnTime } from './own-time.js';
 import { Presence } from './presence.js';
 import type { PomodoroTransition } from '../pomodoro.js';
 import { nextSchedule, prepareSchedule } from './schedules.js';
-import type { DesktopModelRequest, DesktopModels, DesktopProviders, ListeningRequest, PomodoroState } from '../protocol.js';
+import type { ConversationPage, DesktopModelRequest, DesktopModels, DesktopProviders, ListeningRequest, PomodoroState } from '../protocol.js';
 import type { MessageMode, MessageReceipt, ProactiveTrigger, RunPreview, RunRecord, TaskMessage, ScheduleInput, ScheduleRecord, SessionRecord, TaskRecord, WorkEvent } from './types.js';
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord, WorkEvent, WorkSnapshot } from './types.js';
 export type { ScheduleInput, ScheduleRecord } from './types.js';
@@ -125,14 +126,13 @@ export class WorkService {
     });
     this.store.transaction(() => {
       const interrupted = new Set<string>();
-      for (const run of this.store.runs()) {
-        if (run.status !== 'running' && run.status !== 'queued') continue;
+      for (const run of this.store.unfinished()) {
         run.status = run.stopRequested ? 'stopped' : 'interrupted';
         run.endedAt = this.timestamp();
         run.error = run.stopRequested ? undefined : '后台退出时运行尚未结束；继续前需核对会话和产物。';
         this.store.saveRun(run);
-        const task = this.store.tasks().find(task => task.runId === run.id);
-        if (task) this.store.saveTask({ ...task, noticePending: true });
+        const task = this.store.taskForSession(run.sessionId);
+        if (task?.runId === run.id) this.store.saveTask({ ...task, noticePending: true });
         if (run.status === 'interrupted') {
           interrupted.add(run.sessionId);
         }
@@ -145,19 +145,10 @@ export class WorkService {
     this.companionId = existing?.id ?? this.createSession('companion', 'Miku', cwd).id;
     const now = this.now(), random = options.random ?? Math.random;
     this.presence = new Presence(this.store, now);
-    const history = existing ? this.store.memoryRuns(this.companionId) : [];
-    const time = (value?: string) => value ? Date.parse(value) : undefined;
-    const lastUser = history.findLast(run => run.source === 'user' || run.directives.length);
-    const lastReply = history.findLast(run => run.status === 'returned' && run.result?.trim());
-    const firstSpeech = history.filter(run => this.isOutreach(run) && run.status === 'returned' && run.result);
-    const contact = firstSpeech.findLast(run => !run.trigger?.startsWith('focus-'));
-    const lastOutreach = history.findLast(run => run.trigger === 'outreach');
-    this.chat = this.store.life('chat') ?? { userAt: time(lastUser?.startedAt) };
-    this.chat.replyAt = lastReply ? time(lastReply.endedAt) : this.chat.replyAt;
-    this.outreach = new Outreach(this.store, now, random, {
-      proactiveAt: time(firstSpeech.at(-1)?.endedAt), outreachAt: time(lastOutreach?.endedAt),
-      awaitingAt: contact && (!lastUser || history.indexOf(lastUser) < history.indexOf(contact)) ? time(contact.endedAt) : undefined,
-    });
+    const activity = this.lastActivity();
+    this.chat = this.store.life('chat') ?? { userAt: activity.userAt };
+    this.chat.replyAt = activity.replyAt ?? this.chat.replyAt;
+    this.outreach = new Outreach(this.store, now, random, activity);
     this.memory = new WorkMemory(options.dataDir,this.store,this.companionId,{
       now:()=>this.now(),
       modelRemoved:()=>modelRemoved(options.dataDir,this.getSession(this.companionId).model ?? options.defaultModel?.()),
@@ -192,6 +183,30 @@ export class WorkService {
     } catch (error) {
       this.systemNotice('手记迁移未完成：' + (options.formatError?.(error) ?? String(error)));
     }
+  }
+
+  private lastActivity() {
+    let userAt, replyAt, userPosition = 0;
+    for (const { run, position } of this.store.recentRuns(this.companionId)) {
+      if (!run.startedAt || run.status === 'steered') continue;
+      if (!userPosition && (run.source === 'user' || run.directives.length)) {
+        userPosition = position;
+        userAt = Date.parse(run.startedAt);
+      }
+      if (run.status === 'returned' && run.result?.trim() && run.endedAt) replyAt ??= Date.parse(run.endedAt);
+      if (userPosition && replyAt !== undefined) break;
+    }
+    let proactiveAt, outreachAt, awaitingAt;
+    for (const { run, position } of this.store.recentRuns(this.companionId, 'review')) {
+      if (!run.startedAt || !run.endedAt || run.status === 'steered') continue;
+      if (run.trigger === 'outreach') outreachAt ??= Date.parse(run.endedAt);
+      if (run.status === 'returned' && run.result) {
+        proactiveAt ??= Date.parse(run.endedAt);
+        if (!run.trigger?.startsWith('focus-') && position > userPosition) awaitingAt ??= Date.parse(run.endedAt);
+      }
+      if (outreachAt !== undefined && proactiveAt !== undefined && (awaitingAt !== undefined || position <= userPosition)) break;
+    }
+    return { userAt, replyAt, proactiveAt, outreachAt, awaitingAt };
   }
 
   private isOutreach(run?: RunRecord) { return run?.source === 'review' && run.sessionId === this.companionId; }
@@ -382,16 +397,25 @@ export class WorkService {
     const value: WorkEvent = { ...event, seq: ++this.seq };
     if (event.type === 'session') value.session = this.getSession(event.sessionId);
     if ((event.type === 'run' || event.type === 'notice' || (event.type === 'next-reply' && event.text)) && event.runId) value.run = this.getRun(event.runId);
-    if (event.type === 'task' || event.type === 'run') value.task = this.store.tasks().find(task => task.sessionId === event.sessionId);
+    if (event.type === 'task' || event.type === 'run') value.task = this.store.taskForSession(event.sessionId);
     for (const listener of this.listeners) {
       try { listener(value); } catch { this.listeners.delete(listener); }
     }
   }
 
-  snapshot() {
-    const snapshot = this.store.snapshot();
+  conversationPage(before?: string): ConversationPage {
+    const size = 50;
+    const rows = this.store.conversationRuns(this.companionId, before, size, true);
+    const runs = rows.slice(0, size).reverse();
+    return { runs, before: rows.length > size ? runs[0]!.id : undefined };
+  }
+
+  snapshot(desktop = false) {
+    const snapshot = this.store.snapshot(desktop ? this.companionId : undefined);
+    const page = desktop ? this.conversationPage() : undefined;
+    if (page) snapshot.runs.push(...page.runs, ...this.store.unfinished(this.companionId));
     const hidden = new Set(snapshot.sessions.filter(session => session.skillReview || session.ownTime).map(session => session.id));
-    return { ...snapshot, sessions: snapshot.sessions.filter(session => !hidden.has(session.id)),
+    return { ...snapshot, before: page?.before, sessions: snapshot.sessions.filter(session => !hidden.has(session.id)),
       runs: snapshot.runs.filter(run => !hidden.has(run.sessionId)), companionId: this.companionId, seq: this.seq,
       previews: [...this.active.values()].filter(active => !hidden.has(active.record.sessionId)).map(active => ({ ...active.preview })), interactions: [...this.interactions.values()], storageError: this.storageError, activity: this.ownTime.activity };
   }
@@ -399,13 +423,13 @@ export class WorkService {
   async details(sessionId: string) {
     const record = this.getSession(sessionId), active = this.active.get(sessionId);
     if (active && !active.handle) throw new Error('会话正在初始化，请稍后重试');
-    if (!active && this.store.runs().some(run => run.sessionId === sessionId && run.status === 'queued')) throw new Error('会话正在排队，请等待开始后再查看执行设置');
+    if (!active && this.store.queued(sessionId).length) throw new Error('会话正在排队，请等待开始后再查看执行设置');
     const handle = active?.handle ?? await this.openSession(record);
     if (!handle.inspect) throw new Error('当前执行器不支持会话设置与历史');
     try { return await handle.inspect(); }
     finally {
       if (record.role === 'worker' && !record.skillReview && !active && !this.active.has(sessionId) && !this.closing) {
-        const endedAt = this.store.runs().findLast(run => run.sessionId === sessionId && run.startedAt && run.endedAt)?.endedAt ?? '';
+        const endedAt = this.store.runs(sessionId).findLast(run => run.startedAt && run.endedAt)?.endedAt ?? '';
         this.idleWorkers.set(sessionId, { handle, endedAt });
         this.trimIdleWorkers();
       }
@@ -457,7 +481,7 @@ export class WorkService {
         rolePrompt: companionRole,
         speakingFirst: this.isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
         ...(this.options.personalMemory ? this.noteSnapshot() : { aboutYou: this.aboutYouWriter('') }),
-        companionInputs: this.companionQuoteInputs().map(({ prompt, attachments }) => ({ prompt, attachments })),
+        companionInputs: this.companionInputReader(active?.record),
         projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
       } : this.foregroundOptions(session, role, review)),
       ...(reviewSource ? { skillReview: true, reviewUsage: active?.record.reviewUsage, reviewSource } : {}),
@@ -648,7 +672,7 @@ export class WorkService {
 
   private trimIdleWorkers() {
     if (this.closing || this.idleWorkers.size <= (this.options.maxWorkers ?? 4)) return;
-    const queued = new Set(this.store.runs().filter(run => run.status === 'queued').map(run => run.sessionId));
+    const queued = new Set(this.store.queued().map(run => run.sessionId));
     const idle = [...this.idleWorkers].filter(([id]) => !this.active.has(id) && !queued.has(id))
       .sort((a, b) => a[1].endedAt.localeCompare(b[1].endedAt));
     for (const [id, { handle }] of idle.slice(0, Math.max(0, idle.length - (this.options.maxWorkers ?? 4)))) {
@@ -666,7 +690,7 @@ export class WorkService {
     clearTimeout(this.replyWake);
     this.pumping = true;
     try {
-      const queued = this.store.runs().filter(run => run.status === 'queued');
+      const queued = this.store.queued();
       queued.sort((a, b) => Number(!!this.getSession(a.sessionId).skillReview) - Number(!!this.getSession(b.sessionId).skillReview));
       let companionBlocked = false;
       for (const { id } of queued) {
@@ -720,7 +744,7 @@ export class WorkService {
     run.status = 'running'; run.startedAt = this.timestamp();
     this.store.transaction(() => {
       this.store.saveRun(run);
-      const task = this.store.tasks().find(item => item.sessionId === session.id);
+      const task = this.store.taskForSession(session.id);
       if (task) this.store.saveTask({ ...task, runId: run.id, noticePending: false });
     });
     this.waitingUserRuns.delete(run.id);
@@ -786,7 +810,7 @@ export class WorkService {
   }
 
   taskResult(id: string) {
-    const task = this.store.tasks().find(item => item.id === id);
+    const task = this.store.task(id);
     if (!task) throw new Error('找不到任务');
     const session = this.getSession(task.sessionId);
     return { task, session, run: this.getRun(task.runId) };
@@ -799,26 +823,25 @@ export class WorkService {
   }
 
   companionTasks() {
-    const runs = this.store.runs();
     return this.store.tasks().filter(task => this.canReadTask(task)).map(task => ({
-      task, run: this.getRun(task.runId), startedAt: runs.find(run => run.sessionId === task.sessionId && run.startedAt)?.startedAt,
+      task, run: this.getRun(task.runId), startedAt: this.store.runs(task.sessionId).find(run => run.startedAt)?.startedAt,
     }));
   }
 
   companionTask(id: string) {
-    const task = this.store.tasks().find(item => item.id === id);
+    const task = this.store.task(id);
     if (!task || !this.canReadTask(task)) throw new Error('没有这个任务；用 task_status 不带 taskId 可以列出对话里的任务。');
     const run = this.getRun(task.runId);
     return { task, run,
       elapsed: run.startedAt ? (run.endedAt ? Date.parse(run.endedAt) : this.now()) - Date.parse(run.startedAt) : undefined,
       preview: this.active.get(task.sessionId)?.preview,
-      reply: run.result || this.store.runs().findLast(item => item.sessionId === task.sessionId && item.result)?.result,
+      reply: run.result || this.store.runs(task.sessionId).findLast(item => item.result)?.result,
     };
   }
 
   /** Read worker steps and file changes from either the session or a specific run. */
   async taskSteps(id: string, runId?: string) {
-    const task = this.store.tasks().find(item => item.id === id);
+    const task = this.store.task(id);
     if (!task) throw new Error('找不到任务');
     const run = runId === undefined ? undefined : this.getRun(runId);
     if (run && run.sessionId !== task.sessionId) throw new Error('运行不属于此任务');
@@ -842,10 +865,24 @@ export class WorkService {
     return { prompt, attachments: initial ? run.attachments : run.directiveAttachments?.[index - 1] ?? undefined };
   }
 
+  private companionInputReader(current?: RunRecord) {
+    // Only completed inputs advance the cursor. Steering can still change the live turn.
+    const labels = (runs: RunRecord[]) => this.quoteInputs(runs).map(({ prompt, attachments }) => ({ prompt, attachments }));
+    const active = labels(current ? [current] : []);
+    return async (through?: string) => {
+      const runs = this.store.memoryRuns(this.companionId, through);
+      return { through: runs.at(-1)?.id ?? through, completed: labels(runs), active };
+    };
+  }
+
   private companionQuoteInputs() {
     const runs = this.store.memoryRuns(this.companionId);
     const active = this.active.get(this.companionId)?.record;
     if (active) runs.push(active);
+    return this.quoteInputs(runs);
+  }
+
+  private quoteInputs(runs: RunRecord[]) {
     return runs.flatMap(run =>
       [run.source === 'user' ? initialInput(run) : '', ...run.directives]
         .map((prompt, index) => {
@@ -862,10 +899,30 @@ export class WorkService {
       throw new Error('日期格式为 YYYY-MM-DD。');
     const ref = this.getSession(this.companionId).ref;
     const history = ref && await this.options.factory.readChat?.(ref) || [];
-    const inputs = companionInputIndex(this.companionQuoteInputs());
-    const runs = this.store.memoryRuns(this.companionId);
-    const notices = new Map(runs.filter(run => run.source === 'notification').map(run => [run.input, run]));
-    const owned = new Set(this.store.tasks().filter(task => this.canReadTask(task)).map(task => task.id));
+    if (!history.length) return '没找到。';
+    const active = this.active.get(this.companionId)?.record;
+    const inputs = companionInputIndex([], active ? this.quoteInputs([active]) : []);
+    const notices = new Map<string, RunRecord>();
+    // Read each completed turn once. Release the SQLite statement before yielding to stop and send requests.
+    const batch = 256;
+    let through: string | undefined;
+    for (;;) {
+      const runs = this.store.memoryRuns(this.companionId, through, batch);
+      inputs.append(this.quoteInputs(runs));
+      for (const run of runs) if (run.source === 'notification') notices.set(run.input, run);
+      if (runs.length < batch) break;
+      through = runs.at(-1)!.id;
+      await yieldToIO();
+    }
+    // Ordinary chat has no task links. Only check the tasks referenced in this search.
+    const owned = new Map<string, boolean>();
+    const owns = (id: string) => {
+      if (!owned.has(id)) {
+        const task = this.store.task(id);
+        owned.set(id, !!task && this.canReadTask(task));
+      }
+      return owned.get(id);
+    };
 
     const words = query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
     const matches: { at: string; line: string }[] = [];
@@ -890,14 +947,15 @@ export class WorkService {
       matches.push({ at, line: prefix + day + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) +
         ' ' + label + snippet + body.slice(snippetStart, snippetEnd) + (snippetEnd < body.length ? '…' : '') });
     }
-    for (const entry of history) {
+    for (const [i, entry] of history.entries()) {
+      if (i && i % batch === 0) await yieldToIO();
       if (entry.role === 'user') {
         const match = inputs.match(entry.text);
         const panel = (match?.input ?? match?.latest)?.panel;
-        if (match && (!panel || owned.has(panel.taskId))) add(entry.at, panel ? panel.text : match.prompt, '用户：', companionUserLabel(entry.id, match.input?.attachments));
+        if (match && (!panel || owns(panel.taskId))) add(entry.at, panel ? panel.text : match.prompt, '用户：', companionUserLabel(entry.id, match.input?.attachments));
       } else if (entry.role === 'notification') {
         for (const part of noticeParts(entry.text, notices.get(entry.text))) {
-          if (!part.id || owned.has(part.id)) add(entry.at, part.text, '');
+          if (!part.id || owns(part.id)) add(entry.at, part.text, '');
         }
       } else add(entry.at, entry.text, '我：');
     }
@@ -1063,7 +1121,7 @@ export class WorkService {
     const { existingId, attachments, message, notice, fallback } = options;
     const wait = sessionId === this.companionId && source === 'user';
     const latest = wait && !existingId && this.waitingUserRuns.size && canMergeInput(text, attachments, message)
-      ? this.store.runs().findLast(item => item.sessionId === sessionId && item.status === 'queued' && item.source === 'user') : undefined;
+      ? this.store.queued(sessionId).findLast(item => item.source === 'user') : undefined;
     const run: RunRecord = latest && this.waitingUserRuns.has(latest.id) && canMergeInput(latest.input, latest.attachments, latest.taskMessages?.[0])
       ? { ...latest, directives: [...latest.directives, text], mergedDirectives: latest.directives.length + 1 }
       : existingId
@@ -1080,8 +1138,8 @@ export class WorkService {
       this.store.saveRun(run);
       if (touch) this.store.saveSession({ ...session, updatedAt: this.timestamp() });
       if (!this.active.has(sessionId) && session.role === 'worker') {
-        const task = this.store.tasks().find(item => item.sessionId === sessionId);
-        const first = this.store.runs().find(item => item.sessionId === sessionId && item.status === 'queued');
+        const task = this.store.taskForSession(sessionId);
+        const first = this.store.queued(sessionId)[0];
         if (task && first) this.store.saveTask({ ...task, runId: first.id });
       }
     }, wait && !existingId && !fallback) ?? fallback?.replyAfterMs;
@@ -1103,26 +1161,29 @@ export class WorkService {
     this.waitingUserRuns.delete(runId);
     this.firstReplies.delete(runId);
     if (!this.active.has(sessionId)) {
-      const next = this.store.runs().find(item => item.sessionId === sessionId && item.status === 'queued');
-      const task = this.store.tasks().find(item => item.sessionId === sessionId);
+      const next = this.store.queued(sessionId)[0];
+      const task = this.store.taskForSession(sessionId);
       if (next && task) this.store.saveTask({ ...task, runId: next.id });
     }
     this.emit({ type: 'run', sessionId, runId });
     this.pumpQueue();
   }
 
-  private endQueued(sessionId: string, status: 'stopped' | 'interrupted', reason: string): void {
-    if (sessionId === this.companionId) clearTimeout(this.replyWake);
-    const task = this.store.tasks().find(item => item.sessionId === sessionId);
-    for (const run of this.store.runs().filter(item => item.sessionId === sessionId && item.status === 'queued')) {
-      run.status = status; run.error = reason; run.endedAt = new Date().toISOString();
-      this.store.transaction(() => {
+  private endQueued(queued: RunRecord[], status: 'stopped' | 'interrupted', reason: string): void {
+    if (!queued.length) return;
+    this.store.transaction(() => {
+      for (const run of queued) {
+        const task = this.store.taskForSession(run.sessionId);
+        run.status = status; run.error = reason; run.endedAt = new Date().toISOString();
         this.store.saveRun(run);
         if (task?.runId === run.id) this.store.saveTask({ ...task, noticePending: this.canReadTask(task) });
-      });
+      }
+    });
+    for (const run of queued) {
+      if (run.sessionId === this.companionId) clearTimeout(this.replyWake);
       this.waitingUserRuns.delete(run.id);
       this.firstReplies.delete(run.id);
-      this.emit({ type: 'run', sessionId, runId: run.id });
+      this.emit({ type: 'run', sessionId: run.sessionId, runId: run.id });
     }
     this.trimIdleWorkers();
   }
@@ -1130,7 +1191,7 @@ export class WorkService {
   async stop(sessionId: string): Promise<void> {
     this.getSession(sessionId);
     if (this.storageError) { await this.options.factory.stop?.(sessionId); return; }
-    this.endQueued(sessionId, 'stopped', '排队消息未执行；已随本次停止取消，可按需重新发送。');
+    this.endQueued(this.store.queued(sessionId), 'stopped', '排队消息未执行；已随本次停止取消，可按需重新发送。');
     const active = this.active.get(sessionId);
     if (!active) {
       this.drainNotifications();
@@ -1148,7 +1209,7 @@ export class WorkService {
   resume(sessionId: string): Promise<MessageReceipt> {
     // Cancelled/unstarted follow-ups require their own explicit resend. Repeated
     // resume clicks must not recursively embed the previous resume instruction.
-    const inputs = this.store.runs().filter(run => run.sessionId === sessionId && (run.source === 'user' || run.source === 'delegation'));
+    const inputs = this.store.runs(sessionId).filter(run => run.source === 'user' || run.source === 'delegation');
     const previous = inputs.findLast(run => run.startedAt) ?? inputs[0];
     if (!previous) throw new Error('没有可继续的工作记录');
     return this.send(sessionId,
@@ -1210,7 +1271,7 @@ export class WorkService {
     }
     const active = this.active.get(sessionId);
     // A persistent MCP connection can report a problem while the model is idle.
-    const run = active?.record ?? (event.type === 'notice' ? this.store.runs().findLast(item => item.sessionId === sessionId) : undefined);
+    const run = active?.record ?? (event.type === 'notice' ? this.store.lastRun(sessionId) : undefined);
     if (!run) { if (event.type === 'interaction' || event.type === 'interaction-end') this.emit({ ...event, sessionId }); return; }
     if (event.type === 'notice') {
       const { text, level, link } = event;
@@ -1261,9 +1322,8 @@ export class WorkService {
         // A queued batch can become obsolete while the main session is opening.
         // Rebuild it from pending tasks without interrupting queued user messages.
         if (run.source === 'notification' && run.reportedRuns) {
-          const tasks = new Map(this.store.tasks().map(task => [task.id, task]));
           noticeChanged = Object.entries(run.reportedRuns).some(([id, runId]) => {
-            const task = tasks.get(id);
+            const task = this.store.task(id);
             return !task?.noticePending || task.runId !== runId || !this.canReadTask(task);
           });
           if (noticeChanged) { run.status = 'interrupted'; return; }
@@ -1352,11 +1412,12 @@ export class WorkService {
       }
       this.store.transaction(() => {
         this.store.saveRun(run);
-        const task = this.store.tasks().find(item => item.sessionId === session.id);
+        const task = this.store.taskForSession(session.id);
         if (task) this.store.saveTask({ ...task, noticePending: this.canReadTask(task) });
         if (run.source === 'notification' && run.status === 'returned') {
-          for (const item of this.store.tasks()) if (run.reportedRuns?.[item.id] === item.runId) {
-            this.store.saveTask({ ...item, noticePending: false });
+          for (const [id, runId] of Object.entries(run.reportedRuns ?? {})) {
+            const item = this.store.task(id);
+            if (item?.runId === runId) this.store.saveTask({ ...item, noticePending: false });
           }
         }
         if (run.trigger === 'outreach' && run.status === 'returned' && run.pendingItemId) this.outreach.tell(run.pendingItemId, Date.parse(run.endedAt!));
@@ -1379,8 +1440,8 @@ export class WorkService {
       for (const [id, item] of this.interactions) if (item.sessionId === session.id) this.interactions.delete(id);
       this.emit({ type: 'run', sessionId: session.id, runId: run.id });
       if (review) this.skills.candidates.changed();
-      if (!this.storageError && (this.closing || (!outreach && !noticeChanged && (run.status === 'failed' || run.status === 'interrupted')))) {
-        this.endQueued(session.id, 'interrupted', '前一轮未正常完成，排队消息未执行；核对记录后显式继续。');
+      if (!this.storageError && !this.closing && !outreach && !noticeChanged && (run.status === 'failed' || run.status === 'interrupted')) {
+        this.endQueued(this.store.queued(session.id), 'interrupted', '前一轮未正常完成，排队消息未执行；核对记录后显式继续。');
       }
       this.pumpQueue();
       this.trimIdleWorkers();
@@ -1398,20 +1459,20 @@ export class WorkService {
     if (this.options.notifyCompanion === false || this.active.has(this.companionId) || this.closing || this.storageError) return;
     // A queued user turn may continue the worker. Keep its result pending until then.
     if (!this.store.hasPendingNotice() || this.store.hasQueuedCompanion(this.companionId)) return;
-    const eligible = this.store.tasks().filter(task => {
-      if (!task.noticePending) return false;
+    const eligible = this.store.pendingTasks().filter(task => {
       if (this.canReadTask(task)) return true;
       this.store.saveTask({ ...task, noticePending: false });
       return false;
     });
     if (!eligible.length) return;
-    const runs = this.store.runs();
-    const lastNotice = runs.findLast(run => run.source === 'notification');
-    const lastUser = runs.findLast(run => run.sessionId === this.companionId && run.source === 'user');
-    if (lastNotice?.status === 'stopped' && (!lastUser || lastUser.startedAt <= (lastNotice.startedAt || lastNotice.endedAt || ''))) return;
+    const lastNotice = this.store.lastRun(this.companionId, 'notification');
+    if (lastNotice?.status === 'stopped') {
+      const lastUser = this.store.lastRun(this.companionId, 'user');
+      if (!lastUser || lastUser.startedAt <= (lastNotice.startedAt || lastNotice.endedAt || '')) return;
+    }
     // Retry delivery using the existing notification run, never replay worker work.
     if (lastNotice?.status === 'failed' && this.now() - Date.parse(lastNotice.endedAt ?? lastNotice.startedAt) < 60000) return;
-    const queued = new Set(runs.filter(run => run.status === 'queued').map(run => run.sessionId));
+    const queued = new Set(this.store.queued().map(run => run.sessionId));
     const pending = eligible.filter(task => !this.active.has(task.sessionId) && !queued.has(task.sessionId));
     if (pending.length && modelRemoved(this.options.dataDir, this.getSession(this.companionId).model ?? this.options.defaultModel?.())) return;
     return pending;
@@ -1426,7 +1487,7 @@ export class WorkService {
       const changes = await this.taskSteps(task.id, run.id).then(result => result.changes, () => []);
       const status = taskStatuses[run.status];
       // Rounds are counted by the system so the companion never has to count her own sends.
-      const runs = this.store.runs().filter(other => other.sessionId === task.sessionId);
+      const runs = this.store.runs(task.sessionId);
       const round = runs.slice(0, runs.findIndex(other => other.id === run.id) + 1).filter(other => other.startedAt || other.id === run.id).length;
       const title = task.title.replace(/[\r\n]+/g, ' ');
       const lines = [taskEndPrefix + `「${title}」（taskId: ${task.id}）`, '状态：' + status, `轮次：第 ${round} 轮（交出去是第 1 轮，之后每发一次加一轮）`];
@@ -1500,8 +1561,8 @@ export class WorkService {
     if (action !== 'pause' && action !== 'remove') throw new Error('未知定时操作');
     if (action === 'remove') this.store.deleteSchedule(id);
     else this.store.saveSchedule({ ...job, enabled: false });
-    const task = this.store.tasks().find(item => item.id === job.lastTaskId);
-    if (task && !this.active.has(task.sessionId)) this.endQueued(task.sessionId, 'stopped', '定时安排已暂停或删除，未开始的工作取消。');
+    const task = job.lastTaskId && this.store.task(job.lastTaskId);
+    if (task && !this.active.has(task.sessionId)) this.endQueued(this.store.queued(task.sessionId), 'stopped', '定时安排已暂停或删除，未开始的工作取消。');
   }
 
   startBackground(): void {
@@ -1521,7 +1582,7 @@ export class WorkService {
       if (!job.enabled || job.nextRunAt === undefined || job.nextRunAt > now) continue;
       const sessions = this.scheduleSessions(job);
       if (sessions.size && ([...this.active.keys()].some(id => sessions.has(id))
-        || this.store.runs().some(run => run.status === 'queued' && sessions.has(run.sessionId)))) continue;
+        || this.store.queued().some(run => sessions.has(run.sessionId)))) continue;
       try {
         const nextRunAt = nextSchedule(job.when, job.timezone, now);
         const advanced = { ...job, nextRunAt, enabled: nextRunAt !== undefined };
@@ -1557,8 +1618,9 @@ export class WorkService {
     const memoryStopped = this.memory.close();
     try {
       if (!this.storageError) {
-        this.pauseInterruptedSchedules(new Set(this.store.runs().filter(run => ['running', 'queued'].includes(run.status) && !run.stopRequested).map(run => run.sessionId)));
-        for (const session of this.store.sessions()) this.endQueued(session.id, 'interrupted', '后台关闭，排队消息保留但不自动执行。');
+        const unfinished = this.store.unfinished();
+        this.pauseInterruptedSchedules(new Set(unfinished.filter(run => !run.stopRequested).map(run => run.sessionId)));
+        this.endQueued(unfinished.filter(run => run.status === 'queued'), 'interrupted', '后台关闭，排队消息保留但不自动执行。');
       }
     } catch (error) { this.failStorage(error); }
     const running = [...this.active.values()];

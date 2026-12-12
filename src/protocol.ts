@@ -1,4 +1,4 @@
-import type { RunPreview, WorkEvent, WorkSnapshot } from './work/index.js';
+import type { RunPreview, RunRecord, WorkEvent, WorkSnapshot } from './work/index.js';
 import type { ModelCatalog, ModelOption, ModelSelection } from './harness/index.js';
 export type { ModelSelection, ModelOption } from './harness/index.js';
 export type { Interaction, InteractionAnswer, SessionDetails, LoginProvider, LoginState } from './harness/index.js';
@@ -141,7 +141,16 @@ export interface SkillsOverview extends SkillsSettings { candidates: import('./s
 // Local transport connection data. It never contains a model API key.
 export interface ConnectionInfo { port: number; token: string; pid: number; }
 
+/** GET /conversation?before=<runId>. Settled companion runs, oldest first. */
+export interface ConversationPage {
+  runs: RunRecord[];
+  /** Exclusive cursor for older history. Absent at the beginning of the conversation. */
+  before?: string;
+}
+
 export interface Snapshot extends WorkSnapshot {
+  /** Only the desktop event stream pages the companion's past turns. */
+  before?: string;
   /** Only the desktop event stream owns the chat composer. */
   composerId?: string;
   companionId: string;

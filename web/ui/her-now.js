@@ -33,9 +33,9 @@ export function createHerNow({ store, parent }) {
     /** head: { x, y, r } on the page, or null when she is not in view. */
     update(head) {
       const over = pointer && head && Math.hypot(pointer.x - head.x, pointer.y - head.y) <= head.r;
-      const tasks = store.tasks().map(task => ({ title: task.title, runId: task.run.id, live: store.isLive(task.run) }));
-      for (const runId of steps.keys()) if (!tasks.some(task => task.live && task.runId === runId)) steps.delete(runId);
-      const text = over ? herNowLine(tasks, store.state.activity, steps) : '';
+      const tasks = store.activeTasks();
+      for (const runId of steps.keys()) if (!tasks.some(task => task.runId === runId)) steps.delete(runId);
+      const text = over ? herNowLine(tasks.map(task => ({title:task.title, runId:task.runId, live:true})), store.state.activity, steps) : '';
       if (text) {
         el.textContent = text;
         el.style.left = head.x + 'px'; el.style.top = head.y - head.r - 8 + 'px';

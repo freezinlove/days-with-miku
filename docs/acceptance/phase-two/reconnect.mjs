@@ -9,6 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import electron from 'electron';
 import { request } from '../../../dist/client.js';
+const history = process.argv.includes('--history');
 
 async function until(test, label, timeout = 30000) {
   const end = Date.now() + timeout;
@@ -41,7 +42,23 @@ if (!process.versions.electron) {
     return server;
   };
   let app = await open();
-  const child = spawn(electron, [fileURLToPath(import.meta.url)], { stdio: 'inherit', windowsHide: true,
+  if (history) {
+    const { WorkStore } = await import('../../../dist/work/store.js');
+    const sessionId = app.work.companionId;
+    await app.close();
+    const db = new WorkStore(join(dir,'work.sqlite'));
+    try {
+      db.transaction(() => {
+        for (let i = 0; i < 50000; i++) {
+          const at = new Date(1700000000000 + i * 60000).toISOString();
+          db.saveRun({ id:'r'+i, sessionId, status:'returned', source:'user', startedAt:at, endedAt:at,
+            input:'LINE-'+i, result:'A'.repeat(256), directives:[] });
+        }
+      });
+    } finally { db.close(); }
+    app = await open();
+  }
+  const child = spawn(electron, [fileURLToPath(import.meta.url), ...process.argv.slice(2)], { stdio: 'inherit', windowsHide: true,
     env: { ...process.env, MIKU_HOME: dir, MIKU_CHECK_PROFILE: tmp.dir('profile') } });
   const exited = once(child, 'exit');
   try {
@@ -76,6 +93,16 @@ if (!process.versions.electron) {
       await until(() => read("!!window.mikuCheck?.scene() && document.querySelector('#loading').hidden && !document.querySelector('#input').disabled"), 'room');
       await wait(6500);
       await read("document.querySelector('#chat-open').click()");
+      const hasOld = () => read("document.querySelector('#stream').textContent.includes('LINE-49912')");
+      if (history) {
+        const count = await read("document.querySelectorAll('#stream .m.me').length");
+        assert.ok(count >= 49 && count <= 50, 'desktop received a bounded first page');
+        assert.ok(!await hasOld());
+        await read("document.querySelector('#stream').scrollTop = 0");
+        await until(hasOld, 'scroll to previous page via preload');
+        await read("document.querySelector('#chat-latest').click()");
+        console.log('PASS 50,000 turns, first page', count, 'and real scroll');
+      }
       for (let i = 0; i < 3; ++i) {
         const label = 'PROBE' + i;
         if (i) {
@@ -86,6 +113,7 @@ if (!process.versions.electron) {
           await until(() => read("document.body.classList.contains('offline')"), 'disconnected');
           await until(() => read("!document.body.classList.contains('offline')"), 'reconnected');
           assert.equal(await read("document.querySelector('#input').value"), 'draft');
+          if (history) assert.ok(await hasOld(), 'older page lost on reconnect');
         }
         const timeline = await read(`(async () => {
           const input = document.querySelector('#input'), label = '${label}';
@@ -102,7 +130,7 @@ if (!process.versions.electron) {
           }
         })()`);
         assert.ok(timeline, 'reply reached screen');
-        const run = (await request(dir,'/snapshot')).runs.find(r => r.input === label);
+        const run = (await request(dir,history ? '/conversation' : '/snapshot')).runs.find(r => r.input === label);
         const start = Date.parse(run.startedAt), first = Date.parse(run.endedAt);
         console.log(label, { reaction:timeline.react - timeline.click, phone:timeline.phone && timeline.phone - timeline.click,
           queue:start - Date.parse(run.queuedAt), response:first - start, toScreen:timeline.visible - first });

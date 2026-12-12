@@ -648,6 +648,7 @@ body:has(#ws:not([hidden])) .focus-dial{font-size:max(15px,1.42rem)}
 [data-result].wb{display:block;flex:0 1 auto;overscroll-behavior:contain}
 [data-result]>.doc{max-width:76ch;margin:auto;padding:1.25rem 1.5rem 1.6rem;overflow-wrap:anywhere}
 .plain-text{white-space:pre-wrap}
+.reload-error{padding:.5rem 1rem;color:var(--rose);font-size:.93rem}
 .result-table{width:100%;border-spacing:0;font-size:.95rem;user-select:text}
 .result-table th,.result-table td{padding:.6rem .85rem;border-bottom:1px solid var(--paper-line);text-align:left;white-space:pre}
 .result-table th{position:sticky;top:0;background:var(--paper);font-weight:500}
