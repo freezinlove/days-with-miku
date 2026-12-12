@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import test from 'node:test';
 import { join } from 'node:path';
-import { events, request, sendTyping } from '../src/client.js';
+import { events, request, sendRoomAction, sendTyping } from '../src/client.js';
 import { loadConfig } from '../src/config.js';
-import type { MessageReceipt, RunRecord, ServerEvent, Snapshot } from '../src/protocol.js';
+import type { MessageReceipt, RoomAction, RunRecord, ServerEvent, Snapshot } from '../src/protocol.js';
 import { startServer } from '../src/server.js';
 import { WorkService } from '../src/work/index.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
@@ -26,7 +26,9 @@ async function desktopStream(t: TestContext, dataDir: string) {
   const close = async () => { abort.abort(); await stream; };
   t.after(close);
   await until(() => !!owner);
-  return { close, type: (draft: boolean) => sendTyping(dataDir, draft, owner!) };
+  return { close, type: (draft: boolean, activity: { clearedAt?: number; pickerAt?: number } = {}) =>
+      sendTyping(dataDir, { draft, ...activity }, owner!),
+    action: (action: RoomAction | null) => sendRoomAction(dataDir, action, owner!) };
 }
 
 test('idle companion persists a single message immediately and opens no runtime before two seconds', async t => {
@@ -51,11 +53,11 @@ test('HTTP and SSE publish a three-message batch in order and the execution and 
   const stream = events(dataDir, event => received.push(event), abort.signal);
   t.after(async () => { abort.abort(); await stream; await close(); tmp.cleanup(); });
   await until(() => received[0]?.type === 'snapshot');
-  const words = ['你先听我说', '今天有点累', '[表情:委屈]'];
+  const words = ['你先听我说', '今天有点累', '[表情:06]'];
   const receipts: MessageReceipt[] = [];
   for (const word of words) {
     if (receipts.length) clock.tick(work, 600);
-    receipts.push(await request<MessageReceipt>(dataDir, '/messages', { text: word }));
+    receipts.push(await request<MessageReceipt>(dataDir, '/messages', { text: word, roomAction:receipts.length ? 'phone' : 'dozing' }));
     const count = receipts.length;
     const saved = await request<RunRecord>(dataDir, `/runs/${receipts[0]!.runId}`);
     assert.deepEqual([saved.input, ...saved.directives], words.slice(0, count));
@@ -74,6 +76,8 @@ test('HTTP and SSE publish a three-message batch in order and the execution and 
   await until(() => factory.pending.has(id));
   const prompt = words.join('\n\n');
   assert.deepEqual(factory.inputs, [{ id, text: prompt }]);
+  assert.match(factory.environments[0]!.text, /收到这条消息前，我正仰靠在椅背上睡觉/);
+  assert.doesNotMatch(JSON.stringify(snapshot), /roomAction|dozing|仰靠在椅背上睡觉/);
   assert.deepEqual(work.companionInputFor(), { prompt, attachments: undefined });
   assert.deepEqual(factory.steering, []);
   factory.finish(id); await work.wait(id);
@@ -82,7 +86,7 @@ test('HTTP and SSE publish a three-message batch in order and the execution and 
   assert.deepEqual(await work.companionQuotes(['u12345678']), [{ prompt }]);
 });
 
-test('POST typing waits indefinitely on a draft and measures two seconds from the last message, not the clear', async t => {
+test('an automatic clear after a send does not restart the two-second waiting period', async t => {
   const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
   const config = loadConfig(tmp.dir('state'));
   const { work, close } = await startServer(config, factory, clock.now);
@@ -95,6 +99,8 @@ test('POST typing waits indefinitely on a draft and measures two seconds from th
   assert.deepEqual(work.snapshot(), before);
   await assert.rejects(request(config.dataDir, '/typing', {}), /draft 必须为布尔值/);
   await assert.rejects(request(config.dataDir, '/typing', { draft: 'false' }), /draft 必须为布尔值/);
+  await assert.rejects(type(false, { pickerAt: -1 }), /输入时间无效/);
+  await assert.rejects(type(false, { clearedAt: 1.5 }), /输入时间无效/);
   const first = await send('第一条');
   clock.tick(work, 2 * 60 * 60_000);
   assert.equal(factory.opened.length, 0);
@@ -110,6 +116,51 @@ test('POST typing waits indefinitely on a draft and measures two seconds from th
   await until(() => factory.pending.has(work.companionId));
   assert.equal(factory.inputs[0]!.text, '第一条\n\n还有一句');
   factory.finish(work.companionId); await work.wait(work.companionId);
+});
+
+test('room actions follow the desktop stream, queued messages keep their own click, and stale updates are refused', async t => {
+  const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
+  const config = loadConfig(tmp.dir('state')), { dataDir } = config;
+  const { work, close } = await startServer(config, factory, clock.now);
+  t.after(async () => { await close(); tmp.cleanup(); });
+  const main = work.companionId;
+  const report = async () => {
+    work.submit(main, 'WORK_STATUS', 'notification');
+    await work.wait(main);
+    return factory.environments.at(-1)!.text;
+  };
+  const old = await desktopStream(t, dataDir);
+  await old.action('handheld');
+  assert.match(await report(), /我正在玩掌机/);
+  const current = await desktopStream(t, dataDir);
+  assert.doesNotMatch(await report(), /掌机/);
+  await current.action('busy');
+  await old.close();
+  await assert.rejects(old.action('dozing'), /连接已失效/);
+  assert.match(await report(), /我正在电脑前忙着/);
+  await assert.rejects(request(dataDir, '/messages', {text:'invalid',roomAction:'__proto__'}), /无效的房间动作/);
+  await request(dataDir, '/messages', {text:'在做什么',roomAction:'handheld'});
+  await current.action('phone');
+  clock.tick(work); await until(() => factory.pending.has(main));
+  assert.match(factory.environments.at(-1)!.text, /收到这条消息前，我正在玩掌机/);
+  await request(dataDir, '/messages', {text:'再问一次',roomAction:'thinking'});
+  clock.tick(work);
+  factory.finish(main); await until(() => factory.inputs.at(-1)?.text === '再问一次');
+  assert.match(factory.environments.at(-1)!.text, /收到这条消息前，我正托着腮想事情/);
+  factory.finish(main); await work.wait(main);
+  await current.action(null);
+  assert.doesNotMatch(await report(), /看手机|托着腮|掌机/);
+  await current.action('yawning');
+  // Closing the client stream can finish before the server sees the disconnect.
+  // The blocked turn starts only once the server has released this desktop.
+  await current.type(true);
+  await request(dataDir, '/messages', {text:'等窗口关闭'});
+  clock.tick(work);
+  assert.ok(!factory.pending.has(main));
+  await current.close();
+  await until(() => factory.pending.has(main));
+  factory.finish(main); await work.wait(main);
+  assert.doesNotMatch(await report(), /打哈欠/);
 });
 
 test('only the current desktop stream owns typing, even with a terminal connected', async t => {
@@ -143,7 +194,7 @@ test('while the companion replies, ordinary user messages batch for the next tur
   const first = await work.send(id, '开始');
   clock.tick(work);
   await until(() => factory.pending.has(id));
-  work.typing(true);
+  work.typing({ draft:true });
   const next = await work.send(id, '第一条下一轮消息');
   assert.equal(next.delivery, 'queued');
   assert.deepEqual(await work.send(id, '第二条下一轮消息'), next);
@@ -153,8 +204,10 @@ test('while the companion replies, ordinary user messages batch for the next tur
   await until(() => work.getRun(first.runId).status === 'returned');
   clock.tick(work, 20_000);
   assert.equal(work.getRun(next.runId).status, 'queued');
-  work.typing(false);
-  clock.tick(work, 0);
+  work.typing({ draft:false, clearedAt:clock.now() });
+  clock.tick(work, 1999);
+  assert.equal(work.getRun(next.runId).status, 'queued');
+  clock.tick(work, 1);
   await until(() => factory.pending.has(id));
   assert.equal(factory.inputs.at(-1)?.text, '第一条下一轮消息\n\n第二条下一轮消息');
   factory.finish(id); await work.wait(id);
@@ -166,7 +219,7 @@ test('explicit steer can promote a queued batch without replaying it, even with 
   const first = await work.send(id, '开始');
   clock.tick(work);
   await until(() => factory.pending.has(id));
-  work.typing(true);
+  work.typing({ draft:true });
   assert.deepEqual(await work.send(id, '显式插话', 'steer'), { runId: first.runId, delivery: 'steering' });
   const queued = await work.send(id, '排队补充');
   await work.send(id, '连着补充');
@@ -174,7 +227,7 @@ test('explicit steer can promote a queued batch without replaying it, even with 
   assert.deepEqual(factory.steering.map(s => s.text), ['显式插话', '排队补充\n\n连着补充']);
   assert.equal(work.getRun(queued.runId).status, 'steered');
   factory.finish(id); await work.wait(id);
-  work.typing(false);
+  work.typing({ draft:false });
   clock.tick(work);
   assert.equal(factory.inputs.length, 1);
 });
@@ -226,7 +279,7 @@ test('a completed task stays pending through the waiting user turn, but a draft 
   assert.equal(factory.inputs.filter(input => input.id === id).length, 0);
   clock.tick(work, 1);
   await until(() => factory.pending.has(id));
-  work.typing(true);
+  work.typing({ draft:true });
   factory.finish(id); await work.wait(id);
   const notice = mainRuns()[1]!;
   assert.deepEqual(notice.taskIds, [task.id]);
@@ -262,7 +315,7 @@ test('typing alone delays neither proactive runs nor worker follow-ups', async t
   const { work, id, factory, tmp } = setup(t);
   const worker = work.delegate('工作', '首轮', tmp.dir('project'));
   await until(() => factory.pending.has(worker.sessionId));
-  work.typing(true);
+  work.typing({ draft:true });
   const outreach = work.submit(id, '主动开口', 'review');
   const next = await work.send(worker.sessionId, '原工作下一轮');
   assert.equal(outreach.status, 'running');
@@ -279,7 +332,7 @@ test('closing a waiting batch keeps its messages interrupted and never replays t
   const { work, id, factory, clock, options } = setup(t);
   const receipt = await work.send(id, '等待中的消息');
   await work.send(id, '[表情:委屈]');
-  work.typing(true);
+  work.typing({ draft:true });
   await work.close();
   const reopened = new WorkService(options);
   try {
@@ -291,7 +344,71 @@ test('closing a waiting batch keeps its messages interrupted and never replays t
   } finally { await reopened.close(); }
 });
 
-test('clearing a long-held draft releases an overdue message without another clock tick', async t => {
+test('opening and paging each allow five seconds, retries do not extend the deadline', async t => {
+  const { work, id, factory, clock } = setup(t);
+  const { runId } = await work.send(id, '稍等');
+  clock.tick(work, 1500);
+  work.typing({ draft:false, pickerAt:clock.now() });
+  clock.tick(work, 4999);
+  assert.equal(work.getRun(runId).status, 'queued');
+  const pickerAt = clock.now();
+  work.typing({ draft:false, pickerAt });
+  clock.tick(work, 3500);
+  work.typing({ draft:false, pickerAt });
+  clock.tick(work, 1499);
+  assert.equal(work.getRun(runId).status, 'queued');
+  assert.deepEqual(factory.opened, []);
+  clock.tick(work, 1);
+  await until(() => factory.pending.has(id));
+  work.typing({ draft:false, pickerAt:clock.now() });
+  assert.equal(work.getRun(runId).status, 'running');
+  factory.finish(id); await work.wait(id);
+  assert.equal(factory.inputs.length, 1);
+});
+
+test('dismissal replaces the picker wait, but an actual draft still waits indefinitely', async t => {
+  const { work, id, factory, clock } = setup(t);
+  work.typing({ draft:false, pickerAt:clock.now() });
+  clock.tick(work, 6000);
+  assert.equal(factory.opened.length, 0);
+  const { runId } = await work.send(id, '第一条');
+  clock.tick(work, 1000);
+  work.typing({ draft:false, pickerAt:clock.now() });
+  clock.tick(work, 1500);
+  work.typing({ draft:false, clearedAt:clock.now() });
+  clock.tick(work, 1999);
+  assert.equal(work.getRun(runId).status, 'queued');
+  clock.tick(work, 1);
+  await until(() => factory.pending.has(id));
+  factory.finish(id); await work.wait(id);
+
+  const next = await work.send(id, '第二条');
+  work.typing({ draft:true, pickerAt:clock.now() });
+  clock.tick(work, 6000);
+  work.typing({ draft:true, clearedAt:clock.now() });
+  clock.tick(work, 60_000);
+  assert.equal(work.getRun(next.runId).status, 'queued');
+  assert.equal(factory.inputs.length, 1);
+});
+
+test('sending a sticker merges with pending text and waits two seconds only from the send', async t => {
+  const { work, id, factory, clock } = setup(t);
+  const receipt = await work.send(id, '辛苦了');
+  clock.tick(work, 1500);
+  work.typing({ draft:false, pickerAt:clock.now() });
+  clock.tick(work, 1000);
+  assert.deepEqual(await work.send(id, '[表情:17]'), receipt);
+  clock.tick(work, 500); // receipt in flight
+  work.typing({ draft:false });
+  clock.tick(work, 1499);
+  assert.deepEqual(factory.opened, []);
+  clock.tick(work, 1);
+  await until(() => factory.pending.has(id));
+  assert.deepEqual(factory.inputs, [{ id, text:'辛苦了\n\n[表情:17]' }]);
+  factory.finish(id); await work.wait(id);
+});
+
+test('manual clear starts two fresh seconds and retyping postpones the pending turn', async t => {
   const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
   const config = loadConfig(tmp.dir('state'));
   const { work, close } = await startServer(config, factory, clock.now);
@@ -302,7 +419,19 @@ test('clearing a long-held draft releases an overdue message without another clo
   clock.tick(work, 24 * 60 * 60_000);
   assert.equal(work.getRun(receipt.runId).status, 'queued');
   assert.deepEqual(factory.opened, []);
-  await type(false);
+  await type(false, { clearedAt:clock.now() });
+  clock.tick(work, 1999);
+  assert.equal(work.getRun(receipt.runId).status, 'queued');
+  await type(true);
+  clock.tick(work, 10_000);
+  assert.deepEqual(factory.opened, []);
+  const clearedAt = clock.now();
+  await type(false, { clearedAt });
+  clock.tick(work, 1000);
+  await type(false, { clearedAt }); // Retry must not buy another two seconds.
+  clock.tick(work, 999);
+  assert.equal(work.getRun(receipt.runId).status, 'queued');
+  clock.tick(work, 1);
   assert.equal(work.getRun(receipt.runId).status, 'running');
   await until(() => factory.pending.has(work.companionId));
   assert.equal(factory.inputs[0]?.text, '等我把草稿清空');

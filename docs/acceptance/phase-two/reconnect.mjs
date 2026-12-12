@@ -2,6 +2,7 @@
 // Real desktop, real backend restarts, instant local execution in place of an external model.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -73,8 +74,10 @@ if (!process.versions.electron) {
     assert.equal(reports.length, 3);
     for (const text of reports) assert.ok(text.includes('对方在') && !text.includes('现在不在'));
     assert.ok(reports[1].includes('对方在放') && reports[2].includes('对方暂停在'));
+    assert.match(reports[0], /收到这条消息前，我正坐在桌前发呆/);
+    for (const text of reports.slice(1)) assert.match(text, /收到这条消息前，我正在看手机/);
     assert.ok(app.work.snapshot().runs.filter(r => r.trigger === 'greeting').length <= 1);
-    console.log('PASS stable presence, playing, paused, draft and no new greeting');
+    console.log('PASS idle at first click, phone on follow-ups, stable presence, music, draft and no new greeting');
   } finally {
     if (child.exitCode === null) { child.kill(); await exited; }
     await app.close(); tmp.cleanup();
@@ -88,10 +91,19 @@ if (!process.versions.electron) {
   app.once('browser-window-created', (_event, win) => {
     win.webContents.setAudioMuted(true);
     const read = js => win.webContents.executeJavaScript(js);
+    let actions = 0;
+    channel('undici:request:headers').subscribe(({request,response}) => {
+      if (request.path === '/room-action' && response.statusCode === 200) actions++;
+    });
     async function check() {
       await once(win.webContents, 'did-finish-load');
       await until(() => read("!!window.mikuCheck?.scene() && document.querySelector('#loading').hidden && !document.querySelector('#input').disabled"), 'room');
       await wait(6500);
+      await until(() => read("window.mikuCheck.scene().action === 'seated-idle'"), 'idle before first send');
+      await until(() => actions > 0, 'initial action');
+      const initial = actions;
+      await wait(600);
+      assert.equal(actions, initial, 'repeated reports during idle');
       await read("document.querySelector('#chat-open').click()");
       const hasOld = () => read("document.querySelector('#stream').textContent.includes('LINE-49912')");
       if (history) {
@@ -109,9 +121,11 @@ if (!process.versions.electron) {
           if (i === 2) await read("document.querySelector('[data-m=pp]').click()");
           await read("{ const box = document.querySelector('#input'); box.value='draft'; box.dispatchEvent(new Event('input')); }");
           await wait(250);
+          const before = actions;
           await request(dir, '/shutdown', {});
           await until(() => read("document.body.classList.contains('offline')"), 'disconnected');
           await until(() => read("!document.body.classList.contains('offline')"), 'reconnected');
+          await until(() => actions > before, 'action resynchronized after restart');
           assert.equal(await read("document.querySelector('#input').value"), 'draft');
           if (history) assert.ok(await hasOld(), 'older page lost on reconnect');
         }
@@ -137,6 +151,7 @@ if (!process.versions.electron) {
         assert.ok(timeline.phone && timeline.visible >= timeline.phone, 'reply appeared before phone-reading');
         assert.ok(timeline.visible - Math.max(timeline.phone, first) < 1000, 'extra delay after both phone and reply were ready');
       }
+      console.log('Successful room action reports across three connections', actions);
       win.close();
     }
     void check().catch(error => { console.error(error); app.exit(1); });

@@ -16,6 +16,18 @@ const gestures = ['chin-rest/typing', 'headphone-listen/typing', 'recline-and-ya
 const toPhone = { typing: 'phone-pickup/phone-reading', 'seated-idle': 'idle-message/phone-reading',
   'handheld-play': 'handheld-message/phone-reading', 'sleep-breathing': 'sleep-message/phone-reading' };
 
+// Describe the clip actually on screen, not the director's next destination.
+const roomActions = {
+  'seated-idle':'idle', 'idle-message':'idle', 'idle-to-phone':'idle',
+  typing:'busy', 'idle-to-typing':'busy', 'typing-to-idle':'busy', 'phone-to-typing':'busy',
+  'handheld-pickup':'handheld', 'handheld-play':'handheld', 'handheld-message':'handheld',
+  'fall-asleep':'dozing', 'sleep-breathing':'dozing',
+  'wake-up':'waking', 'sleep-message':'waking', 'wake-to-phone':'waking',
+  'phone-pickup':'phone', 'phone-reading':'phone', 'phone-reply':'phone',
+  'chin-rest':'thinking', 'headphone-listen':'listening', 'recline-and-yawn':'yawning',
+};
+export const roomAction = clip => roomActions[clip] ?? null;
+
 /** Sleep is likelier late at night and rare in the day. */
 export function sleepChance(hour) {
   if (hour >= 23 || hour < 5) return .75;

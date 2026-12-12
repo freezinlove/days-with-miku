@@ -143,6 +143,8 @@ export async function checkCompanionFlow(window, shotsDir) {
         result = 'NEXT-FIXTURE';
       } else if (text.includes('R2-LONG')) {
         result = Array.from({ length: 14 }, (_, i) => 'HISTORY-' + i + ' ' + 'Visible chat text to fill the scroll area. '.repeat(2)).join('\n\n');
+      } else if (last?.role === 'user' && text.endsWith('[表情:02]')) {
+        result = '[表情:17]';
       } else if (text.includes('R2-TIME')) {
         await hold('time'); result = 'TIMED-ASSISTANT\n\nTIMED-SECOND';
       }
@@ -206,6 +208,20 @@ export async function checkCompanionFlow(window, shotsDir) {
       assert.ok(readdirSync(join(root, 'music')).every(f => !f.includes(skippedSong)));
       await click('[data-open=settings]'); await click('[data-page=general]');
       await until('!!document.querySelector("[data-volume]")', '歌单来源与曲数');
+      // The title and artist are display text. A click must not close the current panel or move the camera.
+      const shotBefore = await read('window.mikuCheck.shot()');
+      await click('#music .tt b');
+      await wait(300);
+      assert.equal(await read('window.mikuCheck.shot()'), shotBefore);
+      assert.ok(await read('!!document.querySelector("[data-volume]") && !document.querySelector("#music [data-crt]")'));
+      assert.equal(await read('getComputedStyle(document.querySelector("#music .tt")).cursor'), 'auto');
+      assert.equal(await read('getComputedStyle(document.querySelector("#music .tt b")).textDecorationLine'), 'none');
+      const song = () => read('document.querySelector("#music .tt b").textContent');
+      const original = await song();
+      await click('[data-m=next]');
+      await until(async () => (await song()) !== original, '下一首');
+      await click('[data-m=prev]');
+      await until(async () => (await song()) === original, '上一首');
       await shot('r2-28-bundled-playlist');
       console.log('28', listing.files.length, 'titles; removed title absent from playlist, listing and files');
       await click('[data-nav=close]');
@@ -338,7 +354,8 @@ export async function checkCompanionFlow(window, shotsDir) {
 
     await item('11', async () => {
       assert.ok(draftProof, '草稿阶段取证未完成');
-      const { continued, held, afterWait, afterClear } = draftProof;
+      const { continued, held, afterWait, afterClear, clearToRequest } = draftProof;
+      assert.ok(clearToRequest >= 2000, '手动删空后必须重新等两秒');
       assert.deepEqual([continued, afterWait, afterClear], [1,3,4], '/typing 只在空与有字间改变时发');
       assert.ok(held);
     }, { needsChat: true });
@@ -601,6 +618,45 @@ export async function checkCompanionFlow(window, shotsDir) {
         await until('!document.querySelector("[data-clear-files]")?.checkVisibility()', '附件已清空');
       } finally { dialog.showOpenDialog = original; }
     });
+
+    await item('stickers', async () => {
+      await chat();
+      await send('R2-PICKER');
+      const probe = async () => (await main()).find(r => r.input === 'R2-PICKER');
+      await until(async () => (await probe())?.status === 'queued', '选表情前的消息入队');
+      await click('#sticker-btn');
+      await until(`document.querySelector('#sticker-pick:popover-open')?.style.bottom`, '表情面板定位');
+      await wait(2300);
+      assert.equal((await probe()).status, 'queued', '选表情时不应在两秒启动');
+      let flipped;
+      for (const number of [1, 2]) {
+        if (number === 2) {
+          flipped = Date.now();
+          await click('.sticker-pages > button:last-child');
+        }
+        await until(`document.querySelector('.sticker-dots button:nth-child(${number})')?.getAttribute('aria-pressed') === 'true'`, '表情翻页');
+        const ids = await read(`(async () => {
+          const images = [...document.querySelectorAll('[data-sticker]:not([hidden]) img')];
+          await Promise.all(images.map(img => img.decode()));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return images.map(img => img.alt && img.alt === img.parentElement.title && img.checkVisibility() && img.parentElement.dataset.sticker);
+        })()`);
+        assert.deepEqual(ids, Array.from({length:10}, (_, i) => String((number - 1) * 10 + i + 1).padStart(2, '0')));
+        await shot('sticker-picker-' + number);
+      }
+      await wait(1800);
+      await click('.sticker-dots button:last-child');
+      await until(async () => (await probe()).status === 'returned', '翻页五秒后正常回复');
+      const delay = Date.parse((await probe()).startedAt) - flipped;
+      console.log('翻页到启动', delay, 'ms');
+      assert.ok(delay >= 5000 && delay < 6500, '点当前页不能续时，到期不能再加两秒');
+      await click('.sticker-dots button:first-child');
+      await click('[data-sticker="02"] img');
+      await until(`document.querySelector('#stream .me img[src$="/02.jpg"]')?.naturalWidth`, '发送的表情');
+      await until(`document.querySelector('#stream .her img[src$="/17.jpg"]')?.naturalWidth`, '收到的表情');
+      assert.ok((await main()).some(r => r.input === '[表情:02]' && r.result === '[表情:17]'));
+      await wait(400);
+    }, { needsChat:true });
 
     assert.deepEqual({ failed, blocked }, { failed: [], blocked: [] });
   } finally {

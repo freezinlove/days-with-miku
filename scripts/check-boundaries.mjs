@@ -67,7 +67,7 @@ else console.log(`Module boundaries checked (${files.length} source files).`);
 if (!process.argv[2]) {
   const project = resolve(root, '..');
   const rules = {
-    web: target => target.startsWith('web/') || ['scene/stage.js', 'scene/crt-screen.js', 'dist/preview.js', 'dist/model-limits.js'].includes(target),
+    web: target => target.startsWith('web/') || ['scene/stage.js', 'scene/crt-screen.js', 'dist/preview.js', 'dist/model-limits.js', 'shared/stickers.json'].includes(target),
     scene: target => target.startsWith('scene/'),
     desktop: target => target.startsWith('desktop/') || ['dist/client.js', 'dist/config.js'].includes(target),
   };

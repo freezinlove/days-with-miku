@@ -1,6 +1,8 @@
 // Her life outside work: her own time, the turns where she speaks first, and the
 // environment line attached to each of her turns. Text only; work decides when.
 
+import type { RoomAction } from '../protocol.js';
+
 const pad = (n: number) => String(n).padStart(2, '0');
 const weekdays = '日一二三四五六';
 
@@ -32,6 +34,18 @@ export function stepText(step: { tool: string; detail?: string }) {
   }
 }
 
+const actions: Record<RoomAction, string> = {
+  idle: '我正坐在桌前发呆', busy: '我正在电脑前忙着', handheld: '我正在玩掌机',
+  dozing: '我正仰靠在椅背上睡觉', waking: '我刚睡醒', phone: '我正在看手机',
+  thinking: '我正托着腮想事情', listening: '我正扶着耳机', yawning: '我正靠在椅子上打哈欠',
+};
+
+export function parseRoomAction(value: unknown): RoomAction | undefined {
+  if (value == null) return;
+  if (typeof value !== 'string' || !Object.hasOwn(actions, value)) throw new Error('无效的房间动作');
+  return value as RoomAction;
+}
+
 export interface EnvironmentFacts {
   now: Date;
   /** Whether the user's window is on screen now; when not, when it last was. */
@@ -39,6 +53,8 @@ export interface EnvironmentFacts {
   lastHere?: Date;
   focus?: { kind: 'work' | 'rest' | 'longRest'; round: number; rounds: number; remainingMs: number; paused: boolean };
   listening?: { title: string; artist?: string; file: string; playing: boolean };
+  roomAction?: RoomAction;
+  beforeMessage?: boolean;
   /** Latest step of her own time while it runs. */
   ownTime?: { tool: string; detail?: string };
   /** The user is answering her last proactive message after this long. */
@@ -58,6 +74,10 @@ export function environmentLine(f: EnvironmentFacts) {
   if (f.listening) {
     const song = [f.listening.artist, f.listening.title].filter(Boolean).join(' - ');
     parts.push(`${f.listening.playing ? '对方在放' : '对方暂停在'}：${song}（${f.listening.file}）`);
+  }
+  if (f.roomAction) {
+    const action = actions[f.roomAction] + (f.roomAction === 'listening' && f.listening?.playing ? '听音乐' : '');
+    parts.push(f.beforeMessage ? '收到这条消息前，' + action : action);
   }
   if (f.ownTime) parts.push('我自己的时间：' + stepText(f.ownTime));
   if (f.replyAfterMs !== undefined) parts.push(`对方隔了 ${duration(f.replyAfterMs)}才回我上次主动发的消息`);

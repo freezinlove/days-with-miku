@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, readApiKey, redactError, type AppConfig } from './config.js';
-import { companionTools, contextMessage, loadCompanionPrompt, type MessageContext } from './companion/index.js';
+import { companionTools, contextMessage, loadCompanionPrompt, parseRoomAction, type MessageContext } from './companion/index.js';
 import { configuredModel, PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
 import { WorkService } from './work/index.js';
 import { deleteConnection, desktopProviders, discoverDraft, recordModelTest, requireActiveModel, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
@@ -151,7 +151,10 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         };
         // Snapshot and subscription are synchronous; no awaited gap can lose a transition.
         const owner = url.searchParams.get('client') === 'desktop' ? randomBytes(12).toString('hex') : undefined;
-        if (owner) composerId = owner;
+        if (owner) {
+          composerId = owner;
+          work.reportRoomAction(undefined);
+        }
         write({ type: 'snapshot', ...work.snapshot(owner !== undefined), composerId: owner });
         const unsubscribe = work.subscribe(write);
         const heartbeat = setInterval(() => { if (!response.write(': alive\n\n')) response.destroy(); }, 20000);
@@ -162,7 +165,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
           streams.delete(response);
           if (owner && owner === composerId) {
             composerId = undefined;
-            if (!closed) work.typing(false);
+            work.reportRoomAction(undefined);
+            if (!closed) work.typing({ draft: false });
           }
         });
         return;
@@ -177,10 +181,20 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         if (!saved) return json(response, 409, { error: '手记已更新，请核对最新内容。' });
         return json(response, 200, saved satisfies AboutYou);
       }
+      if (url.pathname === '/room-action') {
+        if (!composerId || input.composerId !== composerId) throw new Error('输入窗口连接已失效');
+        work.reportRoomAction(parseRoomAction(input.action));
+        return json(response, 200, { ok: true });
+      }
       if (url.pathname === '/typing') {
         if (typeof input.draft !== 'boolean') throw new Error('draft 必须为布尔值');
         if (!composerId || input.composerId !== composerId) throw new Error('输入窗口连接已失效');
-        work.typing(input.draft);
+        const time = (value: unknown) => {
+          if (value === undefined) return;
+          if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('输入时间无效');
+          return value;
+        };
+        work.typing({ draft: input.draft, clearedAt: time(input.clearedAt), pickerAt: time(input.pickerAt) });
         return json(response, 200, { ok: true } satisfies TypingReceipt);
       }
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
@@ -298,7 +312,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         const message = input.queuedRunId !== undefined ? { queuedRunId: text(input, 'queuedRunId') }
           : contextual?.prompt ?? text(input, 'text');
         if (input.attachments !== undefined && (!Array.isArray(input.attachments) || input.attachments.some((item: unknown) => typeof item !== 'string'))) throw new Error('attachments 必须为文件路径列表');
-        return json(response, 202, await work.send(id, message, input.mode, 'user', input.attachments, contextual && { ...contextual.message, attachments: input.attachments }));
+        const roomAction = id === work.companionId && typeof message === 'string' ? parseRoomAction(input.roomAction) : undefined;
+        return json(response, 202, await work.send(id, message, input.mode, 'user', input.attachments,
+          contextual && { ...contextual.message, attachments: input.attachments }, roomAction));
       }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'queue' && parts[3] && parts[4] === 'cancel') {
         work.cancelQueued(parts[1], parts[3]);

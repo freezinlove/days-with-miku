@@ -40,7 +40,8 @@ test('Pi saves the hidden environment immediately before user and work-update in
   const main = work.companionId;
   try {
     work.reportListening({ file: 'private-file.mp3', title: 'Private song', playing: true });
-    const sent = await work.send(main, 'EXACT_WORDS');
+    const sent = await work.send(main, 'EXACT_WORDS', 'followUp', 'user', undefined, undefined, 'dozing');
+    work.reportRoomAction('phone');
     clock.tick(work);
     await work.wait(main);
     const source = work.createSession('user', 'Worker source', f.cwd);
@@ -54,6 +55,9 @@ test('Pi saves the hidden environment immediately before user and work-update in
     const hidden = journal.filter(entry => entry.customType === 'miku-environment');
     assert.equal(hidden.length, 2);
     assert.ok(hidden.every(entry => entry.display === false && entry.content.includes('private-file.mp3')));
+    assert.match(hidden[0].content, /收到这条消息前，我正仰靠在椅背上睡觉/);
+    assert.match(hidden[1].content, /我正在看手机/);
+    assert.doesNotMatch(hidden[1].content, /收到这条消息前/);
     const user = journal.find(entry => entry.message?.role === 'user');
     const workUpdate = journal.find(entry => entry.customType === 'miku-work-update');
     const turns = journal.filter(entry => entry.type === 'custom_message' || entry.message?.role === 'user');
@@ -66,8 +70,10 @@ test('Pi saves the hidden environment immediately before user and work-update in
     assert.match(hidden[1].content, /新的做法：「测试方法」等对方确认/);
     assert.doesNotMatch(hidden[0].content, /测试方法/);
     assert.equal(text(f.requests[1]!.messages.at(-1)), 'WORK_STATUS');
-    assert.ok(!JSON.stringify(f.requests.map(system)).includes('private-file.mp3'));
-    assert.ok(!(await work.history(main)).includes('private-file.mp3'));
+    assert.match(text(f.requests[0]!.messages.at(-2)), /收到这条消息前，我正仰靠在椅背上睡觉/);
+    assert.doesNotMatch(JSON.stringify(f.requests.map(system)), /private-file\.mp3|我正仰靠在椅背上睡觉|我正在看手机/);
+    assert.doesNotMatch(await work.history(main), /private-file\.mp3|我正仰靠在椅背上睡觉|我正在看手机/);
+    assert.equal(await work.searchCompanionChat({query:'我正仰靠在椅背上睡觉'}), '没找到。');
     assert.deepEqual(await work.companionQuotes(['u' + user.id]), [{ prompt: 'EXACT_WORDS' }]);
     await assert.rejects(work.companionQuotes(['u' + hidden[0].id]), /找不到/);
   } finally { await work.close(); await f.close(); }

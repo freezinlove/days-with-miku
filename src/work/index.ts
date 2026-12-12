@@ -17,7 +17,7 @@ import { OwnTime } from './own-time.js';
 import { Presence } from './presence.js';
 import type { PomodoroTransition } from '../pomodoro.js';
 import { nextSchedule, prepareSchedule } from './schedules.js';
-import type { ConversationPage, DesktopModelRequest, DesktopModels, DesktopProviders, ListeningRequest, PomodoroState } from '../protocol.js';
+import type { ConversationPage, DesktopModelRequest, DesktopModels, DesktopProviders, ListeningRequest, PomodoroState, RoomAction, TypingState } from '../protocol.js';
 import type { MessageMode, MessageReceipt, ProactiveTrigger, RunPreview, RunRecord, TaskMessage, ScheduleInput, ScheduleRecord, SessionRecord, TaskRecord, WorkEvent } from './types.js';
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord, WorkEvent, WorkSnapshot } from './types.js';
 export type { ScheduleInput, ScheduleRecord } from './types.js';
@@ -31,6 +31,7 @@ interface ActiveRun {
   deliveries: Promise<unknown>;
   accepting: boolean;
   privateInput?: (environment: string) => string;
+  roomAction?: RoomAction;
   replyAfterMs?: number;
   userRevision: number;
   shutdown?: boolean;
@@ -58,6 +59,7 @@ interface WorkOptions {
 }
 
 const replyWaitMs = 2000;
+const pickerWaitMs = 5000;
 const minute = 60_000;
 
 function initialInput(run: RunRecord): string {
@@ -90,6 +92,7 @@ export class WorkService {
   private readonly ownTime: OwnTime;
   private readonly presence: Presence;
   private listening?: ListeningRequest;
+  private roomAction?: RoomAction;
   private focusState?: PomodoroState;
   private focusNode?: FocusNode;
   private focusOwnTime = false;
@@ -103,9 +106,11 @@ export class WorkService {
   private readonly active = new Map<string, ActiveRun>();
   private readonly idleWorkers = new Map<string, { handle: ExecutionSession; endedAt: string }>();
   private readonly evictingWorkers = new Map<string, Promise<void>>();
-  private readonly waitingUserRuns = new Set<string>();
+  // A merged turn keeps the action at the first click, even while the phone animation advances.
+  private readonly waitingUserRuns = new Map<string, RoomAction | undefined>();
   private replyWake?: ReturnType<typeof setTimeout>;
   private draft = false;
+  private inputUntil = 0;
   private readonly listeners = new Set<(event: WorkEvent) => void>();
   private companionTools: AppTool[] = [];
   private seq = 0;
@@ -213,9 +218,16 @@ export class WorkService {
   private now(): number { return this.options.now?.() ?? Date.now(); }
   private timestamp(): string { return new Date(this.now()).toISOString(); }
 
-  typing(draft: boolean): void {
-    if (this.draft === draft) return;
+  typing({ draft, clearedAt, pickerAt }: TypingState): void {
+    // The desktop and backend share the local clock. A future timestamp cannot extend either wait.
+    const now = this.now();
+    const until = Math.max(
+      clearedAt === undefined ? 0 : Math.min(now, clearedAt) + replyWaitMs,
+      pickerAt === undefined ? 0 : Math.min(now, pickerAt) + pickerWaitMs,
+    );
+    if (this.draft === draft && this.inputUntil === until) return;
     this.draft = draft;
+    this.inputUntil = until;
     if (draft) clearTimeout(this.replyWake);
     else if (this.waitingUserRuns.size) this.pumpQueue();
   }
@@ -234,6 +246,8 @@ export class WorkService {
     if (state === 'away' || this.focusState?.phase && !this.focusState.phase.paused) this.greeting = undefined;
     else if (!restored && greeting) this.greeting = greeting;
   }
+
+  reportRoomAction(action?: RoomAction) { this.roomAction = action; }
 
   reportListening({ file, title, artist, playing }: Record<string, unknown>) {
     if (file === '') { this.listening = undefined; return; }
@@ -260,8 +274,9 @@ export class WorkService {
     if (node === 'end') this.focusOwnTime = false;
   }
 
-  private environment(replyAfterMs?: number, mainChat = false) {
+  private environment(active?: ActiveRun) {
     const now = this.now(), phase = this.focusState?.phase;
+    const mainChat = active && !active.privateInput;
     this.presence.tick(now);
     const lastHereAt = this.presence.lastHereAt;
     const line = (text: string) => text.replace(/[\r\n]+/g, ' ');
@@ -272,7 +287,8 @@ export class WorkService {
       now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
       focus: phase && { ...phase, rounds: this.focusState!.settings.rounds },
       listening: song && { ...song, file: line(song.file), title: line(song.title), artist: song.artist && line(song.artist) },
-      ownTime: step && { ...step, detail: step.detail && line(step.detail) }, replyAfterMs, skills,
+      roomAction: active ? active.roomAction : this.roomAction, beforeMessage: active?.record.source === 'user',
+      ownTime: step && { ...step, detail: step.detail && line(step.detail) }, replyAfterMs: active?.replyAfterMs, skills,
     });
     if (skills?.length) this.store.transaction(() => {
       for (const { id } of skills) this.store.saveLife('skill-noted:' + id, true);
@@ -699,7 +715,7 @@ export class WorkService {
         const session = this.getSession(run.sessionId);
         if (session.id === this.companionId) {
           if (companionBlocked) continue;
-          const remaining = (this.chat.userAt ?? -Infinity) + replyWaitMs - this.now();
+          const remaining = Math.max((this.chat.userAt ?? -Infinity) + replyWaitMs, this.inputUntil) - this.now();
           if (this.waitingUserRuns.has(id) && (this.draft || remaining > 0)) {
             // Only this session's queue is blocked. Later notifications cannot overtake it.
             companionBlocked = true;
@@ -747,9 +763,12 @@ export class WorkService {
       const task = this.store.taskForSession(session.id);
       if (task) this.store.saveTask({ ...task, runId: run.id, noticePending: false });
     });
+    const roomAction = session.id === this.companionId
+      ? run.source === 'user' ? this.waitingUserRuns.get(run.id) : this.roomAction
+      : undefined;
     this.waitingUserRuns.delete(run.id);
     const active: ActiveRun = { record: run, abort: new AbortController(), pending: [], done: Promise.resolve(),
-      deliveries: Promise.resolve(), accepting: true, privateInput, replyAfterMs: this.firstReplies.get(run.id), userRevision: this.userRevision, preview: { runId: run.id, text: '' } };
+      deliveries: Promise.resolve(), accepting: true, privateInput, roomAction, replyAfterMs: this.firstReplies.get(run.id), userRevision: this.userRevision, preview: { runId: run.id, text: '' } };
     const sessionId = session.id;
     this.idleWorkers.delete(sessionId);
     this.active.set(sessionId, active);
@@ -1004,7 +1023,8 @@ export class WorkService {
     }));
   }
 
-  async send(sessionId: string, input: string | { queuedRunId: string }, mode?: MessageMode, source: RunRecord['source'] = 'user', attachments?: string[], message?: TaskMessage): Promise<MessageReceipt> {
+  async send(sessionId: string, input: string | { queuedRunId: string }, mode?: MessageMode, source: RunRecord['source'] = 'user',
+    attachments?: string[], message?: TaskMessage, roomAction?: RoomAction): Promise<MessageReceipt> {
     if (this.closing) throw new Error('后台正在关闭');
     if (this.storageError) throw new Error(this.storageError);
     const session = this.getSession(sessionId);
@@ -1032,11 +1052,11 @@ export class WorkService {
     if (active?.record.stopRequested) throw new Error('该会话正在停止；停止完成后可继续发送消息');
     this.checkSessionModel(session);
     if (!active) {
-      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message });
+      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message, roomAction });
       this.pumpQueue();
       return { runId: queued.id, delivery: this.getRun(queued.id).status === 'queued' ? 'queued' : 'started' };
     }
-    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message });
+    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message, roomAction });
     if (mode === 'followUp' || !active.accepting || this.isOutreach(active.record)) return enqueue();
     // Serialize input delivery only, never other sessions or the shared directory.
     const delivery = active.deliveries.then(async (): Promise<MessageReceipt> => {
@@ -1115,7 +1135,7 @@ export class WorkService {
   }
 
   private queueMessage(sessionId: string, text: string, source: RunRecord['source'], options: {
-    existingId?: string; attachments?: string[]; message?: TaskMessage; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns' | 'noticeOffsets'>;
+    existingId?: string; attachments?: string[]; message?: TaskMessage; roomAction?: RoomAction; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns' | 'noticeOffsets'>;
     fallback?: { run: RunRecord; next: RunRecord; replyAfterMs?: number };
   } = {}): MessageReceipt {
     const { existingId, attachments, message, notice, fallback } = options;
@@ -1144,7 +1164,7 @@ export class WorkService {
       }
     }, wait && !existingId && !fallback) ?? fallback?.replyAfterMs;
     if (replyAfterMs !== undefined) this.firstReplies.set(run.id, replyAfterMs);
-    if (wait) this.waitingUserRuns.add(run.id);
+    if (wait && !this.waitingUserRuns.has(run.id)) this.waitingUserRuns.set(run.id, options.roomAction);
     if (fallback) Object.assign(fallback.run, fallback.next);
     this.publishMessage(run, { touch, previousId: fallback?.run.id });
     this.pumpQueue();
@@ -1351,7 +1371,7 @@ export class WorkService {
         })() : (() => {
           const text = initialInput(run);
           const environment = session.id === this.companionId && text.trim() !== '/reload'
-            ? this.environment(active.replyAfterMs, !active.privateInput) : undefined;
+            ? this.environment(active) : undefined;
           return active.privateInput ? active.handle!.run(active.privateInput(environment!))
             : active.handle!.run(text, run.attachments, environment);
         })();

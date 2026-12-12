@@ -8,47 +8,48 @@ import { header, icon, rerender } from './panel.js';
 const live = new Set(['queued', 'running']);
 const verbs = { read: '读取', write: '写入', edit: '修改', bash: '运行', powershell: '运行', grep: '搜索', find: '查找', ls: '列出' };
 const stepIcon = { read: 'file', write: 'edit', edit: 'edit', bash: 'term', powershell: 'term', grep: 'search', find: 'search', ls: 'folder' };
-const clock = iso => new Date(iso).toTimeString().slice(0, 5);
-const today = iso => new Date(iso).toDateString() === new Date().toDateString();
-export function rowHtml(task, preview) {
+const taskDate = ({run}) => new Date(run.endedAt || run.startedAt || run.queuedAt);
+const pad = n => String(n).padStart(2,'0');
+function timeHtml(at, status, now) {
+  if (!Number.isFinite(at.getTime())) return '<span class="rt">—</span>';
+  const year = at.getFullYear() === now.getFullYear() ? '' : at.getFullYear() + '/';
+  const stamp = `${year}${pad(at.getMonth()+1)}/${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  const minutes = Math.floor((now - at) / 60000);
+  const label = status === 'running' ? (minutes > 0 ? `已进行 ${minutes} 分钟` : '刚刚开始') : status === 'queued' ? '排队时间' : '结束时间';
+  return `<time class="rt" datetime="${at.toISOString()}" title="${label} · ${stamp}">${stamp}</time>`;
+}
+export function rowHtml(task, preview, at = taskDate(task), now = new Date()) {
   const status = task.run.status, running = live.has(status);
   const si = running ? '<span class="si"><span class="spin"></span></span>'
     : status === 'returned' ? `<span class="si">${icon('check')}</span>` : `<span class="si stopped">${icon('stop')}</span>`;
   const detail = running ? (task.run.stopRequested ? '正在停止…' : status === 'queued' ? '排队中' : preview?.tool ? `${verbs[preview.tool] || preview.tool} ${preview.toolDetail || ''}` : '在想')
     : status === 'returned' ? '已返回' : status === 'failed' ? '未能完成' : status === 'stopped' ? '已停止' : '已中断';
-  let time = '';
-  const minutes = Math.floor((Date.now() - Date.parse(task.run.startedAt)) / 60e3);
-  const end = task.run.endedAt || task.run.startedAt;
-  if (status === 'running' && Number.isFinite(minutes)) time = minutes > 0 ? minutes + ' 分钟' : '刚刚';
-  if (!running && Number.isFinite(Date.parse(end))) time = clock(end);
-  return `<button class="li ${running ? '' : 'done'}" data-task="${esc(task.id)}">${si}<div><div class="nm">${esc(task.title)}</div><div class="mt">${esc(detail.trim())}</div></div><span class="rt">${esc(time)}</span></button>`;
+  return `<button class="li ${running ? '' : 'done'}" data-task="${esc(task.id)}">${si}<div><div class="nm">${esc(task.title)}</div><div class="mt">${esc(detail.trim())}</div></div>${timeHtml(at,status,now)}</button>`;
 }
 
 export function tasksPanel({ store }) {
-  let older = false;
   return {
     render(el, _params, nav) {
       const draw = () => {
-        const tasks = store.tasks();
-        const active = tasks.filter(t => live.has(t.run.status));
-        const queued = active.filter(t => t.run.status === 'queued').length;
-        const running = active.length - queued;
-        const done = tasks.filter(t => !live.has(t.run.status) && today(t.run.endedAt || t.run.startedAt));
-        const earlier = tasks.filter(t => !live.has(t.run.status) && !today(t.run.endedAt || t.run.startedAt));
-        const sub = [running && `${running} 件在做`, queued && `${queued} 件排队`, done.length && `今天结束 ${done.length} 件`].filter(Boolean).join(' · ') || '手上没事';
-        const rows = list => list.map(t => rowHtml(t, store.preview(t.runId))).join('');
-        el.innerHTML = header({ title: '任务', sub }) + `<div class="wb">
-          ${active.length ? `<div class="gh"><span>手上的事</span></div>${rows(active)}` : ''}
-          ${done.length ? `<div class="gh"><span>今天结束</span></div>${rows(done)}` : ''}
-          ${older && earlier.length ? `<div class="gh"><span>更早</span></div>${rows(earlier)}` : ''}
-          ${!tasks.length ? '<div class="empty">还没有交给她的事</div>' : ''}
-          ${earlier.length ? `<button class="more" data-older><span>${older ? '收起更早的任务' : '更早的任务'}</span><span>${older ? '‹' : '›'}</span></button>` : ''}</div>`;
+        const now = new Date(), today = now.toDateString();
+        const current = [], earlier = [];
+        for (const task of store.tasks()) {
+          const at = taskDate(task);
+          const group = at.toDateString() === today ? current : earlier;
+          group.push({task, at, active:live.has(task.run.status)});
+        }
+        const section = (name, rows) => {
+          if (!rows.length) return '';
+          rows.sort((a,b) => b.active - a.active || b.at - a.at);
+          return `<div class="gh">${name}</div>` + rows.map(({task,at}) => rowHtml(task,store.preview(task.runId),at,now)).join('');
+        };
+        const list = section('今天', current) + section('以前', earlier);
+        el.innerHTML = header({ title:'任务' }) + `<div class="wb">${list || '<div class="empty">还没有交给她的事</div>'}</div>`;
       };
       draw();
       el.onclick = event => {
         const row = event.target.closest('[data-task]');
         if (row) nav.open('task', { id: row.dataset.task });
-        if (event.target.closest('[data-older]')) { older = !older; draw(); }
       };
       const refresh = () => rerender(el, draw);
       const stop = store.subscribe((_state, events) => {
@@ -174,13 +175,14 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
         const cwd = store.state.sessions.get(task.sessionId)?.cwd;
         const shell = resultHeader({tabs, active, files, changes:hasChanges, viewingChanges:changesVisible, taskTitle:task.title, cwd});
         const summary = task.run.result ? '<article class="doc md">' + markdown(task.run.result) + '</article>' : '';
+        const previousHeight = active && surface.querySelector('[data-result]')?.getBoundingClientRect().height;
         surface.innerHTML = shell + '<div class="wb" data-result>' +
           (active ? '' : changesVisible && hasChanges ? changesHtml(steps.changes) : summary) +
           (status !== 'returned' ? '<p class="stopped-note">' + esc(task.run.error || '这件事停在了这里。') + '</p>' : '') + '</div>';
         const holder = el.querySelector('[data-result]');
         if (active) {
           const tab = active;
-          detachResult = showResult(holder,{task,runId:tab.runId,file:tab.file,desktop,annotate,onPlayback,
+          detachResult = showResult(holder,{task,runId:tab.runId,file:tab.file,desktop,annotate,onPlayback,previousHeight,
             scrollTop:tab.scrollTop,pagePosition:tab.position,onMissing(missing) {
               tab.missing = missing;
               const tabEl = el.querySelector('.file-tab[data-current="true"]');

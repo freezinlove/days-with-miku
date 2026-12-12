@@ -1,6 +1,6 @@
 // Desktop entry: wires the live room, backend facts, the director and the interface together.
 import { updateRunPreview } from '../../dist/preview.js';
-import { Director } from '../director/director.js';
+import { Director, roomAction } from '../director/director.js';
 import { createStore } from './store.js';
 import { chatFilePath, createChat } from '../ui/chat.js';
 import { modelSettings } from '../ui/models.js';
@@ -37,9 +37,10 @@ async function start() {
   await firstSnapshot;
 
   let stage, crt, music;
+  const currentAction = (scene = stage?.state()) => document.hidden ? null : roomAction(scene?.action);
   const sounds = createSounds({ volume: () => music?.volume() ?? 0 });
   const chat = createChat({
-    store, api, desktop,
+    store, api, desktop, currentAction,
     onOpenTask: params => openTaskResult(nav,params),
     onSent: () => { userSendAt = Date.now(); sounds.play('send'); },
     onHer: () => sounds.play('receive'),
@@ -56,7 +57,7 @@ async function start() {
   });
   const models = modelSettings({ store, api, onAvailability: ready => chat.setEnabled(ready, '先在设置里选好 Miku 用的模型') });
   chat.setEnabled(false, '正在读取模型设置…');
-  music = createMusic({ desktop, api, onChange: state => crt?.update(state), onOpenCrt: () => openCrt('radio') });
+  music = createMusic({ desktop, api, onChange: state => crt?.update(state) });
   // The desk speaker in the room follows the music.
   setInterval(() => { if (!stage) return; const { loud, beat } = music.level(); stage.speaker(loud, beat); }, 50);
   const annotate = createAnnotator({ chat, desktop });
@@ -225,10 +226,23 @@ async function start() {
 
   // ---- director: product facts → performer and camera ----
   const director = new Director();
+  // Only changes go over the bridge. Keep one report in flight and resync on a new snapshot.
+  let reportedAction = null, reportingAction = false;
+  function reportAction(action) {
+    if (!store.state.connected || reportingAction || action === reportedAction) return;
+    reportedAction = action;
+    reportingAction = true;
+    const send = () => api('/room-action', { action }).catch(() => null);
+    void send().then(result => {
+      if (!result && store.state.connected && reportedAction === action && currentAction() === action) return send();
+    }).finally(() => { reportingAction = false; });
+  }
+  document.addEventListener('visibilitychange', () => reportAction(currentAction()));
   setInterval(() => {
     if (!stage) return;
     const run = store.companionRun();
     const scene = stage.state();
+    reportAction(currentAction(scene));
     const out = director.step({
       now: Date.now(), workers: store.activeWorkers(),
       companionRunning: !!run, companionStreaming: !!run && !!store.preview(run.id)?.text,
@@ -255,7 +269,11 @@ async function start() {
   // ---- connection and first use ----
   store.subscribe((state, events = []) => {
     document.body.classList.toggle('offline', !state.connected);
-    if (events.some(event => event.type === 'snapshot')) music.reconnect();
+    if (events.some(event => event.type === 'snapshot')) {
+      music.reconnect();
+      reportedAction = null;
+      reportAction(currentAction());
+    }
     const kind = nav.current()?.kind, { busy, fresh } = taskSignals();
     if ([kind, busy, fresh && kind !== 'tasks' && kind !== 'task', pendingSkills].join('|') !== railKey) renderRail();
     // The backend announces candidate changes; a fresh snapshot (reconnect) may hide one.

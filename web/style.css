@@ -32,10 +32,9 @@ body.ui-hidden #ui>*{pointer-events:none}
 
 /* music row (no container) */
 .music{position:absolute;right:2.4rem;top:1.9rem;display:flex;align-items:center;gap:1.5rem;color:var(--ink);text-shadow:0 1px 6px rgba(0,0,0,.6);user-select:none}
-.music .tt{display:flex;align-items:baseline;gap:.7rem;font-size:1.08rem;cursor:pointer}
+.music .tt{display:flex;align-items:baseline;gap:.7rem;font-size:1.08rem}
 .music .tt b{font-weight:500}
 .music .tt span{color:var(--muted);font-size:.95rem}
-.music .tt:hover b{text-decoration:underline;text-underline-offset:.25rem;text-decoration-color:rgba(236,229,214,.4)}
 .music .ctl{display:flex;align-items:center;gap:1rem;color:rgba(236,229,214,.85)}
 .music .ctl button{display:flex}
 .music .ctl button:hover{color:#fff}
@@ -110,7 +109,10 @@ body.panel-open .chat{width:28rem}
 .m.her:not(.tail) .av,.m.me:not(.tail) .av{visibility:hidden}
 .m.her:not(.tail) .bub{border-bottom-left-radius:.35rem}
 .her .md>:first-child{margin-top:0}.her .md>:last-child{margin-bottom:0}
-.sticker{display:block;font-size:4.2rem;line-height:1.1;user-select:none}
+.sticker{display:block;user-select:none}
+span.sticker{font-size:4.2rem;line-height:1.1}
+img.sticker{width:6rem;height:6rem;object-fit:contain;border-radius:.7rem;background:#fff}
+.ctx img.sticker{display:inline-block;vertical-align:middle;width:1.65rem;height:1.65rem;border-radius:.25rem}
 .lk{display:inline-flex;align-items:center;gap:.25em;max-width:100%;vertical-align:baseline;border:1px solid var(--paper-line);border-radius:.5em;padding:0 .45em;font-size:.88em;color:var(--teal-ink);background:rgba(58,165,151,.08);text-decoration:none!important;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lk .i{width:.95em;height:.95em;flex:none}
 .lk:hover{background:rgba(58,165,151,.16)}
@@ -228,6 +230,8 @@ body.panel-open .chat{width:28rem}
 .ib:hover{background:rgba(59,51,39,.07);color:var(--paper-ink)}
 .ib.txt{padding:0 .8rem;font-size:.95rem;gap:.35rem}
 .ib.stop{color:var(--rose)}
+.ib.danger{color:#a33f42}
+.ib.danger:hover{background:#b4484b17;color:#8b3033}
 .ib[data-tip]:hover::after{content:attr(data-tip);position:absolute;top:calc(100% + .3rem);right:0;white-space:nowrap;font-size:.82rem;background:var(--paper-ink);color:var(--paper);padding:.1rem .5rem;border-radius:.3rem;z-index:3}
 .wb{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;position:relative}
 .pad{padding:1.1rem 1.5rem}
@@ -239,6 +243,7 @@ body.panel-open .chat{width:28rem}
 .li .nm{font-size:1.1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .li .mt{font-size:.88rem;color:#6a5f4b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .li .rt{font-size:.88rem;color:var(--paper-faint);text-align:right}
+.li time.rt{font-variant-numeric:tabular-nums;white-space:nowrap}
 .li.done .nm{color:var(--paper-mid)}
 .si{width:1.5rem;height:1.5rem;display:flex;align-items:center;justify-content:center;color:var(--paper-faint)}
 .si.wait::before{content:"";width:.75rem;height:.75rem;border-radius:50%;background:var(--amber)}
@@ -472,11 +477,22 @@ body.offline #comp{opacity:.6}
 .chat-menu:popover-open{display:flex}
 .chat-menu button{display:flex;align-items:center;gap:.6rem;padding:.45rem .7rem;border-radius:.5rem;font-size:1rem;text-align:left}
 .chat-menu button:hover{background:#ffffff14}
-.sticker-pick{display:none;grid-template-columns:repeat(5,1fr);gap:.4rem;padding:.8rem;border-radius:1.2rem;background:rgba(241,232,214,.97);box-shadow:0 .35rem 1.4rem #0005}
-.sticker-pick:popover-open{display:grid}
-.sticker-pick button{display:grid;place-items:center;height:4.2rem;border-radius:.7rem}
-.sticker-pick button:hover{background:rgba(59,51,39,.08)}
-.sticker-pick .sticker{font-size:2.6rem}
+.sticker-pick{display:none;padding:.8rem .8rem .5rem;border-radius:1.2rem;background:rgba(241,232,214,.97);color:var(--paper-mid);box-shadow:0 .35rem 1.4rem #0005}
+.sticker-pick:popover-open{display:block}
+.sticker-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:.4rem}
+.sticker-grid button{display:grid;place-items:center;height:4.8rem;border-radius:.7rem}
+.sticker-grid button:hover,.sticker-grid button:focus-visible{background:rgba(59,51,39,.12)}
+.sticker-pick .sticker{width:4.2rem;height:4.2rem;border-radius:.5rem}
+.sticker-pages,.sticker-dots{display:flex;align-items:center;justify-content:center}
+.sticker-pages{margin-top:.35rem;gap:.35rem}
+.sticker-pages button{display:grid;place-items:center;width:2.3rem;height:2.1rem;border-radius:.55rem}
+.sticker-pages button:disabled{opacity:.32;cursor:default}
+.sticker-pages button:enabled:is(:hover,:focus-visible){background:rgba(59,51,39,.07);color:var(--paper-ink)}
+.sticker-pages .i{width:1.15rem;height:1.15rem;stroke-width:1.25}
+.sticker-pages>button:last-child .i{transform:rotate(180deg)}
+.sticker-dots button{width:1.65rem}
+.sticker-dots button::before{content:"";width:.4rem;height:.4rem;border-radius:50%;background:var(--paper-soft);opacity:.55}
+.sticker-dots [aria-pressed=true]::before{background:var(--paper-ink);opacity:1;transform:scale(1.3)}
 .connection-form .fld label,.connection-form .fld input,.connection-form .fld select{display:block;width:100%}
 .connection-form .fld input,.connection-form .fld select{margin-top:.3rem}
 .model-settings,.connection-form{display:flex;flex-direction:column;gap:1rem}
@@ -646,6 +662,8 @@ body:has(#ws:not([hidden])) .focus-dial{font-size:max(15px,1.42rem)}
 .result-menu button{display:flex;align-items:center;gap:.6rem;width:100%;padding:.45rem .75rem;text-align:left;overflow-wrap:anywhere}
 .result-menu button:hover,.result-menu button:focus-visible{background:var(--paper-line)}
 [data-result].wb{display:block;flex:0 1 auto;overscroll-behavior:contain}
+[data-result][aria-busy="true"]{flex-basis:var(--preview-height,100dvh)}
+[data-result].wb[aria-busy="true"]:empty::before{content:"正在读取成果…";display:block;padding:3rem 1rem;text-align:center;color:var(--paper-faint)}
 [data-result]>.doc{max-width:76ch;margin:auto;padding:1.25rem 1.5rem 1.6rem;overflow-wrap:anywhere}
 .plain-text{white-space:pre-wrap}
 .reload-error{padding:.5rem 1rem;color:var(--rose);font-size:.93rem}

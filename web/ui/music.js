@@ -10,7 +10,7 @@ export function trackFrom(file) {
   return cut > 0 ? { file, artist: name.slice(0, cut).trim(), title: name.slice(cut + 3).trim() } : { file, artist: '', title: name };
 }
 
-export function createMusic({ desktop, api, onChange, onOpenCrt }) {
+export function createMusic({ desktop, api, onChange }) {
   const row = document.getElementById('music');
   const audio = new Audio();
   let volume = .3;
@@ -33,7 +33,7 @@ export function createMusic({ desktop, api, onChange, onOpenCrt }) {
     const track = tracks[index];
     row.hidden = !track;
     if (!track) return;
-    row.innerHTML = `<span class="tt" data-crt title="在 CRT 上选歌"><b>${esc(track.title)}</b><span>${esc(track.artist)}</span></span>
+    row.innerHTML = `<span class="tt"><b>${esc(track.title)}</b><span>${esc(track.artist)}</span></span>
       <span class="ctl"><button data-m="prev" title="上一首">${icon('prev')}</button><button class="pp" data-m="pp" title="${audio.paused ? '播放' : '暂停'}">${icon(audio.paused ? 'play' : 'pause', '')}</button><button data-m="next" title="下一首">${icon('next')}</button></span>
       <span class="bar"><i style="width:${(state().progress * 100).toFixed(2)}%"></i></span>`;
   }
@@ -61,7 +61,6 @@ export function createMusic({ desktop, api, onChange, onOpenCrt }) {
     render(); onChange(state()); report();
   }
   row.addEventListener('click', event => {
-    if (event.target.closest('[data-crt]')) return onOpenCrt();
     const m = event.target.closest('[data-m]')?.dataset.m;
     if (m === 'pp') audio.paused ? audio.play().catch(() => {}) : audio.pause();
     if (m === 'next') void play(index + 1);

@@ -11,7 +11,7 @@ import { loadConfig } from '../dist/config.js';
 import { closePreview, openPreview, resultOpenPath, servePreview } from './preview.js';
 import { desktopPomodoro } from './pomodoro.js';
 import { desktopPresence } from './presence.js';
-import { events, request, sendTyping } from '../dist/client.js';
+import { events, request, sendRoomAction, sendTyping } from '../dist/client.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Own name, so preferences live in their own user-data folder.
@@ -82,6 +82,7 @@ function serve() {
     if (url.hostname !== 'app') return servePreview(requestInfo);
     const [mount, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     const dir = ['/dist/preview.js', '/dist/model-limits.js'].includes(url.pathname) ? join(root, 'dist') :
+      url.pathname === '/shared/stickers.json' ? join(root, 'shared') :
       mount === 'music' ? musicFolder() : Object.hasOwn(base, mount) && base[mount];
     if (!dir) return new Response('not found', { status: 404 });
     const file = resolve(dir, rest.join('/') || 'index.html');
@@ -119,7 +120,9 @@ function handle(channel, action) {
 
 handle('api:request', async (_event, path, body) => {
   if (typeof path !== 'string' || !path.startsWith('/')) throw new Error('无效的请求路径');
-  if (path === '/typing') return sendTyping(config.dataDir, body?.draft, composerId);
+  if (path === '/typing') return sendTyping(config.dataDir, body, composerId);
+  // Visibility can change while the window or backend is already closing.
+  if (path === '/room-action') return composerId ? sendRoomAction(config.dataDir, body?.action, composerId).catch(() => null) : null;
   return request(config.dataDir, path, body, 60000);
 });
 handle('music:list', async () => {

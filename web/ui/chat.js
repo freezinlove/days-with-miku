@@ -4,7 +4,7 @@
 import { deliveryContext } from './chat-results.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { plainLine, segments } from './segments.js';
-import { stickerHtml, stickers, stickerTag, stickerText } from './stickers.js';
+import { mountStickerPicker, stickerHtml, stickerTag } from './stickers.js';
 
 const icon = id => `<svg class="i"><use href="#${id}"/></svg>`;
 const failed = { failed: '这一轮没有完成', stopped: '已停止', interrupted: '后台重启，这一轮被中断' };
@@ -94,7 +94,7 @@ function domain(url) {
 const bareUrls = html => html.replace(/<a data-href="(https?:[^"]+)">\1<\/a>/g,
   (_, url) => `<a class="lk" data-href="${url}" title="${url}">${esc(domain(url.replaceAll('&amp;', '&')))}</a>`);
 
-export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, onHer }) {
+export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, onHer, currentAction }) {
   const $ = id => document.getElementById(id);
   const chat = $('chat'), stream = $('stream'), input = $('input'), ctxRow = $('ctx'), comp = $('comp');
   const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
@@ -188,7 +188,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
         `<div class="bub">${words.ref ? `<span class="rf">${words.ref}</span>` : ''}${withPathChips(words.text || '（看一下这些批注）')}</div>`) });
     };
     // After a message has gone, text in the box means the user is writing the next one: she waits, and says so.
-    const userTyping = waitingForUser() && draft;
+    const userTyping = waitingForUser() && typing.draft;
     revealing = false;
     // Messages read in the order they appeared: a message sent while she was still writing another
     // reply stays above that reply. Each run is split where her reply begins; her part is placed by
@@ -496,8 +496,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     } catch (error) { system(error.message); }
   });
 
-  // ---- draft: whether the box holds text. While it does, she waits for the message to be sent. ----
-  let draft = false, revealing = false, reporting = false, reportAgain = false, draftRetry;
+  // Report only the current composer facts. Retries reuse the original interaction times.
+  let typing = { draft:false }, clearedAt, pickerAt;
+  let revealing = false, reporting = false, reportAgain = false, draftRetry;
   // She is waiting on the user: a sent message is queued for her and she is not in the middle of a turn.
   const waitingForUser = () => {
     const runs = store.companionRuns();
@@ -509,9 +510,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     reporting = true;
     do {
       reportAgain = false;
-      try { await api('/typing', { draft }); }
+      try { await api('/typing', typing); }
       catch {
-        // Only the idempotent draft flag gets a second attempt. Reconnect sends a fresh snapshot.
+        // Only the idempotent input state gets a second attempt.
         if (retry && !reportAgain) draftRetry = setTimeout(() => {
           if (store.state.connected) void reportDraft(false);
         }, 250);
@@ -520,21 +521,23 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     } while (reportAgain);
     reporting = false;
   }
-  function syncDraft(force = false) {
-    const next = !!input.value.trim();
-    // Clearing the composer for a click must not release an older waiting turn before the POST lands.
-    if (!force && !next && sending.length) return;
-    if (next === draft && !force) return;
-    draft = next;
+  function syncDraft({ edited = false, reconnect = false } = {}) {
+    const draft = !!input.value.trim();
+    if (edited && !draft && typing.draft) clearedAt = Date.now();
+    // An automatic clear must not release a waiting turn before the message POST lands.
+    if (!draft && !pickerAt && sending.length && !reconnect) return;
+    if (!reconnect && draft === typing.draft && clearedAt === typing.clearedAt && pickerAt === typing.pickerAt) return;
+    const changed = draft !== typing.draft;
+    typing = { draft, clearedAt, pickerAt };
     void reportDraft();
-    if (!force) render(store.state);
+    if (changed && !reconnect) render(store.state);
   }
   store.subscribe((state, events = []) => {
     // A new connection may be a restarted backend: tell it again.
     if (events.some(event => event.type === 'snapshot')) {
       loadingPage = undefined;
       pageError = false;
-      syncDraft(true);
+      syncDraft({ reconnect:true });
     }
     // Worker previews belong in the task panel. Never skip a mixed batch with a notice or dialog.
     if (events.length && events.every(e => e.sessionId && e.sessionId !== state.companionId && !e.storageError &&
@@ -576,7 +579,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     const ordinary = label ? `<div class="annotation-item"><span class="tx">${label}</span><button class="x" data-clear title="移除引用">${icon('x')}</button></div>` : '';
     const saved = unsent.map(({value,ctx,files,sticker},i) => {
       const name = value || ctx?.quote || ctx?.file || ctx?.annotations?.[0]?.file || (files.length ? baseName(files[0].path) : '任务引用');
-      return `<div class="annotation-item"><button class="tx" data-restore-draft="${i}">${sticker ? '重发表情 · '+esc(stickerTag(value)) : '取回草稿 · '+esc(name)}</button>
+      return `<div class="annotation-item"><button class="tx" data-restore-draft="${i}">${sticker ? '重发表情 '+stickerHtml(stickerTag(value)) : '取回草稿 · '+esc(name)}</button>
         <button class="x" data-dismiss-draft="${i}" aria-label="丢弃这条草稿">${icon('x')}</button></div>`;
     }).join('');
     ctxRow.innerHTML = icon(mark) + '<div class="annotation-list">'+saved+rows+ordinary+attachmentRow+'</div>';
@@ -633,7 +636,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (stick) { pinned = true; stream.scrollTop = stream.scrollHeight; }
   }
   // Writing keeps the newest messages in view.
-  input.addEventListener('input', () => { pinned = true; latest.hidden = true; autosize(); syncDraft(); });
+  input.addEventListener('input', () => { pinned = true; latest.hidden = true; autosize(); syncDraft({ edited:true }); });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send(); }
   });
@@ -689,14 +692,19 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     catch (error) { system(error.message); }
   });
 
-  // Stickers: ten emotion tags. Picking one sends it at once, like any other message.
-  picker.innerHTML = stickers.map(([tag]) => `<button data-sticker="${tag}" title="${tag}">${stickerHtml(tag)}</button>`).join('');
-  picker.onclick = event => {
-    const tag = event.target.closest('[data-sticker]')?.dataset.sticker;
-    if (!tag) return;
+  const picking = () => { pickerAt = Date.now(); syncDraft(); };
+  picker.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') return picking();
+    if (pickerAt === undefined) return; // A selection closes the popover as part of sending.
+    pickerAt = undefined;
+    if (!input.disabled) clearedAt = Date.now();
+    syncDraft();
+  });
+  mountStickerPicker(picker, text => {
+    pickerAt = undefined;
     picker.hidePopover();
-    send(stickerText(tag));
-  };
+    send(text);
+  }, picking);
 
   function takeDraft() {
     const ctx = context?.annotations?.length ? { ...context,
@@ -716,6 +724,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (input.disabled) return;
     const item = sticker ? { value: sticker, sticker: true, ctx: null, files: [] } : takeDraft();
     if (!item.value.trim() && !item.ctx?.quote && !item.ctx?.annotations?.length && !item.files.length) return;
+    // Capture before waiting for screenshots, prior receipts or the phone reaction.
+    item.roomAction = currentAction?.();
     sending.push(item);
     // Reserve this exact draft until its receipt. Changes from here belong to the next click.
     if (!sticker) {
@@ -726,7 +736,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     }
     if (sending.length === 1) void submit();
   }
-  async function post({value,ctx,files}) {
+  async function post({value,ctx,files,roomAction}) {
     let text = value.trim();
     // A quote from a file outside any task names that file, so she knows where it came from.
     if (ctx?.quote) text = [(ctx.taskId || !ctx.file ? '' : ctx.file + ' 里的') + `「${ctx.quote}」`, ctx.note, text].filter(Boolean).join('\n');
@@ -741,6 +751,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       (groups.length > 1 ? '（截图 '+shots[i].split(/[\\/]/).pop()+'）' : '') +
       (n.sel ? ' [' + n.sel + ']' : '') + '：' + (n.text || '见截图')));
     const body = { text: text || '看一下这些附件', attachments:[...files.map(file => file.path),...shots] };
+    if (roomAction) body.roomAction = roomAction;
     if (!body.attachments.length) delete body.attachments;
     if (ctx?.taskId) {
       body.context = { taskId: ctx.taskId, file: ctx.file || (groups.length === 1 ? groups[0].file : undefined), step: ctx.step, notes };

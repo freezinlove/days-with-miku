@@ -4,7 +4,7 @@ import type { AppTool } from '../harness/index.js';
 import type { RunStatus, ScheduleRecord, WorkService } from '../work/index.js';
 import { duration, localTime } from './life.js';
 export { companionRole, loadCompanionPrompt } from './prompt.js';
-export { environmentLine, ownTimeRole, ownTimeInput, outreachInput, outreachOpening, greetingInput, focusInput, ownTimeMaterial, stepText, localTime, duration,
+export { environmentLine, parseRoomAction, ownTimeRole, ownTimeInput, outreachInput, outreachOpening, greetingInput, focusInput, ownTimeMaterial, stepText, localTime, duration,
   type EnvironmentFacts, type OwnTimeMood, type PendingItem, type ItemProject, type FocusNode } from './life.js';
 export { PersonalNotes, reflectionPrompt, contextSummaryPrompt, contextSummaryShorten, contextSummaryLimit,
   contextSummaryInput, contextSummaryNote, contextSummaryFallback, contextSources } from './memory.js';

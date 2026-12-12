@@ -66,7 +66,7 @@ for (const [turns, workers] of [[500, 500], [10000, 0], [50000, 0]]) {
       assert.equal(next, 0);
     }
     assert.equal(work.snapshot().runs.length, workers + turns);
-    work.typing(true);
+    work.typing({ draft:true });
     const send = performance.now();
     await work.send(parentSessionId, 'queued');
     const sendMs = elapsed(send);

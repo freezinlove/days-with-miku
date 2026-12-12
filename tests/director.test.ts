@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Director, sleepChance, timing } from '../web/director/director.js';
+import { Director, roomAction, sleepChance, timing } from '../web/director/director.js';
 import { actionRoutes } from '../scene/performance.js';
 
 const base = { workers: 0, companionRunning: false, companionStreaming: false, inputBusy: false, panelOpen: false, hour: 14 };
 const ready = (action: string, camera = 'main') => ({ action, ready: true, camera: { target: camera } });
 const legal = (action: string, id?: string) => !id || (actionRoutes as Record<string, { id: string }[]>)[action]!.some(edge => edge.id === id);
+
+test('visible clips describe what she is doing, not the next camera or animation destination', () => {
+  const groups = {
+    idle:['seated-idle','idle-message'], busy:['typing','idle-to-typing'], handheld:['handheld-pickup','handheld-play','handheld-message'],
+    dozing:['fall-asleep','sleep-breathing'], waking:['sleep-message','wake-up','wake-to-phone'], phone:['phone-reading','phone-reply'],
+    thinking:['chin-rest'], listening:['headphone-listen'], yawning:['recline-and-yawn'],
+  };
+  for (const [action,clips] of Object.entries(groups)) for (const clip of clips) assert.equal(roomAction(clip),action);
+  assert.equal(roomAction('unknown'),null);
+  assert.equal(roomAction(undefined),null);
+});
 
 test('every exit the director picks is a legal exit of the current loop', () => {
   const director = new Director({ random: () => .5 });

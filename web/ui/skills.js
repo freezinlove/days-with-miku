@@ -148,8 +148,6 @@ function filesHtml(files) {
 
 const footFor = {
   pending: ['<button class="b1" data-do="approve">用这个</button><button class="b2" data-do="reject">先不用</button>', '先不用：不改文件，记在「先不用的」里。'],
-  // Undoing a new way of working deletes it; undoing a change puts the files back.
-  applied: created => [`<button class="b2" data-do="undo">${created ? '删掉这个做法' : '撤销这次改动'}</button>`, ''],
   applying: ['<button class="b1" data-do="approve">继续启用</button>', '上次启用没有做完，继续会把剩下的文件改好。'],
   reverting: ['<button class="b1" data-do="undo">继续恢复</button>', '上次恢复没有做完，继续会把剩下的文件改回去。'],
 };
@@ -174,10 +172,15 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
           const created = files.length > 0 && files.every(file => file.added);
           const main = created ? files.find(file => /(^|[\\/])SKILL\.md$/i.test(file.name)) : undefined;
           const doc = main && markdown(main.lines.map(line => line[1].slice(2)).join('\n').replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim());
-          const foot = footFor[c.status];
-          const [buttons, explain] = (typeof foot === 'function' ? foot(created) : foot) || [];
+          const [buttons, explain] = footFor[c.status] || [];
+          // Undoing a new skill deletes it. For an edit, undo restores the previous files.
+          const label = created ? '删除这个做法' : '撤销这次改动';
+          const right = c.status === 'applied' ? `<button class="ib${created ? ' danger' : ''}" data-do="undo"
+            ${created ? `data-confirm="删除做法「${esc(c.title || c.name)}」？"` : ''} aria-label="${label}" title="${label}">${icon(created ? 'trash' : 'undo')}</button>` : '';
           const sources = (c.sources || []).map(s => `<button class="link" data-source-task="${esc(s.sessionId)}">「${esc(s.title || '一项任务')}」</button>`).join('、');
-          rerender(el, () => { el.innerHTML = header({ title: c.title || c.name, back: true, sub: c.title && c.title !== c.name ? esc(c.name) : '' }) + `<div class="wb"><div class="pad skill-detail">
+          rerender(el, () => { el.innerHTML = header({ title: c.title || c.name, back: true, right, sub: c.title && c.title !== c.name ? esc(c.name) : '' }) + `
+            ${right ? '<div class="pad bad" data-note role="alert" hidden></div>' : ''}
+            <div class="wb"><div class="pad skill-detail">
             ${created ? `<p class="from">新建的做法${sources ? ' · 来自 ' + sources : ''}</p>` : ''}
             <div class="why"><small>她的理由</small><p class="note-her">${esc(c.rationale || c.reason)}</p></div>
             ${sources && !created ? `<p class="from">来自 ${sources}</p>` : ''}
@@ -201,8 +204,10 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
       el.onclick = async event => {
         const source = event.target.closest('[data-source-task]');
         if (source) return onOpenTask(source.dataset.sourceTask);
-        const action = event.target.closest('[data-do]')?.dataset.do;
+        const button = event.target.closest('[data-do]');
+        const action = button?.dataset.do;
         if (!action || busy) return;
+        if (button.dataset.confirm && !window.confirm(button.dataset.confirm)) return;
         busy = true;
         el.querySelectorAll('[data-do]').forEach(button => { button.disabled = true; });
         try {
@@ -214,7 +219,7 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
           busy = false;
           el.querySelectorAll('[data-do]').forEach(button => { button.disabled = false; });
           const note = el.querySelector('[data-note]');
-          note.textContent = error.message; note.classList.add('bad');
+          note.textContent = error.message; note.classList.add('bad'); note.hidden = false;
         }
       };
       const unsubscribe = store.subscribe((_state, events = []) => { if (events.some(live)) void load(); });

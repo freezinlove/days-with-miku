@@ -20,15 +20,21 @@ export async function mountPlayer(holder,kind) {
   return holder.querySelector(kind);
 }
 
-export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,scrollTop = 0, pagePosition,onMissing}) {
+export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,previousHeight,scrollTop = 0, pagePosition,onMissing}) {
   let closed = false, url, detach, media, reading, refreshError, hasText = false;
   const kind = fileKind(file), isText = ['table','document','code'].includes(kind);
+  // Keep the list or previous tab's space until this preview can size itself.
+  holder.setAttribute('aria-busy','true');
+  if (previousHeight) holder.style.setProperty('--preview-height', previousHeight + 'px');
+  const ready = () => holder.removeAttribute('aria-busy');
   function unsupported() {
+    ready();
     holder.className = 'wb';
     holder.innerHTML = '<div class="file-state"><b>暂不支持预览此格式</b><button data-file-open="folder">在资源管理器中显示</button></div>';
   }
   function failure(message) {
     if (closed) return;
+    ready();
     holder.className = 'wb';
     const missing = message.startsWith('原位置找不到');
     onMissing(missing);
@@ -60,6 +66,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,s
       }
       canvas.innerHTML = kind === 'page' ? '<iframe class="page-frame" title="网页成果" sandbox="allow-scripts allow-same-origin"></iframe>' : '<img class="page-img" alt="图片成果">';
       const surface = canvas.firstElementChild;
+      surface.addEventListener('load',ready,{once:true});
       if (kind === 'image') surface.addEventListener('load',() => {
         holder.style.aspectRatio = surface.naturalWidth+' / '+surface.naturalHeight;
       });
@@ -85,12 +92,13 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,s
       holder.className = 'media-result ' + kind;
       media = await mountPlayer(holder,kind);
       if (closed) return;
+      media.addEventListener('loadedmetadata',ready,{once:true});
       media.onplay = () => onPlayback(true);
       media.onpause = media.onended = () => onPlayback(false);
       media.onerror = () => { onPlayback(false); unsupported(); };
       media.src = url;
     } else if (kind === 'pdf') {
-      detach = showPdf(holder,url,error => failure('无法读取 PDF：' + error.message));
+      detach = showPdf(holder,url,error => failure('无法读取 PDF：' + error.message),ready);
     } else if (isText) await showText();
     else unsupported();
   }
@@ -131,6 +139,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,s
       if (signal.aborted) return;
       const top = hasText ? holder.scrollTop : scrollTop;
       refreshError?.remove();
+      ready();
       if (kind === 'table') showTable(text, top);
       else if (hljs) {
         const language = file.split('.').pop().toLowerCase();

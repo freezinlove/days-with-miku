@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import type { ConnectionInfo, ServerEvent, TypingReceipt, TypingRequest } from './protocol.js';
+import type { ConnectionInfo, RoomAction, RoomActionRequest, ServerEvent, TypingReceipt, TypingRequest, TypingState } from './protocol.js';
 
 export function connection(dataDir: string): ConnectionInfo {
   try { return JSON.parse(readFileSync(resolve(dataDir, 'server.json'), 'utf8')); }
@@ -38,8 +38,13 @@ export async function request<T = unknown>(dataDir: string, path: string, body?:
   return result;
 }
 
-export function sendTyping(dataDir: string, draft: boolean, composerId: string): Promise<TypingReceipt> {
-  return request<TypingReceipt>(dataDir, '/typing', { draft, composerId } satisfies TypingRequest);
+export function sendTyping(dataDir: string, state: TypingState, composerId: string): Promise<TypingReceipt> {
+  const { draft, clearedAt, pickerAt } = state;
+  return request<TypingReceipt>(dataDir, '/typing', { draft, clearedAt, pickerAt, composerId } satisfies TypingRequest);
+}
+
+export function sendRoomAction(dataDir: string, action: RoomAction | null, composerId: string) {
+  return request(dataDir, '/room-action', { action, composerId } satisfies RoomActionRequest, 2500);
 }
 
 export async function events(dataDir: string, receive: (event: ServerEvent) => void, signal: AbortSignal,

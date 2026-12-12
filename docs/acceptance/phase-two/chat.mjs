@@ -11,11 +11,11 @@ async function check(root) {
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   const expect = (ok, name) => { if (!ok) throw Error(name); };
   $('#loading').hidden = true;
-  const sent = [], typing = [];
+  const sent = [], typing = [], signals = [];
   let hold, waitForTyping, file, sounds = 0, failures = 0;
   const api = async (path, body) => {
     if (path === '/typing') {
-      typing.push(body.draft);
+      typing.push(body.draft); signals.push(body);
       if (failures) { failures--; throw Error('typing unavailable'); }
       return waitForTyping?.promise;
     }
@@ -24,7 +24,8 @@ async function check(root) {
     return hold?.promise;
   };
   const desktop = { files: { pick: async () => [file] } };
-  const chat = createChat({ store, api, desktop, onSent() {}, onHer() { sounds++; } });
+  let action = 'dozing';
+  const chat = createChat({ store, api, desktop, currentAction:() => action, onSent() {}, onHer() { sounds++; } });
   store.setConnected(true);
   $('#chat-open').click();
   const input = $('#input');
@@ -50,12 +51,31 @@ async function check(root) {
   write('typing'); await tick();
   failures = 1; write(''); await settle();
   expect(typing.slice(-3).join() === 'true,false,false', 'missed clear was not resynchronized');
+  expect(signals.at(-1).clearedAt > 0 && signals.at(-1).clearedAt === signals.at(-2).clearedAt, 'clear retry changed time');
   const before = typing.length;
   failures = 1; write('typing'); await tick(); write(''); await settle();
   expect(typing.slice(before).join() === 'true,false', 'outdated retry after input changed');
   failures = 2; write('typing'); await settle();
   expect(typing.length === before + 4 && !sent.length, 'retry loop or repeated message');
   write(''); await tick();
+  expect($('#attach-btn').nextElementSibling === $('#sticker-btn') && $('#sticker-btn').nextElementSibling === input, 'composer order');
+  $('#sticker-btn').click(); await tick();
+  const opened = signals.at(-1).pickerAt;
+  expect(opened && !signals.at(-1).draft && $('.sticker-pages > button').disabled, 'opening picker');
+  const reports = signals.length;
+  $('.sticker-dots button').click();
+  $('[data-sticker]').dispatchEvent(new MouseEvent('mousemove', {bubbles:true}));
+  expect(signals.length === reports, 'hover or current page extended wait');
+  $('.sticker-pages > button:last-child').click(); await tick();
+  const paged = signals.at(-1).pickerAt;
+  expect(paged > opened && !$('[data-sticker="20"]').hidden && !sent.length, 'arrow did not renew wait');
+  connect(); await tick();
+  expect(signals.at(-1).pickerAt === paged, 'reconnect changed picker time');
+  $('.sticker-dots button').click(); await tick();
+  expect(signals.at(-1).pickerAt > paged && !$('[data-sticker="01"]').hidden, 'dot did not renew wait');
+  $('#sticker-pick').hidePopover(); await tick();
+  const dismissed = signals.at(-1).clearedAt;
+  expect(!signals.at(-1).pickerAt && dismissed >= paged, 'dismiss did not restart normal wait');
   write('first');
   connect(); await tick();
   expect(typing.slice(-2).join() === 'true,true', 'resync live draft');
@@ -90,24 +110,29 @@ async function check(root) {
   enter(true); await tick();
   expect(!sent.length, 'IME');
   hold = Promise.withResolvers();
-  enter(); enter(); send(); await first; await tick();
+  enter(); enter(); send(); action = 'waking'; await first; await tick();
   expect(sent.length === 1 && !input.value && typing.at(-1) && $('#send-btn').ariaBusy === 'true', 'duplicate or early release');
   write('second'); await add('two.txt');
   const second = note('note two');
-  send(); write('third'); enter(); write('still editing');
+  send(); action = 'phone'; write('third'); enter(); write('still editing');
   await second; await tick();
   expect(shots.join() === '1note one,1note two' && !marks(), 'mixed marks or numbering in capture');
   expect(sent.length === 1, 'ordered send');
   hold.resolve(); hold = null; await tick();
   expect(sent.map(m => m.text).join() === 'first,second,third' && input.value === 'still editing', 'lost text');
+  expect(signals.at(-1).clearedAt === dismissed, 'sending counted as manual clear');
+  expect(sent.map(m => m.roomAction).join() === 'dozing,waking,phone', 'actions sampled after screenshot or receipt');
   expect(sent[0].attachments.join() === 'one.txt,shot-1.png' && sent[1].attachments.join() === 'two.txt,shot-2.png' &&
     !sent[2].attachments && !sent[2].context, 'crossed attachments');
   expect(sent[0].context.notes.join() === 'demo.html：note one' && sent[1].context.notes.join() === 'demo.html：note two' &&
     !draft.notes.length, 'overlapping annotations');
   chat.reference({taskId:task.id,file:'data.csv'});
   await add('three.txt');
-  $('[data-sticker]').click(); await tick();
-  expect(sent.length === 4 && sent[3].text.startsWith('[表情:') && !sent[3].context && !sent[3].attachments &&
+  $('#sticker-btn').click(); await tick();
+  expect(signals.at(-1).draft && signals.at(-1).pickerAt, 'picker lost text draft');
+  $('[data-sticker="01"] img').click(); await tick();
+  expect(signals.at(-1).draft && !signals.at(-1).pickerAt && signals.at(-1).clearedAt === dismissed, 'selection counted as dismissal');
+  expect(sent.length === 4 && sent[3].text === '[表情:01]' && !sent[3].context && !sent[3].attachments &&
     chat.context().file === 'data.csv' && input.value === 'still editing', 'sticker content');
   hold = Promise.withResolvers();
   await note('recover first'); send();
@@ -144,6 +169,7 @@ async function check(root) {
   hold.reject(Error('未接收')); hold = null; await tick();
   expect(sent.length === 8 && document.querySelectorAll('[data-restore-draft]').length === 2, 'failed to pause sticker');
   const retrySticker = () => [...document.querySelectorAll('[data-restore-draft]')].find(b => b.textContent.includes('重发表情'));
+  expect(retrySticker()?.querySelector('img')?.src.endsWith('/01.jpg'), 'wrong unsent sticker');
   chat.setEnabled(false, 'unavailable'); retrySticker()?.click(); await tick();
   expect(sent.length === 8 && retrySticker(), 'disabled retry');
   chat.setEnabled(true); retrySticker().click(); await tick();
@@ -196,7 +222,15 @@ async function check(root) {
   document.dispatchEvent(new Event('visibilitychange'));
   expect(shows('WORK_ANSWER'), 'hidden scene held a reply');
   delete document.hidden;
-  return 'PASS typing, disabled, IME, ordered clicks, materials, uncertain receipt, retry, reply timing';
+  const past = { sessionId:main.id, source:'user', status:'returned', startedAt:'2026-01-01T00:00:00Z', directives:[] };
+  store.prependHistory({ runs:[
+    { ...past, id:'old', input:'[表情:困]', result:'[表情:收到]' },
+    { ...past, id:'new', input:'[表情:19]', result:'[表情:20]' },
+  ] });
+  await tick();
+  expect($('#stream .me span.sticker')?.textContent === '😪' && $('#stream .her span.sticker')?.textContent === '👌', 'named history');
+  expect($('#stream .me img.sticker')?.src.endsWith('/19.jpg') && $('#stream .her img.sticker')?.src.endsWith('/20.jpg'), 'numbered history');
+  return 'PASS typing, disabled, IME, ordered clicks, materials, uncertain receipt, retry, reply timing, sticker history';
 }
 
 checkWindow(check);

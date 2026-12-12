@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 import { Arcade } from '../src/arcade.js';
 import { loadConfig } from '../src/config.js';
 import { request } from '../src/client.js';
-import type { PendingItem } from '../src/companion/index.js';
+import { environmentLine, type PendingItem } from '../src/companion/index.js';
 import { Pomodoro } from '../src/pomodoro.js';
 import { startServer } from '../src/server.js';
 import { WorkService, type WorkEvent } from '../src/work/index.js';
@@ -18,6 +18,14 @@ import { ControlledFactory, temporary, until } from './helpers.js';
 
 const min = 60_000;
 const hour = 60 * min;
+test('headphone gesture describes listening to music only during actual playback', () => {
+  const facts = { now:new Date(), here:true, roomAction:'listening' as const };
+  const song = { title:'歌', file:'song.flac', playing:false };
+  assert.match(environmentLine({...facts,listening:song}),/对方暂停在.*我正扶着耳机。/);
+  assert.match(environmentLine({...facts,listening:{...song,playing:true}}),/我正扶着耳机听音乐/);
+  assert.doesNotMatch(environmentLine(facts),/听音乐/);
+});
+
 const model = { provider: 'fixture', id: 'fixture' };
 const arcadeItem = { kind: 'arcade', game: 'solder', gameName: '焊点', who: 'her', score: 50,
   beaten: { holder: 'her', score: 40 } } as const;
@@ -132,8 +140,13 @@ test('own-time waits for a model, off/low settings, idle chats, running and queu
 test('own-time is detached, emits real steps, keeps working while chat and worker start, and publishes a log and links', async () => {
   const f = life();
   try {
-    await f.here(); f.tick(hour);
+    f.work.reportRoomAction('idle');
+    await f.here();
+    assert.match(f.factory.inputs.at(-1)!.text, /我正坐在桌前发呆/);
+    f.work.reportRoomAction('busy');
+    f.tick(hour);
     const own = await f.own();
+    assert.match(f.factory.inputs.find(i => i.id === own.id)!.text, /我正在电脑前忙着/);
     const project = f.tmp.dir('state/companion-workspace/studio/walkman');
     const file = join(project, 'notes.md');
     writeFileSync(file, 'artifact');

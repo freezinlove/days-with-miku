@@ -62,6 +62,10 @@ export type PresenceState = 'here' | 'away';
 export interface PresenceRequest { state: PresenceState; restored?: boolean }
 /** POST /listening from the page. Memory only; an empty file clears it. */
 export interface ListeningRequest { file: string; title: string; artist?: string; playing: boolean }
+/** Desktop-only action, also sampled as roomAction on POST /messages at send time. */
+export type RoomAction = 'idle' | 'busy' | 'handheld' | 'dozing' | 'waking' | 'phone' | 'thinking' | 'listening' | 'yawning';
+/** POST /room-action. Null clears the visible action for this desktop connection. */
+export interface RoomActionRequest { action: RoomAction | null; composerId: string }
 /** GET and POST /own-time. */
 export type OwnTimeLevel = 'off' | 'low' | 'normal';
 export interface OwnTimeSettings { level: OwnTimeLevel }
@@ -85,8 +89,15 @@ export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, Ses
 /** GET and POST /about-you: the whole of memory/about-you.md. */
 export interface AboutYou { text: string; }
 export interface AboutYouEdit extends AboutYou { expected: string; }
-/** POST /typing reports whether the composer contains a draft, only when that changes. */
-export interface TypingRequest { draft: boolean; composerId: string; }
+/** Local event times make retries and reconnects idempotent. Never include draft text. */
+export interface TypingState {
+  draft: boolean;
+  /** The user erased the draft or dismissed the picker without sending. */
+  clearedAt?: number;
+  /** Open or last actual page change, omitted when the picker is closed. */
+  pickerAt?: number;
+}
+export interface TypingRequest extends TypingState { composerId: string; }
 export interface TypingReceipt { ok: true; }
 export type { ScheduleInput, ScheduleRecord } from './work/index.js';
 export interface ResourceItem {
