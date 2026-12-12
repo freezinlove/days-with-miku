@@ -8,7 +8,7 @@ import sys
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import distance_transform_edt, maximum_filter
 
 ROOT=Path(__file__).resolve().parents[1]
 ART=ROOT/"animation"
@@ -53,13 +53,24 @@ def pack_daylight_exterior(room, output):
         step=size//intervals
         sample=np.minimum(np.arange(width)*step,size-1)
         depth=np.max(np.abs(vertices-origin),axis=1).reshape(width,width)
-        on_building=alpha[np.ix_(sample,sample)]>=128
+        # Newly drawn roof props can cover a sample that was sky in the
+        # original depth bake. Extend the nearest real facade under them.
+        on_building=(alpha[np.ix_(sample,sample)]>=128) & (depth<3999)
         if not on_building.any():
             raise ValueError(f"Daylight city tile {index} has no depth samples")
         nearest=distance_transform_edt(~on_building,return_distances=False,return_indices=True)
         depth=depth[tuple(nearest)]
-        active=alpha.reshape(intervals,step,intervals,step).max(axis=(1,3))>0
-        relief.append({"depth":np.rint(depth).astype(int).ravel().tolist(),"cells":np.flatnonzero(active).tolist()})
+        # Coverage, including antennas, stays in the full-resolution alpha.
+        # The grid only supplies parallax on camera moves. Collapse a flat tile
+        # to four corners and sample distant buildings at most every 16 pixels.
+        depth=np.minimum(np.rint(depth),3900).astype(int)
+        stride=intervals if depth.min()==depth.max() else (2 if step==8 else 1)
+        row=intervals//stride
+        block=step*stride
+        # Retain the support of the linear texture filter at cell boundaries.
+        active=maximum_filter(alpha,3).reshape(row,block,row,block).max(axis=(1,3))>0
+        relief.append({"stride":stride,"depth":depth[::stride,::stride].ravel().tolist(),
+                       "cells":np.flatnonzero(active).tolist()})
 
         # Give transparent edge samples their neighbouring building colour, keeping
         # the renderer's coverage intact through texture filtering and mipmaps.

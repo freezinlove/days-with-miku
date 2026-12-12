@@ -59,6 +59,32 @@ function projectExterior(positions,origin,depth) {
   }
 }
 
+function cityMaterial(map, projected) {
+  const options={side:T.DoubleSide,transparent:true,depthWrite:false,forceSinglePass:true};
+  if (!projected) return new T.MeshBasicMaterial({...options,map,alphaTest:.003});
+  // Each tile is a projection from the original room camera. Interpolating
+  // ordinary UVs would bend window rows at jumps in the reduced depth grid.
+  return new T.ShaderMaterial({
+    ...options,
+    uniforms:{cityMap:{value:map}},
+    vertexShader:`
+      attribute vec3 captureUV;
+      varying vec3 projectedUV;
+      void main() {
+        projectedUV = captureUV;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+      }`,
+    fragmentShader:`
+      uniform sampler2D cityMap;
+      varying vec3 projectedUV;
+      void main() {
+        gl_FragColor = texture2D(cityMap, projectedUV.xy / projectedUV.z);
+        if (gl_FragColor.a < .003) discard;
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
 async function layerExterior(mesh,tex,exterior) {
   const index=mesh.userData.exterior;
   const tile=exterior.tiles[index];
@@ -69,21 +95,33 @@ async function layerExterior(mesh,tex,exterior) {
   const cityPosition=source.getAttribute('position');
   const width=Math.round(Math.sqrt(cityPosition.count));
   if (tile) {
-    const relief=source.clone();
-    projectExterior(relief.getAttribute('position'),exterior.origin,tile.depth);
-    relief.boundingBox=null;
-    relief.boundingSphere=null;
+    // Older previews sample every vertex of the approved exterior grid.
+    const stride=tile.stride ?? 1;
+    const row=(width-1)/stride;
+    const relief=new T.BufferGeometry();
+    const positions=new T.BufferAttribute(new Float32Array((row+1)**2*3),3);
+    const projected=tile.stride!==undefined;
+    const channels=projected ? 3 : 2;
+    const uv=new T.BufferAttribute(new Float32Array((row+1)**2*channels),channels);
+    const sourceUV=source.getAttribute('uv');
+    for(let y=0;y<=row;y++)for(let x=0;x<=row;x++){
+      const from=(y*width+x)*stride, to=y*(row+1)+x;
+      positions.copyAt(to,cityPosition,from);
+      const d=tile.depth[to];
+      if (projected) uv.setXYZ(to,sourceUV.getX(from)*d,sourceUV.getY(from)*d,d);
+      else uv.copyAt(to,sourceUV,from);
+    }
+    projectExterior(positions,exterior.origin,tile.depth);
+    relief.setAttribute('position',positions);
+    relief.setAttribute(projected?'captureUV':'uv',uv);
     const indices=new Uint16Array(tile.cells.length*6);
-    const row=width-1;
     tile.cells.forEach((cell,i)=>{
-      const corner=Math.floor(cell/row)*width+cell%row;
-      indices.set([corner,corner+width,corner+1,corner+1,corner+width,corner+width+1],i*6);
+      const corner=cell+Math.floor(cell/row), below=corner+row+1;
+      indices.set([corner,below,corner+1,corner+1,below,below+1],i*6);
     });
     relief.setIndex(new T.BufferAttribute(indices,1));
     // Draw coverage over the cloud. Indoor meshes still occlude both layers.
-    const city=new T.Mesh(relief,new T.MeshBasicMaterial({
-      map:cityMap,side:T.DoubleSide,transparent:true,depthWrite:false,alphaTest:.003,forceSinglePass:true,
-    }));
+    const city=new T.Mesh(relief,cityMaterial(cityMap,projected));
     city.name=`Daylight city ${index}`;
     city.renderOrder=-1;
     mesh.parent.add(city);
