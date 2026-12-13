@@ -208,6 +208,7 @@ def main():
             from daylight_props import finish_night
             finish_night(dst,room)
             original["nightCel"]=True
+            original["nightVolume"]=True
             original["nightSources"]=json.loads((room/"night-sources.json").read_text("utf8"))
         else:
             from daylight_props import finish_sunset

@@ -464,7 +464,13 @@ const illustratedDaylight = `
         float sheen = 0.;
         #ifdef DAYLIGHT_CROWN
           float sky = dot(normalize(crownN), keyDirection);
-          float flow = mix(sky, facing, 0.21) + 0.13 * (strand - 0.5);
+          #ifdef NIGHT_VOLUME
+            // Follow individual locks while keeping a broad light over the head.
+            const float lockWeight = 0.54;
+          #else
+            const float lockWeight = 0.21;
+          #endif
+          float flow = mix(sky, facing, lockWeight) + 0.13 * (strand - 0.5);
           vec2 weights = vec2(celStep(-0.23, 0.12, flow), celStep(0.45, 0.14, flow) * visibility);
           // A broken arc of reflected sky follows the upper fringe.
           float x = bindPosition.x;
@@ -480,7 +486,9 @@ const illustratedDaylight = `
         #endif
         #ifdef DAYLIGHT_D2
           #ifdef NIGHT_CEL
-            #ifdef DAYLIGHT_CROWN
+            #if defined(DAYLIGHT_CROWN) && defined(NIGHT_VOLUME)
+              weights=vec2(celStep(.015,.22,flow),celStep(.725,.21,flow)*visibility);
+            #elif defined(DAYLIGHT_CROWN)
               weights=vec2(celStep(.03,.17,flow),celStep(.73,.19,flow)*visibility);
             #else
               weights=vec2(celStep(-.13,.19,facing),celStep(.77,.15,facing)*visibility);
@@ -500,6 +508,9 @@ const illustratedDaylight = `
           vec3 color = palette(${swatch(0x338ba0)}, ${swatch(0x51d2cb)}, ${swatch(0xbcfff0)}, weights);
         #endif
         color *= mix(0.39, 1.12, strand);
+        #if defined(NIGHT_VOLUME) && defined(DAYLIGHT_CROWN)
+          color *= (0.84+0.24*smoothstep(-0.3,0.95,facing)) * (0.84+0.16*visibility);
+        #endif
         #ifdef NIGHT_CEL
           color=mix(color,${swatch(0xffbd75)},.32*rim*max(0.,facing));
           color=mix(color,${swatch(0x60d4ef)},max(.47*sheen,.63*coldRim));
@@ -902,6 +913,10 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       #if defined(PMX_HAIR)
         float edgeLight=smoothstep(.68,.91,grazing)*smoothstep(.08,.58,windowFace);
         surface*=mix(vec3(.345,.43,.47),vec3(.66,.77,.84),edgeLight);
+      #elif defined(NIGHT_VOLUME) && defined(CHARACTER_FACE)
+        surface*=mix(vec3(.603,.641,.745),vec3(.545,.582,.708),neckMask(bindPosition));
+      #elif defined(NIGHT_VOLUME) && defined(PMX_SKIN)
+        surface*=vec3(.545,.582,.708);
       #elif defined(CHARACTER_FACE)
         surface*=vec3(.458,.53,.64);
       #elif defined(PMX_SKIN)
@@ -910,6 +925,12 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
         surface*=vec3(.72,.79,.86);
       #elif defined(DAYLIGHT_FABRIC)
         surface*=mix(vec3(.26,.34,.42),vec3(.395,.465,.55),band);
+        #ifdef NIGHT_VOLUME
+          // Return a little more light from the pale shirt than the sleeves.
+          float cotton=smoothstep(.11,.58,base.r)*(1.-smoothstep(.04,.14,abs(base.r-base.g)));
+          float teal=smoothstep(.04,.19,min(base.g,base.b)-base.r);
+          surface*=mix(1.11,1.43,cotton)+.11*teal;
+        #endif
       #else
         surface*=vec3(.52,.58,.65);
       #endif
@@ -922,7 +943,7 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, bakedNight=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, bakedNight=false, nightVolume=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
   const windowCel = daylightCharacter && characterLook === 'd2';
   const cel = windowCel || (daylightCharacter && characterLook === 'cel');
@@ -935,6 +956,7 @@ export function characterMaterial(spec, maps, lighting, {faceShadowFade, dayligh
       ...(sunset && {SUNSET_WINDOW:1}),
       ...(nightCel && {NIGHT_CEL:1}),
       ...(bakedNight && {BAKED_NIGHT:1}),
+      ...(nightVolume && {NIGHT_VOLUME:1}),
       ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
       ...(illustrated && {DAYLIGHT_ILLUSTRATED:1}),
       ...(cel && {DAYLIGHT_CEL:1}), ...(windowCel && {DAYLIGHT_D2:1}),
@@ -960,10 +982,10 @@ export function characterMaterial(spec, maps, lighting, {faceShadowFade, dayligh
   return {material, depth};
 }
 
-export function edgeMaterial(spec) {
+export function edgeMaterial(spec, nightCrown=false) {
+  const ink=nightCrown ? new T.Color(0x0b324a) : new T.Color().fromArray(spec.edgeColor).convertSRGBToLinear();
   return new T.ShaderMaterial({
-    side:T.BackSide, uniforms:{edge:{value:spec.edge * 0.00165},
-      ink:{value:new T.Color().fromArray(spec.edgeColor).convertSRGBToLinear()}},
+    side:T.BackSide, uniforms:{edge:{value:spec.edge * 0.00165 * (nightCrown ? .83 : 1)}, ink:{value:ink}},
     vertexShader:vertex.replace('varying vec2 authorUv;', 'uniform float edge; varying vec2 authorUv;')
       .replace('#include <project_vertex>', `
         #include <project_vertex>

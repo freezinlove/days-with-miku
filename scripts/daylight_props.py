@@ -73,10 +73,21 @@ def finish_night(dst,room):
     """Combine indirect colour and linear Cycles irradiance in existing charts."""
     from scipy.ndimage import gaussian_filter
     energy=np.load(room/"night-irradiance.npy")
-    def light_chart(sheet,box,reflectance,gain,origin=None):
+    direct_lamp=np.load(room/"night-direct.npy")
+    def light_chart(sheet,box,reflectance,gain,origin=None,*,table=False):
         x,y,w,h=box
         sx,sy=origin or (x,y)
         field=gaussian_filter(energy[sy:sy+h,sx:sx+w],(.87,.87,0),mode="nearest")
+        if table:
+            # Compress only the penumbra. Preserve the lamp's falloff and
+            # bounced colour inside the shadow and outside the direct beam.
+            source=gaussian_filter(direct_lamp[sy:sy+h,sx:sx+w],.85,mode="nearest")
+            lamp=gaussian_filter(energy[sy:sy+h,sx:sx+w,0],.48,mode="nearest")
+            visibility=np.clip(lamp/np.maximum(source,.05),0,1)
+            t=np.clip((visibility-.28)/.47,0,1)
+            coverage=t*t*(3-2*t)
+            strength=.79*np.clip((source-.18)/.8,0,1)
+            field[:,:,0]=np.maximum(0,lamp+strength*source*(coverage-visibility))
         # R tracks the desk disk, G the long wall light. Their source colours
         # are applied to irradiance, never interpolated into display RGB.
         direct=field @ np.array([[1.,.85,.52],[1.,.735,.29]],np.float32)
@@ -113,6 +124,10 @@ def finish_night(dst,room):
         # Enamel, turquoise cloth and the cyan paint keep their own hues in shade.
         reflected=a*[.28,.39,.50]+[1,3,9]
         ink+=cool*(reflected-ink)
+        # Lift indoor midtones without washing out the low end or the lamps.
+        level=ink @ [.24,.57,.19]
+        lift=np.clip((level-17)/33,0,1)*np.clip((180-level)/70,0,1)
+        ink+=lift[:,:,None]*[4.5,4.,4.]
         return np.clip(ink,0,255).round().astype(np.uint8)
 
     for name,tag in (("surface-0","room"),("surface-1","plush"),("surface-3","desk"),
@@ -151,14 +166,14 @@ def finish_night(dst,room):
                 ((793,1454,196,99),[.40,.45,.6],.18),
                 ((11,10,470,504),[.35,.19,.21],.19),    # felt
             ):
-                light_chart(sheet,box,albedo,gain)
+                light_chart(sheet,box,albedo,gain,table=box[:2]==(503,9))
             # Printed receivers use their local pigment for the diffuse term.
             for x,y,w,h in ((486,537,602,262),(847,810,316,190),(486,810,349,233),
                             (1100,537,196,259),(612,1582,565,389),(1188,1582,228,264),
                             (1188,1857,228,112),(1430,1912,218,68),(1430,1582,218,320),
                             (1174,810,163,174),(1174,995,91,54),(1277,995,55,54)):
                 paint=(original[y:y+h,x:x+w].astype(np.float32)/255)**1.65
-                light_chart(sheet,(x,y,w,h),paint,.172 if y>=1500 else .124)
+                light_chart(sheet,(x,y,w,h),paint,.172 if y>=1500 else .124,table=y<1500)
         elif tag=="plush":
             for i,(x,y,w,h) in enumerate(rects[:2]):
                 sheet[y:y+h,x:x+w]=original[y:y+h,x:x+w]
