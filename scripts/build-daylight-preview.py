@@ -109,18 +109,22 @@ def main():
     parser.add_argument("--room-finishes",action="store_true",help="Include both boards, the desk, chair, walls, noticeboard and cabinets")
     parser.add_argument("--final-grade",action="store_true",help="Include the room finishes, desk contacts and shared indoor daylight palette")
     parser.add_argument("--cabinet-b",action="store_true",help="Use the wider window cabinet on top of the final daylight grade")
-    parser.add_argument("--sunset-from",type=Path,help="Relight the cabinet-B room using this approved daytime performance overlay")
+    variant=parser.add_mutually_exclusive_group()
+    variant.add_argument("--sunset-from",type=Path,help="Relight the cabinet-B room using this approved daytime performance overlay")
+    variant.add_argument("--night-from",type=Path,help="Bake a night study using the approved cabinet-B daytime performance")
     opt=parser.parse_args()
     sunset=opt.sunset_from is not None
-    if sunset:
-        source=opt.sunset_from.resolve()
+    night_cel=opt.night_from is not None
+    relight=sunset or night_cel
+    if relight:
+        source=(opt.night_from or opt.sunset_from).resolve()
         if opt.output is None or opt.output.resolve()==source:
-            parser.error("Specify a separate sunset output directory")
+            parser.error("Specify a separate preview output directory")
         for name in ("performance.json","performer.glb","desk-surfaces.glb","daylight-exterior.json"):
             if not (source/name).is_file():
                 parser.error(f"Missing daytime asset: {name}")
         opt.cabinet_b=True
-        opt.lighting="sunset"
+        opt.lighting="night-cel" if night_cel else "sunset"
     if opt.cabinet_b:
         opt.final_grade=True
     if opt.final_grade:
@@ -134,30 +138,29 @@ def main():
     work=opt.work.resolve()
     room=work/"room-final"
     atlas=work/"assets"
-    settings=work/("sunset-settings" if sunset else "day-settings")
+    settings=work/(f"{opt.lighting}-settings" if relight else "day-settings")
     if not opt.reuse_captures:
-        base="daylight" if sunset else opt.lighting
+        base="daylight" if relight else opt.lighting
         capture(opt.blender,"room",room,base)
         capture(opt.blender,"exterior",room,base)
-        if not sunset:
+        if not relight:
             capture(opt.blender,"settings",settings,opt.lighting)
         if opt.lighting=="daylight":
             capture(opt.blender,"clouds",room,opt.lighting)
             capture(opt.blender,"exterior-layers",room,opt.lighting)
         subprocess.run([sys.executable,str(ROOT/"scripts/bake-room-atlas.py"),str(room),str(atlas)],check=True)
     verify_layout(room,opt.reference_room.resolve())
-    if sunset:
-        # A sunset build can share the approved daylight capture directory.
+    if relight:
+        # A relight can share the approved daylight capture directory.
         # Keep its materials and cube captures independently reproducible.
         base_room=room
-        room=work/"sunset-room"
+        room=work/f"{opt.lighting}-room"
         room.mkdir(exist_ok=True)
         for name in ("geometry.npz","objects.json","surface-uv.npz","keyboard-bare.png",
                      "exterior.json",*(f"outside-{i}.npz" for i in range(6))):
             shutil.copyfile(base_room/name,room/name)
-        capture(opt.blender,"settings",settings,"sunset")
-        capture(opt.blender,"clouds",room,"sunset")
-        capture(opt.blender,"exterior-layers",room,"sunset")
+        for mode in ("settings","clouds","exterior-layers"):
+            capture(opt.blender,mode,settings if mode=="settings" else room,opt.lighting)
     if opt.desk_finishes:
         capture(opt.blender,"desk-finishes",room,opt.lighting)
     if opt.pegboard_finishes:
@@ -176,29 +179,35 @@ def main():
     # The shader keeps the same five area-light slots. Disabled lamps retain
     # their positions for sampling but contribute zero light.
     original["lights"]=[lights.get(light["name"],{**light,"power":0}) for light in original["lights"]]
-    if opt.lighting=="daylight" or sunset:
+    if opt.lighting=="daylight" or relight:
         with Image.open(room/"cloud-bank-color.png") as color, Image.open(room/"cloud-bank-opacity.png") as opacity:
             clouds=color.convert("RGBA")
             clouds.putalpha(opacity.getchannel("R"))
             clouds.save(dst/"daylight-clouds.webp",quality=93,alpha_quality=100,method=4)
         original["daylightClouds"]="bank"
         pack_daylight_exterior(room,dst)
-        if sunset and (dst/"daylight-exterior.json").read_bytes()!=(source/"daylight-exterior.json").read_bytes():
-            raise ValueError("Sunset capture changed the approved city projection")
+        if relight and (dst/"daylight-exterior.json").read_bytes()!=(source/"daylight-exterior.json").read_bytes():
+            raise ValueError("Relighting changed the approved city projection")
         original["layeredDaylightExterior"]=True
     for name in lock["files"]:
         if name.startswith(("surface-","outside-")) or name=="chair-shadow.webp":
-            shutil.copyfile(atlas/name,dst/name)
+            # Keep the original lamps and unmodified fixture islands at night.
+            shutil.copyfile((night if night_cel else atlas)/name,dst/name)
     if opt.desk_finishes:
         from daylight_props import pack_desk
         pack_desk(room,night,dst,pegboards=opt.pegboard_finishes,interior=opt.room_finishes,
                   final_grade=opt.final_grade)
         original["deskFinishes"]=True
     Image.open(room/"keyboard-bare.png").convert("RGB").save(dst/"keyboard-bare.webp",quality=97,method=4)
-    if sunset:
-        from daylight_props import finish_sunset
-        finish_sunset(dst)
-        original["sunsetWindow"]=True
+    if relight:
+        if night_cel:
+            from daylight_props import finish_night
+            finish_night(dst,room)
+            original["nightCel"]=True
+        else:
+            from daylight_props import finish_sunset
+            finish_sunset(dst)
+            original["sunsetWindow"]=True
         for name in ("performance.json","performer.glb"):
             shutil.copyfile(source/name,dst/name)
     (dst/"room.json").write_text(json.dumps(original,ensure_ascii=False),"utf8")

@@ -8,6 +8,7 @@ import { sceneAssets } from './scene-assets.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const approved = await sceneAssets();
 const overlays = [
+  ['/night-assets/',process.env.MIKU_NIGHT_ASSETS],
   ['/day-assets/',process.env.MIKU_DAYLIGHT_ASSETS],
   ['/dusk-assets/',process.env.MIKU_DUSK_ASSETS],
 ].filter(([,directory]) => directory);

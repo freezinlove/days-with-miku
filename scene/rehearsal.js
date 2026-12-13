@@ -6,6 +6,7 @@ const status = document.querySelector('[role=status]');
 const field = id => document.getElementById(id);
 const query = new URLSearchParams(location.search);
 const presets = new Map([
+  ['night-cel',{label:'夜晚 · 窗畔灯影',assets:'/night-assets/'}],
   ['daylight',{label:'白天',assets:'/day-assets/'}],
   ['dusk',{label:'黄昏',assets:'/dusk-assets/'}],
 ]);
@@ -27,7 +28,9 @@ async function start() {
     canvas.setAttribute('aria-label','Miku ' + preset.label + '房间实时试演');
   }
   if (capture) document.body.dataset.capture = '';
-  const stage = await createStage(canvas, preset ? {assets:preset.assets,lighting,characterLook} : {});
+  const stage = await createStage(canvas, preset ? {
+    assets:preset.assets, lighting:lighting==='night-cel' ? 'night' : lighting, characterLook,
+  } : {});
   if (capture) {
     stage.setPlaying(false);
     stage.followPhone(true);

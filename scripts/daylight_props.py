@@ -69,6 +69,72 @@ def finish_sunset(dst):
         Image.fromarray(sheet).save(path,lossless=True,method=3)
 
 
+def finish_night(dst,room):
+    """Re-ink only the relocated charts. Original lamp and strip UVs stay lit."""
+    def tint(p,region):
+        a=p.astype(np.float32)
+        r,g,b=np.moveaxis(a,-1,0)
+        y=.24*r+.57*g+.19*b
+        tones={
+            "room":"080920 11112e 1f2351 434478 826c99 c2938e",
+            "paper":"0b0d23 191430 30284b 543859 8a545c cb805c",
+            "plush":"080f29 161733 242b58 424979 786a91 d69c86",
+            "desk":"0e1025 181533 32254d 684467 d7825c fcc87c",
+            "keyboard":"080e24 10162f 1c2545 344774 627e9d 9cb8da",
+            "shade":"060b1b 101431 22204d 34386b 575780 7b718a",
+        }
+        lookup=np.array([list(bytes.fromhex(s)) for s in tones[region].split()])
+        ramp=np.stack([np.interp(y,[0,46,100,160,216,255],c) for c in lookup.T],axis=2)
+        chroma=a-y[:,:,None]
+        cyan=np.clip((g-r-14)/55,0,1)
+        blue=np.clip((b-r-30)/80,0,1)
+        cool=np.maximum(cyan,blue)[:,:,None]
+        red=np.clip((r-g-50)/100,0,1)
+        accent=np.stack([.32*r,-.08*g,-.04*b],axis=2)*red[:,:,None]
+        ink=ramp+.38*chroma+accent
+        # Enamel, turquoise cloth and the cyan paint keep their own hues in shade.
+        reflected=a*[.37,.57,.76]+[2,2,15]
+        ink+=cool*(reflected-ink)
+        return np.clip(ink,0,255).round().astype(np.uint8)
+
+    for name,tag in (("surface-0","room"),("surface-1","plush"),("surface-3","desk"),
+                     ("chair-shadow","shade"),("keyboard-bare","keyboard")):
+        path=dst/(name+".webp")
+        with Image.open(path) as texture:
+            original=np.array(texture.convert("RGB"))
+        sheet=original.copy()
+        if tag in ("room","plush"):
+            source="room-finishes.npz" if tag=="room" else "pegboard-finishes.npz"
+            with np.load(room/source) as bake:
+                rects=bake["rects"]
+        elif tag=="desk":
+            rects=[(0,1920,2048,128)]
+        else:
+            rects=[(0,0,sheet.shape[1],len(sheet))]
+        for x,y,w,h in rects:
+            area=np.s_[y:y+h,x:x+w]
+            sheet[area]=tint(original[area],tag)
+        if tag=="room":
+            # Desk light, projected shadows, strip, floor and rear-wall bounce
+            # already contain the final night colours from the Blender bake.
+            for x,y,w,h in ((503,9,852,510),(573,1356,208,201),(335,1066,316,276),
+                            (663,1066,329,276),(793,1356,196,84)):
+                area=np.s_[y-4:y+h+4,x-4:x+w+4]
+                sheet[area]=original[area]
+            for x,y,w,h in ((604,1573,1056,420),(1366,9,218,506),(486,810,349,233)):
+                area=np.s_[y:y+h,x:x+w]
+                sheet[area]=tint(original[area],"paper")
+        elif tag=="plush":
+            for x,y,w,h in rects[:2]:
+                sheet[y:y+h,x:x+w]=original[y:y+h,x:x+w]
+            # The sign letters and pictograms have their own low luminance.
+            # The figure, plush faces and illustrated cards remain diffuse.
+            with np.load(room/"pegboard-finishes.npz") as board:
+                for x,y in board["signs"]:
+                    sheet[y:y+16,x:x+64]=np.rint(original[y:y+16,x:x+64]*.86)
+        Image.fromarray(sheet).save(path,lossless=True,method=3)
+
+
 def active_blocks(doc, blocks):
     """Reindex this flat, single-scene GLB without the retired UV batches."""
     if len(doc["scenes"])!=1 or any("children" in n for n in doc["nodes"]):

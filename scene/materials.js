@@ -195,11 +195,12 @@ const softShadow = `
 
 // Surface light is baked in object space. Shadow lookup uses the deformed
 // world position so the same receiver works on the swivel chair and key morphs.
-export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower, keyboard, printMask, inkColor, shadowDepthRange}) {
+export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower, exhibit=false, keyboard, printMask, inkColor, shadowDepthRange}) {
   const defines = {};
   if (chairMap) Object.assign(defines, {CHAIR_SHADOW:1, USE_UV1:1});
   if (cushion) defines.DAYLIGHT_CUSHION = 1;
   if (boardDelta) defines.BOARD_LIGHT = 1;
+  if (exhibit) defines.EXHIBIT_LIGHT = 1;
   if (keyboard) defines.KEY_SURFACE = 1;
   if (printMask) defines.KEY_INK = 1;
   return new T.ShaderMaterial({
@@ -213,6 +214,9 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
     },
     vertexShader:T.ShaderLib.shadow.vertexShader
       .replace('void main()', `varying vec2 surfaceUv;
+        #ifdef EXHIBIT_LIGHT
+          varying vec3 displayPos;
+        #endif
         #ifdef CHAIR_SHADOW
           varying vec2 chairUv;
         #endif
@@ -221,6 +225,9 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
         #endif
         void main()`)
       .replace('#include <begin_vertex>', `
+        #ifdef EXHIBIT_LIGHT
+          displayPos = position;
+        #endif
         #ifdef KEY_SURFACE
           surfaceUv = (position.xz - keyboard.xy) / keyboard.zw + 0.5;
         #else
@@ -236,6 +243,10 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
         #endif`),
     fragmentShader:shadowHeader + directionalVisibility + (chairMap ? softShadow : '') + `
       uniform sampler2D base;
+      #ifdef EXHIBIT_LIGHT
+        varying vec3 displayPos;
+        uniform float boardPower;
+      #endif
       varying vec2 surfaceUv;
       #ifdef BOARD_LIGHT
         uniform sampler2D boardDelta;
@@ -263,8 +274,24 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
           vec3 delta = (texture2D(boardDelta,surfaceUv).rgb * 255. - 128.) / 127.;
           lit = max(vec3(0.), lit + boardPower * delta * abs(delta));
         #endif
+        #ifdef EXHIBIT_LIGHT
+          // The paper now occupies a different UV island. Follow the original
+          // camera light curve on the physical noticeboard at the left of the desk.
+          if (boardPower > 0. && displayPos.x < -0.84 && displayPos.z > 0.) {
+            vec3 p=displayPos-vec3(-.974,1.45,.292);
+            vec2 offset=vec2(max(abs(p.z)-.18,0.),p.y);
+            float light=(1.-smoothstep(.02,.14,abs(p.x)))*(1.-smoothstep(.0,.68,length(offset)));
+            lit += boardPower*light*vec3(1.,.61,.29)*(.18+lit);
+            if (p.x>.09 && abs(p.y)<.004 && abs(p.z)<.205) lit+=boardPower*vec3(1.,.72,.41);
+          }
+        #endif
         #ifdef CHAIR_SHADOW
            vec3 shaded = mix(texture2D(chairMap, chairUv).rgb, lit, softShadowVisibility(depthSlope, 0., 0., 0., 0.));
+        #elif defined(EXHIBIT_LIGHT)
+           // A desk-local shadow must fade before the rear cabinet. The
+           // cabinet has its own baked contact and strip illumination.
+           float deskReach = smoothstep(-1.67,-.78,displayPos.z);
+           vec3 shaded = lit * mix(1.,contactVisibility(depthSlope),deskReach);
         #else
            vec3 shaded = lit * contactVisibility(depthSlope);
         #endif
@@ -280,11 +307,11 @@ function swatch(hex) {
 // The window plush is one skinned, vertex-painted mesh with no UVs. Its
 // RoomLight colors already contain shading. Use chroma to identify the fabric
 // instead of multiplying a second light into the baked result.
-export function daylightFufuMaterial(keyDirection,sunset=false) {
+export function daylightFufuMaterial(keyDirection,sunset=false,nightCel=false) {
   const varyings = 'varying vec3 fabric, clothNormal;\n';
   return new T.ShaderMaterial({
-    name:sunset ? 'Fufu · 黄昏布面分色' : 'Fufu · 白天布面分色', vertexColors:true, side:T.DoubleSide,
-    defines:sunset ? {SUNSET_WINDOW:1} : {},
+    name:nightCel ? 'Fufu · 夜间布面分色' : sunset ? 'Fufu · 黄昏布面分色' : 'Fufu · 白天布面分色', vertexColors:true, side:T.DoubleSide,
+    defines:nightCel ? {NIGHT_CEL:1} : sunset ? {SUNSET_WINDOW:1} : {},
     // Wrap the backlight around the left side of the desk. Keep it fixed in
     // the room while the five bones move and the camera changes.
     uniforms:{windowFill:{value:keyDirection.clone().add(new T.Vector3(.15,.14,.77)).normalize()}},
@@ -337,7 +364,17 @@ export function daylightFufuMaterial(keyDirection,sunset=false) {
         } else {
           low = base = high = fabric;
         }
-        #ifdef SUNSET_WINDOW
+        #ifdef NIGHT_CEL
+          if (dye > 2.65) {
+            low=${swatch(0x142348)};
+            base=${swatch(0x185b78)};
+            high=${swatch(0x439399)};
+          } else if (dye > .65) {
+            low*=vec3(.47,.41,.67);
+            base*=vec3(.83,.67,.76);
+            high*=vec3(1.05,.81,.54);
+          }
+        #elif defined(SUNSET_WINDOW)
           if (dye > 2.65) {
             low = ${swatch(0x283451)};
             base = ${swatch(0x3a747a)};
@@ -380,7 +417,13 @@ const illustratedDaylight = `
     // Split reflected room light from direct window light. Use the masked
     // visibility and filtered collar/shoulder bands from the regular PMX pass.
     vec3 illustrate(vec3 shaded, vec3 paint, float facing, float visibility, float band, float grazing) {
-      #ifdef DAYLIGHT_CEL
+      #ifdef NIGHT_CEL
+        const float coverage = 0.89;
+        vec3 faceN=normalize(worldN)*(gl_FrontFacing ? 1. : -1.);
+        float windowN=dot(faceN,normalize(windowPos-worldP));
+        float coldRim=celStep(.68,.16,grazing)*smoothstep(.02,.5,windowN);
+        float screenSide=max(0.,dot(faceN,normalize(lampPositions[2]-worldP)));
+      #elif defined(DAYLIGHT_CEL)
         const float coverage = 0.93;
       #else
         const float coverage = 0.69;
@@ -407,7 +450,14 @@ const illustratedDaylight = `
           vec2 weights = vec2(celStep(-0.48, 0.18, facing), celStep(0.71, 0.18, band));
         #endif
         #ifdef DAYLIGHT_D2
-          #ifdef SUNSET_WINDOW
+          #ifdef NIGHT_CEL
+            #ifdef DAYLIGHT_CROWN
+              weights=vec2(celStep(.03,.17,flow),celStep(.73,.19,flow)*visibility);
+            #else
+              weights=vec2(celStep(-.13,.19,facing),celStep(.77,.15,facing)*visibility);
+            #endif
+            vec3 color = palette(${swatch(0x102550)}, ${swatch(0x0c647d)}, ${swatch(0x2da5a6)}, weights);
+          #elif defined(SUNSET_WINDOW)
             vec3 color = palette(${swatch(0x203451)}, ${swatch(0x23888c)}, ${swatch(0xa7cfac)}, weights);
           #else
             vec3 color = palette(${swatch(0x174d78)}, ${swatch(0x209ba4)}, ${swatch(0x83dfd7)}, weights);
@@ -421,7 +471,10 @@ const illustratedDaylight = `
           vec3 color = palette(${swatch(0x338ba0)}, ${swatch(0x51d2cb)}, ${swatch(0xbcfff0)}, weights);
         #endif
         color *= mix(0.39, 1.12, strand);
-        #ifdef SUNSET_WINDOW
+        #ifdef NIGHT_CEL
+          color=mix(color,${swatch(0xffbd75)},.32*rim*max(0.,facing));
+          color=mix(color,${swatch(0x60d4ef)},max(.47*sheen,.63*coldRim));
+        #elif defined(SUNSET_WINDOW)
           #ifdef DAYLIGHT_CROWN
             // A last broad reflection above the bangs, anchored to the head.
             float glow = smoothstep(1.43,1.55,bindPosition.y) * smoothstep(-0.38,0.27,flow);
@@ -447,14 +500,22 @@ const illustratedDaylight = `
             float fringe = smoothstep(1.411, 1.468, bindPosition.y) * (1. - visibility);
             float shade = max(0.49 * fringe, max(0.65 * cheek, 0.50 * jaw));
             vec2 weights = vec2(1. - shade, celStep(0.79, 0.24, band));
-            #ifdef SUNSET_WINDOW
+            #ifdef NIGHT_CEL
+              // Preserve the authored nose/mouth fade without projecting the
+              // hard PMX light threshold across the front of the face.
+              weights.y=.68*smoothstep(.34,1.,band);
+              vec3 color = palette(${swatch(0x8e6591)}, ${swatch(0xd49594)}, ${swatch(0xffce9e)}, weights);
+              color+=vec3(.002,.033,.072)*screenSide*(1.-shade);
+            #elif defined(SUNSET_WINDOW)
               vec3 color = palette(${swatch(0xc07877)}, ${swatch(0xf9bb8d)}, ${swatch(0xffdd94)}, weights);
             #else
               vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdfbbbe)}, ${swatch(0xffe1c5)}, weights);
             #endif
           #else
             vec2 weights = vec2(celStep(-0.43, 0.34, reflected), celStep(0.74, 0.18, band));
-            #ifdef SUNSET_WINDOW
+            #ifdef NIGHT_CEL
+              vec3 color = palette(${swatch(0x925a83)}, ${swatch(0xc98483)}, ${swatch(0xe7af87)}, weights);
+            #elif defined(SUNSET_WINDOW)
               vec3 color = palette(${swatch(0xd18172)}, ${swatch(0xf3a87a)}, ${swatch(0xffcf88)}, weights);
             #else
               vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdeb7b6)}, ${swatch(0xffe1c5)}, weights);
@@ -464,7 +525,9 @@ const illustratedDaylight = `
             // The cast shadow follows the actual head; sky fill keeps it cool.
             float sky = smoothstep(-0.45, 0.21, facing);
             float sun = smoothstep(0.47, 0.77, visibility) * smoothstep(-0.14, 0.32, facing);
-            #ifdef SUNSET_WINDOW
+            #ifdef NIGHT_CEL
+              vec3 neck = palette(${swatch(0x855177)}, ${swatch(0xbd7d86)}, ${swatch(0xe89d82)}, vec2(sky, sun));
+            #elif defined(SUNSET_WINDOW)
               vec3 neck = palette(${swatch(0xa46068)}, ${swatch(0xd98170)}, ${swatch(0xffb77d)}, vec2(sky, sun));
             #else
               vec3 neck = palette(${swatch(0xb18da7)}, ${swatch(0xcba5b2)}, ${swatch(0xe4bfba)}, vec2(sky, sun));
@@ -490,7 +553,12 @@ const illustratedDaylight = `
         return mix(shaded, mix(paint, iris, blue), 0.82 * coverage);
       #elif defined(DAYLIGHT_FABRIC)
         vec2 weights = vec2(celStep(-0.30, 0.15, reflected), celStep(0.68, 0.16, band));
-        #ifdef SUNSET_WINDOW
+        #ifdef NIGHT_CEL
+          vec3 dark = palette(${swatch(0x0d1028)}, ${swatch(0x20214b)}, ${swatch(0x4b4171)}, weights);
+          vec3 white = palette(${swatch(0x464276)}, ${swatch(0x837eac)}, ${swatch(0xd6b5a4)}, weights);
+          vec3 teal = palette(${swatch(0x123462)}, ${swatch(0x066581)}, ${swatch(0x26acb5)}, weights);
+          white+=screenSide*vec3(.0,.033,.08);
+        #elif defined(SUNSET_WINDOW)
           vec3 dark = palette(${swatch(0x141329)}, ${swatch(0x402137)}, ${swatch(0x85505e)}, weights);
           vec3 white = palette(${swatch(0xae6c73)}, ${swatch(0xe8a68a)}, ${swatch(0xffdc9c)}, weights);
           vec3 teal = palette(${swatch(0x204457)}, ${swatch(0x267985)}, ${swatch(0x78c0a4)}, weights);
@@ -514,7 +582,14 @@ const illustratedDaylight = `
         float red = smoothstep(0.16, 0.43, paint.r - paint.g);
         vec3 color = mix(dark * mix(0.38,1.,smoothstep(0.,0.034,paint.b)), white, smoothstep(0.11, 0.58, paint.r));
         color = mix(mix(color, teal, cyan), pink, red);
-        color = mix(color, ${swatch(0xffdec0)}, 0.54 * rim);
+        #ifdef NIGHT_CEL
+          // Dark sleeve fabric should not turn beige at grazing angles.
+          float reflectance=smoothstep(.055,.48,paint.r);
+          color=mix(color,${swatch(0x719eea)},mix(.08,.31,reflectance)*coldRim);
+          color=mix(color,${swatch(0xffcd93)},mix(.042,.43,reflectance)*rim);
+        #else
+          color = mix(color, ${swatch(0xffdec0)}, 0.54 * rim);
+        #endif
         return mix(shaded, color, coverage * max(neutral, max(cyan, red)));
       #else
         return shaded;
@@ -800,7 +875,7 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
   const windowCel = daylightCharacter && characterLook === 'd2';
   const cel = windowCel || (daylightCharacter && characterLook === 'cel');
@@ -811,6 +886,7 @@ export function characterMaterial(spec, maps, lighting, {faceShadowFade, dayligh
     defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
       ...(daylight && {DAYLIGHT_WINDOW:1}),
       ...(sunset && {SUNSET_WINDOW:1}),
+      ...(nightCel && {NIGHT_CEL:1}),
       ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
       ...(illustrated && {DAYLIGHT_ILLUSTRATED:1}),
       ...(cel && {DAYLIGHT_CEL:1}), ...(windowCel && {DAYLIGHT_D2:1}),

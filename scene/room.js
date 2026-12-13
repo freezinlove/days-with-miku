@@ -144,7 +144,7 @@ async function layerExterior(mesh,tex,exterior) {
   mesh.material=new T.MeshBasicMaterial({map:skyMap,side:T.DoubleSide});
 }
 
-export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true,layeredDaylightExterior=false,deskFinishes=false,sunset=false}={}) {
+export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true,layeredDaylightExterior=false,deskFinishes=false,sunset=false,nightCel=false}={}) {
   const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages,exterior]=await Promise.all([
     gltf.loadAsync(directory+(deskFinishes?'desk-surfaces.glb':'surfaces.glb')),gltf.loadAsync(directory+'performer.glb'),
     gltf.loadAsync(directory+'phone.glb'),json(directory+'performance.json'),json(directory+'radio.json'),
@@ -178,12 +178,13 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     }
     const chair=['back','seat','base'].includes(part);
     const cushion=chair && !!mesh.userData.daylightCushion;
-    const matKey=[page,board,chair,cushion].join('-');
+    const exhibit=nightCel && page===0 && part==='游戏墙 · 双板、挂件及墙面';
+    const matKey=[page,board,chair,cushion,exhibit].join('-');
     if (!mats.has(matKey)) mats.set(matKey,(async ()=>{
       const [base,boardDelta,chairMap]=await Promise.all([
         tex('surface-'+page+'.webp'),board && tex('board-delta-'+page+'.png'),chair && tex('chair-shadow.webp'),
       ]);
-      return surfaceMaterial({base,boardDelta,chairMap,cushion,boardPower:light,shadowDepthRange});
+      return surfaceMaterial({base,boardDelta,chairMap,cushion,boardPower:light,exhibit,shadowDepthRange});
     })());
     mesh.material=await mats.get(matKey);
     mesh.receiveShadow=!part.startsWith('城区')&&part!=='sky';
