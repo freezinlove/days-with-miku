@@ -167,6 +167,10 @@ def main():
         capture(opt.blender,"pegboard-finishes",room,opt.lighting)
     if opt.cabinet_b:
         capture(opt.blender,"cabinet-b",room,opt.lighting)
+        if night_cel:
+            subprocess.run([opt.blender,"-b","--disable-autoexec",str(ART/"scene/dayswithmiku.blend"),
+                            "--python-exit-code","19","-P",str(ART/"tools/night-irradiance.py"),
+                            "--",str(room)],cwd=ROOT,check=True)
     elif opt.room_finishes:
         capture(opt.blender,"final-grade" if opt.final_grade else "room-finishes",room,opt.lighting)
     lock=json.loads((ROOT/"scene-assets.lock.json").read_text("utf8"))
@@ -204,6 +208,7 @@ def main():
             from daylight_props import finish_night
             finish_night(dst,room)
             original["nightCel"]=True
+            original["nightSources"]=json.loads((room/"night-sources.json").read_text("utf8"))
         else:
             from daylight_props import finish_sunset
             finish_sunset(dst)

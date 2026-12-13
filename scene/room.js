@@ -144,7 +144,57 @@ async function layerExterior(mesh,tex,exterior) {
   mesh.material=new T.MeshBasicMaterial({map:skyMap,side:T.DoubleSide});
 }
 
-export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true,layeredDaylightExterior=false,deskFinishes=false,sunset=false,nightCel=false}={}) {
+// A soft highlight around the two visible diffusers, in one depth-tested
+// batch. No fullscreen blur. Opaque geometry in front still hides the light.
+function fixtureGlare(sources) {
+  const geometry=new T.BufferGeometry();
+  const positions=[],coords=[],index=[];
+  for (const [i,source] of [sources.desk,sources.strip].entries()) {
+    const [x,y,z,size]=source;
+    const half=i ? size*.5 : 0;
+    const radius=i ? .095 : size*1.42;
+    for (const [u,v] of [[-1,-1],[1,-1],[-1,1],[1,1]]) {
+      positions.push(x+u*half,y,z);
+      coords.push(u,v,radius,half);
+    }
+    index.push(...[0,1,2,2,1,3].map(k=>k+i*4));
+  }
+  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3));
+  geometry.setAttribute('glow',new T.Float32BufferAttribute(coords,4));
+  geometry.setIndex(index);
+  const material=new T.ShaderMaterial({
+    transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+    side:T.DoubleSide,forceSinglePass:true,
+    vertexShader:`
+      attribute vec4 glow;
+      varying vec3 local;
+      void main(){
+        vec4 p=modelViewMatrix*vec4(position,1.);
+        if(glow.w>0.) {
+          p.xyz+=mat3(viewMatrix)*vec3(glow.x*glow.z,glow.y*glow.z,.01);
+        } else {
+          p.xyz+=vec3(glow.xy*glow.z,.059);
+        }
+        local=vec3(glow.x*(1.+glow.w/glow.z),glow.y,glow.w/glow.z);
+        gl_Position=projectionMatrix*p;
+      }`,
+    fragmentShader:`
+      varying vec3 local;
+      void main(){
+        vec2 d=vec2(max(0.,abs(local.x)-local.z),local.y);
+        float r=dot(d,d);
+        float glow=local.z>0. ? .11*exp(-7.*r)+.19*exp(-88.*r)
+                              : .16*exp(-4.8*r)+.20*exp(-30.*r);
+        gl_FragColor=vec4(1.,.77,.36,glow*(1.-smoothstep(.72,1.,r)));
+      }`
+  });
+  const mesh=new T.Mesh(geometry,material);
+  mesh.name='台灯与灯带 · 灯芯柔光';
+  mesh.frustumCulled=false;
+  return mesh;
+}
+
+export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true,layeredDaylightExterior=false,deskFinishes=false,sunset=false,nightCel=false,nightSources=null}={}) {
   const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages,exterior]=await Promise.all([
     gltf.loadAsync(directory+(deskFinishes?'desk-surfaces.glb':'surfaces.glb')),gltf.loadAsync(directory+'performer.glb'),
     gltf.loadAsync(directory+'phone.glb'),json(directory+'performance.json'),json(directory+'radio.json'),
@@ -179,12 +229,13 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     const chair=['back','seat','base'].includes(part);
     const cushion=chair && !!mesh.userData.daylightCushion;
     const exhibit=nightCel && page===0 && part==='游戏墙 · 双板、挂件及墙面';
-    const matKey=[page,board,chair,cushion,exhibit].join('-');
+    const fixture=nightSources && (part==='床边工作台 · 灯与小物' || part==='夜航 · 墙饰与椅面');
+    const matKey=[page,board,chair,cushion,exhibit,fixture].join('-');
     if (!mats.has(matKey)) mats.set(matKey,(async ()=>{
       const [base,boardDelta,chairMap]=await Promise.all([
         tex('surface-'+page+'.webp'),board && tex('board-delta-'+page+'.png'),chair && tex('chair-shadow.webp'),
       ]);
-      return surfaceMaterial({base,boardDelta,chairMap,cushion,boardPower:light,exhibit,shadowDepthRange});
+      return surfaceMaterial({base,boardDelta,chairMap,cushion,boardPower:light,exhibit,fixture:fixture?nightSources:null,shadowDepthRange});
     })());
     mesh.material=await mats.get(matKey);
     mesh.receiveShadow=!part.startsWith('城区')&&part!=='sky';
@@ -193,6 +244,7 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
   }));
   scene.background=new T.Color(0x15263c);
   scene.add(room.scene);
+  if(nightSources) scene.add(fixtureGlare(nightSources));
   const base=group(scene),seat=group(base);
   const gamePivot=new T.Vector3(0,.52,-.15), phonePivot=new T.Vector3(
     meta.phone.chair.pivotMeters[0],meta.phone.chair.pivotMeters[2],-meta.phone.chair.pivotMeters[1]);

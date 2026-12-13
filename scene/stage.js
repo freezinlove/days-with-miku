@@ -51,11 +51,13 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     roomInfo, json('materials.json'), json('transitions.json'), gltf.loadAsync(assets + 'fufu-idle.glb'),
     roomInfo.then(data=>loadRoom(scene,gltf,textures,displayGeometry,renderer.capabilities.getMaxAnisotropy(),
       shadowFar-shadowNear,assets,{boardLighting:!daylight&&!data.nightCel,nightCel:!!data.nightCel,
+        nightSources:!daylight && data.nightCel ? data.nightSources : null,
         layeredDaylightExterior:(daylight||data.nightCel)&&data.layeredDaylightExterior,
         deskFinishes:(daylight||data.nightCel)&&data.deskFinishes,sunset:dusk&&!!data.sunsetWindow})),
   ]);
   const sunset = dusk && !!info.sunsetWindow;
   const nightCel = !daylight && !!info.nightCel;
+  const bakedNight = nightCel && !!info.nightSources;
   const daylightCharacter = lightingMode === 'daylight' || sunset || nightCel;
   const tickClouds = daylightCharacter && info.daylightClouds
     ? await addDaylightClouds(scene,textures,assets,info.daylightClouds,info.layeredDaylightExterior,sunset) : null;
@@ -125,7 +127,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   }
   if (daylightCharacter) {
     surface.material.dispose();
-    surface.material = daylightFufuMaterial(keyDirection,sunset,nightCel);
+    surface.material = daylightFufuMaterial(keyDirection,sunset,nightCel,bakedNight);
   } else if (!daylight) matchFufuToRoom(surface);
   // The action mesh already includes the author's bind-time scale in meters.
   const placement = new T.Matrix4().set(...info.fufuMatrix.flat());
@@ -169,7 +171,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     const isFace = ['face','face_z','face_z2','face_z2b'].some(name=>specs[name]===spec);
     const {material, depth} = characterMaterial(spec, maps, lighting, {
       faceShadowFade: isFace ? faceShadowFade : null,
-      daylight, daylightCharacter, sunset, nightCel, characterLook:(sunset||nightCel) ? 'd2' : characterLook,
+      daylight, daylightCharacter, sunset, nightCel, bakedNight, characterLook:(sunset||nightCel) ? 'd2' : characterLook,
       crown: spec === specs.hair || spec === specs.hair_b,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,

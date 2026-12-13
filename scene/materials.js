@@ -195,12 +195,13 @@ const softShadow = `
 
 // Surface light is baked in object space. Shadow lookup uses the deformed
 // world position so the same receiver works on the swivel chair and key morphs.
-export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower, exhibit=false, keyboard, printMask, inkColor, shadowDepthRange}) {
+export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower, exhibit=false, fixture=null, keyboard, printMask, inkColor, shadowDepthRange}) {
   const defines = {};
   if (chairMap) Object.assign(defines, {CHAIR_SHADOW:1, USE_UV1:1});
   if (cushion) defines.DAYLIGHT_CUSHION = 1;
   if (boardDelta) defines.BOARD_LIGHT = 1;
   if (exhibit) defines.EXHIBIT_LIGHT = 1;
+  if (fixture) defines.FIXTURE = 1;
   if (keyboard) defines.KEY_SURFACE = 1;
   if (printMask) defines.KEY_INK = 1;
   return new T.ShaderMaterial({
@@ -209,11 +210,15 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
     polygonOffset:!!printMask, polygonOffsetFactor:printMask ? -1 : 0,
     uniforms:{
       ...T.UniformsUtils.clone(T.UniformsLib.lights), base:{value:base},
+      ...(fixture && {deskSource:{value:new T.Vector4(...fixture.desk)},stripSource:{value:new T.Vector4(...fixture.strip)}}),
       shadowDepthRange:{value:shadowDepthRange}, chairMap:{value:chairMap},
       boardDelta:{value:boardDelta}, boardPower, keyboard:{value:keyboard}, printMask:{value:printMask}, inkColor:{value:inkColor},
     },
     vertexShader:T.ShaderLib.shadow.vertexShader
       .replace('void main()', `varying vec2 surfaceUv;
+        #ifdef FIXTURE
+          varying vec3 sourcePoint;
+        #endif
         #ifdef EXHIBIT_LIGHT
           varying vec3 displayPos;
         #endif
@@ -225,6 +230,9 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
         #endif
         void main()`)
       .replace('#include <begin_vertex>', `
+        #ifdef FIXTURE
+          sourcePoint = position;
+        #endif
         #ifdef EXHIBIT_LIGHT
           displayPos = position;
         #endif
@@ -243,6 +251,10 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
         #endif`),
     fragmentShader:shadowHeader + directionalVisibility + (chairMap ? softShadow : '') + `
       uniform sampler2D base;
+      #ifdef FIXTURE
+        uniform vec4 deskSource,stripSource;
+        varying vec3 sourcePoint;
+      #endif
       #ifdef EXHIBIT_LIGHT
         varying vec3 displayPos;
         uniform float boardPower;
@@ -295,6 +307,18 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
         #else
            vec3 shaded = lit * contactVisibility(depthSlope);
         #endif
+        #ifdef FIXTURE
+          // Preserve the visible diffuser as the brightest object. The
+          // footprint on opaque surfaces comes from the offline irradiance.
+          vec3 shadeOffset=sourcePoint-deskSource.xyz;
+          if (length(shadeOffset)<deskSource.w*1.14) {
+            float lip=smoothstep(.22,.52,lit.r);
+            shaded=mix(shaded*.66,vec3(1.,.915,.52),lip);
+          }
+          vec3 bar=abs(sourcePoint-stripSource.xyz);
+          if (bar.x<stripSource.w*.501 && bar.y<.0038 && bar.z<.0013)
+            shaded=mix(shaded,vec3(1.,.854,.48),.95);
+        #endif
         gl_FragColor = vec4(shaded, alpha);` + colorOutput,
   });
 }
@@ -307,11 +331,11 @@ function swatch(hex) {
 // The window plush is one skinned, vertex-painted mesh with no UVs. Its
 // RoomLight colors already contain shading. Use chroma to identify the fabric
 // instead of multiplying a second light into the baked result.
-export function daylightFufuMaterial(keyDirection,sunset=false,nightCel=false) {
+export function daylightFufuMaterial(keyDirection,sunset=false,nightCel=false,bakedNight=false) {
   const varyings = 'varying vec3 fabric, clothNormal;\n';
   return new T.ShaderMaterial({
     name:nightCel ? 'Fufu · 夜间布面分色' : sunset ? 'Fufu · 黄昏布面分色' : 'Fufu · 白天布面分色', vertexColors:true, side:T.DoubleSide,
-    defines:nightCel ? {NIGHT_CEL:1} : sunset ? {SUNSET_WINDOW:1} : {},
+    defines:nightCel ? {NIGHT_CEL:1,...(bakedNight && {BAKED_NIGHT:1})} : sunset ? {SUNSET_WINDOW:1} : {},
     // Wrap the backlight around the left side of the desk. Keep it fixed in
     // the room while the five bones move and the camera changes.
     uniforms:{windowFill:{value:keyDirection.clone().add(new T.Vector3(.15,.14,.77)).normalize()}},
@@ -384,6 +408,11 @@ export function daylightFufuMaterial(keyDirection,sunset=false,nightCel=false) {
             base *= vec3(1.18,.69,.50);
             high *= vec3(1.16,.83,.44);
           }
+        #endif
+        #ifdef BAKED_NIGHT
+          low*=vec3(.33,.45,.44);
+          base*=vec3(.41,.49,.46);
+          high*=vec3(.59,.60,.48);
         #endif
         gl_FragColor = vec4(mix(mix(low, base, mid), high, lit), 1.);` + colorOutput,
   });
@@ -867,6 +896,24 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       float desk = smoothstep(0.57, 0.92, wrap) * smoothstep(0.1, 0.7, -n.y);
       surface += base.rgb * vec3(0.027, 0.010, 0.004) * desk * (1. - band);
     #endif
+    #ifdef BAKED_NIGHT
+      // Balance the reflected light separately for each material. Cool edges
+      // remain visible while front-facing cloth falls away from the face.
+      #if defined(PMX_HAIR)
+        float edgeLight=smoothstep(.68,.91,grazing)*smoothstep(.08,.58,windowFace);
+        surface*=mix(vec3(.345,.43,.47),vec3(.66,.77,.84),edgeLight);
+      #elif defined(CHARACTER_FACE)
+        surface*=vec3(.458,.53,.64);
+      #elif defined(PMX_SKIN)
+        surface*=vec3(.38,.44,.56);
+      #elif defined(PMX_EYE)
+        surface*=vec3(.72,.79,.86);
+      #elif defined(DAYLIGHT_FABRIC)
+        surface*=mix(vec3(.26,.34,.42),vec3(.395,.465,.55),band);
+      #else
+        surface*=vec3(.52,.58,.65);
+      #endif
+    #endif
     gl_FragColor = vec4(surface, opacity);` + colorOutput;
 
 const nightMaterialDefines = {
@@ -875,7 +922,7 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, bakedNight=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
   const windowCel = daylightCharacter && characterLook === 'd2';
   const cel = windowCel || (daylightCharacter && characterLook === 'cel');
@@ -887,6 +934,7 @@ export function characterMaterial(spec, maps, lighting, {faceShadowFade, dayligh
       ...(daylight && {DAYLIGHT_WINDOW:1}),
       ...(sunset && {SUNSET_WINDOW:1}),
       ...(nightCel && {NIGHT_CEL:1}),
+      ...(bakedNight && {BAKED_NIGHT:1}),
       ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
       ...(illustrated && {DAYLIGHT_ILLUSTRATED:1}),
       ...(cel && {DAYLIGHT_CEL:1}), ...(windowCel && {DAYLIGHT_D2:1}),

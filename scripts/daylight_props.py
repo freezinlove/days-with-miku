@@ -70,18 +70,36 @@ def finish_sunset(dst):
 
 
 def finish_night(dst,room):
-    """Re-ink only the relocated charts. Original lamp and strip UVs stay lit."""
+    """Combine indirect colour and linear Cycles irradiance in existing charts."""
+    from scipy.ndimage import gaussian_filter
+    energy=np.load(room/"night-irradiance.npy")
+    def light_chart(sheet,box,reflectance,gain,origin=None):
+        x,y,w,h=box
+        sx,sy=origin or (x,y)
+        field=gaussian_filter(energy[sy:sy+h,sx:sx+w],(.87,.87,0),mode="nearest")
+        # R tracks the desk disk, G the long wall light. Their source colours
+        # are applied to irradiance, never interpolated into display RGB.
+        direct=field @ np.array([[1.,.85,.52],[1.,.735,.29]],np.float32)
+        pixels=sheet[y:y+h,x:x+w].astype(np.float32)/255
+        ambient=np.where(pixels<=.04045,pixels/12.92,((pixels+.055)/1.055)**2.4)
+        signal=ambient+direct*reflectance*gain
+        # Soft shoulder for papers and other high-albedo materials.
+        over=np.maximum(0,signal-.71)
+        signal=np.minimum(.71,signal)+.29*over/(.29+over)
+        encoded=np.where(signal<.0031308,12.92*signal,1.055*signal**(1/2.4)-.055)
+        sheet[y:y+h,x:x+w]=(255*encoded).round().astype(np.uint8)
+
     def tint(p,region):
         a=p.astype(np.float32)
         r,g,b=np.moveaxis(a,-1,0)
         y=.24*r+.57*g+.19*b
         tones={
-            "room":"080920 11112e 1f2351 434478 826c99 c2938e",
-            "paper":"0b0d23 191430 30284b 543859 8a545c cb805c",
-            "plush":"080f29 161733 242b58 424979 786a91 d69c86",
-            "desk":"0e1025 181533 32254d 684467 d7825c fcc87c",
-            "keyboard":"080e24 10162f 1c2545 344774 627e9d 9cb8da",
-            "shade":"060b1b 101431 22204d 34386b 575780 7b718a",
+            "room":"030b14 081325 122238 243c53 425c73 878688",
+            "paper":"080d19 101727 202333 3b343e 56505b 897664",
+            "plush":"050b19 0d1426 15263a 2d4257 595b6b a47c74",
+            "desk":"070d1b 0f172a 242339 484052 967456 e1c37e",
+            "keyboard":"050e19 0b1422 112333 213649 425f70 78909a",
+            "shade":"03070f 070f1d 101927 1b293a 374159 596075",
         }
         lookup=np.array([list(bytes.fromhex(s)) for s in tones[region].split()])
         ramp=np.stack([np.interp(y,[0,46,100,160,216,255],c) for c in lookup.T],axis=2)
@@ -90,10 +108,10 @@ def finish_night(dst,room):
         blue=np.clip((b-r-30)/80,0,1)
         cool=np.maximum(cyan,blue)[:,:,None]
         red=np.clip((r-g-50)/100,0,1)
-        accent=np.stack([.32*r,-.08*g,-.04*b],axis=2)*red[:,:,None]
-        ink=ramp+.38*chroma+accent
+        accent=np.stack([.19*r,-.06*g,-.04*b],axis=2)*red[:,:,None]
+        ink=ramp+.28*chroma+accent
         # Enamel, turquoise cloth and the cyan paint keep their own hues in shade.
-        reflected=a*[.37,.57,.76]+[2,2,15]
+        reflected=a*[.28,.39,.50]+[1,3,9]
         ink+=cool*(reflected-ink)
         return np.clip(ink,0,255).round().astype(np.uint8)
 
@@ -115,8 +133,7 @@ def finish_night(dst,room):
             area=np.s_[y:y+h,x:x+w]
             sheet[area]=tint(original[area],tag)
         if tag=="room":
-            # Desk light, projected shadows, strip, floor and rear-wall bounce
-            # already contain the final night colours from the Blender bake.
+            # Keep the low ambient wood grain, wall and floor colours.
             for x,y,w,h in ((503,9,852,510),(573,1356,208,201),(335,1066,316,276),
                             (663,1066,329,276),(793,1356,196,84)):
                 area=np.s_[y-4:y+h+4,x-4:x+w+4]
@@ -124,9 +141,29 @@ def finish_night(dst,room):
             for x,y,w,h in ((604,1573,1056,420),(1366,9,218,506),(486,810,349,233)):
                 area=np.s_[y:y+h,x:x+w]
                 sheet[area]=tint(original[area],"paper")
+            for box,albedo,gain in (
+                ((503,9,852,510),[.96,.88,.63],.039),     # wood
+                ((573,1356,208,201),[.46,.38,.41],.07),  # floor
+                ((335,1066,316,276),[.93,.98,.8],.15),   # side wall
+                ((663,1066,329,276),[1.,.95,.71],.16),   # return wall
+                ((793,1356,196,84),[.57,.57,.55],.43),   # cabinet top
+                ((335,1356,227,198),[.40,.45,.6],.18),
+                ((793,1454,196,99),[.40,.45,.6],.18),
+                ((11,10,470,504),[.35,.19,.21],.19),    # felt
+            ):
+                light_chart(sheet,box,albedo,gain)
+            # Printed receivers use their local pigment for the diffuse term.
+            for x,y,w,h in ((486,537,602,262),(847,810,316,190),(486,810,349,233),
+                            (1100,537,196,259),(612,1582,565,389),(1188,1582,228,264),
+                            (1188,1857,228,112),(1430,1912,218,68),(1430,1582,218,320),
+                            (1174,810,163,174),(1174,995,91,54),(1277,995,55,54)):
+                paint=(original[y:y+h,x:x+w].astype(np.float32)/255)**1.65
+                light_chart(sheet,(x,y,w,h),paint,.172 if y>=1500 else .124)
         elif tag=="plush":
-            for x,y,w,h in rects[:2]:
+            for i,(x,y,w,h) in enumerate(rects[:2]):
                 sheet[y:y+h,x:x+w]=original[y:y+h,x:x+w]
+                paint=original[y:y+h,x:x+w].astype(np.float32)/255
+                light_chart(sheet,(x,y,w,h),paint,.68,(2048,512*i))
             # The sign letters and pictograms have their own low luminance.
             # The figure, plush faces and illustrated cards remain diffuse.
             with np.load(room/"pegboard-finishes.npz") as board:
