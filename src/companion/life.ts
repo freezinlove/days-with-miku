@@ -1,7 +1,7 @@
 // Her life outside work: her own time, the turns where she speaks first, and the
 // environment line attached to each of her turns. Text only; work decides when.
 
-import type { RoomAction } from '../protocol.js';
+import type { DiaryReply, RoomAction } from '../protocol.js';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const weekdays = '日一二三四五六';
@@ -59,6 +59,7 @@ export interface EnvironmentFacts {
   ownTime?: { tool: string; detail?: string };
   /** The user is answering her last proactive message after this long. */
   replyAfterMs?: number;
+  diaryReplies?: DiaryReply[];
   /** Skill changes she has not been told about yet; main chat only. */
   skills?: { title: string; status: 'pending' | 'applied' }[];
 }
@@ -81,9 +82,14 @@ export function environmentLine(f: EnvironmentFacts) {
   }
   if (f.ownTime) parts.push('我自己的时间：' + stepText(f.ownTime));
   if (f.replyAfterMs !== undefined) parts.push(`对方隔了 ${duration(f.replyAfterMs)}才回我上次主动发的消息`);
+  for (const reply of f.diaryReplies ?? []) {
+    const [year,month,day] = reply.date.split('-').map(Number);
+    const date = (year === f.now.getFullYear() ? '' : year + ' 年 ') + month + ' 月 ' + day + ' 日';
+    parts.push('我给' + (reply.diary === 'user' ? '对方' : '自己') + '写于 ' + date + '的日记留过言：「' + reply.text.replace(/[\r\n]+/g,' ') + '」');
+  }
   if (f.skills?.length) parts.push('新的做法：' + f.skills.map(s => `「${s.title}」${s.status === 'pending' ? '等对方确认' : '已用上'}`).join('；')
     + '。对方问起或聊到相关的事再说，不主动提');
-  return `（${parts.join('。')}。）`;
+  return '（' + parts.map(part => /[。！？]」$/.test(part) ? part : part + '。').join('') + '）';
 }
 
 // ---- her own time ----

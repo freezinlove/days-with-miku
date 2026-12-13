@@ -68,14 +68,14 @@ test('a turn that delegates puts the phone down soon and goes to type; chat duri
   assert.equal(out.follow, false);
 });
 
-test('her own report after the last worker uses the phone without the close-up; a panel keeps the main shot', () => {
+test('her own report after the last worker uses the phone without the close-up; a panel keeps the portrait shot', () => {
   const d = new Director({ random: () => .5 });
   let out = d.step({ ...base, now: 0, companionRunning: true, companionRunId: 'n1', companionSource: 'notification' }, ready('typing'));
   assert.deepEqual([out.perform, out.follow, out.quiet], ['phone-pickup/phone-reading', false, true]);
   out = d.step({ ...base, now: 10, companionRunning: true, companionRunId: 'n1', companionSource: 'notification', userSendAt: 10 }, ready('phone-reading'));
   assert.deepEqual([out.follow, out.shot], [true, 'phone']);
   out = d.step({ ...base, now: 20, companionRunning: true, companionRunId: 'n1', companionSource: 'notification', userSendAt: 10, panelOpen: true }, ready('phone-reading', 'phone'));
-  assert.deepEqual([out.follow, out.shot], [false, 'main']);
+  assert.deepEqual([out.follow, out.shot], [false, 'portrait']);
   const busy = new Director();
   out = busy.step({ ...base, now: 0, workers: 1, companionRunning: true, companionRunId: 'n2', companionSource: 'notification' }, ready('typing'));
   assert.notEqual(out.perform, 'phone-pickup/phone-reading');

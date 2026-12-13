@@ -13,6 +13,7 @@ import { openTaskResult } from '../ui/result-tabs.js';
 import { createAnnotator } from '../ui/annotate.js';
 import { createMusic } from '../ui/music.js';
 import { createSounds } from '../ui/sound.js';
+import { diaryPanel } from '../ui/diary.js';
 import { createPomodoro } from '../ui/pomodoro.js';
 import { createHerNow } from '../ui/her-now.js';
 import { games } from '../games/index.js';
@@ -62,7 +63,7 @@ async function start() {
   setInterval(() => { if (!stage) return; const { loud, beat } = music.level(); stage.speaker(loud, beat); }, 50);
   const annotate = createAnnotator({ chat, desktop });
   let focus = null;
-  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, closePanels: () => nav.close(), onState: state => {
+  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, onState: state => {
     const phase = state?.phase;
     focus = phase ? { kind: phase.kind, round: phase.round, rounds: state.settings.rounds, remainingMs: phase.remainingMs, durationMs: phase.durationMs, paused: phase.paused } : null;
     crt?.update({ focus });
@@ -70,12 +71,14 @@ async function start() {
   let panelShown = false;
   const nav = createPanel({
     panels: {
+      diary: diaryPanel({ api, store }),
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, store }), skill: skillPanel({ api, store, onChanged: refreshSkills, onOpenTask: openSourceTask }),
       settings: settingsPanel({ api, desktop, music, models, store }), resource: resourcePanel({ api, desktop, store }), resourceAdd: resourceAddPanel({ api, desktop }),
     },
     onChange: top => {
+      document.body.classList.toggle('panel-open', !!top);
       if (!!top !== panelShown) { panelShown = !!top; sounds.play(top ? 'open' : 'close'); }
       if (top) { choosingMusic = false; pomodoro.collapse(); }
       if (top?.kind === 'skills' || top?.kind === 'skill') { localStorage.setItem('skills-seen-at', String(Date.now())); skillDot(); }
@@ -99,7 +102,8 @@ async function start() {
     railKey = [kind, busy, fresh && !tasksOpen, pendingSkills].join('|');
     $('rail-actions').innerHTML = `
       <button class="rb ${tasksOpen ? 'on' : ''}" data-open="tasks">${icon('list')}${busy ? '<span class="ring"></span>' : ''}${fresh && !tasksOpen ? '<span class="dot red"></span>' : ''}<span class="tip">任务</span></button>
-      <button class="rb ${kind === 'skills' || kind === 'skill' ? 'on' : ''}" data-open="skills">${icon('book')}${pendingSkills ? '<span class="dot"></span>' : ''}<span class="tip">做法</span></button>`;
+      <button class="rb ${kind === 'skills' || kind === 'skill' ? 'on' : ''}" data-open="skills">${icon('book')}${pendingSkills ? '<span class="dot"></span>' : ''}<span class="tip">做法</span></button>
+      <button class="rb ${kind === 'diary' ? 'on' : ''}" data-open="diary">${icon('diary')}<span class="tip">日记</span></button>`;
     $('rail-low').innerHTML = `
       <button class="rb dim" data-open="hide">${icon('eye')}<span class="tip">只看她</span></button>
       <button class="rb dim ${['settings', 'resource', 'resourceAdd'].includes(kind) ? 'on' : ''}" data-open="settings">${icon('gear')}<span class="tip">设置</span></button>`;
@@ -216,9 +220,9 @@ async function start() {
     if (event.key !== 'Escape') return;
     if (document.body.classList.contains('ui-hidden')) return hideUi(false);
     if (document.querySelector('.cm.open, :popover-open')) return;
+    if (pomodoro.collapse(true)) return;
     if (nav.current()) return ['task', 'skill', 'resource', 'resourceAdd'].includes(nav.current().kind) ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
-    pomodoro.collapse(true);
   });
 
   // ---- the line over her head: what is running, while the pointer rests on her head ----

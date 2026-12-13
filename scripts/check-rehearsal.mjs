@@ -5,6 +5,7 @@ import {sceneAssets} from './scene-assets.mjs';
 import {mock} from 'node:test';
 import {Object3D, Quaternion, Vector3} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {cameraPlayer, pose, trimRoute} from '../scene/camera.js';
 import {actionRoutes, performancePlayer} from '../scene/performance.js';
 
 const root=new URL('../',import.meta.url);
@@ -13,6 +14,23 @@ const release=await json('scene-assets.lock.json');
 await sceneAssets();
 const path='scene-assets/'+release.bundle+'/';
 const meta=await json(path+'performance.json');
+// A panel may interrupt both a phone close-up and its return, without visiting main.
+{
+  const camera=new Object3D(), light={value:0};
+  const phone=trimRoute(meta.cameras['phone-camera-in']).poses;
+  pose(phone,1,camera);
+  const cam=cameraPlayer(camera,meta.cameras,light);
+  cam.set('phone');cam.update(12);
+  for(const [shot,frames] of [['portrait',6],['main',3],['portrait',22],['phone',22],['portrait',22],['main',22]]) {
+    const before=camera.position.clone(), rotation=camera.quaternion.clone();
+    cam.set(shot);cam.update(0);
+    assert.ok(camera.position.distanceTo(before)<1e-6 && camera.quaternion.angleTo(rotation)<.001);
+    cam.update(frames);
+    assert.equal(cam.state().arrived,frames>=17);
+    if(shot==='phone') assert.ok(camera.position.distanceTo(new Vector3(...phone.at(-1)))<1e-6);
+  }
+  assert.ok(camera.position.distanceTo(new Vector3(...phone[0]))<1e-6);
+}
 async function glb(name){
   const bytes=await readFile(new URL(path+name+'.glb',root));
   return new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'');

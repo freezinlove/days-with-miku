@@ -13,7 +13,7 @@ import { startServer } from '../src/server.js';
 import { answer, fixture, type Packet } from './model-fixture.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
-test('the main context reads the current self and points to the latest notebook across months', () => {
+test('the main snapshot includes the latest journal across months while own time only gets its path', () => {
   const tmp = temporary();
   try {
     const notes = new PersonalNotes(tmp.root);
@@ -25,9 +25,12 @@ test('the main context reads the current self and points to the latest notebook 
     writeFileSync(join(notes.dir,'about-you.md'),'喜欢雨声。\n不喝咖啡。');
     const foreground = notes.context();
     assert.match(foreground,/我喜欢画窗子。/); assert.match(foreground,/about-you\.md\n喜欢雨声。\n不喝咖啡。/);
-    assert.doesNotMatch(foreground,/只在旧笔记里|主对话原记录：/);
+    assert.match(foreground,/只在旧笔记里/);
+    assert.doesNotMatch(foreground,/主对话原记录：/);
+    assert.match(notes.context(false),/2026-11\.md/);
+    assert.doesNotMatch(notes.context(false),/只在旧笔记里/);
     const review = notes.reviewContext(new Date(2026,11,1));
-    assert.match(review,/月标题：# 2026-12\n本次时间标题：## 写于 2026-12-01 00 时/); assert.match(review,/2026-11.md/); assert.match(review,/2026-12.md/);
+    assert.match(review,/今天：2026-12-01/); assert.match(review,/2026-11.md/); assert.doesNotMatch(review,/时间标题/);
     assert.match(review,/只在旧笔记里/);
     assert.match(review,/about-you\.md\n喜欢雨声。\n不喝咖啡。/);
     assert.match(contextSummaryPrompt, /事项或任务标题（taskId）[\s\S]*任务标题（taskId）/);
@@ -165,7 +168,7 @@ test('the review receives every speaker and delivered report as plain dialogue',
   } finally { await memory.close(); store.close(); tmp.cleanup(); }
 });
 
-test('memory review can write only the three types of notes and respects the about-you limit', async () => {
+test('review edits existing months, prevents raw month writes and respects the about-you limit', async () => {
   let step=0, materialPath='';
   const text = 'FIRST\n'+'plain dialogue\n'.repeat(17000)+'LAST';
   const outsideName = 'outside-notes';
@@ -188,6 +191,7 @@ test('memory review can write only the three types of notes and respects the abo
       case 4:
         return answer(response,{name:'write',args:{path:join(f.cwd,'journal','2026-12.md'),content:'12 月'}});
       case 5:
+        assert.match(latest,/journal_append/);
         return answer(response,{name:'edit',args:{path:'journal/2026-12.md',edits:[{oldText:'12 月',newText:'十二月'}]}});
       case 6:
         return answer(response,{name:'write',args:{path:'journal/2026-13.md',content:'not allowed'}});
@@ -204,7 +208,7 @@ test('memory review can write only the three types of notes and respects the abo
         assert.match(latest,/回顾只能写/);
         renameSync(join(f.cwd,'journal'),join(f.cwd,'saved-journal'));
         symlinkSync(join(f.tmp.root,outsideName),join(f.cwd,'journal'),process.platform === 'win32' ? 'junction' : 'dir');
-        return answer(response,{name:'write',args:{path:'journal/2026-11.md',content:'not allowed'}});
+        return answer(response,{name:'edit',args:{path:'journal/2026-11.md',edits:[{oldText:'outside',newText:'not allowed'}]}});
       case 11:
         assert.match(latest,/回顾只能写/);
         return answer(response,{name:'bash',args:{command:'echo should-not-run > bash.txt'}});
@@ -231,6 +235,8 @@ test('memory review can write only the three types of notes and respects the abo
   try {
     const outside = f.tmp.dir(outsideName);
     writeFileSync(join(outside,'notes.md'),'outside');
+    mkdirSync(join(f.cwd,'journal'));
+    writeFileSync(join(f.cwd,'journal','2026-12.md'),'12 月');
     const review=await factory.open({id:'private-review',cwd:f.cwd,memoryReview:true,projectContext:false,appendPrompt:reflectionPrompt,onEvent:()=>{}});
     assert.equal((await review.run(text)).text,'写好了。');
     assert.equal(step,17);
@@ -242,6 +248,39 @@ test('memory review can write only the three types of notes and respects the abo
     for (const path of [join(f.cwd,'saved-journal','2026-13.md'),join(outside,'2026-11.md'),join(f.cwd,'other.md'),join(f.cwd,'bash.txt')])
       assert.ok(!existsSync(path), path);
     assert.ok(!existsSync(materialPath)); assert.ok(!existsSync(join(f.config.dataDir,'sessions','private-review')));
+  } finally { await factory.close(); await f.close(); }
+});
+
+test('memory review checks the final self.md size before native write and edit without truncation', async () => {
+  const kept='雨'.repeat(1499)+'🌧';
+  let step=0;
+  const f=await fixture({},(packet,response)=>{
+    const last=JSON.stringify(packet.messages.at(-1));
+    const write=(content:string)=>answer(response,{name:'write',args:{path:'self.md',content}});
+    const edit=(newText:string)=>answer(response,{name:'edit',args:{path:'self.md',edits:[{oldText:'🌧',newText}]}});
+    switch (++step) {
+      case 1: return write(kept);
+      case 2:
+        assert.equal(readFileSync(path,'utf8'),kept);
+        return write(kept+'多');
+      case 3:
+        assert.match(last,/self\.md 超过 1500 字/);
+        assert.equal(readFileSync(path,'utf8'),kept);
+        return edit('晴天');
+      case 4:
+        assert.match(last,/self\.md 超过 1500 字/);
+        assert.equal(readFileSync(path,'utf8'),kept);
+        return edit('晴');
+      default: return answer(response,'回顾结束');
+    }
+  });
+  const path=join(f.cwd,'self.md');
+  const factory=new PiFactory(f.config);
+  try {
+    const review=await factory.open({id:'self-limit',cwd:f.cwd,memoryReview:true,projectContext:false,appendPrompt:reflectionPrompt,onEvent:()=>{}});
+    await review.run('整理自述');
+    assert.equal(step,5);
+    assert.equal(readFileSync(path,'utf8'),'雨'.repeat(1499)+'晴');
   } finally { await factory.close(); await f.close(); }
 });
 
@@ -385,7 +424,7 @@ test('the main chat can write and edit Markdown but not other files in its priva
   } finally { await factory.close(); await f.close(); }
 });
 
-test('settings and review use conditional writes, retained chat sees both changes on its next turn', { timeout: 40000 }, async () => {
+test('settings and review use conditional writes, retained chat preserves its prefix until reload', { timeout: 40000 }, async () => {
   const clock = workClock();
   const original = '- 红茶\n- 旧爱好\n', fresh = '- 红茶\n- 新爱好\n';
   let review: ServerResponse | undefined;
@@ -416,19 +455,24 @@ test('settings and review use conditional writes, retained chat sees both change
     for (let i = 0; i < 10; i++) await say('hello ' + i);
     clock.tick(work, 61000);
     await until(() => !!review, 12000);
+    const prefix = String(f.requests[0]!.messages[0].content);
     await save(fresh, original);
-    assert.match(await say('设置改过了'), /红茶\n- 新爱好/);
+    assert.equal(await say('设置改过了'),prefix);
     answer(review!, { name: 'write', args: { path: 'about-you.md', content: '- 乌龙茶\n- 旧爱好\n' } });
     await until(() => !!work.getSession(main).memoryProgress?.through, 10000);
     assert.ok(conflict);
     assert.equal(work.aboutYou().text, '- 乌龙茶\n- 新爱好\n');
     assert.equal(changes, 3);
     await assert.rejects(save('', fresh), /手记已更新/);
-    const updated = await say('现在呢');
+    assert.equal(await say('现在呢'),prefix);
+    await say('/reload');
+    const updated = await say('重新打开后');
     assert.match(updated, /乌龙茶\n- 新爱好/);
     assert.doesNotMatch(updated, /旧爱好|红茶/);
     await save('', work.aboutYou().text);
-    assert.doesNotMatch(await say('再看看'), /乌龙茶|新爱好/);
+    assert.equal(await say('再看看'),updated);
+    await say('/reload');
+    assert.doesNotMatch(await say('已经清空'), /乌龙茶|新爱好/);
   } finally {
     unsubscribe(); review?.destroy();
     await app.close(); await f.close();
@@ -476,7 +520,7 @@ test('main chat can list and read outside its cwd, but cannot create or edit abo
     await say('改一下偏好');
     assert.equal(step, 6);
     assert.equal(readFileSync(note,'utf8'), '喜欢海浪。');
-    assert.match(String(f.requests.at(-1)!.messages[0].content), /about-you\.md\n喜欢海浪。/);
+    assert.doesNotMatch(String(f.requests.at(-1)!.messages[0].content), /about-you\.md\n喜欢海浪。/);
     const tools = f.requests[0]!.tools.map((tool: Packet) => tool.function.name);
     assert.ok(tools.includes('ls'));
     for (const name of ['grep','find','bash']) assert.ok(!tools.includes(name));

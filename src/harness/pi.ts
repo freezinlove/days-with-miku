@@ -7,6 +7,7 @@ import {
   loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition, type ExtensionAPI, type ExtensionFactory, type InlineExtension,
 } from '@earendil-works/pi-coding-agent';
 import type { TSchema } from 'typebox';
+import { PersonalNotes } from '../companion/index.js';
 import type { AppConfig } from '../config.js';
 import { readApiKey, redactError } from '../config.js';
 import type { ChatEntry, ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, ModelPreset } from './index.js';
@@ -69,16 +70,18 @@ function privateWriteGuard(cwd: string, pathFor: (path: string, cwd: string) => 
 }
 
 // Use Pi's actual edit matching and final content, including its multi-edit and line-ending handling.
-function memoryFileTools(cwd: string, aboutYou: string, current: () => OpenOptions['aboutYou']) {
+function memoryFileTools(cwd: string, current: () => OpenOptions['aboutYou']) {
   const save = async (path: string, content: string) => {
-    if (relative(aboutYou, path) === '') {
+    const file = relative(cwd, path);
+    if ((file === 'self.md' || file === 'about-you.md') && Array.from(content).length > 1500)
+      throw new Error(file + ' 超过 1500 字了，先删掉过时的再写。');
+    if (file === 'about-you.md') {
       const note = current();
       if (note) {
         await note.save(content, note.text);
         note.text = content;
         return;
       }
-      if (Array.from(content).length > 1500) throw new Error('about-you.md 超过 1500 字了，先删掉过时的再写。');
     }
     await writeFile(path, content, 'utf8');
   };
@@ -119,6 +122,8 @@ function memoryReviewGuard(memory: string, pathFor: (path: string, cwd: string) 
       try {
         if (typeof input.path === 'string' && !input.path.split(/[\\/]/).includes('..')) {
           const path = pathFor(input.path, memory);
+          if (toolName === 'write' && relative(memory,path).split(sep)[0] === 'journal' && allowed(memory,path))
+            return { block:true, reason:'新增日记请用 journal_append，只提供正文。更正或遗忘已有记录请用 edit。' };
           if (allowed(memory, path) &&
               relative(resolve(realpathSync(memory), relative(memory, path)), realToolPath(memory, path)) === '') return;
         }
@@ -422,11 +427,18 @@ export class PiSessionFactory implements ExecutionFactory {
     const isolatedResources = privateReview && !reviewSource;
     const isCompanion = !!options.rolePrompt || options.personalContext !== undefined;
     const isMain = isCompanion && !privateReview && !options.ownTime;
-    // Changes to the user's note take effect on the next turn, without reopening the runtime.
     const aboutYou = resolve(options.cwd, 'about-you.md');
-    let aboutYouSnapshot = options.aboutYouText;
-    let notesSnapshot = options.personalContext;
-    const refreshNotes = () => { notesSnapshot = current.personalContext; };
+    // Only snapshot boundaries read files. Ordinary activations reuse the exact prompt prefix.
+    let notesSnapshot: string | undefined;
+    const refreshNotes = () => {
+      const source = current.personalContext;
+      try {
+        notesSnapshot = typeof source === 'object' ? new PersonalNotes(source.dataDir).context() : source;
+      } catch (error) {
+        notice(redactError(error, this.config), 'warning');
+      }
+    };
+    refreshNotes();
     const sessionDir = resolve(this.config.dataDir, 'sessions', options.id);
     if (!options.memoryReview) mkdirSync(sessionDir, { recursive: true });
     if (options.ref && !existsSync(options.ref)) throw new Error('原 Pi 会话文件不存在，不能静默创建新会话冒充恢复');
@@ -542,7 +554,7 @@ export class PiSessionFactory implements ExecutionFactory {
       },
     }));
     if (options.memoryReview)
-      customTools.push(...memoryFileTools(options.cwd, aboutYou, () => current.aboutYou));
+      customTools.push(...memoryFileTools(options.cwd, () => current.aboutYou));
     const ref = options.memoryReview ? options.id : manager.getSessionFile();
     if (!ref) throw new Error('Pi 未提供持久会话路径');
     if (!options.ref && !options.memoryReview && (!reviewSource || !existsSync(ref))) {
@@ -554,7 +566,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const powershell = usePowerShell();
     const { session, modelFallbackMessage } = await createAgentSessionFromServices({
       services, model, sessionManager: manager, customTools,
-      tools: options.memoryReview ? ['read', 'edit', 'write']
+      tools: options.memoryReview ? ['read', 'edit', 'write', ...(options.tools ?? []).map(t => t.name)]
         : options.ownTime ? ['+read', powershell ? '+powershell' : '+bash', '+edit', '+write']
         : options.skillReview && !reviewSource ? customTools.map(tool => tool.name)
         : isMain ? ['+ls'] : powershell ? ['-bash', '+powershell'] : undefined,
@@ -746,7 +758,10 @@ export class PiSessionFactory implements ExecutionFactory {
           checkRoute();
           if (isMain) {
             applyCompanionContextWindow(settings, session.model);
-            if (environment) await session.sendCustomMessage({ customType: environmentType, content: environment, display: false }, { triggerTurn: false });
+            if (environment) {
+              await session.sendCustomMessage({ customType: environmentType, content: environment, display: false }, { triggerTurn: false });
+              emit({type:'environment-saved'});
+            }
           }
           turn.signal.throwIfAborted();
           if (options.memoryReview) await promptReview(session, text, turn.signal);
@@ -835,10 +850,6 @@ export class PiSessionFactory implements ExecutionFactory {
       if (running) throw new Error('该 Pi 会话仍在运行');
       current = next;
       await refreshInputs(next);
-      if (next.aboutYouText !== aboutYouSnapshot) {
-        aboutYouSnapshot = next.aboutYouText;
-        refreshNotes();
-      }
       // work has already persisted any unconsumed steering as a subsequent message.
       session.clearQueue();
       if (nextModel && session.model !== nextModel) await session.setModel(nextModel);

@@ -119,7 +119,7 @@ export interface ScheduleRecord extends ScheduleInput {
 export interface WorkEvent {
   seq: number;
   activity?: ActivityState;
-  type: 'activity' | 'session' | 'run' | 'task' | 'model-config' | 'skills' | 'resources' | 'about-you' | Exclude<HarnessEvent['type'], 'resource-diagnostics' | 'skill-used'>;
+  type: 'activity' | 'session' | 'run' | 'task' | 'model-config' | 'skills' | 'resources' | 'about-you' | 'diary' | Exclude<HarnessEvent['type'], 'resource-diagnostics' | 'skill-used' | 'environment-saved'>;
   sessionId: string;
   runId?: string;
   text?: string;

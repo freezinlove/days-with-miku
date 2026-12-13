@@ -63,7 +63,7 @@ body.ui-hidden #ui>*{pointer-events:none}
 
 /* ---------- chat ---------- */
 .chat{position:absolute;left:2.2rem;bottom:2.2rem;top:5rem;width:34rem;display:flex;flex-direction:column;gap:1rem;transition:width .35s ease}
-body.panel-open .chat{width:28rem}
+body.panel-open .chat:not(.closed){width:28rem}
 .stream{flex:1;min-height:0;display:flex;flex-direction:column;gap:1.1rem;overflow-y:auto;scrollbar-width:none;padding-top:3rem;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 3.5rem);mask-image:linear-gradient(180deg,transparent 0,#000 3.5rem)}
 .stream::-webkit-scrollbar{display:none}
 .stream>:first-child{margin-top:auto}
@@ -216,7 +216,7 @@ img.sticker{width:6rem;height:6rem;object-fit:contain;border-radius:.7rem;backgr
 .comp.disabled{opacity:.6}
 
 /* ---------- panel: one paper surface ---------- */
-.ws{position:absolute;left:52rem;right:7.2rem;top:5rem;bottom:2.2rem;border-radius:.9rem;background:var(--paper);color:var(--paper-ink);box-shadow:0 0 0 1px rgba(59,51,39,.28),inset 0 0 0 .35rem var(--paper),inset 0 0 0 calc(.35rem + 1px) rgba(59,51,39,.14),0 1.4rem 3rem -1rem rgba(0,0,0,.55);display:flex;flex-direction:column;overflow:hidden;animation:slide .32s ease both}
+.ws{position:absolute;left:max(52rem,52vw);right:7.2rem;top:5rem;bottom:2.2rem;border-radius:.9rem;background:var(--paper);color:var(--paper-ink);box-shadow:0 0 0 1px rgba(59,51,39,.28),inset 0 0 0 .35rem var(--paper),inset 0 0 0 calc(.35rem + 1px) rgba(59,51,39,.14),0 1.4rem 3rem -1rem rgba(0,0,0,.55);display:flex;flex-direction:column;overflow:hidden;animation:slide .32s ease both}
 @keyframes slide{from{opacity:0;transform:translateX(2rem)}}
 .ws.swap{animation:none}
 .wh{display:flex;align-items:center;gap:.9rem;padding:1.2rem 1.3rem 1rem 1.6rem;border-bottom:1px solid rgba(59,51,39,.18);flex:none}
@@ -563,78 +563,68 @@ body.offline #comp{opacity:.6}
 .connection-form h3{margin:0;font-size:1.15rem;font-weight:500}
 .model-limit-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem}
 
-/* Desk clock */
-@font-face{
-  font-family:Nunito;src:url("./fonts/nunito-latin-700-normal.woff2") format("woff2");font-weight:700;font-display:swap
-}
-#pomodoro{position:relative;--clock-accent:#39c5bb;--clock-accent-ink:#12252d}
-#rail-top:has(.focus-shell:not([hidden])){z-index:1}
-.focus-shell{--clock-width:max(176px,18rem);position:relative;width:var(--clock-width);aspect-ratio:3/2;margin:0}
-.focus-face{
-  position:absolute;inset:0;border-radius:clamp(19px,2rem,32px);
-  color:#fff4df;background:#101b30;border:1px solid #a9b4c65e;
-  box-shadow:inset 0 1px 0 #dceafa24,inset 0 -3px 0 #060b16ad,0 .3rem .75rem #0006
-}
-.focus-ring{
-  --xp:0;position:absolute;inset:0;width:100%;height:100%;pointer-events:none;
-  fill:none;stroke:#8799ae4d;stroke-width:2.7
-}
-.focus-progress{stroke:var(--clock-accent);stroke-dasharray:var(--xp) 100}
-.focus-dial,.focus-setup{position:absolute;inset:0;border-radius:inherit}
-.focus-dial,.focus-clock-fields{font-family:Nunito,var(--f-mono);font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
-.focus-dial{display:grid;place-items:center;font-size:max(36px,4.1rem)}
-.focus-setup{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:max(5px,.55rem)}
-.focus-clock-fields{display:flex;align-items:baseline;gap:max(14px,1.6rem);font-size:max(27px,2.75rem)}
-.focus-clock-fields label{display:flex;align-items:center;flex-direction:column;gap:.24rem}
-.focus-clock-fields label span{font:400 max(10px,.8rem)/1.2 var(--f-ui);color:#c8d2df;white-space:nowrap}
-.focus-clock-fields input,.focus-rounds input{
-  appearance:textfield;color:inherit;background:transparent;border:0;border-bottom:1px solid #f2e8d556;
-  padding:.05em .08em;width:2.15ch;font:inherit;text-align:center;font-variant-numeric:tabular-nums
-}
-.focus-clock-fields input::-webkit-inner-spin-button,.focus-rounds input::-webkit-inner-spin-button{appearance:none}
-.focus-clock-fields input:focus-visible,.focus-rounds input:focus-visible{outline:1px solid var(--clock-accent);border-radius:.12rem}
-.focus-rounds{display:flex;align-items:center;gap:.75rem;font-size:max(11px,.87rem)}
-.focus-rounds input{width:2.3ch}
-.focus-more,.focus-fold{position:absolute;padding:3px;color:#c8d2df}
-.focus-more{bottom:max(8px,.7rem);left:max(12px,.95rem);font-size:max(10px,.74rem);line-height:1.2}
-.focus-fold{top:max(8px,.65rem);right:max(10px,.8rem);display:grid;place-items:center;min-width:20px;min-height:20px}
-.focus-more:hover,.focus-fold:hover{color:#fff4df}
-.focus-fold .i{width:max(11px,.86rem);height:max(11px,.86rem)}
-.focus-dial:focus-visible,.focus-toggle:focus-visible,.focus-face button:focus-visible{outline:2px solid #fff4df;outline-offset:2px}
-body:has(#ws:not([hidden])) .focus-shell.running{--clock-width:max(73px,5.3rem)}
-body:has(#ws:not([hidden])) .focus-shell.running .focus-face{border-radius:.65rem}
-body:has(#ws:not([hidden])) .focus-dial{font-size:max(15px,1.42rem)}
-.focus-panel{
-  position:absolute;top:0;right:calc(100% + .8rem);width:min(24rem,calc(100vw - 25rem));
-  max-height:calc(100dvh - 16.5rem);overflow:auto;color-scheme:light;padding:.85rem 1rem;
-  background:var(--paper);color:var(--paper-ink);border:1px solid var(--paper-line-2);
-  border-radius:.75rem;box-shadow:0 .9rem 2rem #0005;font-size:max(12px,.94rem);
-  animation:focus-in .18s ease-out
-}
-@keyframes focus-in{from{opacity:0;transform:translateX(.5rem)}}
-.focus-panel header{display:flex;justify-content:space-between;align-items:center;margin-bottom:.45rem}
-.focus-panel h2{font-size:max(14px,1.03rem);font-weight:500;margin:0}
-.focus-panel button:focus-visible,.focus-panel summary:focus-visible{outline:2px solid var(--teal-ink);outline-offset:2px}
-.focus-panel-close{display:grid;place-items:center;color:var(--paper-mid)}
-.focus-total,.focus-stage{margin:.55rem 0;color:var(--paper-mid)}
-.focus-primary,.focus-secondary{padding:.22rem .56rem;border-radius:.3rem;border:1px solid var(--paper-line-2)}
-.focus-primary{background:var(--paper-2);color:var(--paper-ink)}
-.focus-primary:hover{background:#fff7e7}
-.focus-setup .focus-primary,.focus-primary[data-focus=resume]{background:var(--clock-accent);color:var(--clock-accent-ink)}
-.focus-setup .focus-primary:hover,.focus-primary[data-focus=resume]:hover{background:color-mix(in srgb,var(--clock-accent) 82%,white)}
-.focus-secondary:hover{background:var(--paper-line)}
-.focus-actions{display:flex;gap:.4rem;flex-wrap:wrap}
-.focus-panel details{margin-top:.65rem;color:var(--paper-mid)}
-.focus-panel summary{width:max-content;cursor:pointer}
-.focus-options{margin:.4rem 0}
-.focus-options input[type=checkbox]{margin:0 .3em 0 0;accent-color:var(--teal-ink)}
-.long-fields{display:flex;gap:.7rem;margin:.45rem 0}
-.long-fields label{display:flex;align-items:center;gap:.35rem}
-.long-fields input{width:4em;padding:.2rem .3rem;color:inherit;background:var(--paper-2);border:1px solid var(--paper-line-2);border-radius:.25rem;font:inherit}
-.focus-reminders{display:flex;flex-wrap:wrap;gap:.3rem .65rem;margin-top:.35rem}
-.focus-panel footer{margin-top:.65rem;padding-top:.5rem;border-top:1px solid var(--paper-line-2);display:flex;gap:.35rem .6rem;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:max(11px,.82rem);color:var(--paper-mid)}
-.focus-error{position:absolute;top:100%;right:0;width:min(16rem,50vw);margin-top:.35rem;padding:.3rem .45rem;background:var(--dark);color:var(--ink);overflow-wrap:anywhere}
-@media (prefers-reduced-motion:reduce){.focus-panel{animation:none}.focus-toggle,.focus-toggle .tip{transition:none}}
+/* One calendar page per author. */
+.ws:has(.diary){left:max(55rem,55vw);background:var(--paper-2);box-shadow:0 1.4rem 3rem -1rem #04040e66}
+.diary{padding:1.8rem 2.7rem 2rem;min-height:0;display:flex;flex-direction:column;height:100%;color-scheme:light;font-size:max(12px,1.1rem)}
+.diary .wh{border:none;padding:0;margin-right:-.5rem}
+.diary .wh b{font-size:max(17px,1.65rem);letter-spacing:.08em}
+.diary .ib{width:2.55rem;height:2.55rem;min-width:24px;min-height:24px}
+.diary-nav{display:flex;align-items:center;margin:1rem -.55rem 1.4rem 0;color:var(--paper-faint)}
+.diary-nav [data-author]{position:relative;min-width:2em;margin-right:1.5rem;padding:.35em 0;font-size:max(13px,1.23rem)}
+.diary-nav [aria-pressed=true]{font-weight:500;color:var(--paper-ink)}
+.diary-nav [aria-pressed=true]:after{content:'';position:absolute;bottom:0;left:0;right:0;height:max(1.5px,.12rem);background:var(--teal-ink)}
+.diary-nav [data-prev]{margin-left:auto}
+.diary-nav [data-next] svg{transform:rotate(180deg)}
+.diary-nav button:disabled{opacity:.28;cursor:default}
+.diary-nav label{position:relative;white-space:nowrap}
+.diary-nav label input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;min-width:0}
+.diary-nav label:focus-within{outline:1px solid var(--teal-ink)}
+.diary-page{flex:1;min-height:0;overflow-y:auto;overflow-wrap:anywhere;padding-right:.7rem;margin-right:-.7rem}
+.diary-page:has(textarea){display:flex;flex-direction:column;gap:1rem}
+.diary-prose,.diary-page textarea{white-space:pre-wrap;letter-spacing:.025em;font:400 max(14px,1.28rem)/2 "Noto Serif SC","Songti SC","SimSun",serif}
+.diary-page textarea{display:block;flex:1;width:100%;min-height:6em;resize:none;border:0;padding:0;background:none;color:inherit}
+.diary-latest{white-space:pre-wrap;max-height:35%;overflow:auto;color:var(--paper-mid)}
+.diary-actions{display:flex;align-items:center;justify-content:space-between;padding:.4rem .1rem}
+.diary-actions button:disabled{opacity:.44;cursor:default}
+.diary-comments{margin-top:2rem;padding-top:1.5rem;border-top:1px solid var(--paper-line)}
+.diary-comment,.diary-reply{display:flex;align-items:flex-start;gap:.88em;margin-bottom:.95em;line-height:1.8;white-space:pre-wrap}
+.diary-comment .av{width:max(22px,2rem);height:max(22px,2rem);box-shadow:none}
+.diary-reply{align-items:center;margin:.3rem .2rem}
+.diary-reply input{flex:1;min-width:0;border:0;background:none;color:inherit;font:inherit;padding:.36rem 0}
+.diary-reply input::placeholder{color:var(--paper-faint)}
+.diary [data-earlier],.diary-empty{color:var(--paper-faint);margin:0 0 1em}
+.diary button:enabled:hover,.diary-reply button,.diary [data-save]{color:var(--teal-ink)}
+.diary .bad{margin:.5rem 0 0}
+
+/* Focus uses the same clock as the in-room CRT. */
+#pomodoro{position:absolute;left:2.75rem;top:1.42rem;color:#f5efdf;text-shadow:0 1px 5px #070916b3}
+body.chat-full #pomodoro,body[data-shot=crt] #pomodoro{display:none}
+.focus-strip,.focus-setup,.focus-running,.focus-long,.focus-panel label,.focus-reminders,.focus-panel footer{display:flex;align-items:center}
+.focus-strip{gap:.28rem}
+.focus-strip button{display:grid;place-items:center;width:max(25px,2.45rem);height:max(25px,2.45rem);border-radius:50%}
+.focus-strip button:hover,.focus-panel button:hover,.focus-panel summary:hover{color:white;background:#fff2}
+.focus-strip .focus-dial{width:auto;height:auto;border-radius:.4rem;font:500 max(20px,2.32rem)/1.4 var(--f-mono);font-variant-numeric:tabular-nums;letter-spacing:-.04em;text-shadow:inherit;margin-right:.55rem}
+.focus-strip svg.i{height:max(14px,1.28rem);width:max(14px,1.28rem);filter:drop-shadow(0 1px 2px #080c1c99)}
+.focus-strip [data-focus=end] svg{fill:currentColor;stroke:none}
+.focus-strip [data-focus=pause] svg{fill:currentColor;stroke:none}
+.focus-panel{position:absolute;top:calc(100% + .5rem);left:0;padding:.75em 1em;width:max-content;max-width:46vw;border-radius:.88em;background:#151c30;box-shadow:0 .4rem 1.6rem #090e2044;font-size:max(12px,1.04rem);color:#dddccf;white-space:nowrap}
+.focus-panel label{gap:.42em}
+.focus-setup,.focus-running{margin-right:2.35em;gap:.4em;min-height:2em}
+.focus-setup label+label{margin-left:.85em}
+.focus-panel input[type=number]{appearance:textfield;min-width:0;width:2.35ch;color:#fff4dd;background:none;border:0;border-bottom:1px solid #ffffff4d;text-align:center;font:500 1.34em/1.35 var(--f-mono);padding:0}
+.focus-panel input[type=number]::-webkit-inner-spin-button{appearance:none}
+.focus-panel input:invalid{border-color:#ee887f}
+.focus-panel input[type=checkbox]{accent-color:var(--teal);margin:0}
+.focus-panel summary{list-style:none;position:absolute;right:.65em;top:.75em;display:grid;place-items:center;width:2em;height:2em;cursor:pointer;border-radius:50%}
+.focus-panel details[open]{display:grid;gap:.9em}
+.focus-panel .focus-running button{color:#97e1d8;padding:.15em .5em;margin-left:1em}
+.focus-panel details[open]:before{content:"";margin-top:.75em;border-top:1px solid var(--line-2)}
+.focus-reminders,.focus-panel footer{justify-content:space-between;gap:1.35em}
+.focus-long{gap:.45em}
+.focus-long input[type=number]{font-size:1.08em}
+.focus-panel footer{color:#b8c1d7;font-size:max(11px,.92em)}
+.focus-error{color:#f6c9be;background:var(--dark);padding:.4em;max-width:26rem;font-size:max(12px,1rem)}
+#pomodoro :focus-visible{outline:2px solid #a8eae4;outline-offset:2px}
 
 /* File tabs, path and viewer share one surface. Only the content scrolls. */
 .ws:has(.result-bar){--result-space:calc(100dvh - 13.8rem);bottom:auto;max-height:calc(100dvh - 7.2rem);box-shadow:0 0 0 1px var(--paper-line),0 1rem 2.5rem -1rem #0008}

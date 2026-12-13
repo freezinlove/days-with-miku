@@ -25,7 +25,33 @@ export function cameraPlayer(camera, baked, light) {
   const routes = Object.fromEntries(Object.entries(baked).map(([name, route]) => [name, trimRoute(route)]));
   let target='main', route=null, frame=1, dest='main';
   let next=null;
+  // Portrait can interrupt an authored move. Blend directly from the live pose in both directions.
+  const portrait = [0.30,1.13,1.09,...new T.Quaternion().setFromEuler(new T.Euler(-0.065,0.086,0,'YXZ')).toArray()];
+  let blend;
+  function set(which) {
+    next=null;
+    if (which===target) return;
+    if (which==='portrait' || target==='portrait' || blend) {
+      route = which==='main' || which==='portrait' ? null : routeNames[which];
+      frame = route ? routes[route].poses.length : 1;
+      dest = which;
+      const to = route ? routes[route].poses.at(-1) : which==='portrait' ? portrait : routes['phone-camera-in'].poses[0];
+      blend = {poses:[[...camera.position.toArray(),...camera.quaternion.toArray()],to],
+        start:light.value, end:route ? routes[route].light.at(-1) ?? 0 : 0, t:0};
+    }
+    target=which;
+  }
   function update(frames) {
+    if (blend) {
+      const t = blend.t = Math.min(1,blend.t + frames/17);
+      const w = t*t*(3-2*t);
+      pose(blend.poses,1+w,camera);
+      camera.updateMatrixWorld();
+      light.value=T.MathUtils.lerp(blend.start,blend.end,w);
+      if (t===1) blend=null;
+      return;
+    }
+    if (target==='portrait') return;
     if(next && !inTransit()){target=next;next=null;}
     if (!route && target!=='main') {dest=target; route=routeNames[target]; frame=1;}
     if (!route) return;
@@ -46,7 +72,7 @@ export function cameraPlayer(camera, baked, light) {
       route='phone-camera-in'; frame=routes[route].poses.length; dest='phone';
     }
   }
-  const inTransit=()=>route ? dest!==target || frame<routes[route].poses.length : target!=='main';
+  const inTransit=()=>!!blend || (route ? dest!==target || frame<routes[route].poses.length : target!=='main' && target!=='portrait');
   function replay(key) {
     if(key==='phone-camera-out'){
       target='phone';next='main';
@@ -56,7 +82,7 @@ export function cameraPlayer(camera, baked, light) {
       else{target=close;next=null;}
     }
   }
-  return {set(which){target=which;next=null;}, replay,update,moving:()=>!!next||inTransit(),
+  return {set, replay,update,moving:()=>!!next||inTransit(),
     state:()=>({target,route,frame:Math.round(frame),arrived:!next&&!inTransit()})};
 }
 

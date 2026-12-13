@@ -86,6 +86,12 @@ export type ArcadeRequest = { game: ArcadeGame; score: number } | { herPlay: tru
 export interface ArcadeResult { board: ArcadeBoard; her?: { game: ArcadeGame; score: number } }
 // RunRecord.mergedDirectives counts the leading directives sent with input in the initial prompt.
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord } from './work/index.js';
+export type DiaryAuthor = 'miku' | 'user';
+export interface DiaryComment { author: DiaryAuthor; at: string; text: string }
+export interface DiaryPage { date: string; diary: DiaryAuthor; text: string; comments: DiaryComment[] }
+export interface DiaryEdit { date: string; text: string; expected: string }
+export interface DiaryReply { date: string; diary: DiaryAuthor; text: string }
+
 /** GET and POST /about-you: the whole of memory/about-you.md. */
 export interface AboutYou { text: string; }
 export interface AboutYouEdit extends AboutYou { expected: string; }

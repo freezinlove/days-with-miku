@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { app } from 'electron';
 import { request } from '../dist/client.js';
+import { checkDiary } from './check-desktop-diary.mjs';
 import { checkPomodoroFlow } from './check-desktop-pomodoro.mjs';
 import { checkCompanionFlow } from './check-desktop-companion.mjs';
 import { checkDesktopWrite } from './check-desktop-write.mjs';
@@ -37,13 +38,17 @@ app.once('browser-window-created', async (_event, window) => {
       if (Date.now() > deadline) throw Error('Room or task controls did not load');
       await wait(200);
     }
-    if (process.argv.includes('--pomodoro')) {
+    const shots = process.env.MIKU_CHECK_SHOTS;
+    if (shots) mkdirSync(shots,{recursive:true});
+    const capture = async name => { if (shots) writeFileSync(join(shots,name+'.png'),(await page.capturePage()).resize({width:1152}).toPNG()); };
+    if (process.argv.includes('--diary')) {
+      stage = '日记';
+      await checkDiary(window,capture);
+    } else if (process.argv.includes('--pomodoro')) {
       stage = '番茄钟';
-      await checkPomodoroFlow(window);
+      await checkPomodoroFlow(window,capture);
     } else if (process.argv.includes('--resources')) {
       stage = '工具与扩展：添加、开关、详情和移除';
-      const shots = process.env.MIKU_CHECK_SHOTS;
-      if (shots) mkdirSync(shots, { recursive: true });
       await checkResourcesFlow(window, profile, shots ? async name => writeFileSync(join(shots, name + '.png'), (await page.capturePage()).toPNG()) : undefined);
     } else if (process.argv.includes('--companion')) {
       stage = '陪伴：专注、在场、CRT 游戏、她自己的时间、回复等待';

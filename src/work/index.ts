@@ -17,7 +17,7 @@ import { OwnTime } from './own-time.js';
 import { Presence } from './presence.js';
 import type { PomodoroTransition } from '../pomodoro.js';
 import { nextSchedule, prepareSchedule } from './schedules.js';
-import type { ConversationPage, DesktopModelRequest, DesktopModels, DesktopProviders, ListeningRequest, PomodoroState, RoomAction, TypingState } from '../protocol.js';
+import type { DiaryAuthor, DiaryReply, ConversationPage, DesktopModelRequest, DesktopModels, DesktopProviders, ListeningRequest, PomodoroState, RoomAction, TypingState } from '../protocol.js';
 import type { MessageMode, MessageReceipt, ProactiveTrigger, RunPreview, RunRecord, TaskMessage, ScheduleInput, ScheduleRecord, SessionRecord, TaskRecord, WorkEvent } from './types.js';
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord, WorkEvent, WorkSnapshot } from './types.js';
 export type { ScheduleInput, ScheduleRecord } from './types.js';
@@ -31,6 +31,7 @@ interface ActiveRun {
   deliveries: Promise<unknown>;
   accepting: boolean;
   privateInput?: (environment: string) => string;
+  confirmEnvironment?: () => void;
   roomAction?: RoomAction;
   replyAfterMs?: number;
   userRevision: number;
@@ -157,10 +158,11 @@ export class WorkService {
     this.memory = new WorkMemory(options.dataDir,this.store,this.companionId,{
       now:()=>this.now(),
       modelRemoved:()=>modelRemoved(options.dataDir,this.getSession(this.companionId).model ?? options.defaultModel?.()),
-      openReview:(dir, aboutYou) => {
+      diaryChanged:()=>this.emit({ type:'diary', sessionId:this.companionId }),
+      openReview:(dir, aboutYou, tools) => {
         const main = this.getSession(this.companionId);
         return this.options.factory.open({ id:randomUUID(), cwd:dir, model:main.model, thinking:main.thinking,
-          projectContext:false, memoryReview:true, aboutYou:this.aboutYouWriter(aboutYou),
+          projectContext:false, memoryReview:true, tools, aboutYou:this.aboutYouWriter(aboutYou),
           appendPrompt:[options.persona,reflectionPrompt].filter(Boolean).join('\n\n'),
           onEvent:() => {} });
       },
@@ -173,7 +175,7 @@ export class WorkService {
       open: (session, onEvent) => options.factory.open({
         id: session.id, cwd: session.cwd, model: session.model, thinking: session.thinking ?? 'low',
         ownTime: { studio: session.cwd }, projectContext: false,
-        appendPrompt: [options.companionPrompt, ownTimeRole, this.noteSnapshot().personalContext].filter(Boolean).join('\n\n'),
+        appendPrompt: [options.companionPrompt, ownTimeRole, this.ownTimeNotes()].filter(Boolean).join('\n\n'),
         onEvent,
       }),
       activity: activity => this.emit({ type: 'activity', sessionId: this.companionId, activity }),
@@ -188,6 +190,8 @@ export class WorkService {
     } catch (error) {
       this.systemNotice('手记迁移未完成：' + (options.formatError?.(error) ?? String(error)));
     }
+    try { this.memory.diary.recover(); }
+    catch (error) { this.systemNotice(options.formatError?.(error) ?? String(error)); }
   }
 
   private lastActivity() {
@@ -283,10 +287,13 @@ export class WorkService {
     const song = this.listening, step = this.ownTime.activity.running ? this.ownTime.activity.step : undefined;
     const skills = mainChat ? this.skills.candidates.reviewChanges(id => this.skills.allowed(id))
       .filter(({ id }) => !this.store.life('skill-noted:' + id)) : undefined;
+    const replies = mainChat && active.record.source === 'user' ? this.memory.diaryReplies() : undefined;
+    if (active) active.confirmEnvironment = replies?.confirm;
     const environment = environmentLine({
       now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
       focus: phase && { ...phase, rounds: this.focusState!.settings.rounds },
       listening: song && { ...song, file: line(song.file), title: line(song.title), artist: song.artist && line(song.artist) },
+      diaryReplies: replies?.notes,
       roomAction: active ? active.roomAction : this.roomAction, beforeMessage: active?.record.source === 'user',
       ownTime: step && { ...step, detail: step.detail && line(step.detail) }, replyAfterMs: active?.replyAfterMs, skills,
     });
@@ -496,7 +503,7 @@ export class WorkService {
       ...(role === 'companion' ? {
         rolePrompt: companionRole,
         speakingFirst: this.isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
-        ...(this.options.personalMemory ? this.noteSnapshot() : {}),
+        ...(this.options.personalMemory ? {personalContext:{dataDir:this.options.dataDir}} : {}),
         companionInputs: this.companionInputReader(active?.record),
         projectContext: false, appendPrompt: this.options.companionPrompt, tools: this.companionTools,
       } : this.foregroundOptions(session, role, review)),
@@ -546,6 +553,9 @@ export class WorkService {
   }
 
   getSession(id: string) { return this.store.session(id); }
+  diaryPage(date:string, diary:DiaryAuthor) { return this.memory.diary.page(date,diary); }
+  saveDiary(date:string, text:string, expected:string) { return this.memory.diary.save(date,text,expected); }
+  commentDiary(reply:DiaryReply) { return this.memory.diary.comment(reply,'user'); }
   aboutYou() { return { text: this.memory.readAboutYou() }; }
   saveAboutYou(text: string, expected: string) {
     if (!this.memory.writeAboutYou(text, expected)) return;
@@ -558,14 +568,13 @@ export class WorkService {
         throw new Error('about-you.md 已有更新。请先 read 重新读取全文，再根据最新内容局部修改，不要重写旧全文。');
     } };
   }
-  private noteSnapshot() {
+  private ownTimeNotes() {
     try {
-      const text = this.memory.readAboutYou();
-      return { personalContext: this.memory.notes.context(text), aboutYouText: text };
+      return this.memory.notes.context(false);
     }
     catch (error) {
       this.emit({type:'notice',level:'warning',sessionId:this.companionId,text:this.options.formatError?.(error) ?? String(error)});
-      return { personalContext: '', aboutYouText: '' };
+      return '';
     }
   }
   getRun(id: string) { return this.store.run(id); }
@@ -1266,6 +1275,15 @@ export class WorkService {
   }
 
   private executionEvent(sessionId: string, event: HarnessEvent): void {
+    if (event.type === 'environment-saved') {
+      const active = this.active.get(sessionId);
+      if (active?.confirmEnvironment) {
+        try { active.confirmEnvironment(); }
+        catch (error) { this.failStorage(error); }
+        active.confirmEnvironment = undefined;
+      }
+      return;
+    }
     if (event.type === 'resource-diagnostics') {
       if (!this.closing) this.options.resourceDiagnostics?.(event.loaded, event.failed);
       return;

@@ -254,13 +254,14 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     assert.match(workPrompt!, /用户要追加、修改、返工，用 task_send 发给原来的任务/);
     assert.doesNotMatch(workPrompt!, /工作目录可能由其他会话共用/);
     assert.ok(personal?.includes('MAIN_ONLY_PERSONA_MARKER'));
-    assert.match(personal!, /## 我的记忆[\s\S]*月笔记/);
+    assert.match(personal!, /## 我的记忆[\s\S]*journal\//);
+    assert.match(personal!, /diary\//);
     assert.doesNotMatch(workPrompt!, /MAIN_ONLY_PERSONA_MARKER|## 我的记忆/);
     assert.doesNotMatch(personal!, /task_start|工作规则/);
     assert.doesNotMatch(system, /### 可用工具|### 工具与输出规则|Available tools|## Rules|^- \w+ — /m);
     const toolNames = mainRequest.tools!.map(tool => tool.function.name);
     for (const name of ['ls', 'chat_search', 'read', 'edit', 'write']) assert.ok(toolNames.includes(name), name);
-    for (const name of ['bash', 'grep', 'find', 'web_search']) assert.ok(!toolNames.includes(name), name);
+    for (const name of ['bash', 'grep', 'find', 'web_search', 'journal_append', 'diary_comment']) assert.ok(!toolNames.includes(name), name);
     assert.doesNotMatch(system, /PI_\*|回复要简洁|Be concise in your responses/);
     assert.ok(!JSON.stringify(workerRequest.messages).includes('MAIN_ONLY_PERSONA_MARKER'));
     assert.doesNotMatch(JSON.stringify(workerRequest.messages), /## 工作|## 陪伴|短任务也一样/);

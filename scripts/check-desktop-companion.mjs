@@ -209,6 +209,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       await click('[data-open=settings]'); await click('[data-page=general]');
       await until('!!document.querySelector("[data-volume]")', '歌单来源与曲数');
       // The title and artist are display text. A click must not close the current panel or move the camera.
+      await until(scene + '.camera.target==="portrait" && '+scene+'.camera.arrived','设置面板镜头到位');
       const shotBefore = await read('window.mikuCheck.shot()');
       await click('#music .tt b');
       await wait(300);
@@ -246,6 +247,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       + " return mesh?.apply(this,a);}; })()");
 
     await item('17', async () => {
+      await until(scene + '.camera.target==="main" && '+scene+'.camera.arrived','关面板后回到主机位');
       // Use actual scene hit testing: the CRT-hint appears only when the real pointer hits its glass.
       const canvas = await read('(()=>{const r=document.querySelector("#stage").getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})()');
       let at;
@@ -531,7 +533,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       // New startup cooldown intentionally prevents an immediate idle run. A real focus phase
       // still starts own time immediately, so no time travel or persisted-state edits are needed.
       await http('/own-time', { level:'normal' });
-      await click('.focus-toggle'); await click('.focus-setup [type=submit]');
+      await click('.focus-start');
       await until(async () => { const a=(await snap()).activity; return a.running && a.step; }, '自己的时间进入写文件步骤', 35_000);
       await until(scene + '.action === "typing"', '自己的时间在敲键盘');
       assert.equal(await read(scene + '.monitor'), 'replay');
@@ -658,6 +660,18 @@ export async function checkCompanionFlow(window, shotsDir) {
       await wait(400);
     }, { needsChat:true });
 
+    await item('diary-phone',async()=>{
+      await until(scene + '.action === "phone-reading"', '手机阅读动作');
+      await click('[data-open=diary]');
+      await until(scene + '.camera.target==="portrait" && '+scene+'.camera.arrived','手机动作期间打开日记');
+      assert.equal(await read(scene + '.action'), 'phone-reading');
+      const pos = await read('({ x:mikuCheck.head().x/innerWidth, y:mikuCheck.head().y/innerHeight })');
+      console.log('日记手机机位',pos);
+      assert.ok(pos.x>.27 && pos.x<.49 && pos.y>.18 && pos.y<.65);
+      await shot('diary-phone');
+      await click('#ws [data-nav=close]');
+      await until(scene + '.camera.target==="phone" && '+scene+'.camera.arrived','关闭日记恢复手机镜头');
+    },{needsChat:true});
     assert.deepEqual({ failed, blocked }, { failed: [], blocked: [] });
   } finally {
     for (const release of Object.values(pending)) release();

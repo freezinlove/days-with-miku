@@ -53,7 +53,7 @@ export class Director {
    *   (revealing: her reply still has bubbles to show; ownTime: her own time is running;
    *   focusing: a focus phase is counting, not paused; pomodoro: a focus set is on, rests included)
    * @param {{action:string, ready:boolean, camera:{target:string}}} scene performer state
-   * @returns {{perform?:string, quiet?:boolean, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt',
+   * @returns {{perform?:string, quiet?:boolean, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt'|'portrait',
    *   holdReply:boolean, herPlay?:boolean}} quiet: she picks up the phone herself, without the message bubble
    */
   step(f, scene) {
@@ -100,19 +100,22 @@ export class Director {
       // Her new reply waits until she is actually reading the phone.
       holdReply: !!this.phone && scene.action !== 'phone-reading',
     };
-    if (f.panelOpen && scene.camera.target === 'phone') out.shot = 'main';
-    else if (close && scene.action === 'phone-reading' && scene.ready && scene.camera.target === 'main') out.shot = 'phone';
-    // Off the phone, the close-up never lingers: the camera pulls back as the phone goes down.
-    if (!this.phone && scene.camera.target === 'phone' && !/^(phone|idle-to-phone|handheld-to-phone|wake-to-phone)/.test(scene.action)) out.shot = 'main';
-    if (f.choosingMusic) out.shot = scene.camera.target === 'crt' ? undefined : 'crt';
-    else if (scene.camera.target === 'crt') out.shot = 'main';
+    const target = scene.camera.target;
+    const reading = close && scene.action === 'phone-reading' && scene.ready;
+    if (f.choosingMusic) {
+      if (target !== 'crt') out.shot = 'crt';
+    } else if (f.panelOpen) {
+      if (target !== 'portrait') out.shot = 'portrait';
+    } else if (target === 'portrait' || target === 'crt') out.shot = reading ? 'phone' : 'main';
+    else if (reading && target === 'main') out.shot = 'phone';
+    else if (!this.phone && target === 'phone' && !/^(phone|idle-to-phone|handheld-to-phone|wake-to-phone)/.test(scene.action)) out.shot = 'main';
     if (!scene.ready) return out;
     out.perform = this.exit(scene.action, want, now);
     // Only the user's message arrives as a bubble; when she reaches out or reports, she just picks it up.
     if (want === 'phone-reading' && out.perform && !this.phone.user) out.quiet = true;
     if (out.perform === 'handheld-dock/seated-idle' && this.playedThrough) out.herPlay = true;
     if (out.perform?.startsWith('handheld-')) this.playedThrough = false;
-    if (!f.choosingMusic && out.perform?.startsWith('phone-putdown') && scene.camera.target === 'phone') out.shot = 'main';
+    if (!f.choosingMusic && !f.panelOpen && out.perform?.startsWith('phone-putdown') && scene.camera.target === 'phone') out.shot = 'main';
     return out;
   }
 

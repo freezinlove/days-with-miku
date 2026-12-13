@@ -125,6 +125,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'tasks' && parts[1] && parts[2] === 'steps') return json(response, 200, await work.taskSteps(parts[1], url.searchParams.get('runId') ?? undefined));
       if (parts[0] === 'tasks' && parts[1]) return json(response, 200, work.taskResult(parts[1]));
       if (url.pathname === '/persona') return json(response, 200, persona());
+      if (url.pathname === '/diary') {
+        const author = url.searchParams.get('diary');
+        if (author !== 'miku' && author !== 'user') throw new Error('日记作者无效。');
+        return json(response,200,work.diaryPage(url.searchParams.get('date') ?? '',author));
+      }
       if (url.pathname === '/about-you') return json(response, 200, work.aboutYou() satisfies AboutYou);
       if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
       if (url.pathname === '/desktop-providers' || url.pathname === '/desktop-models') {
@@ -174,6 +179,18 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     }
     if (request.method === 'POST') {
       const input = await body(request);
+      if (url.pathname === '/diary' || url.pathname === '/diary/comment') {
+        const { date, diary, text, expected } = input;
+        if (typeof date !== 'string' || typeof text !== 'string') throw new Error('需要日期和正文。');
+        if (url.pathname === '/diary/comment') {
+          if (diary !== 'miku' && diary !== 'user') throw new Error('日记作者无效。');
+          return json(response,200,work.commentDiary({date,diary,text}));
+        }
+        if (typeof expected !== 'string' || diary !== undefined) throw new Error('只能编辑自己的日记，需提供读取时的原文。');
+        const saved = work.saveDiary(date,text,expected);
+        if (!saved) return json(response,409,{error:'日记已有改动，请核对最新正文。'});
+        return json(response,200,saved);
+      }
       if (url.pathname === '/about-you') {
         if (typeof input.text !== 'string') throw new Error('text 必须为文本');
         if (typeof input.expected !== 'string') throw new Error('expected 必须为读取时的原文');

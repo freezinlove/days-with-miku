@@ -68,7 +68,7 @@ export async function promptReview(session: AgentSession, conversation: string, 
     await writeFile(path,conversation,{flag:'wx',mode:0o600});
     try {
       signal.throwIfAborted();
-      await session.prompt('这段聊天太长，放在这里了。分段读到最后，再写手记。\n' + path,{expandPromptTemplates:false});
+      await session.prompt('这次回顾的材料太长，放在这里了。分段读到最后，再写手记。\n' + path,{expandPromptTemplates:false});
     } finally { await rm(path,{force:true}); }
   }
   const last = session.messages.at(-1);

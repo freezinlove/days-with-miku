@@ -32,6 +32,8 @@ export async function request<T = unknown>(dataDir: string, path: string, body?:
   } catch (error) {
     if (path === '/messages' && payload !== undefined)
       throw new Error('发送结果待确认，请重连后核对聊天记录，再决定是否重发。', { cause: error });
+    if ((path === '/diary' || path === '/diary/comment') && payload !== undefined)
+      throw new Error('未收到保存回执，请先核对日记，避免重复提交。', { cause: error });
     throw error;
   }
   if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);

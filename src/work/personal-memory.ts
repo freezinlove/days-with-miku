@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { Diary, replaceNote } from './diary.js';
 import { join } from 'node:path';
-import { ownTimeMaterial, PersonalNotes } from '../companion/index.js';
-import type { ExecutionSession } from '../harness/index.js';
+import { diaryMaterial, diaryTools, ownTimeMaterial, PersonalNotes } from '../companion/index.js';
+import type { AppTool, ExecutionSession } from '../harness/index.js';
 import type { WorkStore } from './store.js';
 import type { RunRecord, SessionRecord } from './types.js';
 
@@ -27,6 +27,7 @@ function conversation(run: RunRecord) {
 }
 
 export class WorkMemory {
+  readonly diary: Diary;
   readonly notes: PersonalNotes;
   private nextCheck = 0;
   private review?: Promise<void>;
@@ -38,10 +39,14 @@ export class WorkMemory {
   private closing = false;
 
   constructor(dir: string, private store: WorkStore, private id: string, private options: {
-    now(): number; busy(): boolean; open(): Promise<ExecutionSession>; openReview(dir: string, aboutYou: string): Promise<ExecutionSession>;
+    now(): number; busy(): boolean; open(): Promise<ExecutionSession>; openReview(dir: string, aboutYou: string, tools: AppTool[]): Promise<ExecutionSession>;
+    diaryChanged?(): void;
     modelRemoved?(): boolean;
     tidyChanged(): void; warn(error: unknown): void;
-  }) { this.notes = new PersonalNotes(dir); }
+  }) {
+    this.notes = new PersonalNotes(dir);
+    this.diary = new Diary(this.notes.dir, store, options.now, () => options.diaryChanged?.());
+  }
 
   readAboutYou() {
     try { return readFileSync(join(this.notes.dir, 'about-you.md'), 'utf8'); }
@@ -51,15 +56,15 @@ export class WorkMemory {
     if (Array.from(text).length > 1500) throw new Error('about-you.md 超过 1500 字了，先删掉过时的再写。');
     // All in-app writers finish here, with no yield between comparison and replacement.
     if (this.readAboutYou() !== expected) return false;
-    mkdirSync(this.notes.dir, { recursive: true });
-    const temporary = join(this.notes.dir, '.' + randomUUID() + '.tmp');
-    try {
-      writeFileSync(temporary, text, { flag: 'wx', mode: 0o600 });
-      renameSync(temporary, join(this.notes.dir, 'about-you.md'));
-      return true;
-    } finally { rmSync(temporary, { force: true }); }
+    replaceNote(join(this.notes.dir,'about-you.md'),text);
+    return true;
   }
 
+  diaryReplies() {
+    // A damaged local comment file should not break the conversation.
+    try { return this.diary.replyBatch(); }
+    catch (error) { this.options.warn(error); return undefined; }
+  }
   private progress() { return this.store.session(this.id).memoryProgress ?? {}; }
   private save(patch: Partial<Progress>) {
     const session = this.store.session(this.id);
@@ -79,18 +84,26 @@ export class WorkMemory {
   }
   private async reviewNotes(runs: RunRecord[], ownTime: RunRecord[]) {
     const aboutYou = this.readAboutYou();
-    const pages = this.notes.reviewContext(new Date(this.options.now()), aboutYou);
-    const entries = [...runs.flatMap(conversation), ...ownTime.map(run => ({
+    const batch = this.diary.reviewBatch();
+    const referenced = batch.pages.filter(page=>page.diary==='miku').map(page=>page.date);
+    const latest = this.notes.recentJournal(referenced);
+    const pages = this.notes.reviewContext(new Date(this.options.now()), aboutYou, latest);
+    const entries = [...runs.flatMap(conversation), ...diaryMaterial(batch.pages,latest?.completeDays), ...ownTime.map(run => ({
       at: run.endedAt!, text: ownTimeMaterial(new Date(run.endedAt!), run.result ?? ''),
     }))].sort((a, b) => a.at.localeCompare(b.at));
     const material = [pages, ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
-    const handle = await this.options.openReview(this.notes.dir, aboutYou);
+    const handle = await this.options.openReview(this.notes.dir, aboutYou, diaryTools(batch));
     this.reviewer = handle;
     try {
       if (this.closing) return;
       await handle.run(material);
-      if (!this.closing) this.save({ through:runs.at(-1)?.id ?? this.progress().through,
-        ownTimeThrough: ownTime.at(-1)?.id ?? this.progress().ownTimeThrough });
+      if (this.closing) return;
+      this.diary.recover();
+      this.store.transaction(() => {
+        this.save({ through:runs.at(-1)?.id ?? this.progress().through,
+          ownTimeThrough: ownTime.at(-1)?.id ?? this.progress().ownTimeThrough });
+        batch.finish();
+      });
     } finally { this.reviewer = undefined; await handle.dispose(); }
   }
   private async tidy(last: RunRecord, context: string) {

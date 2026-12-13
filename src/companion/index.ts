@@ -6,6 +6,8 @@ import { duration, localTime } from './life.js';
 export { companionRole, loadCompanionPrompt } from './prompt.js';
 export { environmentLine, parseRoomAction, ownTimeRole, ownTimeInput, outreachInput, outreachOpening, greetingInput, focusInput, ownTimeMaterial, stepText, localTime, duration,
   type EnvironmentFacts, type OwnTimeMood, type PendingItem, type ItemProject, type FocusNode } from './life.js';
+export { journalDay, journalSections } from './journal.js';
+export { diaryMaterial, diaryTools, type DiaryUpdate } from './diary.js';
 export { PersonalNotes, reflectionPrompt, contextSummaryPrompt, contextSummaryShorten, contextSummaryLimit,
   contextSummaryInput, contextSummaryNote, contextSummaryFallback, contextSources } from './memory.js';
 

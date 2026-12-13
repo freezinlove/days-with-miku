@@ -51,7 +51,10 @@ export class ControlledFactory implements ExecutionFactory {
     return {
       ref: options.ref ?? `controlled:${options.id}`,
       run: (text, _attachments, environment) => {
-        if (environment !== undefined) this.environments.push({ id: options.id, text: environment });
+        if (environment !== undefined) {
+          this.environments.push({ id: options.id, text: environment });
+          options.onEvent({type:'environment-saved'});
+        }
         this.inputs.push({ id: options.id, text });
         if (options.workUpdate) return Promise.resolve({ text: '收到更新' });
         return new Promise<RunResult>((resolve, reject) => this.pending.set(options.id, { resolve, reject }));

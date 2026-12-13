@@ -9,7 +9,6 @@ const ink = '#a8bdb6', dim = '#6f8a8a', frame = '#46616a', accent = '#c98a6a', b
 const font = (px, weight = 400) => `${weight} ${px * S}px "Cascadia Mono",Consolas,"Noto Sans SC","Microsoft YaHei",monospace`;
 const ROWS = 6, rowTop = 58, rowHeight = 30, gameTop = 58, gameHeight = 50;
 const tabs = [{ id: 'radio', label: '电台', x: 27, w: 52 }, { id: 'games', label: '游戏', x: 87, w: 52 }];
-const phaseLook = { work: { word: 'FOCUS', fg: '#39c5bb', bg: '#0f2229' }, rest: { word: 'BREAK', fg: '#e0a14a', bg: '#261d16' } };
 const pad = n => String(n).padStart(2, '0');
 const clock = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return pad(Math.floor(s / 60)) + ':' + pad(s % 60); };
 
@@ -79,21 +78,14 @@ export function createCrtScreen(stage, { onScore } = {}) {
     g.fillText('LATE SHIFT', 27 * S, 253 * S);
     g.fillText(track ? (state.playing ? 'STEREO' : 'PAUSED') : 'EMPTY', 280 * S, 253 * S);
   }
-  // The whole screen is the phase clock: word above, time in the middle, round and bar below.
   function countdown() {
-    const f = state.focus, look = phaseLook[f.kind === 'work' ? 'work' : 'rest'];
-    g.fillStyle = look.bg; g.fillRect(0, 0, W, H);
-    g.textAlign = 'center'; g.textBaseline = 'alphabetic';
-    g.fillStyle = f.paused ? dim : look.fg; g.font = font(18, 700);
-    g.fillText(f.paused ? look.word + ' · PAUSED' : look.word, 192 * S, 62 * S);
-    g.fillStyle = f.paused ? ink : '#f1ead8'; g.font = font(76, 700);
-    g.fillText(clock(f.remainingMs), 192 * S, 172 * S);
-    g.fillStyle = ink; g.font = font(16, 700);
-    g.fillText(`${f.round} / ${f.rounds}`, 192 * S, 214 * S);
-    const done = f.durationMs ? Math.min(1, Math.max(0, 1 - f.remainingMs / f.durationMs)) : 0;
-    g.fillStyle = frame; g.fillRect(62 * S, 232 * S, 260 * S, 4 * S);
-    g.fillStyle = look.fg; g.fillRect(62 * S, 232 * S, 260 * S * done, 4 * S);
-    g.textAlign = 'left';
+    const f = state.focus;
+    g.fillStyle = '#0b1416'; g.fillRect(0,0,W,H);
+    g.fillStyle = f.paused ? ink : '#f5efdf';
+    g.font = font(93,700);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(clock(f.remainingMs),W/2,H/2);
+    g.textAlign = 'left'; g.textBaseline = 'alphabetic';
   }
   function list() {
     chrome('PLAYLIST', true);

@@ -31,6 +31,7 @@ export interface AppTool {
 }
 
 export type HarnessEvent =
+  | { type: 'environment-saved' }
   | { type: 'review-usage'; iterations: number; inputTokens: number }
   | ({ type: 'skill-used' } & ({ path: string } | { name: string }))
   | { type: 'text'; text: string }
@@ -112,9 +113,8 @@ export interface ExecutionFactory {
     reviewSource?: { ref: string; end: string };
     reviewUsage?: { iterations: number; inputTokens: number };
     appendPrompt?: string;
-    personalContext?: string;
-    /** Read-only part of personalContext that may change between ordinary turns. */
-    aboutYouText?: string;
+    /** Resolve file-backed notes only at main-session snapshot boundaries. */
+    personalContext?: string | { dataDir: string };
     /** Only the memory reviewer receives a conditional writer. */
     aboutYou?: { text: string; save(text: string, expected: string): void | Promise<void> };
     companionInputs?: (through?: string) => Promise<CompanionInputBatch>;

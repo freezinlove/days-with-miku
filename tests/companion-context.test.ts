@@ -248,7 +248,7 @@ test('threshold compaction labels Pi messages, and review still receives the ori
   } finally { waitingTool?.destroy(); await work.close(); await f.close(); }
 });
 
-test('personal notes and monthly paths stay fixed until successful idle or Pi threshold compaction, reload, or reopen', async () => {
+test('personal notes and journal excerpts stay fixed until successful idle or Pi threshold compaction, reload, or reopen', async () => {
   let usage = 10, offset = 0;
   const f = await fixture({}, (input, response) => {
     if (prompt(input) === contextSummaryPrompt) return answer(response, '已整理旧对话');
@@ -269,13 +269,15 @@ test('personal notes and monthly paths stay fixed until successful idle or Pi th
   try {
     mkdirSync(notebooks, { recursive: true });
     writeFileSync(page, 'SELF_AT_OPEN');
-    writeFileSync(join(notebooks, '2026-11.md'), '旧月笔记');
+    writeFileSync(join(notebooks, '2026-11.md'), '## 2026-11-30\n旧月笔记');
+    const currentMonth=join(notebooks,'2026-12.md');
+    const updateJournal=(text:string)=>writeFileSync(currentMonth,'## 2026-12-01\nEARLY_MARKER'+'旧'.repeat(4300)+'\n\n## 2026-12-12\n'+text);
     await send('第一轮');
     const initial = lastSystem();
-    assert.match(initial, /2026-11\.md[\s\S]*SELF_AT_OPEN/);
+    assert.match(initial, /2026-11\.md[\s\S]*旧月笔记[\s\S]*SELF_AT_OPEN/);
 
     writeFileSync(page, 'SELF_AT_IDLE');
-    writeFileSync(join(notebooks, '2026-12.md'), '新月笔记');
+    updateJournal('JOURNAL_AT_IDLE');
     await send('文件已改，系统提示仍旧');
     assert.equal(lastSystem(), initial);
     for (const [input, source] of [[outreachOpening, 'review'], ['已完成的工作通知', 'notification']] as const) {
@@ -295,10 +297,14 @@ test('personal notes and monthly paths stay fixed until successful idle or Pi th
     usage = 10;
     await send('闲置整理后');
     const afterIdle = lastSystem();
-    assert.match(afterIdle, /2026-12\.md[\s\S]*SELF_AT_IDLE/);
+    assert.match(afterIdle, /2026-12\.md[\s\S]*JOURNAL_AT_IDLE[\s\S]*SELF_AT_IDLE/);
+    assert.doesNotMatch(afterIdle,/EARLY_MARKER|旧月笔记/);
     assert.doesNotMatch(afterIdle, /主对话原记录：/);
     assert.doesNotMatch(afterIdle, /2026-11\.md|SELF_AT_OPEN/);
 
+    updateJournal('JOURNAL_AT_THRESHOLD');
+    await send('只有日记在同一月更新');
+    assert.equal(lastSystem(), afterIdle);
     writeFileSync(page, 'SELF_AT_THRESHOLD');
     usage = 50_000;
     await send('让 Pi 在轮后达到压缩阈值');
@@ -306,24 +312,27 @@ test('personal notes and monthly paths stay fixed until successful idle or Pi th
     assert.equal(compacted(ref).length, 2);
     usage = 10;
     await send('自动压缩后');
-    assert.match(lastSystem(), /SELF_AT_THRESHOLD/);
+    assert.match(lastSystem(), /JOURNAL_AT_THRESHOLD[\s\S]*SELF_AT_THRESHOLD/);
     assert.doesNotMatch(lastSystem(), /SELF_AT_IDLE/);
 
+    updateJournal('JOURNAL_AT_RELOAD');
     writeFileSync(page, 'SELF_AT_RELOAD');
     await send('/reload');
     await send('资源重载后');
-    assert.match(lastSystem(), /SELF_AT_RELOAD/);
+    assert.match(lastSystem(), /JOURNAL_AT_RELOAD[\s\S]*SELF_AT_RELOAD/);
 
     writeFileSync(page, 'SELF_AT_CONFIG_CHANGE');
     writeFileSync(join(f.pi, 'settings.json'), JSON.stringify({ cacheWarming: 'off', retry: { enabled: false } }));
     await send('Pi 配置变化重建运行时后');
     assert.match(lastSystem(), /SELF_AT_CONFIG_CHANGE/);
 
+    updateJournal('JOURNAL_AT_REOPEN');
     writeFileSync(page, 'SELF_AT_REOPEN');
     await work.close();
     work = openWork();
     await send('后台重开后');
-    assert.match(lastSystem(), /SELF_AT_REOPEN/);
+    assert.match(lastSystem(), /JOURNAL_AT_REOPEN[\s\S]*SELF_AT_REOPEN/);
+    assert.doesNotMatch(lastSystem(),/EARLY_MARKER/);
     assert.equal(work.getSession(id).ref, ref);
     assert.equal(compacted(ref).length, 2);
   } finally { await work.close(); await f.close(); }

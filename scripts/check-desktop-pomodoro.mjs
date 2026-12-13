@@ -17,30 +17,62 @@ function actions(window) {
   return { read, until, click };
 }
 
-/** The desk clock: start, the dial and its phase edge, typing through focus, pause, resume,
- *  reminders under "计时与提醒", the CRT countdown and end. `shot(name)` saves a screenshot. */
+/** Check visible controls, reminders, the shared CRT countdown and focus behavior. */
 export async function checkPomodoroFlow(window, shot = async () => {}, realInput) {
   const a = actions(window);
   if (realInput) a.click = realInput.click;
-  const dismiss = realInput ? realInput.escape : () => a.click('.focus-panel-close');
+  const dismiss = realInput ? realInput.escape : () => a.click('.focus-more');
   const panelOpen = "!document.querySelector('.focus-panel').hidden";
-  const idle = "!!document.querySelector('.focus-toggle') && !document.querySelector('.focus-toggle').hidden";
+  const idle = `document.querySelector('.focus-start')?.checkVisibility() && !document.querySelector('#focus-clock').inert`;
   await a.until(idle);
   // A fresh profile has no model, so startup opens settings once its checks finish; let that land first.
   await a.until("document.querySelector('#ws .wh b')?.textContent.trim() === '设置'");
   await a.click('[data-nav=close]');
   assert.equal(await a.read("!!document.querySelector('[data-page=focus]')"), false, '设置页不再有番茄钟一页');
-  await a.click('.focus-toggle');
+  await a.click('.focus-more');
   await a.until("!document.querySelector('#focus-clock').hidden && /轮，共/.test(document.querySelector('.focus-total').textContent)");
+  await a.until(panelOpen);
+  await wait(320);
   await shot('pomodoro-clock-idle');
-  await a.click('.focus-setup [type=submit]');
+  const type = (name,value) => a.read(`(() => {
+    const input=document.querySelector('[name=${name}]');
+    input.value=${JSON.stringify(value)};
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  await type('work','3');
+  await type('work','');
+  await dismiss();
+  await a.until('!(' + panelOpen + ')');
+  assert.equal(await a.read("document.querySelector('.focus-dial').textContent"),'25:00');
+  assert.equal(await a.read("document.querySelector('[name=work]').value"),'25');
+  await a.click('.focus-more');
+  await a.until(panelOpen);
+  await a.read("document.querySelector('.focus-panel details').open=true");
+  await a.click('[name=longEnabled]');
+  await type('longEvery','0');
+  await a.click('[name=longEnabled]');
+  assert.ok(await a.read("document.querySelector('[name=longEvery]').disabled"));
+  assert.equal(await a.read("document.querySelector('[name=longEvery]').value"),'4');
+  await a.read(`(() => {
+    const original=CanvasRenderingContext2D.prototype.fillText;
+    window.focusFrames=[];
+    CanvasRenderingContext2D.prototype.fillText=function(text,...args){
+      if(this.canvas.width===768 && this.canvas.height===576) window.focusFrames.push(text);
+      return original.call(this,text,...args);
+    };
+    window.stopFocusProbe=()=>{ CanvasRenderingContext2D.prototype.fillText=original; };
+  })()`);
+  await a.click('.focus-start');
   try {
-    await a.until("document.querySelector('.focus-dial')?.checkVisibility({ visibilityProperty: true })");
+    await a.until("document.querySelector('[data-focus=pause]')?.checkVisibility() && !document.querySelector('#focus-clock').inert");
   } catch (cause) {
     const state = await status().catch(() => undefined);
     throw Error('点击开始后桌面没有显示倒计时；后台' + (state?.phase ? (state.phase.paused ? '已暂停' : '正在计时') : '仍是空闲'), { cause });
   }
-  const running = (await status()).phase;
+  const {phase:running,settings} = await status();
+  assert.equal(settings.work,25);
+  assert.equal(settings.longEnabled,false);
+  assert.equal(settings.longEvery,4);
   assert.equal(running?.kind, 'work');
   assert.equal(running.paused, false);
   const time = "document.querySelector('.focus-dial').textContent.trim()";
@@ -49,9 +81,11 @@ export async function checkPomodoroFlow(window, shot = async () => {}, realInput
   await a.until(time + ' !== ' + JSON.stringify(shown));
   assert.ok(await a.read(time) < shown, '表盘时间应递减');
   assert.ok((await status()).phase.remainingMs < running.remainingMs, '倒计时应递减');
-  const edge = "parseFloat(document.querySelector('.focus-ring').style.getPropertyValue('--xp'))";
-  const before = await a.read(edge);
-  await a.until(`${edge} > ${before}`);
+  assert.equal(await a.read("!!document.querySelector('.focus-ring')"),false);
+  for (const action of ['pause','end']) assert.ok(await a.read(`document.querySelector('[data-focus=${action}]').checkVisibility()`));
+  const frames = await a.read("stopFocusProbe(); window.focusFrames.slice(window.focusFrames.findIndex(t=>/^\\d{2}:\\d{2}$/.test(t)))");
+  assert.ok(frames.length>=2 && frames.every(t=>/^\d{2}:\d{2}$/.test(t)),'CRT 应当只画倒计时数字');
+  assert.equal(frames.at(-1),await a.read(time));
   await shot('pomodoro-clock-running');
   // She types through the focus phase even with nothing of her own running.
   await a.until("window.mikuCheck?.scene()?.action === 'typing'", 30_000);
@@ -60,14 +94,14 @@ export async function checkPomodoroFlow(window, shot = async () => {}, realInput
   await a.click('.focus-dial');
   await a.until(panelOpen);
   assert.match(await a.read("document.querySelector('.focus-today').textContent"), /^今日专注/);
-  await a.click('.focus-running [data-focus=pause]');
-  await a.until("!!document.querySelector('.focus-running [data-focus=resume]') && !document.querySelector('#focus-clock').inert");
+  await a.click('[data-focus=pause]');
+  await a.until("!!document.querySelector('[data-focus=resume]') && !document.querySelector('#focus-clock').inert");
   const paused = (await status()).phase;
   assert.equal(paused.id, running.id);
   assert.equal(paused.paused, true);
   assert.match(await a.read("document.querySelector('.focus-stage').textContent"), /已暂停$/);
-  await a.click('.focus-running [data-focus=resume]');
-  await a.until("!!document.querySelector('.focus-running [data-focus=pause]') && !document.querySelector('#focus-clock').inert");
+  await a.click('[data-focus=resume]');
+  await a.until("!!document.querySelector('[data-focus=pause]') && !document.querySelector('#focus-clock').inert");
   const resumed = (await status()).phase;
   assert.equal(resumed.id, running.id);
   assert.equal(resumed.paused, false);
@@ -92,8 +126,11 @@ export async function checkPomodoroFlow(window, shot = async () => {}, realInput
 
   await a.click('.focus-dial');
   await a.until(panelOpen);
-  await a.click('.focus-running [data-focus=end]');
-  await a.until(idle + " && document.querySelector('.focus-dial').hidden");
+  await a.click('[data-focus=skip]');
+  await a.until("document.querySelector('.focus-stage').textContent.includes('短休息') && !document.querySelector('#focus-clock').inert");
+  assert.equal((await status()).phase.kind,'rest');
+  await a.click('[data-focus=end]');
+  await a.until(idle);
   assert.equal((await status()).phase, undefined);
-  console.log('番茄钟：桌面时钟、开始、倒计时与外圈、专注时打字、暂停、继续、提醒、CRT 倒计时和结束通过。');
+  console.log('番茄钟：桌面时钟、开始、常驻控制和倒计时、专注时打字、暂停、继续、提醒、CRT 倒计时和结束通过。');
 }
