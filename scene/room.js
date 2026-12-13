@@ -10,7 +10,7 @@ export function group(parent, pos) {
   const node=new T.Group();parent.add(node);if(pos)node.position.copy(pos);return node;
 }
 
-export async function addDaylightClouds(scene,textures,directory,variant,layered) {
+export async function addDaylightClouds(scene,textures,directory,variant,layered,sunset=false) {
   const map=await textures.loadAsync(directory+'daylight-clouds.webp');
   map.colorSpace=T.SRGBColorSpace;
   map.wrapS=T.RepeatWrapping;
@@ -41,7 +41,7 @@ export async function addDaylightClouds(scene,textures,directory,variant,layered
   const clouds=new T.Mesh(geometry,material);
   clouds.name='Daylight clouds';
   if (layered) clouds.renderOrder=-2;
-  clouds.position.set(-.71*distance,distance*(bank ? .085 : .205),-.70*distance);
+  clouds.position.set(-.71*distance,distance*(sunset ? .041 : bank ? .085 : .205),-.70*distance);
   clouds.lookAt(0,clouds.position.y,0);
   scene.add(clouds);
   const drift=bank ? .0011 : .0015;
@@ -144,7 +144,7 @@ async function layerExterior(mesh,tex,exterior) {
   mesh.material=new T.MeshBasicMaterial({map:skyMap,side:T.DoubleSide});
 }
 
-export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true,layeredDaylightExterior=false,deskFinishes=false}={}) {
+export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadowDepthRange,directory,{boardLighting=true,layeredDaylightExterior=false,deskFinishes=false,sunset=false}={}) {
   const [room,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages,exterior]=await Promise.all([
     gltf.loadAsync(directory+(deskFinishes?'desk-surfaces.glb':'surfaces.glb')),gltf.loadAsync(directory+'performer.glb'),
     gltf.loadAsync(directory+'phone.glb'),json(directory+'performance.json'),json(directory+'radio.json'),
@@ -229,7 +229,7 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
         float window = smoothstep(1.016,1.039,edge) - smoothstep(1.128,1.15,edge)
                      + .56*(smoothstep(1.164,1.175,edge) - smoothstep(1.192,1.21,edge));
         float sky = (.016 + .055*window + .048*sheen)*smoothstep(.13,1.,st.y);
-        gl_FragColor.rgb += vec3(.36,.62,1.)*sky*(1.-smoothstep(.025,.18,rgb.g));
+        gl_FragColor.rgb += ${sunset ? 'vec3(1.,.39,.15)' : 'vec3(.36,.62,1.)'}*sky*(1.-smoothstep(.025,.18,rgb.g));
       #endif
       #include <colorspace_fragment>
       }`,

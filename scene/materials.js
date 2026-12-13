@@ -280,10 +280,11 @@ function swatch(hex) {
 // The window plush is one skinned, vertex-painted mesh with no UVs. Its
 // RoomLight colors already contain shading. Use chroma to identify the fabric
 // instead of multiplying a second light into the baked result.
-export function daylightFufuMaterial(keyDirection) {
+export function daylightFufuMaterial(keyDirection,sunset=false) {
   const varyings = 'varying vec3 fabric, clothNormal;\n';
   return new T.ShaderMaterial({
-    name:'Fufu · 白天布面分色', vertexColors:true, side:T.DoubleSide,
+    name:sunset ? 'Fufu · 黄昏布面分色' : 'Fufu · 白天布面分色', vertexColors:true, side:T.DoubleSide,
+    defines:sunset ? {SUNSET_WINDOW:1} : {},
     // Wrap the backlight around the left side of the desk. Keep it fixed in
     // the room while the five bones move and the camera changes.
     uniforms:{windowFill:{value:keyDirection.clone().add(new T.Vector3(.15,.14,.77)).normalize()}},
@@ -336,6 +337,17 @@ export function daylightFufuMaterial(keyDirection) {
         } else {
           low = base = high = fabric;
         }
+        #ifdef SUNSET_WINDOW
+          if (dye > 2.65) {
+            low = ${swatch(0x283451)};
+            base = ${swatch(0x3a747a)};
+            high = ${swatch(0x94b39b)};
+          } else if (dye > 0.65) {
+            low *= vec3(1.10,.57,.59);
+            base *= vec3(1.18,.69,.50);
+            high *= vec3(1.16,.83,.44);
+          }
+        #endif
         gl_FragColor = vec4(mix(mix(low, base, mid), high, lit), 1.);` + colorOutput,
   });
 }
@@ -395,7 +407,11 @@ const illustratedDaylight = `
           vec2 weights = vec2(celStep(-0.48, 0.18, facing), celStep(0.71, 0.18, band));
         #endif
         #ifdef DAYLIGHT_D2
-          vec3 color = palette(${swatch(0x174d78)}, ${swatch(0x209ba4)}, ${swatch(0x83dfd7)}, weights);
+          #ifdef SUNSET_WINDOW
+            vec3 color = palette(${swatch(0x203451)}, ${swatch(0x23888c)}, ${swatch(0xa7cfac)}, weights);
+          #else
+            vec3 color = palette(${swatch(0x174d78)}, ${swatch(0x209ba4)}, ${swatch(0x83dfd7)}, weights);
+          #endif
           #ifdef DAYLIGHT_CROWN
             sheen *= 1. - smoothstep(0.036, 0.078, abs(x + 0.015));
           #endif
@@ -405,7 +421,14 @@ const illustratedDaylight = `
           vec3 color = palette(${swatch(0x338ba0)}, ${swatch(0x51d2cb)}, ${swatch(0xbcfff0)}, weights);
         #endif
         color *= mix(0.39, 1.12, strand);
-        #ifdef DAYLIGHT_D2
+        #ifdef SUNSET_WINDOW
+          #ifdef DAYLIGHT_CROWN
+            // A last broad reflection above the bangs, anchored to the head.
+            float glow = smoothstep(1.43,1.55,bindPosition.y) * smoothstep(-0.38,0.27,flow);
+            color = mix(color, ${swatch(0xee8b6e)}, .31*glow);
+          #endif
+          color = mix(color, ${swatch(0xffbd78)}, max(0.42*sheen, 0.84*rim));
+        #elif defined(DAYLIGHT_D2)
           color = mix(color, ${swatch(0x98eae3)}, max(0.48*sheen, 0.72*rim));
         #else
           color = mix(color, ${swatch(0xacfff1)}, max(0.68*sheen, 0.84*rim));
@@ -424,16 +447,28 @@ const illustratedDaylight = `
             float fringe = smoothstep(1.411, 1.468, bindPosition.y) * (1. - visibility);
             float shade = max(0.49 * fringe, max(0.65 * cheek, 0.50 * jaw));
             vec2 weights = vec2(1. - shade, celStep(0.79, 0.24, band));
-            vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdfbbbe)}, ${swatch(0xffe1c5)}, weights);
+            #ifdef SUNSET_WINDOW
+              vec3 color = palette(${swatch(0xc07877)}, ${swatch(0xf9bb8d)}, ${swatch(0xffdd94)}, weights);
+            #else
+              vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdfbbbe)}, ${swatch(0xffe1c5)}, weights);
+            #endif
           #else
             vec2 weights = vec2(celStep(-0.43, 0.34, reflected), celStep(0.74, 0.18, band));
-            vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdeb7b6)}, ${swatch(0xffe1c5)}, weights);
+            #ifdef SUNSET_WINDOW
+              vec3 color = palette(${swatch(0xd18172)}, ${swatch(0xf3a87a)}, ${swatch(0xffcf88)}, weights);
+            #else
+              vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdeb7b6)}, ${swatch(0xffe1c5)}, weights);
+            #endif
           #endif
           #if defined(CHARACTER_FACE) || defined(SHOULDER_SHADOW)
             // The cast shadow follows the actual head; sky fill keeps it cool.
             float sky = smoothstep(-0.45, 0.21, facing);
             float sun = smoothstep(0.47, 0.77, visibility) * smoothstep(-0.14, 0.32, facing);
-            vec3 neck = palette(${swatch(0xb18da7)}, ${swatch(0xcba5b2)}, ${swatch(0xe4bfba)}, vec2(sky, sun));
+            #ifdef SUNSET_WINDOW
+              vec3 neck = palette(${swatch(0xa46068)}, ${swatch(0xd98170)}, ${swatch(0xffb77d)}, vec2(sky, sun));
+            #else
+              vec3 neck = palette(${swatch(0xb18da7)}, ${swatch(0xcba5b2)}, ${swatch(0xe4bfba)}, vec2(sky, sun));
+            #endif
             color = mix(color, neck, neckMask(bindPosition));
           #endif
         #elif defined(CHARACTER_FACE)
@@ -455,7 +490,11 @@ const illustratedDaylight = `
         return mix(shaded, mix(paint, iris, blue), 0.82 * coverage);
       #elif defined(DAYLIGHT_FABRIC)
         vec2 weights = vec2(celStep(-0.30, 0.15, reflected), celStep(0.68, 0.16, band));
-        #ifdef DAYLIGHT_D2
+        #ifdef SUNSET_WINDOW
+          vec3 dark = palette(${swatch(0x141329)}, ${swatch(0x402137)}, ${swatch(0x85505e)}, weights);
+          vec3 white = palette(${swatch(0xae6c73)}, ${swatch(0xe8a68a)}, ${swatch(0xffdc9c)}, weights);
+          vec3 teal = palette(${swatch(0x204457)}, ${swatch(0x267985)}, ${swatch(0x78c0a4)}, weights);
+        #elif defined(DAYLIGHT_D2)
           vec3 dark = palette(${swatch(0x13152f)}, ${swatch(0x292c50)}, ${swatch(0x52587d)}, weights);
           vec3 white = palette(${swatch(0x777ca5)}, ${swatch(0xb8b9d4)}, ${swatch(0xf3e8d2)}, weights);
           vec3 teal = palette(${swatch(0x154f81)}, ${swatch(0x159ba9)}, ${swatch(0x58d7ce)}, weights);
@@ -761,7 +800,7 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
   const windowCel = daylightCharacter && characterLook === 'd2';
   const cel = windowCel || (daylightCharacter && characterLook === 'cel');
@@ -771,6 +810,7 @@ export function characterMaterial(spec, maps, lighting, {faceShadowFade, dayligh
   const material = new T.ShaderMaterial({
     defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
       ...(daylight && {DAYLIGHT_WINDOW:1}),
+      ...(sunset && {SUNSET_WINDOW:1}),
       ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
       ...(illustrated && {DAYLIGHT_ILLUSTRATED:1}),
       ...(cel && {DAYLIGHT_CEL:1}), ...(windowCel && {DAYLIGHT_D2:1}),

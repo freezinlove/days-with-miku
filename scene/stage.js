@@ -34,8 +34,7 @@ export async function createStage(canvas, {assets='/assets/', fit='contain', sta
 
 async function assembleStage(renderer, canvas, assets, fit, start, maxFps, lightingMode, characterLook) {
   const dusk = lightingMode === 'dusk';
-  const daylightCharacter = lightingMode === 'daylight';
-  const daylight = daylightCharacter || dusk;
+  const daylight = lightingMode === 'daylight' || dusk;
   const json = async file => {
     const response = await fetch(assets + file);
     if (!response.ok) throw new Error(file + ' 载入失败');
@@ -52,11 +51,13 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     roomInfo, json('materials.json'), json('transitions.json'), gltf.loadAsync(assets + 'fufu-idle.glb'),
     roomInfo.then(data=>loadRoom(scene,gltf,textures,displayGeometry,renderer.capabilities.getMaxAnisotropy(),
       shadowFar-shadowNear,assets,{boardLighting:!daylight,
-        layeredDaylightExterior:daylightCharacter&&data.layeredDaylightExterior,
-        deskFinishes:daylightCharacter&&data.deskFinishes})),
+        layeredDaylightExterior:daylight&&data.layeredDaylightExterior,
+        deskFinishes:daylight&&data.deskFinishes,sunset:dusk&&!!data.sunsetWindow})),
   ]);
-  const tickClouds = lightingMode==='daylight' && info.daylightClouds
-    ? await addDaylightClouds(scene,textures,assets,info.daylightClouds,info.layeredDaylightExterior) : null;
+  const sunset = dusk && !!info.sunsetWindow;
+  const daylightCharacter = lightingMode === 'daylight' || sunset;
+  const tickClouds = daylightCharacter && info.daylightClouds
+    ? await addDaylightClouds(scene,textures,assets,info.daylightClouds,info.layeredDaylightExterior,sunset) : null;
   const model = room.model;
   const fileNames = new Set(['shading_hint.png']);
   for (const spec of Object.values(specs)) {
@@ -94,7 +95,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     : directionTo(screen,point).multiplyScalar(night.screenDirection)
     .addScaledVector(directionTo(deskLamp,point), night.deskDirection)
     .addScaledVector(vec(face.toward), night.faceDirection).normalize();
-  const keyDirection = keyDirectionAt(dusk ? new T.Vector3(0, 1.37, .08) : center);
+  const keyDirection = keyDirectionAt(dusk && !sunset ? new T.Vector3(0, 1.37, .08) : center);
   // The desk lamp sets the lit band's warmth; screen spill softens its amber.
   const keyColor = daylight ? color(windowLight.color).lerp(color([.96,.94,.89]),dusk ? .22 : .64).multiplyScalar(dusk ? .76 : .88)
     : color(deskLamp.color).lerp(color(screen.color), night.screenTint)
@@ -123,7 +124,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   }
   if (daylightCharacter) {
     surface.material.dispose();
-    surface.material = daylightFufuMaterial(keyDirection);
+    surface.material = daylightFufuMaterial(keyDirection,sunset);
   } else if (!daylight) matchFufuToRoom(surface);
   // The action mesh already includes the author's bind-time scale in meters.
   const placement = new T.Matrix4().set(...info.fufuMatrix.flat());
@@ -143,8 +144,8 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   const lighting = {
     shadowDepthRange:{value:shadowFar-shadowNear},
     keyDirection:{value:keyDirection}, keyColor:{value:keyColor}, bouncePos:{value:bouncePos},
-    bounceColor:{value:daylight ? color(dusk ? [.155,.111,.101] : [.219,.184,.156]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
-    ambientColor:{value:color(daylight ? (dusk ? [.26,.245,.31] : [.34,.367,.423]) : [.145,.165,.235])},
+    bounceColor:{value:daylight ? color(sunset ? [.33,.121,.061] : dusk ? [.155,.111,.101] : [.219,.184,.156]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
+    ambientColor:{value:color(daylight ? (sunset ? [.342,.18,.218] : dusk ? [.26,.245,.31] : [.34,.367,.423]) : [.145,.165,.235])},
     shadeLift:{value:daylight ? (dusk ? .18 : .09) : 0},
     skinBounceColor:{value:color(daylight ? [0,0,0] : [.18,.055,.018])},
     windowPos:{value:vec(windowLight.pos)}, windowColor:{value:color(windowLight.color)},
@@ -167,7 +168,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     const isFace = ['face','face_z','face_z2','face_z2b'].some(name=>specs[name]===spec);
     const {material, depth} = characterMaterial(spec, maps, lighting, {
       faceShadowFade: isFace ? faceShadowFade : null,
-      daylight, daylightCharacter, characterLook,
+      daylight, daylightCharacter, sunset, characterLook:sunset ? 'd2' : characterLook,
       crown: spec === specs.hair || spec === specs.hair_b,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,

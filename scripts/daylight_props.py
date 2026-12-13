@@ -20,6 +20,55 @@ def daylight_palette(pixels):
     return np.rint(np.clip(x*255,0,255)).astype(np.uint8)
 
 
+def finish_sunset(dst):
+    """Bake the evening material ramps into the same texture slots, without a post pass."""
+    def palette(block,zone):
+        c=block.astype(np.float32)
+        r,g,b=np.moveaxis(c,-1,0)
+        level=.32*r+.52*g+.16*b
+        def ramp(stops):
+            samples=np.array([list(bytes.fromhex(k)) for k in stops.split()])
+            return np.stack([np.interp(level,[0,45,105,168,223,255],band)
+                             for band in samples.T],axis=-1)
+        stops={
+            "room":"080d1b 211a28 56313e 98534b dc8b64 ffdf93",
+            "board":"090f19 211d32 4a3344 855354 c6866f f3c488",
+            "desk":"151225 302133 693b46 b66957 ec9e67 ffd78d",
+            "key":"0f0d1f 271830 5d3044 9d5356 e58767 ffc383",
+            "shadow":"080d1c 171423 342437 673a45 904758 b66c60",
+        }
+        base=ramp(stops[zone])
+        # Keep local dyes in solid colours, especially the turquoise handheld,
+        # cobalt glaze and cherry upholstery. Neutral surfaces pick up more bounce.
+        chroma=(c-level[:,:,None])*[.58,.61,.46]
+        navy=np.clip((b-g-12)/40,0,1)*np.clip((b-r)/33,0,1)
+        chroma*=1-.67*navy[:,:,None]
+        red=np.clip((r-g-57)/105,0,1)
+        chroma+=red[:,:,None]*[15,-6,-1]
+        cyan=np.clip((g-r-12)/54,0,1)
+        blue=np.clip((b-r-30)/55,0,1)*np.clip((g-r+20)/55,0,1)
+        cold=np.maximum(cyan,.4*blue)*(1-.75*navy)
+        base+=cold[:,:,None]*np.array([-45,12,26])
+        return np.clip(base+chroma,0,255).round().astype(np.uint8)
+
+    for name,zone in (("surface-0","room"),("surface-1","board"),("surface-2","room"),
+                      ("surface-3","desk"),("chair-shadow","shadow"),("keyboard-bare","key")):
+        path=dst/(name+".webp")
+        with Image.open(path) as texture:
+            original=np.array(texture.convert("RGB"))
+        sheet=np.empty_like(original)
+        for row in range(0,len(sheet),128):
+            sheet[row:row+128]=palette(original[row:row+128],zone)
+        if name=="surface-0":
+            # The worktop, floor and walls already have painted sunset gradients.
+            # Include their four texels of bleed so mipmaps preserve the edges.
+            for x,y,w,h in ((503,9,852,510),(573,1356,208,201),(335,1066,316,276),
+                            (663,1066,329,276),(793,1356,196,84)):
+                area=np.s_[y-4:y+h+4,x-4:x+w+4]
+                sheet[area]=original[area]
+        Image.fromarray(sheet).save(path,lossless=True,method=3)
+
+
 def active_blocks(doc, blocks):
     """Reindex this flat, single-scene GLB without the retired UV batches."""
     if len(doc["scenes"])!=1 or any("children" in n for n in doc["nodes"]):
