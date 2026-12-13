@@ -177,7 +177,9 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
           if(key==='sleep-message')return torso.filter(t=>/^(上半身2?|首|頭)\./.test(t.name));
           if(key!=='idle-message' && key!=='idle-to-phone')return torso;
           // The idle sway counter-rotates the arms to keep the hands on the lap.
-          const arms=parts.body.getClip().tracks.filter(t=>/^[左右](肩|腕|腕捩|ひじ|手捩|手首)\./.test(t.name));
+          // Sleeve guides share the same phase correction through the phone pickup.
+          const arms=parts.body.getClip().tracks.filter(t=>
+            /^(?:[左右](?:肩|腕|腕捩|ひじ|手捩|手首)|Sleeve[LR](?:Bend\d+|Roll\d+|Cuff))\./.test(t.name));
           return torso.concat(arms);
         };
         entryLayers.set(key,loopPhaseLayer(mixer,tracks(current.key),tracks(key)));
