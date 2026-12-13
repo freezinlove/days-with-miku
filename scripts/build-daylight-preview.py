@@ -108,7 +108,10 @@ def main():
     parser.add_argument("--pegboard-finishes",action="store_true",help="Include the desk samples and both daylight pegboards")
     parser.add_argument("--room-finishes",action="store_true",help="Include both boards, the desk, chair, walls, noticeboard and cabinets")
     parser.add_argument("--final-grade",action="store_true",help="Include the room finishes, desk contacts and shared indoor daylight palette")
+    parser.add_argument("--cabinet-b",action="store_true",help="Use the wider window cabinet on top of the final daylight grade")
     opt=parser.parse_args()
+    if opt.cabinet_b:
+        opt.final_grade=True
     if opt.final_grade:
         opt.room_finishes=True
     if opt.room_finishes:
@@ -134,7 +137,9 @@ def main():
         capture(opt.blender,"desk-finishes",room,opt.lighting)
     if opt.pegboard_finishes:
         capture(opt.blender,"pegboard-finishes",room,opt.lighting)
-    if opt.room_finishes:
+    if opt.cabinet_b:
+        capture(opt.blender,"cabinet-b",room,opt.lighting)
+    elif opt.room_finishes:
         capture(opt.blender,"final-grade" if opt.final_grade else "room-finishes",room,opt.lighting)
     lock=json.loads((ROOT/"scene-assets.lock.json").read_text("utf8"))
     night=ROOT/"scene-assets"/lock["bundle"]

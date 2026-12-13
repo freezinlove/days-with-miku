@@ -240,7 +240,19 @@ def pack_interior(art, doc, array, write_batch, tri, uv, pages, dst, finish):
     # Keep the tabletop in its existing local batch so it can be culled
     # independently of the far wall and keep using 16-bit indices.
     desktop=art["desktop"] if "desktop" in art else np.zeros_like(chair)
-    groups={"游戏墙 · 双板、挂件及墙面":~moving & (desktop==0)}
+    wall="游戏墙 · 双板、挂件及墙面"
+    groups={wall:~moving & (desktop==0)}
+    cabinet=None
+    if "cabinet_remove" in art:
+        remove=art["cabinet_remove"]
+        if not remove.any() or np.any(remove & ~groups[wall]):
+            raise ValueError("Replacement cabinet must be in the static wall batch")
+        groups[wall] &= ~remove
+        xyz=art["cabinet_xyz"][:,:,[0,2,1]].copy()
+        xyz[:,:,2]*=-1
+        cabinet=np.concatenate([xyz,art["cabinet_uv"]],axis=2)
+        if not np.isfinite(cabinet).all() or not 0<len(cabinet)<=remove.sum():
+            raise ValueError("Invalid or over-budget window cabinet")
     if desktop.any():
         groups["动态阴影 · 桌上遮挡物"]=desktop==1
         groups["ProArt · 27 英寸平面显示器"]=desktop==2
@@ -282,6 +294,8 @@ def pack_interior(art, doc, array, write_batch, tri, uv, pages, dst, finish):
         if destination:
             take=groups[part]
             static=np.concatenate([original[take],new_uv[take]],axis=2)
+            if part==wall and cabinet is not None:
+                static=np.concatenate([static,cabinet])
             remaining=np.concatenate([remaining,static])
             placed.add(part)
         write_batch(part,i,p,t,idx,remaining)
