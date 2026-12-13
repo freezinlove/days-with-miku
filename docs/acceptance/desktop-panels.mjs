@@ -64,6 +64,11 @@ async function check(root) {
   urls[2].reject(Error('无法打开')); await tick();
   expect($('[data-retry-file]') && !$('[data-result][aria-busy]'), 'missing retry');
   nav.close();
+  expect(ws.inert && !nav.current(), 'closing panel still interactive');
+  // A headless check window may never present a frame. Drive the real transition to its end.
+  for (const effect of ws.getAnimations()) effect.finish();
+  await tick();
+  expect(ws.hidden && !ws.childElementCount, 'closing panel not cleared');
 
   const calls = [];
   let allow = false, fail = true, confirmations = 0;
@@ -77,7 +82,7 @@ async function check(root) {
       if (fail) throw Error('保存失败');
     };
     const close = skillPanel({api,store,onChanged(){}}).render(ws,{id:'demo'},{back(){}});
-    ws.hidden = false; await tick(); return close;
+    ws.inert = false; ws.hidden = false; await tick(); return close;
   }
   let close = await skill(true);
   const undo = () => $('.wh [data-do=undo]');

@@ -10,7 +10,7 @@ export function trackFrom(file) {
   return cut > 0 ? { file, artist: name.slice(0, cut).trim(), title: name.slice(cut + 3).trim() } : { file, artist: '', title: name };
 }
 
-export function createMusic({ desktop, api, onChange }) {
+export function createMusic({ desktop, api, onChange, onVolume }) {
   const row = document.getElementById('music');
   const audio = new Audio();
   let volume = .3;
@@ -114,6 +114,6 @@ export function createMusic({ desktop, api, onChange }) {
       if (playing) playingPreviews.add(source); else playingPreviews.delete(source);
       applyVolume();
     },
-    setVolume(value) { volume = value; applyVolume(); void desktop.prefs.set({ volume: value }); },
+    setVolume(value) { volume = value; applyVolume(); onVolume?.(); void desktop.prefs.set({ volume: value }); },
   };
 }

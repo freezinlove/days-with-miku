@@ -1,4 +1,5 @@
 import { escapeHtml as esc } from './markdown.js';
+import { turnPage } from './motion.js';
 import { header, icon } from './panel.js';
 
 function day(offset = 0, date = new Date()) {
@@ -34,6 +35,7 @@ export function diaryPanel({ api, store }) {
       $('[data-next]').disabled = date >= today;
     }
     function navigate(next, who, write = false) {
+      const direction = next !== date ? (next > date ? 1 : -1) : who !== author ? (who === 'user' ? 1 : -1) : 0;
       date = next; author = who; editing = write; expanded = false;
       page = null;
       body.replaceChildren(); body.scrollTop = 0;
@@ -46,9 +48,9 @@ export function diaryPanel({ api, store }) {
       for (const button of root.querySelectorAll('[data-author]'))
         button.setAttribute('aria-pressed', String(button.dataset.author===author));
       $('[data-write]').hidden = editing;
-      load();
+      load(direction);
     }
-    async function load() {
+    async function load(direction = 0) {
       const id = ++ticket;
       try {
         const result = await api('/diary?date='+date+'&diary='+author);
@@ -59,6 +61,7 @@ export function diaryPanel({ api, store }) {
         const focused = input && input === document.activeElement;
         page = result;
         draw();
+        turnPage(body, direction);
         const restored = $('.diary-reply input');
         if (focused && restored) {
           restored.focus({ preventScroll:true });

@@ -1,6 +1,7 @@
 // Settings: models, tools and extensions, Miku (her time and profile), me (avatar and what she
 // remembers about you), general (music, data, about).
 import { escapeHtml as esc, markdown } from './markdown.js';
+import { turnPage } from './motion.js';
 import { header } from './panel.js';
 import { connectionForm } from './connections.js';
 import { mountResources } from './resources.js';
@@ -21,10 +22,14 @@ export function settingsPanel({ api, desktop, music, models, store }) {
       const show = async next => {
         view?.abort(); view = new AbortController();
         const { signal } = view;
+        const direction = Math.sign(pages.findIndex(([key]) => key === next) - pages.findIndex(([key]) => key === page));
         page = params.page = next;
         el.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.page === page));
         pg.innerHTML = '<p class="from">正在读取…</p>';
-        try { await views[page](signal); } catch (error) { if (!signal.aborted) pg.innerHTML = `<p class="bad">${esc(error.message)}</p>`; }
+        try {
+          await views[page](signal);
+          if (!signal.aborted) turnPage(pg, direction);
+        } catch (error) { if (!signal.aborted) pg.innerHTML = `<p class="bad">${esc(error.message)}</p>`; }
       };
       // A long text edited in place: the box fills the page, save and cancel stay at the bottom.
       const editor = (text, save) => {

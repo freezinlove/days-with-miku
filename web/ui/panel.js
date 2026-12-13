@@ -2,6 +2,7 @@
 // keeps the history for "back", re-renders live panels and reports open/close.
 // Focus follows navigation only: open moves it into the surface, back returns to the row
 // that opened the child, close returns to the rail. Live refreshes never move it.
+import { animate, turnPage } from './motion.js';
 import { escapeHtml as esc } from './markdown.js';
 
 export const icon = id => `<svg class="i"><use href="#${id}"/></svg>`;
@@ -38,14 +39,43 @@ export function createPanel({ panels, onChange }) {
   ws.tabIndex = -1;
   let stack = [], cleanup = null, waiting = null;
   const current = () => stack.at(-1);
-  function show(swap) {
+  let motion;
+  function show(swap, direction = 0) {
     cleanup?.(); cleanup = null;
     waiting?.disconnect(); waiting = null;
     const top = current();
-    if (!top) { ws.hidden = true; ws.innerHTML = ''; onChange(null); return; }
+    // On a rapid reversal start where the previous transition actually was.
+    let from;
+    if ((!top || !swap) && motion) {
+      if (motion.playState === 'running') {
+        const { opacity, translate } = getComputedStyle(ws);
+        from = { opacity, translate };
+      }
+      motion.cancel();
+    }
+    if (!top) {
+      // Release input, focus and camera immediately. Only the paper remains for the exit.
+      ws.inert = true;
+      onChange(null);
+      const clear = () => {
+        if (current()) return;
+        ws.hidden = true; ws.replaceChildren();
+      };
+      motion = animate(ws, [from ?? { opacity: 1, translate: '0 0' },
+        { opacity: 0, translate: '.95rem 0' }], 115, 'cubic-bezier(.4,0,.85,.45)');
+      if (motion) motion.finished.then(clear, () => {}); // Reopening cancels the exit.
+      else clear();
+      return;
+    }
+    ws.inert = false;
     ws.hidden = false;
-    ws.classList.toggle('swap', swap);
     cleanup = panels[top.kind].render(ws, top.params ||= {}, nav) || null;
+    if (!swap) {
+      motion = animate(ws, [from ?? { opacity: .12, translate: '1.3rem 0' },
+        { opacity: 1, translate: '0 0' }], 200);
+    } else if (direction) {
+      turnPage(ws.querySelector('.wb, .pg, .diary-page'), direction);
+    }
     onChange(top);
   }
   // Panels fill in asynchronously; wait briefly for the row to come back.
@@ -63,12 +93,13 @@ export function createPanel({ panels, onChange }) {
       const parent = current();
       if (parent && ws.contains(document.activeElement)) parent.restore = rowSelector(document.activeElement);
       if (replace || (stack.length && !panels[kind].child)) stack = [];
-      stack.push({ kind, params }); show(swap);
+      stack.push({ kind, params }); show(swap, 1);
       ws.focus({ preventScroll: true });
     },
-    back() { stack.pop(); show(true); restore(current()?.restore); },
+    back() { stack.pop(); show(true, -1); restore(current()?.restore); },
     close() {
-      const root = stack[0]?.kind;
+      if (!current()) return;
+      const root = stack[0].kind;
       stack = []; show(false);
       (document.querySelector(`[data-open="${root}"]`) || document.getElementById('input'))?.focus({ preventScroll: true });
     },

@@ -1,6 +1,7 @@
 // The one conversation. Collapsed, it is her avatar with an unread count and a one-line peek;
 // expanded, scrolling up brings older turns into view. Her reply is one text shown as several
 // messages (bubbles, cards, stickers); extension dialogs and failures are plain system text.
+import { animate } from './motion.js';
 import { deliveryContext } from './chat-results.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { plainLine, segments } from './segments.js';
@@ -356,9 +357,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     list.forEach((item, i) => {
       let el = nodes.get(item.key);
       const html = item.ask ? askHtml(item.ask) : item.html;
+      const arriving = !el && expanded && !item.history && (item.me || item.her);
       if (!el) {
         el = document.createElement('div');
-        if (item.history) el.style.animation = 'none';
         nodes.set(item.key, el);
       }
       // Her consecutive messages share one avatar, shown beside the last of them.
@@ -366,6 +367,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       if (el.className !== cls) el.className = cls;
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; fillThumb(item.key, el); }
       if (previous ? previous.nextSibling !== el : stream.firstChild !== el) (previous ? previous.after(el) : stream.prepend(el));
+      // Scale towards the speaker's corner without moving the scroll anchor.
+      if (arriving) animate(el, [{ opacity: .28, scale: '.95' }, { opacity: 1, scale: '1' }], 175);
       previous = el;
     });
     attention(list);
@@ -404,7 +407,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     const unread = list.filter(item => item.peek !== undefined && !seen.has(item.key));
     badge.hidden = expanded || !unread.length;
     // The dot pops when it appears or its count goes up.
-    if (!badge.hidden && unread.length > shownUnread) { badge.classList.remove('bounce'); void badge.offsetWidth; badge.classList.add('bounce'); }
+    if (!badge.hidden && unread.length > shownUnread)
+      animate(badge, [{ scale: '.72' }, { scale: '1.12', offset: .48 }, { scale: '1' }], 230);
     shownUnread = badge.hidden ? 0 : unread.length;
     badge.textContent = unread.length > 99 ? '99+' : String(unread.length);
     if (expanded || transient) return expanded && hidePeek();
@@ -418,8 +422,10 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   }
   function showPeek(text, system, ms) {
     clearTimeout(peekTimer);
+    const changed = peek.hidden || peek.textContent !== text;
     peek.innerHTML = system ? `<div class="sys">${esc(text)}</div>` : `<div class="bub say">${esc(text)}</div>`;
     peek.hidden = false;
+    if (changed) animate(peek, [{ opacity: .3, translate: '-.45rem 0' }, { opacity: 1, translate: '0 0' }], 180);
     if (ms) peekTimer = setTimeout(hidePeek, ms);
   }
   function hidePeek() { clearTimeout(peekTimer); peek.hidden = true; }
@@ -429,6 +435,12 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     localStorage.setItem('chat-expanded', String(on));
     layout();
     render(store.state);
+    if (on) {
+      animate(stream, [{ opacity: .1, translate: '0 .65rem' }, { opacity: 1, translate: '0 0' }], 190);
+      animate(comp, [{ opacity: .4 }, { opacity: 1 }], 140);
+    } else {
+      animate(opener, [{ scale: '.82' }, { scale: '1.045', offset: .55 }, { scale: '1' }], 180);
+    }
   }
   function layout() {
     chat.classList.toggle('closed', !expanded);
@@ -662,7 +674,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (skipped) system(`一次最多 ${maxAttachments} 个附件，多出的 ${skipped} 个没有加上。`);
   }
   const menu = $('attach-menu'), picker = $('sticker-pick');
-  const place = (pop, anchor, width) => pop.addEventListener('toggle', event => {
+  const place = (pop, anchor, width) => pop.addEventListener('beforetoggle', event => {
     if (event.newState !== 'open') return;
     const box = anchor().getBoundingClientRect();
     pop.style.left = box.left + 'px';
@@ -777,6 +789,10 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       }
       sending.shift();
       onSent(item.ctx);
+      if (expanded && !item.sticker) animate(sendButton.querySelector('svg'), [
+        { translate: '0 0' }, { translate: '0 -.35rem', opacity: .2, offset: .42 },
+        { translate: '0 .24rem', opacity: 0, offset: .45 }, { translate: '0 0', opacity: 1 },
+      ], 210);
     }
     sendButton.removeAttribute('aria-busy');
     sendButton.title = '发送';

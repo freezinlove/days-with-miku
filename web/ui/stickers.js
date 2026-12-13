@@ -1,4 +1,5 @@
 import stickers from '../../shared/stickers.json' with { type: 'json' };
+import { turnPage } from './motion.js';
 import { escapeHtml } from './markdown.js';
 
 export { stickers };
@@ -38,7 +39,10 @@ export function mountStickerPicker(picker, pick, onPageChange) {
   let current;
   function show(page) {
     if (page === current) return;
-    if (current !== undefined) onPageChange();
+    if (current !== undefined) {
+      onPageChange();
+      turnPage(grid, Math.sign(page - current));
+    }
     current = page;
     prev.disabled = page === 0;
     next.disabled = page === count - 1;

@@ -42,7 +42,7 @@ export async function checkCompanionFlow(window, shotsDir) {
     } while (Date.now() < deadline);
     throw Error('等待超时：' + label);
   }
-  const pos = selector => until('(() => { const e = document.querySelector(' + js(selector) + '); if (!e?.checkVisibility()) return null;'
+  const pos = selector => until('(() => { const e = document.querySelector(' + js(selector) + '); if (!e?.checkVisibility() || e.closest("[inert]")) return null;'
     + ' const r = e.getBoundingClientRect(); return r.width && r.height && {x: Math.round(r.x+r.width/2), y: Math.round(r.y+r.height/2)}; })()', selector);
   const move = ({ x, y }) => input({ type: 'mouseMove', x: Math.round(x), y: Math.round(y) });
   const clickAt = ({ x, y }) => {
@@ -290,7 +290,10 @@ export async function checkCompanionFlow(window, shotsDir) {
       assert.equal(await read('document.querySelector(".skill-settings .bad").textContent.trim()'), '');
       const before = (await http('/skills')).writeApproval;
       await click(control); await until(async () => (await http('/skills')).writeApproval === !before, '后台保存确认设置');
-      await click('[data-nav=close]'); await click('[data-open=skills]'); await pos(control);
+      await click('[data-nav=close]');
+      // A fading sheet can still be visible. Reopen as soon as it gives up input.
+      await until('document.querySelector("#ws").inert && !document.body.classList.contains("panel-open")', '做法面板交还操作');
+      await click('[data-open=skills]'); await pos(control);
       assert.equal(await read('document.querySelector(".skill-settings input").checked'), !before);
       await shot('r2-25-confirm-toggle');
       await click('[data-nav=close]');

@@ -1,35 +1,61 @@
-// Interface sounds: short soft tones synthesized on the spot (the B set of docs/design/sound-trial.html).
-// Their loudness follows the music volume, so turning the music down quiets them too.
+// Decode bundled samples once. Nothing is scheduled while waiting for a file.
+const ui = { click: .37, open: 1, close: .44, on: .45, off: 2, send: 1.7, receive: .50 };
+const voice = { startup: 1, welcome: .81, notice: .76, think: .8, win: .68, turn: .76, sleepy: .81, wake: .81 };
+
 export function createSounds({ volume }) {
-  let ctx, master;
-  function tone({ f, to = f, at = 0, dur = .06, gain = .3, attack = .002 }) {
-    const t = ctx.currentTime + at, o = ctx.createOscillator(), g = ctx.createGain();
-    o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(to, t + dur);
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + attack); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
-    o.connect(g).connect(master); o.start(t); o.stop(t + dur + .02);
+  const ctx = new AudioContext();
+  const master = ctx.createGain();
+  master.connect(ctx.destination);
+  const samples = new Map();
+  for (const [group, levels] of [['ui', ui], ['voice', voice]]) {
+    for (const [name, gain] of Object.entries(levels)) {
+      const url = new URL('../media/' + group + '/' + name + '.wav', import.meta.url);
+      void fetch(url).then(r => {
+        if (!r.ok) throw Error(String(r.status));
+        return r.arrayBuffer();
+      }).then(data => ctx.decodeAudioData(data)).then(buffer => {
+        const level = ctx.createGain();
+        level.gain.value = group === 'voice' ? gain * .75 : gain;
+        level.connect(master);
+        samples.set(name, { buffer, level });
+      }).catch(error => console.warn('音频加载失败', name, error));
+    }
   }
-  const sounds = {
-    click: () => tone({ f: 1100, to: 900, dur: .07, gain: .22, attack: .004 }),
-    open: () => { tone({ f: 660, dur: .09, gain: .18, attack: .006 }); tone({ f: 990, at: .06, dur: .12, gain: .16, attack: .006 }); },
-    close: () => { tone({ f: 990, dur: .08, gain: .16, attack: .006 }); tone({ f: 660, at: .055, dur: .12, gain: .14, attack: .006 }); },
-    on: () => tone({ f: 700, to: 1250, dur: .1, gain: .2, attack: .005 }),
-    off: () => tone({ f: 1100, to: 650, dur: .1, gain: .18, attack: .005 }),
-    send: () => { tone({ f: 500, to: 1400, dur: .12, gain: .18, attack: .008 }); tone({ f: 1760, at: .09, dur: .08, gain: .08 }); },
-    receive: () => { tone({ f: 880, dur: .1, gain: .12, attack: .008 }); tone({ f: 1320, at: .08, dur: .16, gain: .1, attack: .008 }); },
-  };
-  let last = 0;
+
+  // A message arriving just after a button click still needs its own cue.
+  const last = { control: -Infinity, send: -Infinity, receive: -Infinity };
+  let speaking;
+  function syncVolume() {
+    master.gain.value = document.hidden ? 0 : Math.min(1, volume() * 1.6);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) speaking?.stop();
+    syncVolume();
+  });
   return {
+    syncVolume,
     play(name) {
-      const level = volume();
-      // Panel and switch sounds often follow the click that caused them; one sound per gesture.
-      const now = performance.now();
-      if (!level || document.visibilityState !== 'visible' || now - last < 40) return;
-      last = now;
-      ctx ??= new AudioContext();
-      if (!master) { master = ctx.createGain(); master.connect(ctx.destination); }
-      master.gain.value = Math.min(1, level * 1.6);
+      const sample = samples.get(name);
+      if (!sample || document.hidden || !volume()) return;
+      const isVoice = Object.hasOwn(voice, name);
+      if (isVoice) {
+        if (speaking) return;
+      } else {
+        const now = performance.now();
+        const key = name === 'send' || name === 'receive' ? name : 'control';
+        if (now - last[key] < 40) return;
+        last[key] = now;
+      }
+      syncVolume();
       if (ctx.state === 'suspended') void ctx.resume();
-      sounds[name]();
+      const source = ctx.createBufferSource();
+      source.buffer = sample.buffer;
+      source.connect(sample.level);
+      if (isVoice) {
+        speaking = source;
+        source.onended = () => { speaking = undefined; };
+      }
+      source.start();
     },
   };
 }

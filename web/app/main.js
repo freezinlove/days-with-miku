@@ -58,7 +58,7 @@ async function start() {
   });
   const models = modelSettings({ store, api, onAvailability: ready => chat.setEnabled(ready, '先在设置里选好 Miku 用的模型') });
   chat.setEnabled(false, '正在读取模型设置…');
-  music = createMusic({ desktop, api, onChange: state => crt?.update(state) });
+  music = createMusic({ desktop, api, onVolume: sounds.syncVolume, onChange: state => crt?.update(state) });
   // The desk speaker in the room follows the music.
   setInterval(() => { if (!stage) return; const { loud, beat } = music.level(); stage.speaker(loud, beat); }, 50);
   const annotate = createAnnotator({ chat, desktop });
@@ -94,19 +94,30 @@ async function start() {
     const seenAt = Number(localStorage.getItem('tasks-seen-at'));
     return { busy: store.activeWorkers() > 0, fresh: store.latestTaskAt() > seenAt };
   }
+  // Keep controls mounted across navigation so focus, hover and the running ring are continuous.
+  const railButton = (name, glyph, label, dim = false) =>
+    `<button class="rb${dim ? ' dim' : ''}" data-open="${name}">${icon(glyph)}<span class="tip">${label}</span></button>`;
+  $('rail-actions').innerHTML = railButton('tasks','list','任务') + railButton('skills','book','做法') + railButton('diary','diary','日记');
+  $('rail-low').innerHTML = railButton('hide','eye','只看她',true) + railButton('settings','gear','设置',true);
+  const rail = name => document.querySelector(`.rb[data-open="${name}"]`);
+  function mark(button, visible, ...classes) {
+    const current = button.querySelector('.' + classes[0]);
+    if (!visible) current?.remove();
+    else if (!current) button.append(Object.assign(document.createElement('span'), { className: classes.join(' ') }));
+  }
   let railKey = '';
   function renderRail() {
     const kind = nav.current()?.kind, tasksOpen = kind === 'tasks' || kind === 'task';
     if (tasksOpen) localStorage.setItem('tasks-seen-at', String(Date.now()));
     const { busy, fresh } = taskSignals();
     railKey = [kind, busy, fresh && !tasksOpen, pendingSkills].join('|');
-    $('rail-actions').innerHTML = `
-      <button class="rb ${tasksOpen ? 'on' : ''}" data-open="tasks">${icon('list')}${busy ? '<span class="ring"></span>' : ''}${fresh && !tasksOpen ? '<span class="dot red"></span>' : ''}<span class="tip">任务</span></button>
-      <button class="rb ${kind === 'skills' || kind === 'skill' ? 'on' : ''}" data-open="skills">${icon('book')}${pendingSkills ? '<span class="dot"></span>' : ''}<span class="tip">做法</span></button>
-      <button class="rb ${kind === 'diary' ? 'on' : ''}" data-open="diary">${icon('diary')}<span class="tip">日记</span></button>`;
-    $('rail-low').innerHTML = `
-      <button class="rb dim" data-open="hide">${icon('eye')}<span class="tip">只看她</span></button>
-      <button class="rb dim ${['settings', 'resource', 'resourceAdd'].includes(kind) ? 'on' : ''}" data-open="settings">${icon('gear')}<span class="tip">设置</span></button>`;
+    rail('tasks').classList.toggle('on',tasksOpen);
+    rail('skills').classList.toggle('on',kind === 'skills' || kind === 'skill');
+    rail('diary').classList.toggle('on',kind === 'diary');
+    rail('settings').classList.toggle('on',['settings','resource','resourceAdd'].includes(kind));
+    mark(rail('tasks'), busy, 'ring');
+    mark(rail('tasks'), fresh && !tasksOpen, 'dot', 'red');
+    mark(rail('skills'), pendingSkills, 'dot');
   }
   // The 做法 dot: candidates waiting for the user, or ones applied on their own since the panel was last opened.
   if (!localStorage.getItem('skills-seen-at')) localStorage.setItem('skills-seen-at', String(Date.now()));
@@ -205,7 +216,9 @@ async function start() {
 
   // ---- interface sounds: buttons click, switches flip; panels, the CRT and messages sound above ----
   document.addEventListener('click', event => {
-    if (event.target.closest('button:not(:disabled):not(#send-btn), [role=button], a[href], a[data-href]')) sounds.play('click');
+    // Native buttons can disable themselves during this click (e.g. the final page).
+    // Text and stickers get their own feedback on receipt.
+    if (event.target.closest('button:not(#send-btn, [data-sticker]), [role=button], a[href], a[data-href]')) sounds.play('click');
   });
   document.addEventListener('change', event => {
     if (event.target.matches('input[type=checkbox]')) sounds.play(event.target.checked ? 'on' : 'off');
@@ -254,6 +267,7 @@ async function start() {
       revealing: chat.revealing(), choosingMusic, userSendAt, inputBusy: chat.busy(), panelOpen: !!nav.current(), hour: new Date().getHours(),
       ownTime: !!store.state.activity?.running, focusing: focus?.kind === 'work' && !focus.paused, pomodoro: !!focus,
     }, scene);
+    if (out.voice) sounds.play(out.voice);
     stage.followPhone(out.follow);
     stage.reply(out.reply);
     if (out.shot) stage.shot(out.shot);

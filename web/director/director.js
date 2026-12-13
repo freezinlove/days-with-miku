@@ -2,6 +2,8 @@
 // Each step compares where she should be with where the performer is, and picks one
 // legal exit when the performer is ready. Single commands are never queued.
 
+import { VoiceCues } from './voice.js';
+
 const MIN = 60_000;
 /** @type {{quietChat:number, afterOwn:number, afterFocusStart:number, afterDelegation:number, idleBeforeActivity:[number, number], handheld:[number, number], sleep:[number, number], gesture:[number, number]}} */
 export const timing = {
@@ -38,6 +40,7 @@ export function sleepChance(hour) {
 export class Director {
   constructor({ random = Math.random } = {}) {
     this.random = random;
+    this.voice = new VoiceCues();
     this.phone = null;            // {user, since, last, delegated, trigger?}
     this.prev = {};               // previous facts, for edge detection
     this.idleSince = null; this.activity = null; this.nextGesture = null;
@@ -52,9 +55,9 @@ export class Director {
    *   ownTime?:boolean, focusing?:boolean, pomodoro?:boolean}} f product facts
    *   (revealing: her reply still has bubbles to show; ownTime: her own time is running;
    *   focusing: a focus phase is counting, not paused; pomodoro: a focus set is on, rests included)
-   * @param {{action:string, ready:boolean, camera:{target:string}}} scene performer state
+   * @param {{action:string, frame?:number, pending?:string|null, ready:boolean, camera:{target:string}}} scene performer state
    * @returns {{perform?:string, quiet?:boolean, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt'|'portrait',
-   *   holdReply:boolean, herPlay?:boolean}} quiet: she picks up the phone herself, without the message bubble
+   *   holdReply:boolean, herPlay?:boolean, voice?:string}} quiet: she picks up the phone herself, without the message bubble
    */
   step(f, scene) {
     const p = this.prev, now = f.now;
@@ -109,6 +112,8 @@ export class Director {
     } else if (target === 'portrait' || target === 'crt') out.shot = reading ? 'phone' : 'main';
     else if (reading && target === 'main') out.shot = 'phone';
     else if (!this.phone && target === 'phone' && !/^(phone|idle-to-phone|handheld-to-phone|wake-to-phone)/.test(scene.action)) out.shot = 'main';
+    const voice = this.voice.step(scene, this.phone);
+    if (voice) out.voice = voice;
     if (!scene.ready) return out;
     out.perform = this.exit(scene.action, want, now);
     // Only the user's message arrives as a bubble; when she reaches out or reports, she just picks it up.

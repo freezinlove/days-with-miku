@@ -191,14 +191,18 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
     const height = Math.round(width * 9 / 16);
     renderer.setPixelRatio(Math.min(devicePixelRatio, 1920 / width));
     renderer.setSize(width, height);
-    dirty = true;
   }
-  const observer = new ResizeObserver(resize);
+  // Resizing clears the canvas. Apply it only when the next frame can be drawn.
+  let resizePending = false;
+  const observer = new ResizeObserver(() => { resizePending = dirty = true; });
   observer.observe(area);
   resize();
   const visibility = () => {last=0; dirty=true;};
   document.addEventListener('visibilitychange', visibility);
-  const draw = () => renderer.render(scene, camera);
+  const draw = () => {
+    if (resizePending) { resize(); resizePending = false; }
+    renderer.render(scene, camera);
+  };
   let frameBudget = 1000 / maxFps - 1;
   renderer.setAnimationLoop(now => {
     if (!active || document.hidden) {last=0; return;}
