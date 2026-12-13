@@ -58,8 +58,11 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
   const sunset = dusk && !!info.sunsetWindow;
   const nightCel = !daylight && !!info.nightCel;
   const bakedNight = nightCel && !!info.nightSources;
-  const nightVolume = bakedNight && !!info.nightVolume;
   const daylightCharacter = lightingMode === 'daylight' || sunset || nightCel;
+  const windowDefault = lightingMode === 'daylight' && info.deskFinishes;
+  const look = sunset || nightCel ? 'd2' : characterLook ?? (windowDefault ? 'd2' : undefined);
+  const characterVolume = (bakedNight && !!info.nightVolume) ||
+    (daylight && daylightCharacter && look === 'd2');
   const tickClouds = daylightCharacter && info.daylightClouds
     ? await addDaylightClouds(scene,textures,assets,info.daylightClouds,info.layeredDaylightExterior,sunset) : null;
   const model = room.model;
@@ -173,8 +176,8 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     const crown = spec === specs.hair || spec === specs.hair_b;
     const {material, depth} = characterMaterial(spec, maps, lighting, {
       faceShadowFade: isFace ? faceShadowFade : null,
-      daylight, daylightCharacter, sunset, nightCel, bakedNight, characterLook:(sunset||nightCel) ? 'd2' : characterLook,
-      crown, nightVolume,
+      daylight, daylightCharacter, sunset, nightCel, bakedNight, characterLook:look,
+      crown, characterVolume,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,
       alphaCutout: spec === specs.sode_tr,
@@ -182,7 +185,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
     mesh.material = material; mesh.customDepthMaterial = depth;
     mesh.castShadow = spec.cast; mesh.receiveShadow = spec.receive; mesh.frustumCulled=false;
     if (spec.edge && spec.alpha > 0.9) {
-      const edge = new T.SkinnedMesh(mesh.geometry, edgeMaterial(spec,nightVolume && crown));
+      const edge = new T.SkinnedMesh(mesh.geometry, edgeMaterial(spec,characterVolume && crown));
       edge.bind(mesh.skeleton, mesh.bindMatrix);
       edge.position.copy(mesh.position); edge.quaternion.copy(mesh.quaternion); edge.scale.copy(mesh.scale);
       edge.morphTargetInfluences = mesh.morphTargetInfluences;

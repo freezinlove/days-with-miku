@@ -464,14 +464,24 @@ const illustratedDaylight = `
         float sheen = 0.;
         #ifdef DAYLIGHT_CROWN
           float sky = dot(normalize(crownN), keyDirection);
-          #ifdef NIGHT_VOLUME
+          #ifdef CHARACTER_VOLUME
             // Follow individual locks while keeping a broad light over the head.
             const float lockWeight = 0.54;
           #else
             const float lockWeight = 0.21;
           #endif
           float flow = mix(sky, facing, lockWeight) + 0.13 * (strand - 0.5);
-          vec2 weights = vec2(celStep(-0.23, 0.12, flow), celStep(0.45, 0.14, flow) * visibility);
+          #if defined(CHARACTER_VOLUME) && defined(DAYLIGHT_WINDOW)
+            // Keep some turquoise on the backlit fringe as the sun drops.
+            #ifdef SUNSET_WINDOW
+              const float mid = -0.38;
+            #else
+              const float mid = -0.26;
+            #endif
+            vec2 weights = vec2(celStep(mid,.14,flow),celStep(.45,.16,flow)*visibility);
+          #else
+            vec2 weights = vec2(celStep(-0.23, 0.12, flow), celStep(0.45, 0.14, flow) * visibility);
+          #endif
           // A broken arc of reflected sky follows the upper fringe.
           float x = bindPosition.x;
           float arc = bindPosition.y + 3.8*x*x - 1.531;
@@ -486,7 +496,7 @@ const illustratedDaylight = `
         #endif
         #ifdef DAYLIGHT_D2
           #ifdef NIGHT_CEL
-            #if defined(DAYLIGHT_CROWN) && defined(NIGHT_VOLUME)
+            #if defined(DAYLIGHT_CROWN) && defined(CHARACTER_VOLUME)
               weights=vec2(celStep(.015,.22,flow),celStep(.725,.21,flow)*visibility);
             #elif defined(DAYLIGHT_CROWN)
               weights=vec2(celStep(.03,.17,flow),celStep(.73,.19,flow)*visibility);
@@ -508,7 +518,7 @@ const illustratedDaylight = `
           vec3 color = palette(${swatch(0x338ba0)}, ${swatch(0x51d2cb)}, ${swatch(0xbcfff0)}, weights);
         #endif
         color *= mix(0.39, 1.12, strand);
-        #if defined(NIGHT_VOLUME) && defined(DAYLIGHT_CROWN)
+        #if defined(CHARACTER_VOLUME) && defined(DAYLIGHT_CROWN)
           color *= (0.84+0.24*smoothstep(-0.3,0.95,facing)) * (0.84+0.16*visibility);
         #endif
         #ifdef NIGHT_CEL
@@ -547,18 +557,18 @@ const illustratedDaylight = `
               vec3 color = palette(${swatch(0x8e6591)}, ${swatch(0xd49594)}, ${swatch(0xffce9e)}, weights);
               color+=vec3(.002,.033,.072)*screenSide*(1.-shade);
             #elif defined(SUNSET_WINDOW)
-              vec3 color = palette(${swatch(0xc07877)}, ${swatch(0xf9bb8d)}, ${swatch(0xffdd94)}, weights);
+              vec3 color = palette(${swatch(0xc88081)}, ${swatch(0xfcc398)}, ${swatch(0xffdd94)}, weights);
             #else
-              vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdfbbbe)}, ${swatch(0xffe1c5)}, weights);
+              vec3 color = palette(${swatch(0xc397aa)}, ${swatch(0xeec5bf)}, ${swatch(0xffe1c5)}, weights);
             #endif
           #else
             vec2 weights = vec2(celStep(-0.43, 0.34, reflected), celStep(0.74, 0.18, band));
             #ifdef NIGHT_CEL
               vec3 color = palette(${swatch(0x925a83)}, ${swatch(0xc98483)}, ${swatch(0xe7af87)}, weights);
             #elif defined(SUNSET_WINDOW)
-              vec3 color = palette(${swatch(0xd18172)}, ${swatch(0xf3a87a)}, ${swatch(0xffcf88)}, weights);
+              vec3 color = palette(${swatch(0xda8c80)}, ${swatch(0xfaba8b)}, ${swatch(0xffcf88)}, weights);
             #else
-              vec3 color = palette(${swatch(0xbc91a5)}, ${swatch(0xdeb7b6)}, ${swatch(0xffe1c5)}, weights);
+              vec3 color = palette(${swatch(0xc99eac)}, ${swatch(0xeec1b9)}, ${swatch(0xffe1c5)}, weights);
             #endif
           #endif
           #if defined(CHARACTER_FACE) || defined(SHOULDER_SHADOW)
@@ -568,9 +578,9 @@ const illustratedDaylight = `
             #ifdef NIGHT_CEL
               vec3 neck = palette(${swatch(0x855177)}, ${swatch(0xbd7d86)}, ${swatch(0xe89d82)}, vec2(sky, sun));
             #elif defined(SUNSET_WINDOW)
-              vec3 neck = palette(${swatch(0xa46068)}, ${swatch(0xd98170)}, ${swatch(0xffb77d)}, vec2(sky, sun));
+              vec3 neck = palette(${swatch(0xad6670)}, ${swatch(0xe18f7f)}, ${swatch(0xffb77d)}, vec2(sky, sun));
             #else
-              vec3 neck = palette(${swatch(0xb18da7)}, ${swatch(0xcba5b2)}, ${swatch(0xe4bfba)}, vec2(sky, sun));
+              vec3 neck = palette(${swatch(0xb894ab)}, ${swatch(0xd6afb5)}, ${swatch(0xecc5bd)}, vec2(sky, sun));
             #endif
             color = mix(color, neck, neckMask(bindPosition));
           #endif
@@ -599,13 +609,13 @@ const illustratedDaylight = `
           vec3 teal = palette(${swatch(0x123462)}, ${swatch(0x066581)}, ${swatch(0x26acb5)}, weights);
           white+=screenSide*vec3(.0,.033,.08);
         #elif defined(SUNSET_WINDOW)
-          vec3 dark = palette(${swatch(0x141329)}, ${swatch(0x402137)}, ${swatch(0x85505e)}, weights);
-          vec3 white = palette(${swatch(0xae6c73)}, ${swatch(0xe8a68a)}, ${swatch(0xffdc9c)}, weights);
-          vec3 teal = palette(${swatch(0x204457)}, ${swatch(0x267985)}, ${swatch(0x78c0a4)}, weights);
+          vec3 dark = palette(${swatch(0x18172f)}, ${swatch(0x48283e)}, ${swatch(0x85505e)}, weights);
+          vec3 white = palette(${swatch(0xbb7e85)}, ${swatch(0xf1b699)}, ${swatch(0xffdc9c)}, weights);
+          vec3 teal = palette(${swatch(0x225064)}, ${swatch(0x2c8690)}, ${swatch(0x78c0a4)}, weights);
         #elif defined(DAYLIGHT_D2)
-          vec3 dark = palette(${swatch(0x13152f)}, ${swatch(0x292c50)}, ${swatch(0x52587d)}, weights);
-          vec3 white = palette(${swatch(0x777ca5)}, ${swatch(0xb8b9d4)}, ${swatch(0xf3e8d2)}, weights);
-          vec3 teal = palette(${swatch(0x154f81)}, ${swatch(0x159ba9)}, ${swatch(0x58d7ce)}, weights);
+          vec3 dark = palette(${swatch(0x171933)}, ${swatch(0x2e3257)}, ${swatch(0x52587d)}, weights);
+          vec3 white = palette(${swatch(0x838ab2)}, ${swatch(0xc6c8df)}, ${swatch(0xf3e8d2)}, weights);
+          vec3 teal = palette(${swatch(0x185b8a)}, ${swatch(0x19a5b2)}, ${swatch(0x58d7ce)}, weights);
         #else
           vec3 dark = palette(${swatch(0x141432)}, ${swatch(0x292855)}, ${swatch(0x545889)}, weights);
           #ifdef DAYLIGHT_CEL
@@ -913,9 +923,9 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       #if defined(PMX_HAIR)
         float edgeLight=smoothstep(.68,.91,grazing)*smoothstep(.08,.58,windowFace);
         surface*=mix(vec3(.345,.43,.47),vec3(.66,.77,.84),edgeLight);
-      #elif defined(NIGHT_VOLUME) && defined(CHARACTER_FACE)
+      #elif defined(CHARACTER_VOLUME) && defined(CHARACTER_FACE)
         surface*=mix(vec3(.603,.641,.745),vec3(.545,.582,.708),neckMask(bindPosition));
-      #elif defined(NIGHT_VOLUME) && defined(PMX_SKIN)
+      #elif defined(CHARACTER_VOLUME) && defined(PMX_SKIN)
         surface*=vec3(.545,.582,.708);
       #elif defined(CHARACTER_FACE)
         surface*=vec3(.458,.53,.64);
@@ -925,7 +935,7 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
         surface*=vec3(.72,.79,.86);
       #elif defined(DAYLIGHT_FABRIC)
         surface*=mix(vec3(.26,.34,.42),vec3(.395,.465,.55),band);
-        #ifdef NIGHT_VOLUME
+        #ifdef CHARACTER_VOLUME
           // Return a little more light from the pale shirt than the sleeves.
           float cotton=smoothstep(.11,.58,base.r)*(1.-smoothstep(.04,.14,abs(base.r-base.g)));
           float teal=smoothstep(.04,.19,min(base.g,base.b)-base.r);
@@ -943,7 +953,7 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, bakedNight=false, nightVolume=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
+export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, bakedNight=false, characterVolume=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
   const transparent = !alphaCutout && spec.alpha < 0.98;
   const windowCel = daylightCharacter && characterLook === 'd2';
   const cel = windowCel || (daylightCharacter && characterLook === 'cel');
@@ -956,7 +966,7 @@ export function characterMaterial(spec, maps, lighting, {faceShadowFade, dayligh
       ...(sunset && {SUNSET_WINDOW:1}),
       ...(nightCel && {NIGHT_CEL:1}),
       ...(bakedNight && {BAKED_NIGHT:1}),
-      ...(nightVolume && {NIGHT_VOLUME:1}),
+      ...(characterVolume && {CHARACTER_VOLUME:1}),
       ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
       ...(illustrated && {DAYLIGHT_ILLUSTRATED:1}),
       ...(cel && {DAYLIGHT_CEL:1}), ...(windowCel && {DAYLIGHT_D2:1}),
@@ -982,10 +992,10 @@ export function characterMaterial(spec, maps, lighting, {faceShadowFade, dayligh
   return {material, depth};
 }
 
-export function edgeMaterial(spec, nightCrown=false) {
-  const ink=nightCrown ? new T.Color(0x0b324a) : new T.Color().fromArray(spec.edgeColor).convertSRGBToLinear();
+export function edgeMaterial(spec, crownInk=false) {
+  const ink=crownInk ? new T.Color(0x0b324a) : new T.Color().fromArray(spec.edgeColor).convertSRGBToLinear();
   return new T.ShaderMaterial({
-    side:T.BackSide, uniforms:{edge:{value:spec.edge * 0.00165 * (nightCrown ? .83 : 1)}, ink:{value:ink}},
+    side:T.BackSide, uniforms:{edge:{value:spec.edge * 0.00165 * (crownInk ? .83 : 1)}, ink:{value:ink}},
     vertexShader:vertex.replace('varying vec2 authorUv;', 'uniform float edge; varying vec2 authorUv;')
       .replace('#include <project_vertex>', `
         #include <project_vertex>
