@@ -7,7 +7,44 @@ import numpy as np
 from PIL import Image
 
 
-def pack_desk(room: Path, approved: Path, dst: Path, *, pegboards=False, interior=False):
+def daylight_palette(pixels):
+    """Finish authored indoor colours in display space, before the lossless pack."""
+    # Indigo bounce in shade, peach in sunlight. Preserve the dark inks, paper
+    # whites and strong local colours. Never process window or character textures.
+    x = pixels.astype(np.float32) / 255
+    y = (x @ np.array([.213,.715,.072],np.float32))[...,None]
+    mid = 4*y*(1-y)
+    cool = np.array([-.044,-.012,.055],np.float32)
+    warm = np.array([.048,.024,-.036],np.float32)
+    x += mid * (cool + (warm-cool)*y + .105*(x-y))
+    return np.rint(np.clip(x*255,0,255)).astype(np.uint8)
+
+
+def active_blocks(doc, blocks):
+    """Reindex this flat, single-scene GLB without the retired UV batches."""
+    if len(doc["scenes"])!=1 or any("children" in n for n in doc["nodes"]):
+        raise ValueError("Unexpected room hierarchy")
+    roots=doc["scenes"][0]["nodes"]
+    doc["nodes"]=[doc["nodes"][i] for i in roots]
+    doc["scenes"][0]["nodes"]=list(range(len(roots)))
+    doc["meshes"]=[doc["meshes"][n["mesh"]] for n in doc["nodes"]]
+    accessors=[]
+    active=[]
+    for i,node in enumerate(doc["nodes"]):
+        node["mesh"]=i
+        for prim in doc["meshes"][i]["primitives"]:
+            attrs=prim["attributes"]
+            for owner,key in [(prim,"indices"),*((attrs,k) for k in attrs)]:
+                a=doc["accessors"][owner[key]].copy()
+                active.append(a["bufferView"])
+                a["bufferView"]=owner[key]=len(accessors)
+                accessors.append(a)
+    doc["accessors"]=accessors
+    doc["bufferViews"]=[doc["bufferViews"][i].copy() for i in active]
+    return [blocks[i] for i in active]
+
+
+def pack_desk(room: Path, approved: Path, dst: Path, *, pegboards=False, interior=False, final_grade=False):
     # Keep the published atlas and GLB read-only. Reuse the room's existing
     # batches, positions and parts, including the handheld animation parent.
     desk = np.load(room / "desk-finishes.npz")
@@ -26,7 +63,8 @@ def pack_desk(room: Path, approved: Path, dst: Path, *, pegboards=False, interio
     start = len(colours) - len(strip)
     if colours.shape != (2048,2048,3) or uv[pages == page, :, 1].max() * 2048 > start-16:
         raise ValueError("Desk palette needs a free bottom strip on surface 3")
-    colours[start:] = strip
+    finish = daylight_palette if final_grade else np.asarray
+    colours[start:] = finish(strip)
 
     # The surface packer groups these particular objects by collection or
     # moving part, then atlas page and board flag. Match the published triangles
@@ -105,11 +143,14 @@ def pack_desk(room: Path, approved: Path, dst: Path, *, pegboards=False, interio
 
     if pegboards:
         with np.load(room/"pegboard-finishes.npz") as board:
-            pack_boards(board,doc,array,write_batch,xyz[faces],uv,pages,dst)
+            pack_boards(board,doc,array,write_batch,xyz[faces],uv,pages,dst,finish)
     if interior:
         with np.load(room/"room-finishes.npz") as art:
-            pack_interior(art,doc,array,write_batch,xyz[faces],uv,pages,dst)
+            pack_interior(art,doc,array,write_batch,xyz[faces],uv,pages,dst,finish)
 
+    if final_grade:
+        blocks=active_blocks(doc,blocks)
+        views=doc["bufferViews"]
     payload = bytearray()
     for v, block in zip(views,blocks):
         payload.extend(b"\0" * (-len(payload)%4))
@@ -128,7 +169,7 @@ def pack_desk(room: Path, approved: Path, dst: Path, *, pegboards=False, interio
     Image.fromarray(colours).save(path,lossless=True,method=4)
 
 
-def pack_boards(board, doc, array, write_batch, tri, uv, pages, dst):
+def pack_boards(board, doc, array, write_batch, tri, uv, pages, dst, finish):
     # Day and night captures may disagree on the board-light mask. Use the
     # published position + UV triplets to extract only the two collections.
     def keys(values):
@@ -145,7 +186,7 @@ def pack_boards(board, doc, array, write_batch, tri, uv, pages, dst):
         # Refuse to overwrite unrelated islands if the room layout changes.
         if np.any(((occupied.max(1)>[x-1,y-1]) & (occupied.min(1)<[x+w+1,y+h+1])).all(1)):
             raise ValueError(f"Pegboard finish overlaps another UV island at {x},{y}")
-        image[y:y+h,x:x+w]=board[f"patch{i}"]
+        image[y:y+h,x:x+w]=finish(board[f"patch{i}"])
 
     source = np.concatenate([tri[selected],uv[selected]],axis=2)
     painted = np.concatenate([tri[selected],island],axis=2)
@@ -174,7 +215,7 @@ def pack_boards(board, doc, array, write_batch, tri, uv, pages, dst):
     Image.fromarray(image).save(atlas,lossless=True,method=4)
 
 
-def pack_interior(art, doc, array, write_batch, tri, uv, pages, dst):
+def pack_interior(art, doc, array, write_batch, tri, uv, pages, dst, finish):
     """Use the existing colour sheet and chair shadow sampler, including while reclining."""
     selected=art["faces"]
     original=tri[selected]
@@ -190,18 +231,26 @@ def pack_interior(art, doc, array, write_batch, tri, uv, pages, dst):
     for i,(x,y,w,h) in enumerate(art["rects"]):
         if np.any(((occupied.max(1)>[x-1,y-1]) & (occupied.min(1)<[x+w+1,y+h+1])).all(1)):
             raise ValueError(f"Interior finish overlaps another UV island at {x},{y}")
-        image[y:y+h,x:x+w]=art[f"patch{i}"]
+        image[y:y+h,x:x+w]=finish(art[f"patch{i}"])
 
     # The base and seat share a Blender object. Preserve that split and the
     # face order of each moving node, including its separate shadow coordinates.
     zone=np.where(chair==2,"back",np.where(original[:,:,1].mean(1)<.39,"base","seat"))
     moving=chair!=0
-    static=np.concatenate([original[~moving],new_uv[~moving]],axis=2)
+    # Keep the tabletop in its existing local batch so it can be culled
+    # independently of the far wall and keep using 16-bit indices.
+    desktop=art["desktop"] if "desktop" in art else np.zeros_like(chair)
+    groups={"游戏墙 · 双板、挂件及墙面":~moving & (desktop==0)}
+    if desktop.any():
+        groups["动态阴影 · 桌上遮挡物"]=desktop==1
+        groups["ProArt · 27 英寸平面显示器"]=desktop==2
+    if np.any((desktop>2)|(moving & (desktop!=0))):
+        raise ValueError("Invalid daylight room group")
     def keys(values):
         return np.ascontiguousarray(values,dtype="<f4").reshape(-1,15).view("V60").ravel()
     source=np.concatenate([original,old_uv],axis=2)
     source_keys={pg:keys(source[(page==pg)&~moving]) for pg in np.unique(page)}
-    placed=False
+    placed=set()
     count=0
     for i in doc["scenes"][0]["nodes"].copy():
         node=doc["nodes"][i]
@@ -225,15 +274,18 @@ def pack_interior(art, doc, array, write_batch, tri, uv, pages, dst):
             count+=len(updated)
             continue
         match=np.isin(keys(current),source_keys[pg])
-        if not match.any():
+        destination=part in groups and pg==0 and not tag["board"]
+        if not match.any() and not destination:
             continue
         count+=int(match.sum())
         remaining=current[~match]
-        if part=="游戏墙 · 双板、挂件及墙面" and pg==0 and not tag["board"]:
+        if destination:
+            take=groups[part]
+            static=np.concatenate([original[take],new_uv[take]],axis=2)
             remaining=np.concatenate([remaining,static])
-            placed=True
+            placed.add(part)
         write_batch(part,i,p,t,idx,remaining)
-    if not placed or count!=len(selected):
+    if placed!=groups.keys() or count!=len(selected):
         raise ValueError(f"Unexpected room layout: matched {count}/{len(selected)}")
     Image.fromarray(image).save(atlas,lossless=True,method=4)
-    Image.fromarray(art["shadows"]).save(dst/"chair-shadow.webp",lossless=True,method=4)
+    Image.fromarray(finish(art["shadows"])).save(dst/"chair-shadow.webp",lossless=True,method=4)

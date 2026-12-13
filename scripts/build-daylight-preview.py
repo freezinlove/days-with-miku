@@ -107,7 +107,10 @@ def main():
     parser.add_argument("--desk-finishes",action="store_true",help="Bake the four daytime desk samples on the existing atlas")
     parser.add_argument("--pegboard-finishes",action="store_true",help="Include the desk samples and both daylight pegboards")
     parser.add_argument("--room-finishes",action="store_true",help="Include both boards, the desk, chair, walls, noticeboard and cabinets")
+    parser.add_argument("--final-grade",action="store_true",help="Include the room finishes, desk contacts and shared indoor daylight palette")
     opt=parser.parse_args()
+    if opt.final_grade:
+        opt.room_finishes=True
     if opt.room_finishes:
         opt.pegboard_finishes=True
     if opt.pegboard_finishes:
@@ -132,7 +135,7 @@ def main():
     if opt.pegboard_finishes:
         capture(opt.blender,"pegboard-finishes",room,opt.lighting)
     if opt.room_finishes:
-        capture(opt.blender,"room-finishes",room,opt.lighting)
+        capture(opt.blender,"final-grade" if opt.final_grade else "room-finishes",room,opt.lighting)
     lock=json.loads((ROOT/"scene-assets.lock.json").read_text("utf8"))
     night=ROOT/"scene-assets"/lock["bundle"]
     dst=(opt.output or ROOT/"scene-assets"/f"{opt.lighting}-preview").resolve()
@@ -156,7 +159,8 @@ def main():
             shutil.copyfile(atlas/name,dst/name)
     if opt.desk_finishes:
         from daylight_props import pack_desk
-        pack_desk(room,night,dst,pegboards=opt.pegboard_finishes,interior=opt.room_finishes)
+        pack_desk(room,night,dst,pegboards=opt.pegboard_finishes,interior=opt.room_finishes,
+                  final_grade=opt.final_grade)
         original["deskFinishes"]=True
     (dst/"room.json").write_text(json.dumps(original,ensure_ascii=False),"utf8")
     Image.open(room/"keyboard-bare.png").convert("RGB").save(dst/"keyboard-bare.webp",quality=97,method=4)
