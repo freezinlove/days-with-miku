@@ -177,12 +177,13 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
       return;
     }
     const chair=['back','seat','base'].includes(part);
-    const matKey=[page,board,chair].join('-');
+    const cushion=chair && !!mesh.userData.daylightCushion;
+    const matKey=[page,board,chair,cushion].join('-');
     if (!mats.has(matKey)) mats.set(matKey,(async ()=>{
       const [base,boardDelta,chairMap]=await Promise.all([
         tex('surface-'+page+'.webp'),board && tex('board-delta-'+page+'.png'),chair && tex('chair-shadow.webp'),
       ]);
-      return surfaceMaterial({base,boardDelta,chairMap,boardPower:light,shadowDepthRange});
+      return surfaceMaterial({base,boardDelta,chairMap,cushion,boardPower:light,shadowDepthRange});
     })());
     mesh.material=await mats.get(matKey);
     mesh.receiveShadow=!part.startsWith('城区')&&part!=='sky';

@@ -105,7 +105,13 @@ const softShadow = `
       vec2 size = directionalLightShadows[0].shadowMapSize;
       vec2 pixel = coord.xy * size - 0.5;
       ivec2 edge = ivec2(size) - 1;
-      vec2 depthPerTexel = depthSlope / size;
+      #ifdef DAYLIGHT_CUSHION
+        // A slope from one small upholstery triangle is a poor approximation
+        // of the surrounding curved cushion. Fade shallow self-occlusion.
+        vec2 depthPerTexel = vec2(0.);
+      #else
+        vec2 depthPerTexel = depthSlope / size;
+      #endif
       // Give the folded collar a small depth tolerance where it nearly meets the neck.
       float depth = coord.z + directionalLightShadows[0].shadowBias - collarWeight * 0.0012 / shadowDepthRange;
 
@@ -147,7 +153,11 @@ const softShadow = `
           vec2 weight = max(vec2(0.), radius - distanceToTap);
           float tapWeight = weight.x * weight.y;
           float gap = shadowGap(origin + offset, edge, pixel, depthPerTexel, depth);
-          float blocked = smoothstep(0., 0.002, gap);
+          #ifdef DAYLIGHT_CUSHION
+            float blocked = smoothstep(.002, .024, gap);
+          #else
+            float blocked = smoothstep(0., 0.002, gap);
+          #endif
           occlusion += tapWeight * blocked;
           totalWeight += tapWeight;
           #ifdef SHOULDER_SHADOW
@@ -185,9 +195,10 @@ const softShadow = `
 
 // Surface light is baked in object space. Shadow lookup uses the deformed
 // world position so the same receiver works on the swivel chair and key morphs.
-export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboard, printMask, inkColor, shadowDepthRange}) {
+export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower, keyboard, printMask, inkColor, shadowDepthRange}) {
   const defines = {};
   if (chairMap) Object.assign(defines, {CHAIR_SHADOW:1, USE_UV1:1});
+  if (cushion) defines.DAYLIGHT_CUSHION = 1;
   if (boardDelta) defines.BOARD_LIGHT = 1;
   if (keyboard) defines.KEY_SURFACE = 1;
   if (printMask) defines.KEY_INK = 1;
