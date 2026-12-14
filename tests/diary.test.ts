@@ -423,8 +423,7 @@ test('Pi receipt consumes only saved environments, not cancelled preparation or 
   try {
     diary.save(date,'日记','');
     diary.reviewBatch().comment({date,diary:'user',text:stamp});
-    work.arcadeRecord({ kind:'arcade', at:new Date(time), game:'solder', gameName:'焊点', who:'user',
-      score:57, beaten:{holder:'her',score:15} });
+    work.playArcade({game:'solder',score:57});
     await work.send(main,'还在等待');await work.stop(main);
     assert.equal(diary.replyBatch()!.notes.length,1);
     const attachment=join(f.cwd,'pending.txt');

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readApiKey, rememberModelKeys, type AppConfig, type ModelConfig } from './config.js';
+import { readApiKey, redactError, rememberModelKeys, type AppConfig, type ModelConfig } from './config.js';
 import { modelLimit } from './model-limits.js';
 import type { ExecutionFactory, ModelSelection } from './harness/index.js';
 import type { DesktopProviders, DiscoverRequest, DiscoverResult, ModelOverride, PresetSaveRequest, RelayApi, RelaySaveRequest } from './protocol.js';
@@ -16,6 +16,7 @@ interface Connection extends ModelChoices {
 }
 type KeyReference = Pick<ModelConfig, 'apiKeyFile' | 'apiKeyEnv'>;
 interface ConnectionBook { connections: Connection[]; credentials: Record<string, KeyReference>; presets?: Record<string, ModelChoices> }
+export interface ConnectionCandidate { book: ConnectionBook; apiKey?: string }
 
 export const bookPath = (dir: string) => join(dir, 'model-connections.json');
 function storedBook(dir: string): ConnectionBook {
@@ -182,10 +183,19 @@ function overridesFor(value: unknown, models: string[]): ModelOverride[] {
   return [...overrides.values()];
 }
 
-// The server serializes writes. Publish a key reference only after the key exists.
-export async function saveConnection(config: AppConfig, input: RelaySaveRequest) {
+// Test the exact book about to be published, including unsaved capability changes.
+// A failed candidate must never replace a key used by another session.
+async function testCandidate(config: AppConfig, factory: ExecutionFactory | undefined, provider: string,
+  id: string, book: ConnectionBook, apiKey?: string) {
+  if (!factory?.testModel) throw Error('当前执行器不支持连接测试');
+  try { await factory.testModel({ provider, id }, { book, apiKey }); }
+  catch (error) { throw Error(redactError(error, config, apiKey)); }
+}
+
+export async function saveConnection(config: AppConfig, input: RelaySaveRequest, factory?: ExecutionFactory) {
   const models = ids(input.models);
   if (!models.length) throw Error('请至少填写一个模型 ID');
+  if (input.testModel !== undefined && !models.includes(input.testModel)) throw Error('请选择要保存的模型');
   const book = readBook(config);
   const { existing, api, baseUrl, key, newKey } = draft(config, book, input);
   if (input.name !== undefined && typeof input.name !== 'string') throw Error('连接名称无效');
@@ -206,6 +216,10 @@ export async function saveConnection(config: AppConfig, input: RelaySaveRequest)
   } catch { /* A service may not expose /models. The explicit list is authoritative. */ }
   if (existing) book.connections[book.connections.indexOf(existing)] = c;
   else book.connections.push(c);
+  if (input.testModel) {
+    await testCandidate(config, factory, c.id, input.testModel, book, key);
+    c.tested = input.testModel;
+  }
   writeBook(config, book, c.id, newKey || undefined);
   return { id: c.id };
 }
@@ -221,6 +235,12 @@ export async function savePresetKey(config: AppConfig, factory: ExecutionFactory
     book.presets = { ...book.presets, [provider]: { overrides } };
   } else if (key && Object.hasOwn(book.presets ?? {}, provider)) {
     delete book.presets![provider]!.tested;
+  }
+  if (input.testModel !== undefined) {
+    if (!preset.models.some(m => m.id === input.testModel)) throw Error('请选择服务商提供的模型');
+    await testCandidate(config, factory, provider, input.testModel, book, key || undefined);
+    book.presets ??= {};
+    (book.presets[provider] ??= { overrides: [] }).tested = input.testModel;
   }
   writeBook(config, book, provider, key || undefined);
 }

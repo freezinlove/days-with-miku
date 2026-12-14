@@ -1,5 +1,5 @@
 import type { ItemProject, PendingItem } from '../companion/index.js';
-import type { ArcadeChange } from '../arcade.js';
+import type { Arcade } from '../arcade.js';
 import type { WorkStore } from './store.js';
 
 const minute = 60_000;
@@ -13,8 +13,8 @@ type OmitDate<T> = T extends { at: Date } ? Omit<T, 'at'> & { at: number } : nev
 type StoredItem = OmitDate<ItemInput> & { id: string; told?: boolean; attempted?: boolean };
 const toldProjectsKey = 'told-projects';
 
-function isPendingLead(item: StoredItem): item is Extract<StoredItem, { kind: 'arcade' }> & { told?: false } {
-  return !item.told && item.kind === 'arcade' && item.who !== item.beaten.holder;
+function isPendingScore(item: StoredItem): item is Extract<StoredItem, { kind: 'arcade' }> & { told?: false } {
+  return !item.told && item.kind === 'arcade';
 }
 
 interface Timing {
@@ -44,7 +44,8 @@ export class Outreach {
       counted: saved?.counted,
     };
     if (this.timing.outreachAt !== undefined) this.timing.outreachGap ??= this.draw(25, 35);
-    this.arcadeUntil = Math.max(0, ...this.leads().map(item => item.at + leadWindow));
+    this.arcadeUntil = Math.max(0, ...this.store.pendingItems<StoredItem>().filter(isPendingScore)
+      .filter(item => item.who !== item.beaten.holder).map(item => item.at + leadWindow));
     this.save();
   }
 
@@ -98,18 +99,13 @@ export class Outreach {
     this.save();
   }
 
-  add(id: string, item: ItemInput | ArcadeChange) {
-    if (item.kind === 'higher-score') {
-      const lead = this.leads().find(old => old.game === item.game && old.who === item.who);
-      if (lead && item.score > lead.score) this.store.savePendingItem({ ...lead, score: item.score });
-      return;
-    }
+  add(id: string, item: ItemInput) {
     if (item.kind === 'arcade') {
       for (const old of this.store.pendingItems<StoredItem>()) {
         if (old.told || old.kind !== 'arcade' ||
             (old.game === undefined ? old.gameName !== item.gameName : old.game !== item.game)) continue;
-        // Her personal best while still behind must not replace a change of leader.
-        if (isPendingLead(old) && item.who === item.beaten.holder) return;
+        // A personal best updates the live board without restarting an earlier lead.
+        if (old.who !== old.beaten.holder && item.who === item.beaten.holder) return;
         this.store.deletePendingItem(old.id);
       }
     }
@@ -120,15 +116,20 @@ export class Outreach {
       : { ...item, id, at }) satisfies StoredItem);
   }
 
-  leads() {
-    return this.store.pendingItems<StoredItem>().filter(isPendingLead);
+  scores(arcade: Arcade) {
+    return this.store.pendingItems<StoredItem>().filter(isPendingScore).flatMap(record => {
+      const item = arcade.standings({ ...record, at: new Date(record.at) });
+      return item ? [{ id: record.id, attempted: record.attempted, item }] : [];
+    });
   }
 
   // Reserve the first 15s for the user. After the following minute only user chat sees the score.
-  arcade(now: number) {
+  arcade(now: number, arcade: Arcade, openingId?: string) {
     if (now >= this.arcadeUntil) return;
-    const lead = this.leads().find(item => !item.attempted && now < item.at + leadWindow);
-    if (lead) return { ready: now >= lead.at + leadWait, item: { ...lead, at: new Date(lead.at) } };
+    const lead = this.scores(arcade).find(({id, item, attempted}) => (openingId ? id === openingId : !attempted) && item.who !== item.beaten.holder &&
+      now < item.at.getTime() + leadWindow && item.you &&
+      (item.who === 'user' ? item.you.score > item.her.score : item.her.score > item.you.score));
+    if (lead) return { ...lead, ready: now >= lead.item.at.getTime() + leadWait };
   }
 
   // Save with the start of the turn. A stop or failure must not start another attempt next tick.
@@ -137,16 +138,15 @@ export class Outreach {
     if (item) this.store.savePendingItem({ ...item, attempted: true });
   }
 
-  next(now: number): { id: string; item: PendingItem } | undefined {
-    let item: StoredItem | undefined;
+  next(now: number) {
+    let item: Extract<StoredItem, {kind: 'own-time'}> | undefined;
     for (const entry of this.store.pendingItems<StoredItem>()) {
-      if (isPendingLead(entry)) continue;
+      if (isPendingScore(entry)) continue;
       if (entry.at <= now - expiry) this.store.deletePendingItem(entry.id);
-      else if (!entry.told && (!item || entry.at < item.at)) item = entry;
+      else if (entry.kind === 'own-time' && !entry.told && (!item || entry.at < item.at)) item = entry;
     }
     if (!item) return;
     const at = new Date(item.at);
-    if (item.kind === 'arcade') return { id: item.id, item: { ...item, at } };
     const told = this.toldProjects();
     return { id: item.id, item: { ...item, at, projects: item.projects?.map(project => ({ ...project, told: Object.hasOwn(told, project.name) })) } };
   }

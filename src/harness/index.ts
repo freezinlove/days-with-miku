@@ -1,4 +1,5 @@
 import type { SessionSteps } from './steps.js';
+import type { ConnectionCandidate } from '../model-connections.js';
 import type { CompanionAttachmentInput } from './companion-context.js';
 export type { SessionSteps, ToolStep, FileChange } from './steps.js';
 
@@ -84,7 +85,7 @@ export interface ExecutionFactory {
   /** Close all live sessions, including idle tool connections, on backend shutdown. */
   close(): void | Promise<void>;
   getModels?(currentThinking?: string): Promise<ModelCatalog>;
-  testModel?(selection: ModelSelection): Promise<void>;
+  testModel?(selection: ModelSelection, candidate?: ConnectionCandidate): Promise<void>;
   getLoginProviders?(): Promise<LoginProvider[]>;
   getModelPresets?(): Promise<ModelPreset[]>;
   login?(provider: string, method: 'api_key' | 'oauth', interaction: {

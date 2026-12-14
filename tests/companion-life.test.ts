@@ -48,6 +48,11 @@ function life(start = new Date(2026, 11, 8, 12).getTime(), extra: {
   const tick = (ms = 0) => { time += ms; work.backgroundTick(); };
   const main = () => work.companionId;
   return { tmp, dataDir, events, tick, main, now: () => time, get work() { return work; }, get factory() { return factory; },
+    share(summary = '画了猫', at = time) {
+      const db = new WorkStore(join(dataDir, 'work.sqlite'));
+      try { db.savePendingItem({ id: 'own-' + at, kind: 'own-time', at, summary }); }
+      finally { db.close(); }
+    },
     async finishMain(text = '她在。') {
       await until(() => factory.pending.has(main()));
       factory.finish(main(), text);
@@ -516,10 +521,11 @@ test('pending items survive restart until told or expired, and new arcade record
     const reopened = new Outreach(store, 4, () => 0);
     assert.equal(reopened.next(4)?.id, 'one');
     store.transaction(() => o.tell('one', 4));
-    assert.equal(reopened.next(4)?.id, 'other-game');
+    assert.equal(reopened.next(4), undefined, 'personal records are never ordinary outreach');
     assert.deepEqual(store.pendingItems<{ id: string }>().map(i => i.id), ['one', 'previously-told', 'other-game', 'new-score']);
-    assert.equal(o.next(72 * hour + 3)?.id, 'new-score');
+    assert.equal(o.next(72 * hour + 3), undefined);
     assert.equal(o.next(72 * hour + 4), undefined);
+    assert.deepEqual(store.pendingItems<{ id: string }>().map(i => i.id), ['other-game','new-score']);
   } finally { store.close(); tmp.cleanup(); }
 });
 
@@ -610,8 +616,8 @@ test('speaking first hands off one oldest item, retries failures and stops, and 
   const f = life();
   try {
     f.work.setOwnTimeLevel('off');
-    f.work.arcadeRecord({ ...arcadeItem, game: 'beat', gameName: '节拍', at: new Date(f.now()) });
-    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now() - 1) });
+    f.share('画了鸟');
+    f.share('画了猫', f.now() - 1);
     f.work.reportPresence('here'); f.tick();
     const main = f.main();
     const started = async (trigger: string, include: RegExp, exclude: RegExp) => {
@@ -623,35 +629,35 @@ test('speaking first hands off one oldest item, retries failures and stops, and 
       assert.doesNotMatch(input, exclude);
       return run;
     };
-    const greeting = await started('greeting', /招呼/, /小游戏/);
+    const greeting = await started('greeting', /招呼/, /画了猫|画了鸟/);
     assert.equal(greeting.pendingItemId, undefined);
     f.factory.pending.get(main)!.reject(new Error('fixture failure'));
     await f.work.wait(main);
     assert.equal(f.work.getRun(greeting.id).status, 'failed');
     f.tick();
-    const stopped = await started('outreach', /小游戏焊点/, /小游戏节拍/);
+    const stopped = await started('outreach', /画了猫/, /画了鸟/);
     assert.ok(stopped.pendingItemId);
     await f.work.stop(main);
     assert.equal(f.work.getRun(stopped.id).status, 'stopped');
     f.tick(25 * min - 1); assert.equal(f.work.snapshot().runs.length, 2);
     f.tick(1);
-    const failed = await started('outreach', /小游戏焊点/, /小游戏节拍/);
+    const failed = await started('outreach', /画了猫/, /画了鸟/);
     f.factory.pending.get(main)!.reject(new Error('outreach failed'));
     await f.work.wait(main);
     assert.equal(f.work.getRun(failed.id).status, 'failed');
     f.tick(25 * min);
-    const noReply = await started('outreach', /小游戏焊点/, /小游戏节拍/);
+    const noReply = await started('outreach', /画了猫/, /画了鸟/);
     assert.equal(noReply.pendingItemId, stopped.pendingItemId);
     await f.finishMain('NO_REPLY');
     assert.equal(f.work.getRun(noReply.id).result, '');
     await f.restart(); f.work.reportPresence('here'); f.tick(25 * min);
-    const empty = await started('outreach', /小游戏节拍/, /小游戏焊点/);
+    const empty = await started('outreach', /画了鸟/, /画了猫/);
     assert.ok(empty.pendingItemId && empty.pendingItemId !== stopped.pendingItemId);
     await f.finishMain('');
     assert.equal(f.work.getRun(empty.id).status, 'returned');
     f.tick(45 * min - 1); assert.equal(f.work.snapshot().runs.length, 5);
     f.tick(1);
-    const musing = await started('outreach', /没什么特别的事/, /小游戏/);
+    const musing = await started('outreach', /没什么特别的事/, /画了猫|画了鸟/);
     assert.equal(musing.pendingItemId, undefined);
     await f.finishMain();
   } finally { await f.close(); }
@@ -708,7 +714,7 @@ test('outreach waits for presence, interactions and every focus phase; delayed r
     const worker = f.work.delegate('w', 'work', f.tmp.dir('project'));
     await until(() => f.factory.pending.has(worker.sessionId));
     f.factory.finish(worker.sessionId); await f.work.wait(worker.sessionId); await f.work.wait(f.main());
-    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.share();
     const events = f.factory.opened.findLast(o => o.id === f.main())!.onEvent;
     f.tick(3 * min - 1);
     assert.equal(f.work.snapshot().runs.at(-1)?.source, 'notification');
@@ -732,8 +738,8 @@ test('outreach waits for presence, interactions and every focus phase; delayed r
     f.tick(1);
     assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'outreach');
     assert.equal(f.factory.opened.findLast(o => o.id === f.main())?.speakingFirst, true);
-    await f.finishMain('成绩真不错。');
-    assert.match(f.factory.inputs.at(-1)!.text, /小游戏焊点/);
+    await f.finishMain('画了一只猫。');
+    assert.match(f.factory.inputs.at(-1)!.text, /画了猫/);
   } finally { timer.close(); await f.close(); }
 });
 
@@ -745,7 +751,7 @@ test('outreach is blocked by queued or active workers even with worker notificat
       await f.here();
       const task = f.work.delegate('w', 'work', f.tmp.dir('project'));
       assert.equal(f.work.getRun(task.runId).status, maxWorkers ? 'running' : 'queued');
-      f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+      f.share();
       f.tick(4 * min);
       assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'outreach').length, 0);
       if (maxWorkers) {
@@ -767,11 +773,11 @@ test('outreach waits three minutes after a user message or a worker report but r
     const main = f.main();
     await f.work.send(main, '我的话'); f.tick(3000);
     await f.finishMain(''); // isolate the user timestamp
-    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.share();
     f.tick(3 * min - 3001);
     assert.equal(f.work.snapshot().runs.some(r => r.trigger === 'outreach'), false);
     f.tick(1); await f.finishMain('NO_REPLY');
-    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.share();
     f.tick(24 * min);
     const worker = f.work.delegate('w', 'work', f.tmp.dir('project'));
     await until(() => f.factory.pending.has(worker.sessionId));
@@ -782,6 +788,44 @@ test('outreach waits three minutes after a user message or a worker report but r
     assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'outreach');
     await f.finishMain();
   } finally { await f.close(); }
+});
+
+test('greetings expire at one minute and an accepted user message supersedes one', async () => {
+  for (const delay of [59_999, 60_000]) {
+    const f = life();
+    try {
+      f.work.reportPresence('here'); f.tick(delay);
+      assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'greeting').length, Number(delay < min));
+      await f.finishSpeechIfRunning();
+    } finally { await f.close(); }
+  }
+  const f = life();
+  try {
+    f.work.reportPresence('here');
+    await f.say('我回来啦');
+    f.tick(3000);
+    assert.equal(f.work.snapshot().runs.length, 1);
+  } finally { await f.close(); }
+});
+
+test('a missing model, leaving, or a minute of busy chat drops fixed lines without replay', async () => {
+  let configured: typeof model | undefined;
+  const f = life(undefined, {configured: () => configured});
+  const timer = new Pomodoro(f.dataDir,f.now,Infinity,c => f.work.focusChanged(c.state,c.node));
+  const command = (action:string) => timer.command({ action, owner:'window',phaseId:timer.snapshot().phase?.id,settings:{rounds:2} });
+  try {
+    f.work.setOwnTimeLevel('off');
+    f.work.reportPresence('here'); command('attach'); command('start'); command('end');
+    configured = model; f.tick(1000);
+    assert.equal(f.work.snapshot().runs.length,0);
+    await f.work.send(f.main(),'等我一下'); f.tick(3000);
+    command('start'); f.tick(min); await f.finishMain(); f.tick();
+    assert.equal(f.work.snapshot().runs.length,1);
+    command('skip'); f.work.reportPresence('away'); f.tick(1000); f.work.reportPresence('here'); f.tick();
+    assert.equal(f.work.snapshot().runs.length,1);
+    command('end'); f.tick(min-1); await f.finishMain();
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger,'focus-end');
+  } finally { timer.close(); await f.close(); }
 });
 
 test('coming back during a running focus phase gets no greeting', async () => {
@@ -840,18 +884,18 @@ test('only outreach carries pending items, never a greeting or any fixed focus l
   const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
   const command = (action: string, extra = {}) => timer.command({ action, owner: 'window', phaseId: timer.snapshot().phase?.id, ...extra });
   try {
-    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.share();
     await f.here();
     assert.equal(f.work.getRun(f.work.snapshot().runs.at(-1)!.id).pendingItemId, undefined);
-    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /小游戏/);
+    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /画了猫|画了鸟/);
     command('attach'); command('start', { settings: { work: 99, rounds: 3, longEnabled: true, longEvery: 1, longRest: 99 } });
     f.tick(); await f.finishMain();
     assert.equal(f.work.snapshot().runs.at(-1)?.pendingItemId, undefined);
-    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /小游戏/);
+    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /画了猫|画了鸟/);
     f.tick(); await f.finishOwn('画了图，来看图。');
     command('skip'); f.tick(); await f.finishMain('NO_REPLY');
     assert.equal(timer.snapshot().phase?.kind, 'longRest');
-    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /小游戏焊点|来看图/);
+    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /画了猫|来看图/);
     assert.equal(f.work.snapshot().runs.at(-1)?.pendingItemId, undefined);
     f.tick(46 * min);
     assert.equal(f.ownRuns().length, 1);
@@ -864,26 +908,66 @@ test('only outreach carries pending items, never a greeting or any fixed focus l
     assert.equal(f.ownRuns().length, 1);
     assert.equal(command('tick').state.phase, undefined, 'the focus finishes naturally');
     f.tick(); await f.finishMain();
-    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /来看图|小游戏焊点/);
+    assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /来看图|画了猫/);
     assert.equal(f.work.snapshot().runs.at(-1)?.pendingItemId, undefined);
     assert.deepEqual(f.work.snapshot().runs.flatMap(r => r.trigger?.startsWith('focus-') ? [r.trigger] : []), ['focus-start', 'focus-rest', 'focus-end']);
     f.tick(3 * min); await f.finishMain();
     assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'outreach');
-    assert.match(f.factory.inputs.at(-1)!.text, /小游戏焊点/);
+    assert.match(f.factory.inputs.at(-1)!.text, /画了猫/);
     assert.doesNotMatch(f.factory.inputs.at(-1)!.text, /来看图/);
   } finally { timer.close(); await f.close(); }
+});
+
+test('her personal records wait for one user chat, including when she was already ahead', async () => {
+  const f = life();
+  try {
+    f.work.setOwnTimeLevel('off');
+    await f.here();
+    f.work.playArcade({herPlay:true});
+    f.work.playArcade({game:'beat', score:200});
+    f.work.playArcade({herPlay:true});
+    f.tick(5*min);
+    assert.equal(f.work.snapshot().runs.length,1);
+    await f.restart(); await f.say();
+    const input = f.factory.environments.at(-1)!.text;
+    assert.match(input,/节拍.*刷新了自己的纪录.*1560 分.*200 分/);
+    assert.equal(input.match(/小游戏/g)?.length,1);
+    await f.say(); assert.doesNotMatch(f.factory.environments.at(-1)!.text,/小游戏/);
+  } finally { await f.close(); }
+});
+
+test('a live board updates the losing score, cancels a tied lead and dates later highs separately', async () => {
+  const f = life();
+  try {
+    await f.here();
+    f.work.playArcade({game:'beat', score:2000});
+    f.tick(5000); f.work.playArcade({herPlay:true});
+    f.tick(10000); await f.finishMain();
+    assert.match(f.factory.inputs.at(-1)!.text,/对方打了 2000 分，超过了我的最高 1500 分/);
+    f.work.playArcade({game:'beat',score:2060});
+    for (let n=1; n<=10; n++) f.work.playArcade({herPlay:true});
+    f.work.playArcade({game:'beat',score:2100});
+    f.tick(15000);
+    assert.equal(f.work.snapshot().runs.filter(r=>r.trigger==='arcade').length,1);
+    await f.say();
+    assert.match(f.factory.environments.at(-1)!.text,/节拍.*我超过了对方.*打平.*2100 分/);
+    f.work.playArcade({game:'solder', score:57});
+    f.work.reportPresence('away'); f.tick(24*hour);
+    f.work.playArcade({game:'solder',score:100});
+    await f.say();
+    assert.match(f.factory.environments.at(-1)!.text,/12 月 8 日.*焊点.*对方最高 100 分（12 月 9 日/);
+  } finally { await f.close(); }
 });
 
 test('a lead waits 15s, takes the highest score without restarting, and leaves unanswered timing alone', async () => {
   const f = life();
   const store = new WorkStore(join(f.dataDir, 'work.sqlite'));
-  const arcade = new Arcade(f.dataDir, item => f.work.arcadeRecord(item), f.now);
   try {
     await f.here();
-    f.work.arcadeRecord({ ...arcadeItem, game: 'beat', gameName: '节拍', at: new Date(f.now()) });
+    f.share('画了鸟');
     f.tick(3 * min); await f.finishMain('我的新纪录');
     const timing = store.life('outreach');
-    const play = (score: number) => arcade.play({ game: 'solder', score });
+    const play = (score: number) => f.work.playArcade({ game: 'solder', score });
     play(57); f.tick(10_000); play(82); play(77);
     f.tick(4999);
     assert.equal(f.work.snapshot().runs.length, 2);
@@ -898,22 +982,38 @@ test('a lead waits 15s, takes the highest score without restarting, and leaves u
     assert.equal(f.work.snapshot().runs.length, 3);
     await f.say();
     assert.doesNotMatch(f.factory.environments.at(-1)!.text, /焊点/);
-  } finally { arcade.close(); store.close(); await f.close(); }
+  } finally { store.close(); await f.close(); }
+});
+
+test('a tie during model startup cancels the pending request and preserves the score for chat', async () => {
+  const f = life();
+  try {
+    await f.here();
+    f.work.playArcade({game:'beat',score:1500});
+    f.tick(15_000);
+    assert.equal(f.work.snapshot().runs.at(-1)?.status, 'running');
+    f.work.playArcade({herPlay:true});
+    await f.work.wait(f.main());
+    assert.equal(f.factory.inputs.length,1, 'only the earlier greeting reached the model');
+    await f.say();
+    assert.match(f.factory.environments.at(-1)!.text,/节拍.*打平.*1500/);
+    await f.say();
+    assert.doesNotMatch(f.factory.environments.at(-1)!.text,/节拍/);
+  } finally { await f.close(); }
 });
 
 test('a new leader resets the wait, can speak beside a worker and survives a draft until the last millisecond', async () => {
   const f = life();
-  const arcade = new Arcade(f.dataDir, item => f.work.arcadeRecord(item), f.now, () => 0);
   try {
     await f.here();
     const worker = f.work.delegate('w', 'work', f.tmp.dir('project'));
-    arcade.play({ game: 'beat', score: 57 }); f.tick(14_000);
-    arcade.play({ herPlay: true }); // 1500
+    f.work.playArcade({ game: 'beat', score: 57 }); f.tick(14_000);
+    f.work.playArcade({ herPlay: true }); // 1500
     f.tick(14_999);
     assert.equal(f.factory.inputs.filter(x => x.id === f.main()).length, 1);
     assert.equal(f.work.snapshot().runs.some(r => r.trigger === 'arcade'), false);
     f.work.typing({ draft: true }); f.tick(58_000);
-    arcade.play({ herPlay: true }); // 1560
+    f.work.playArcade({ herPlay: true }); // 1560
     f.work.typing({ draft: false, clearedAt: f.now() }); f.tick(1999);
     assert.equal(f.work.snapshot().runs.some(r => r.trigger === 'arcade'), false);
     f.tick(1); await f.finishMain();
@@ -923,15 +1023,14 @@ test('a new leader resets the wait, can speak beside a worker and survives a dra
     f.factory.finish(worker.sessionId); await f.work.wait(worker.sessionId); await f.work.wait(f.main());
     await f.say();
     assert.doesNotMatch(f.factory.environments.at(-1)!.text, /节拍/);
-  } finally { arcade.close(); await f.close(); }
+  } finally { await f.close(); }
 });
 
 test('user chat wins the race at 15s and receives the lead only in its saved environment', async () => {
   const f = life();
-  const arcade = new Arcade(f.dataDir, item => f.work.arcadeRecord(item), f.now);
   try {
     await f.here();
-    arcade.play({ game: 'solder', score: 57 });
+    f.work.playArcade({ game: 'solder', score: 57 });
     f.tick(14_999);
     const text = '你猜猜刚才发生了啥';
     const { runId } = await f.work.send(f.main(), text);
@@ -940,21 +1039,20 @@ test('user chat wins the race at 15s and receives the lead only in its saved env
     f.tick(1999); await f.finishMain();
     assert.equal(f.work.getRun(runId).input, text);
     assert.equal(f.factory.inputs.at(-1)!.text, text);
-    assert.match(f.factory.environments.at(-1)!.text, /焊点.*对方打了 57 分，超过了我的最高 15 分/);
+    assert.match(f.factory.environments.at(-1)!.text, /焊点.*对方超过了我.*我最高 15 分.*对方最高 57 分/);
     f.tick(16_000);
     assert.equal(f.work.snapshot().runs.some(r => r.trigger === 'arcade'), false);
     await f.restart(); await f.say();
     assert.doesNotMatch(f.factory.environments.at(-1)!.text, /焊点/);
-  } finally { arcade.close(); await f.close(); }
+  } finally { await f.close(); }
 });
 
 test('after 15s plus 60s the lead waits for one user turn even across restart and ordinary expiry', async () => {
   const f = life();
-  const arcade = new Arcade(f.dataDir, item => f.work.arcadeRecord(item), f.now);
   try {
     f.work.setOwnTimeLevel('off');
     await f.here();
-    arcade.play({ game: 'solder', score: 57 });
+    f.work.playArcade({ game: 'solder', score: 57 });
     f.work.typing({ draft: true }); f.tick(15_000); f.tick(59_999);
     f.work.typing({ draft: false }); f.tick(1);
     assert.equal(f.work.snapshot().runs.length, 1);
@@ -970,18 +1068,17 @@ test('after 15s plus 60s the lead waits for one user turn even across restart an
     assert.match(f.factory.environments.at(-1)!.text, /12 月 8 日.*焊点.*57 分/);
     await f.say();
     assert.doesNotMatch(f.factory.environments.at(-1)!.text, /焊点/);
-  } finally { arcade.close(); await f.close(); }
+  } finally { await f.close(); }
 });
 
 test('focus blocks arcade speech, and stopping an attempt never replays it', async () => {
   const f = life();
   const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
-  const arcade = new Arcade(f.dataDir, item => f.work.arcadeRecord(item), f.now);
   try {
     f.work.setOwnTimeLevel('off'); await f.here();
     timer.command({ action: 'attach', owner: 'window' });
     timer.command({ action: 'start', owner: 'window', settings: {} }); f.tick(); await f.finishMain();
-    arcade.play({ game: 'beat', score: 88 }); f.tick(15_000);
+    f.work.playArcade({ game: 'beat', score: 88 }); f.tick(15_000);
     assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'focus-start');
     timer.command({ action: 'end', owner: 'window', phaseId: timer.snapshot().phase?.id });
     f.tick(); await f.finishMain();
@@ -991,13 +1088,13 @@ test('focus blocks arcade speech, and stopping an attempt never replays it', asy
     assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'arcade').length, 1);
     await f.say();
     assert.match(f.factory.environments.at(-1)!.text, /节拍.*88 分/);
-  } finally { arcade.close(); timer.close(); await f.close(); }
+  } finally { timer.close(); await f.close(); }
 });
 
 test('arcade best five, earlier tie first, all game score ranges, and record changes survive reboot', () => {
   const tmp = temporary(), changes: Extract<PendingItem, { kind: 'arcade' }>[] = [], randoms: number[] = [];
   let time = 0;
-  const start = () => new Arcade(tmp.root, item => { if (item.kind === 'arcade') changes.push(item); }, () => ++time, () => randoms.shift() ?? 0);
+  const start = () => new Arcade(tmp.root, item => changes.push(item), () => ++time, () => randoms.shift() ?? 0);
   let arcade = start();
   try {
     for (const game of ['beat', 'solder', 'tape-run'] as const) {
@@ -1098,7 +1195,7 @@ test('round 2 #3: only outreach advances the pending-item interval across fixed 
   try {
     f.work.setOwnTimeLevel('off');
     await f.here();
-    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.share();
     f.tick(3 * min); await f.finishMain('NO_REPLY');
     const at = f.now();
     assert.equal(store.life<{ outreachAt: number }>('outreach')?.outreachAt, at);
@@ -1111,7 +1208,7 @@ test('round 2 #3: only outreach advances the pending-item interval across fixed 
     assert.equal(store.life<{ outreachAt: number }>('outreach')?.outreachAt, at);
     f.work.reportPresence('away');
     f.tick(6 * hour);
-    f.work.arcadeRecord({ ...arcadeItem, at: new Date(f.now()) });
+    f.share();
     f.tick(); // Present is the only missing condition.
     assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'outreach').length, 1);
     f.work.reportPresence('here');

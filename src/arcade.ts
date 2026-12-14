@@ -12,8 +12,7 @@ const games = {
 } satisfies Record<ArcadeGame, { name: string; lo: number; hi: number; step: number; starter: number }>;
 const ids = Object.keys(games) as ArcadeGame[];
 type Player = 'user' | 'her';
-export type ArcadeChange = Extract<PendingItem, { kind: 'arcade' }>
-  | { kind: 'higher-score'; game: ArcadeGame; who: Player; score: number };
+type ArcadeChange = Extract<PendingItem, { kind: 'arcade' }>;
 
 function open(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
@@ -46,6 +45,14 @@ export class Arcade {
   board(): ArcadeBoard {
     return { games: ids.map(id => ({ id, you: this.scores(id, 'user', 5), her: this.scores(id, 'her', 5) })) };
   }
+  // The pending record dates the change of leader. Read both current bests from the leaderboard.
+  standings(item: ArcadeChange) {
+    const game = ids.find(id => item.game ? id === item.game : games[id].name === item.gameName);
+    if (!game) return;
+    const you = this.scores(game, 'user', 1)[0], her = this.scores(game, 'her', 1)[0]!;
+    if (item.who === 'user' ? !you || you.score < item.score : her.score < item.score) return;
+    return { ...item, you, her };
+  }
   play(input: Record<string, unknown>): ArcadeResult {
     let game: ArcadeGame, score: number;
     const who: Player = input.herPlay === true ? 'her' : 'user';
@@ -66,9 +73,8 @@ export class Arcade {
     this.db.prepare('INSERT INTO scores(game, who, score, at) VALUES(?, ?, ?, ?)').run(game, who, score, at.toISOString());
     if (previous === undefined || score > previous) {
       const record = { kind: 'arcade', at, game, gameName: games[game].name, who, score } as const;
-      if (otherBest !== undefined && score > otherBest) {
-        if (previous !== undefined && previous > otherBest) this.changed({ kind: 'higher-score', game, who, score });
-        else this.changed({ ...record, beaten: { holder: other, score: otherBest } });
+      if (otherBest !== undefined && score > otherBest && (previous === undefined || previous <= otherBest)) {
+        this.changed({ ...record, beaten: { holder: other, score: otherBest } });
       } else if (who === 'her' && previous !== undefined && score !== otherBest) {
         this.changed({ ...record, beaten: { holder: who, score: previous } });
       }

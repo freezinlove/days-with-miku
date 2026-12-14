@@ -330,6 +330,9 @@ body[data-intro]:not(.chat-full) #vig{visibility:hidden;opacity:0}
 #curtain,#tour{position:fixed;inset:0;margin:0;width:100%;height:100%;max-width:none;max-height:none;padding:0;border:0;overflow:hidden;background:transparent;outline:none}
 #curtain::backdrop,#tour::backdrop{background:transparent}
 #curtain canvas{width:100%;height:100%;display:block}
+#curtain .resume-error{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:var(--space-6);color:var(--ink);font-size:var(--text-body)}
+#curtain .resume-error button{padding:var(--space-3) var(--space-6);color:var(--paper-ink);background:var(--paper-2)}
+#curtain .resume-error button:hover{background:var(--paper)}
 #connect{width:100%;border-radius:inherit;display:flex;align-items:center;justify-content:space-between;gap:var(--space-6);padding:var(--space-4) var(--space-8);text-align:left}
 #connect small{display:block;font-size:var(--text-meta);color:var(--muted)}
 #connect svg{transform:rotate(180deg);color:var(--teal-light)}

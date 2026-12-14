@@ -6,6 +6,7 @@ export const ribbonMs = 1900;
 
 export function createCurtain(dialog) {
   const canvas = dialog.querySelector('canvas');
+  const failure = dialog.querySelector('.resume-error'), retry = failure.querySelector('button');
   const shade = canvas.getContext('2d');
   const aperture=document.createElement("canvas");
   aperture.width=800;aperture.height=450;
@@ -100,6 +101,10 @@ export function createCurtain(dialog) {
   function cover(color) {
     cancelAnimationFrame(frame);
     skip = undefined;
+    failure.hidden = true;
+    retry.onclick = null;
+    dialog.removeAttribute('closedby');
+    dialog.setAttribute('aria-label', '点击或按 Esc 跳过');
     dialog.style.background = color;
     if (!dialog.open) dialog.showModal();
     paint();
@@ -138,8 +143,9 @@ export function createCurtain(dialog) {
       tick();
     },
     park() { cover(midnight); },
+    failed: () => !failure.hidden,
     dismiss() { if (dialog.open) finish(); },
-    resume(restore, long) {
+    resume(restore, long, onRetry) {
       cover(midnight);
       const start = performance.now();
       let origin;
@@ -167,9 +173,21 @@ export function createCurtain(dialog) {
         skip = finish;
         if (!long) finish();
       } catch (error) {
-        finish();
-        throw error;
+        cover(midnight);
+        dialog.setAttribute('closedby', 'none');
+        dialog.setAttribute('aria-label', '房间恢复失败');
+        failure.hidden = false;
+        retry.disabled = false;
+        retry.onclick = event => {
+          event.stopPropagation();
+          retry.disabled = true;
+          onRetry();
+        };
+        retry.focus();
+        console.error(error);
+        return false;
       }
+      return true;
     },
   };
 }

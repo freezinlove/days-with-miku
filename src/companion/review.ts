@@ -26,7 +26,9 @@ export function reviewConversation(run: RunRecord, results: string[]): Entry[] {
     lines.push({ at, label, text:[panel?.text ?? input, ...notes].filter(Boolean).join('\n') });
   };
   if (run.source === 'user') user(0, run.input);
-  if (run.source === 'notification') lines.push({ at:run.startedAt, label:'工作结果', text:results.join('\n') || '收到工作回报' });
+  if (run.source === 'notification' && run.status === 'returned') {
+    lines.push({ at:run.startedAt, label:'工作结果', text:results.join('\n') || '收到工作回报' });
+  }
   const label = run.source === 'review' ? 'Miku · ' + triggers[run.trigger ?? 'outreach'] : 'Miku';
   const replies = [...run.earlierReplies ?? []];
   if (run.result) replies.push({ after:run.replyAfter ?? run.directives.length, text:run.result });
@@ -35,7 +37,8 @@ export function reviewConversation(run: RunRecord, results: string[]): Entry[] {
     for (const reply of replies) {
       if (Math.min(reply.after,run.directives.length) !== i) continue;
       const at = i === run.directives.length && reply === replies.at(-1) && run.result ? run.endedAt : undefined;
-      lines.push({ at:at ?? run.startedAt, label, text:reply.text });
+      const incomplete = run.status !== 'returned' && run.result && reply === replies.at(-1);
+      lines.push({ at:at ?? run.startedAt, label: incomplete ? label + ' · 回复中断' : label, text:reply.text });
     }
   }
   return lines;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
+import { powerMonitor } from 'electron';
 import { request } from '../dist/client.js';
 
 export async function checkResume(window, capture) {
@@ -55,6 +56,34 @@ export async function checkResume(window, capture) {
   await wait(1400);
   assert.equal(await covered(),false);
   assert.ok(await frames() > parked);
+
+  // Fail the first real draw on unlock. Only the retry button can uncover the room.
+  powerMonitor.emit('lock-screen');
+  await wait(400);
+  assert.ok(await covered());
+  await read(`(() => {
+    const gl = document.querySelector('#stage canvas').getContext('webgl2');
+    const clear = gl.clear;
+    gl.clear = function () { gl.clear = clear; throw Error('fixture: room draw failed'); };
+  })()`);
+  powerMonitor.emit('unlock-screen');
+  const retry = 'document.querySelector("#curtain .resume-error button")';
+  await wait(500);
+  assert.ok(await read(retry + '.checkVisibility()'));
+  await read('document.querySelector("#curtain").click()');
+  assert.ok(await covered(), '点击遮罩不能露出旧画面');
+  window.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+  window.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
+  await wait(200);
+  assert.ok(await covered(), '恢复失败时 Esc 不能关闭遮罩');
+  assert.equal(await read('getComputedStyle(document.querySelector("#curtain")).backgroundColor'), 'rgb(13, 23, 43)');
+  await capture('resume-error');
+  const stopped = await frames();
+  await read(retry + '.click()');
+  await wait(500);
+  assert.equal(await covered(),false);
+  assert.ok(await frames() > stopped);
+  await capture('resume-retried');
 }
 
 export async function checkWelcome(window, capture) {
@@ -112,6 +141,30 @@ export async function checkWelcome(window, capture) {
   assert.equal(await read(bubbles), 3);
   assert.ok(await read('document.querySelector("#chat-open .badge").hidden'));
   await wait(300); await capture('chat');
+  // An old login may only cancel itself. An old connection test must not disable a reopened wizard.
+  const lifecycle = await read(`(async () => {
+    const {connectModel} = await import('./ui/connections.js');
+    const dialog = document.getElementById('connection'), actions = [];
+    const models = { ready:()=>false, refresh:async()=>{}, choose:async()=>actions.push('chosen'),
+      get:()=>({groups:[{provider:'fixture',models:[{available:true,id:'model'}]}]}) };
+    let resolve;
+    const api = async (path,body) => {
+      if (path === '/desktop-providers') return {native:[{id:'fixture',name:'fixture',methods:['oauth'],models:[{id:'model'}]}]};
+      if (path === '/auth/cancel') return actions.push(body.flowId);
+      return new Promise(done=>{resolve=done});
+    };
+    const open = async()=>{connectModel(dialog,{api,models}); await new Promise(requestAnimationFrame);};
+    const close = async()=>{const closed = new Promise(done=>dialog.addEventListener('close',done,{once:true}));
+      dialog.querySelector('[data-close]').click(); await closed;};
+    await open(); dialog.querySelector('[data-native]').click(); dialog.querySelector('[data-oauth]').click();
+    await close(); resolve({flowId:'own-flow'}); await open();
+    dialog.querySelector('[type=submit]').click(); await close(); await open();
+    const blocked = !!dialog.querySelector('[data-native]').closest('[inert]');
+    resolve({ok:true}); await new Promise(requestAnimationFrame);
+    await close();
+    return {actions,blocked};
+  })()`);
+  assert.deepEqual(lifecycle,{actions:['own-flow'],blocked:false});
   await click('#connect');
   const chooser = 'document.querySelector("#connection[open] .provider-chooser")';
   await until('!!' + chooser);
@@ -164,9 +217,11 @@ export async function checkWelcome(window, capture) {
     await click('#connection [type=submit]');
     await until('document.querySelector("#connection [data-note]")?.textContent.includes("连接未完成")');
     assert.equal(await read('document.querySelector("[data-model]").value'), 'hello');
+    assert.equal((await request(process.env.MIKU_HOME, '/connections')).length, 0);
     await click('#connection [type=submit]');
     await until('!document.querySelector("#connection").open && !document.querySelector("#input").disabled');
     assert.equal((await request(process.env.MIKU_HOME, '/connections')).length, 1);
+    assert.equal(sent, 2, 'each press makes one test request');
     await wait(1000);
     assert.equal(await read(roomControls), 0);
     assert.ok(await read('!document.querySelector("#tour").open && document.body.classList.contains("chat-full")'));

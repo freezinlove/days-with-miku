@@ -12,8 +12,10 @@ const same = (a, b) => !!a && !!b && a.provider === b.provider && a.id === b.id;
 
 export function connectModel(dialog, options) {
   const pg = dialog.querySelector('.pg'), controller = new AbortController();
-  dialog.querySelector('[data-close]').onclick = () => dialog.close();
+  dialog.querySelector('[data-close]').onclick = () => { controller.abort(); dialog.close(); };
+  dialog.oncancel = () => controller.abort();
   dialog.onclose = () => {
+    if (dialog.open) return;
     controller.abort();
     pg.replaceChildren();
     if (options.models.ready()) document.getElementById('input').focus();
@@ -26,6 +28,7 @@ export function connectModel(dialog, options) {
 
 export async function connectionForm(pg, { api, desktop, models, edit, signal, dialog }) {
   let providers = await api('/desktop-providers');
+  if (signal.aborted) return;
   await models.refresh();
   if (signal.aborted) return;
   let cleanup = [];
@@ -195,7 +198,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       event.preventDefault();
       const {provider,id} = available[Number($('select').value)];
       const status = $('[data-note]'), note = text => { status.textContent = text; };
-      void busy(pg, note, () => saveAndTest(note, null, provider, id));
+      void busy($('.provider-chooser'), note, () => saveAndTest(note, null, provider, id));
     };
     for (const button of pg.querySelectorAll('[data-native]')) button.onclick = () => nativeEditor(known.get(button.dataset.native));
     for (const button of pg.querySelectorAll('[data-relay]')) button.onclick = () => relayEditor({ api: button.dataset.relay });
@@ -207,33 +210,36 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     if (relay) relayEditor(relay, model); else if (native) nativeEditor(native, model);
   }
 
-  // After saving, one short real request tells the user whether the service answers.
-  async function saveAndTest(note, save, provider, id, draft) {
+  // The server tests a draft before publishing it. Existing connections only need a test.
+  async function saveAndTest(note, data, provider, id, draft) {
     if (dialog && !id) return note('请选择模型');
-    if (save) note('正在保存…');
-    const saved = await save?.();
+    note(id ? '正在测试连接…' : '正在保存…');
+    let saved;
+    try {
+      if (data) {
+        const path = id ? '/connections/test-and-save' : data.provider ? '/connections/preset' : '/connections';
+        saved = await api(path, { ...data, testModel: id });
+      }
+      else await api('/desktop-model/test', { provider, id });
+    } catch (error) {
+      if (!signal.aborted) note((id ? '连接未完成：' : '保存未完成：') + error.message);
+      return;
+    }
+    if (signal.aborted) return;
     const target = saved?.id ?? provider;
     if (draft && saved?.id) draft.id = saved.id;
-    await reload();
-    if (signal.aborted) return;
-    if (!id) return home('已保存');
-    note(save ? '已保存，正在测试连接…' : '正在测试连接…');
     try {
-      await api('/desktop-model/test', { provider: target, id });
-      if (signal.aborted) return;
       if (dialog) {
         await models.choose('companion', { provider: target, id });
         if (!signal.aborted) dialog.close();
         return;
       }
-      // A first working service becomes her model, so a new user can start talking right away.
-      if (!models.get().companion.model) await models.choose('companion', { provider: target, id }).catch(() => {});
       await reload();
-      if (!signal.aborted) home('已保存，连接测试通过 · ' + id);
+      if (signal.aborted) return;
+      if (id && !models.get().companion.model) await models.choose('companion', { provider: target, id });
+      if (!signal.aborted) home(id ? '已保存，连接测试通过 · ' + id : '已保存，未测试连接');
     } catch (error) {
-      if (dialog) return note((save ? '已保存，' : '') + '连接未完成：' + error.message);
-      await reload().catch(() => {});
-      if (!signal.aborted) home('已保存，但测试没通过：' + error.message);
+      if (!signal.aborted) note((data ? '已保存，' : '') + '更新模型选择失败：' + error.message);
     }
   }
 
@@ -241,7 +247,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     replace(`<form class="connection-form">
       ${dialog ? '' : backButton + '<h3>' + esc(name) + '</h3>'}
       ${fields}
-      ${dialog ? testAction('保存并测试') : '<div class="connection-actions"><button type="submit" class="b1">保存</button><button type="button" class="b2" data-cancel>取消</button></div>'}
+      ${dialog ? testAction('测试并保存') : '<div class="connection-actions"><button type="submit" class="b1">测试并保存</button><button type="submit" class="b2" data-save-only>仅保存</button><button type="button" class="b2" data-cancel>取消</button></div><small>测试会发送一次请求，可能计费。</small>'}
       <p data-note role="status"></p></form>`, name);
     if (dialog) ($('input') ?? $('[data-oauth],select'))?.focus({preventScroll:true});
     else $('[data-back]').onclick = $('[data-cancel]').onclick = () => home();
@@ -261,14 +267,19 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     const form = $('form'), note = text => { form.querySelector('[data-note]').textContent = text; };
     const overrides = dialog ? null : overrideEditor(form, p.overrides);
     if (focusModel) form.querySelector('.advanced').open = true;
-    let oauthActive = false;
-    cleanup.push(() => { if (oauthActive) void api('/auth/cancel', {}).catch(() => {}); });
+    let flowId, left = false;
+    const cancel = () => {
+      if (flowId) void api('/auth/cancel', { flowId }).catch(() => {});
+      flowId = undefined;
+    };
+    cleanup.push(() => { left = true; cancel(); });
     form.onsubmit = event => {
       event.preventDefault();
       void busy(form, note, async () => {
         const body = { provider: p.id, apiKey: form.querySelector('[data-secret]')?.value ?? '', overrides: overrides?.read() };
         const testId = dialog ? $('[data-chat-model]').value : models.get().companion.model?.provider === p.id ? models.get().companion.model.id : p.models[0]?.id;
-        await saveAndTest(note, () => api('/connections/preset', body), p.id, testId);
+        await saveAndTest(note, body, p.id,
+          event.submitter?.hasAttribute('data-save-only') ? undefined : testId);
       });
     };
     const oauth = form.querySelector('[data-oauth]');
@@ -276,22 +287,24 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     if (oauth) oauth.onclick = async () => {
       oauth.disabled = true;
       try {
-        await api('/auth/login', { provider: p.id, method: 'oauth' });
-        oauthActive = true;
+        const login = await api('/auth/login', { provider: p.id, method: 'oauth' });
+        flowId = login.flowId;
+        if (left) return cancel();
         const flow = form.querySelector('[data-auth-flow]');
         let previous = '';
-        while (form.isConnected && !signal.aborted) {
+        while (!left) {
           const state = await api('/auth'), signature = JSON.stringify(state);
+          if (left || state.flowId !== flowId) return;
           if (signature !== previous) { previous = signature; renderAuth(flow, state, note); }
           if (state.status !== 'running') {
-            oauthActive = false;
+            flowId = undefined;
             note(state.error || '登录成功');
             await reload();
             break;
           }
           await new Promise(resolve => setTimeout(resolve, 450));
         }
-      } catch (error) { note(error.message); }
+      } catch (error) { cancel(); if (!left) note(error.message); }
       finally { oauth.disabled = false; }
     };
   }
@@ -383,9 +396,9 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       if (dialog) ids.splice(0, ids.length, ...[$('[data-model]').value.trim()].filter(Boolean));
       else addModel();
       if (!ids.length) return note(dialog ? '请填写模型 ID' : '请至少添加一个模型 ID');
-      void busy(form, note, () => saveAndTest(note, () => api('/connections', {
+      void busy(form, note, () => saveAndTest(note, {
         ...draft(), name: $('[data-name]')?.value.trim(), models: ids, overrides: overrides?.read().filter(o => ids.includes(o.id)),
-      }), p.id, ids[0], p));
+      }, p.id, event.submitter?.hasAttribute('data-save-only') ? undefined : ids[0], p));
     };
   }
 

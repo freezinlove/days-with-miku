@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { bookPath, connectionKey, readBook, recordModelTest, saveConnection } from '../src/model-connections.js';
-import { PiFactory } from '../src/harness/index.js';
+import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
 import { registerConnections } from '../src/harness/models.js';
 import { PiSessionFactory } from '../src/harness/pi.js';
 import { startServer } from '../src/server.js';
@@ -14,7 +14,7 @@ import { request } from '../src/client.js';
 import { answer } from './model-fixture.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
 import { relayIds, seedPiCatalog } from './relay-catalog-fixture.mjs';
-import type { DesktopModelRequest, DesktopModels, DesktopProviders, DiscoverResult, RelayApi, RelaySaveRequest } from '../src/protocol.js';
+import type { DesktopModelRequest, DesktopModels, DesktopProviders, DiscoverResult, LoginState, RelayApi, RelaySaveRequest } from '../src/protocol.js';
 import { modelLimit } from '../src/model-limits.js';
 
 async function listen(handler: RequestListener) {
@@ -68,6 +68,81 @@ test('presets expose the full catalog and preserve capability overrides across k
     assert.deepEqual(models.getModel(provider, 'fixture-agree')?.input, ['image']);
     assert.equal(connectionKey(config, readBook(config), provider), 'preset-rotated-key');
   } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('a late login cancellation never aborts another client signing into the same provider', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  class LoginFactory extends ControlledFactory {
+    login: ExecutionFactory['login'] = async (_provider, _method, {signal}) => {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), {once:true}));
+    };
+  }
+  const app = await startServer(config, new LoginFactory());
+  const login = () => request<LoginState>(config.dataDir, '/auth/login', {provider:'fixture',method:'oauth'});
+  const cancel = (flowId?: string) => request<LoginState>(config.dataDir, '/auth/cancel', {flowId});
+  try {
+    const first = await login();
+    assert.ok(first.flowId);
+    await cancel(first.flowId);
+    const second = await login();
+    assert.notEqual(second.flowId,first.flowId);
+    await cancel(first.flowId);
+    const current = await request<LoginState>(config.dataDir, '/auth');
+    assert.equal(current.flowId,second.flowId);
+    assert.equal(current.status,'running');
+    await cancel(second.flowId);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('a rejected preset key never replaces the saved key, settings or the live Pi catalog', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  seedPiCatalog(config.dataDir);
+  const calls: string[] = [];
+  let rejectKey: (() => void) | undefined;
+  const relay = await listen((req, res) => {
+    req.resume();
+    const token = req.headers.authorization ?? '';
+    calls.push(token);
+    if (token === 'Bearer fixture-rejected') {
+      rejectKey = () => {
+        res.writeHead(401, { 'Content-Type':'application/json' });
+        res.end('{"error":{"message":"fixture-rejected"}}');
+      };
+      return;
+    }
+    answer(res, 'ok');
+  });
+  const path = join(config.dataDir, 'pi', 'models.json');
+  const catalog = JSON.parse(readFileSync(path, 'utf8'));
+  const provider = 'desk-base-other', id = 'fixture-other-api';
+  catalog.providers[provider].baseUrl = relay.url + '/v1';
+  writeFileSync(path, JSON.stringify(catalog));
+  const app = await startServer(config, new PiFactory(config));
+  const post = (route: string, body: object) => request(config.dataDir, route, body);
+  try {
+    const preset = { provider, testModel:id, apiKey:'fixture-working' };
+    await assert.rejects(post('/connections/test-and-save', {provider,apiKey:preset.apiKey}), /testModel/);
+    await post('/connections/test-and-save', preset);
+    await post('/desktop-model', { role:'worker', provider, id });
+    const before = readFileSync(bookPath(config.dataDir), 'utf8');
+    assert.equal(readBook(config).presets?.[provider]?.tested, id);
+    const rejected = assert.rejects(post('/connections/test-and-save', { ...preset, apiKey:'fixture-rejected', overrides:[{id,reasoning:false}] }), error => {
+      assert.doesNotMatch(String(error), /fixture-rejected/);
+      assert.match(String(error), /401|redacted/); return true;
+    });
+    await until(() => !!rejectKey);
+    try {
+      // Reopening the dialog can read the old configuration while the previous test is still pending.
+      const live = await request<DesktopModels>(config.dataDir, '/desktop-models', undefined, 3000);
+      assert.deepEqual(live.worker.model, {provider,id});
+      assert.equal(readFileSync(bookPath(config.dataDir), 'utf8'), before);
+    } finally { rejectKey!(); await rejected; }
+    assert.equal(readFileSync(bookPath(config.dataDir), 'utf8'), before);
+    assert.equal(connectionKey(config,readBook(config),provider),preset.apiKey);
+    assert.deepEqual((await request<DesktopModels>(config.dataDir,'/desktop-models')).worker.model, {provider,id});
+    await post('/desktop-model/test', {provider,id});
+    assert.deepEqual(calls,['Bearer fixture-working','Bearer fixture-rejected','Bearer fixture-working']);
+  } finally { await app.close(); await relay.close(); tmp.cleanup(); }
 });
 
 test('discovery with a saved connection returns only IDs and does not write the book', async () => {
@@ -207,12 +282,21 @@ test('relay protocols and accounts stay isolated, and a pinned worker survives r
     listingStatus = 403;
     await assert.rejects(post('/connections/discover', draft), /403/);
     callStatus = 401;
+    const beforeTest = readFileSync(bookPath(config.dataDir), 'utf8');
+    await assert.rejects(post('/connections/test-and-save', { ...draft, testModel:model.id, apiKey:'rejected-rotation' }), error => {
+      assert.match(String(error), /401|fixture rejected/);
+      assert.doesNotMatch(String(error), /rejected-rotation/); return true;
+    });
+    assert.equal(calls.at(-1)?.key, 'rejected-rotation');
+    assert.equal(readFileSync(bookPath(config.dataDir), 'utf8'), beforeTest);
+    assert.equal(connectionKey(config,readBook(config),model.provider), 'fixture-only-0');
     await assert.rejects(post('/desktop-model/test', model), error => {
       assert.match(String(error), /401|fixture rejected/); assert.doesNotMatch(String(error), /fixture-only-0/); return true;
     });
     callStatus = 200;
     const oldKeyFile = readBook(config).credentials[model.provider]!.apiKeyFile!;
-    assert.deepEqual(await saveConnection(config, { ...draft, apiKey: 'fixture-rotated-0' }), { id: model.provider });
+    assert.deepEqual(await post('/connections/test-and-save', { ...draft, apiKey: 'fixture-rotated-0', testModel:model.id }), { id: model.provider });
+    assert.equal(calls.at(-1)?.key, 'fixture-rotated-0');
     assert.ok(!existsSync(join(config.dataDir, oldKeyFile)));
     assert.doesNotMatch(readFileSync(bookPath(config.dataDir), 'utf8'), /fixture-only-|fixture-rotated/);
     await post('/desktop-model/test', model);

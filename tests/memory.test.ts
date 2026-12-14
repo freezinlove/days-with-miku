@@ -164,6 +164,10 @@ test('review keeps speaker order and local days, separating visible replies from
   const b = '任务结束：「画图」（taskId: b）\n状态：失败\n出错：内部异常';
   store.saveRun({...store.run('w0'),input:a+'\n\n'+b,taskIds:['a','b'],noticeOffsets:[0,a.length+2],result:'图还没有画好'});
   store.saveRun({...store.run('w1'),input:b,reportedRuns:{b:'past'}});
+  for (const status of ['failed','interrupted','stopped'] as const) {
+    store.saveRun({...store.run('w1'),id:'retry-'+status,status,error:'内部投递错误'});
+  }
+  store.saveRun({...store.run('u2'),id:'partial',status:'stopped',input:'用户需要保留',result:'还没讲完',error:'内部错误'});
   store.saveRun({...store.run('u1'),input:'原始包装', taskMessages:[{taskId:'a', title:'校对', text:'帮我看下', file:'/private/path',
     notes:['这段请留着','标点换一下'],step:4}], directives:['[表情:06]','[表情:委屈]']});
   store.saveRun({...store.run('u2'),input:'任务结束：「我写的」（taskId: literal）\n状态：已回复'});
@@ -178,6 +182,7 @@ test('review keeps speaker order and local days, separating visible replies from
     assert.match(material,/用户】\n鸭子0.*?Miku】\n叫小黄？.*?用户】\n换个名字.*?Miku】\n在呢.*?工作结果】\n「校对」 · 已回复\n「画图」 · 失败.*?Miku】\n图还没有画好/s);
     assert.equal(material.match(/工作结果】/g)?.length,13);
     assert.equal(material.match(/「画图」 · 失败/g)?.length,2);
+    assert.match(material,/用户】\n用户需要保留.*?Miku · 回复中断】\n还没讲完/s);
     assert.match(material,/关于「校对」】\n帮我看下\n批注：这段请留着\n批注：标点换一下/);
     assert.match(material,/\[表情:06\] 委屈.*用户】\n\[表情:06\].*用户】\n\[表情:委屈\]/s);
     assert.match(material,/用户】\n任务结束：「我写的」（taskId: literal）/);

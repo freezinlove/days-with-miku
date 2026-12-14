@@ -30,13 +30,13 @@ export interface DesktopProviders {
     models: string[]; overrides: ModelOverride[];
   }[];
 }
-/** POST /connections. An empty name is derived from the address host. */
+/** POST /connections, or /connections/test-and-save with testModel. An empty name uses the address host. */
 export interface RelaySaveRequest {
   id?: string; name?: string; api: RelayApi; baseUrl: string; apiKey?: string;
-  models: string[]; overrides?: ModelOverride[];
+  models: string[]; overrides?: ModelOverride[]; testModel?: string;
 }
-/** POST /connections/preset */
-export interface PresetSaveRequest { provider: string; apiKey?: string; overrides?: ModelOverride[] }
+/** POST /connections/preset, or /connections/test-and-save with testModel. */
+export interface PresetSaveRequest { provider: string; apiKey?: string; overrides?: ModelOverride[]; testModel?: string }
 /** POST /connections/discover: IDs for autocomplete only; nothing is saved. */
 export interface DiscoverRequest { id?: string; api: RelayApi; baseUrl: string; apiKey?: string }
 export interface DiscoverResult { ids: string[] }

@@ -64,7 +64,7 @@ export async function checkDesktopWrite(window, profile) {
   });
   await new Promise(resolve => relay.listen(0, '127.0.0.1', resolve));
   const began = Date.now();
-  const paths = new Set(['/connections/discover', '/connections', '/desktop-providers', '/desktop-models', '/desktop-model', '/desktop-model/test']);
+  const paths = new Set(['/connections/discover', '/connections', '/connections/test-and-save', '/desktop-providers', '/desktop-models', '/desktop-model', '/desktop-model/test']);
   const subscriptions = ['create', 'headers', 'error'].map(event => {
     const topic = channel('undici:request:' + event);
     const listen = ({ request, response, error }) => {
@@ -121,6 +121,12 @@ export async function checkDesktopWrite(window, profile) {
       return saveService();
     };
     const old = await addService('writer spare');
+    await click('[data-provider-edit]');
+    const beforeSaveOnly = sequence;
+    await click('[data-save-only]');
+    await watchForm("!!document.querySelector('[data-provider-edit]')", '仅保存连接');
+    assert.equal(sequence, beforeSaveOnly, '仅保存不能调用模型');
+    assert.equal((await request(dir, '/connections'))[0].tested, undefined);
     const summary = role => `document.querySelector('[data-role=${role}] summary').textContent`;
     const workerChoice = text => `[...document.querySelectorAll('[data-role=worker] .combo-list button')].find(b => b.textContent === '${text}')`;
     const chooseWorker = async (choice, expected) => {

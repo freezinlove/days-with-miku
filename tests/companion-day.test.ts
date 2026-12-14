@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { Arcade } from '../src/arcade.js';
 import { companionTools, loadCompanionPrompt } from '../src/companion/index.js';
 import { loadConfig } from '../src/config.js';
 import type { ExecutionFactory, RunResult } from '../src/harness/index.js';
@@ -123,7 +122,6 @@ function day(id: string, random = seededRandom()) {
     }
   });
   work.focusChanged(pomodoro.snapshot());
-  const arcade = new Arcade(config.dataDir, item => work.arcadeRecord(item), () => now, () => 0);
   function focus(action: string) {
     return pomodoro.command({ action, owner: 'day-window', phaseId: phase?.id, at: now, ...(action === 'start' ? { settings: {} } : {}) });
   }
@@ -183,8 +181,7 @@ function day(id: string, random = seededRandom()) {
     add(next, next === 'here' ? 'window visible' : 'window away');
   }
   function record() {
-    arcade.play({ herPlay: true }); // deterministic beat score
-    arcade.play({ game: 'beat', score: 5000 });
+    work.playArcade({ game: 'beat', score: 5000 });
   }
   const contacts = () => [...turns.values()].filter(turn => turn.run.trigger || turn.run.source === 'notification');
   const outreach = () => contacts().filter(turn => turn.run.trigger === 'outreach');
@@ -269,7 +266,7 @@ function day(id: string, random = seededRandom()) {
     },
     async close() {
       try { await work.close(); }
-      finally { pomodoro.close(); arcade.close(); tmp.cleanup(); }
+      finally { pomodoro.close(); tmp.cleanup(); }
     },
   };
 }

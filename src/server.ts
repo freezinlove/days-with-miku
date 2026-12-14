@@ -8,7 +8,6 @@ import { companionTools, contextMessage, loadCompanionPrompt, parseRoomAction, t
 import { configuredModel, PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
 import { WorkService } from './work/index.js';
 import { deleteConnection, desktopProviders, discoverDraft, recordModelTest, requireActiveModel, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
-import { Arcade } from './arcade.js';
 import { Pomodoro } from './pomodoro.js';
 import type { AboutYou, ConnectionInfo, DesktopModelRequest, DiscoverRequest, IntroductionResult, PresetSaveRequest, RelaySaveRequest, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
 
@@ -60,7 +59,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   acquireLock(lockPath);
   let work: WorkService;
   let pomodoro: Pomodoro;
-  let arcade: Arcade;
   const resources = new PiResources(config, skillsChanged => work.resourcesChanged(skillsChanged), factory instanceof PiFactory && factory.webAccess);
   try {
     work = new WorkService({
@@ -77,7 +75,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     work.setCompanionTools(companionTools(work));
     pomodoro = new Pomodoro(config.dataDir, now, undefined, ({ state, node }) => work.focusChanged(state, node));
     work.focusChanged(pomodoro.snapshot());
-    arcade = new Arcade(config.dataDir, item => work.arcadeRecord(item), now);
   } catch (error) { unlinkSync(lockPath); throw error; }
   const token = randomBytes(32).toString('hex');
   const streams = new Set<ServerResponse>();
@@ -109,7 +106,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId });
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
       if (url.pathname === '/own-time') return json(response, 200, work.ownTimeSettings());
-      if (url.pathname === '/arcade') return json(response, 200, arcade.board());
+      if (url.pathname === '/arcade') return json(response, 200, work.arcadeBoard());
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
       if (url.pathname === '/conversation') return json(response, 200, work.conversationPage(url.searchParams.get('before') ?? undefined));
       if (url.pathname === '/resources') return json(response, 200, await resources.list());
@@ -133,7 +130,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/about-you') return json(response, 200, work.aboutYou() satisfies AboutYou);
       if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
       if (url.pathname === '/desktop-providers' || url.pathname === '/desktop-models') {
-        await modelSave;
         const providers = await desktopProviders(config, factory);
         return json(response, 200, url.pathname === '/desktop-providers' ? providers : await work.desktopModels(providers));
       }
@@ -219,7 +215,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/introduction') return json(response, 200, work.introduce(input.heard === true) satisfies IntroductionResult);
       if (url.pathname === '/listening') { work.reportListening(input); return json(response, 200, { ok: true }); }
       if (url.pathname === '/own-time') return json(response, 200, work.setOwnTimeLevel(input.level));
-      if (url.pathname === '/arcade') return json(response, 200, arcade.play(input));
+      if (url.pathname === '/arcade') return json(response, 200, work.playArcade(input));
       if (url.pathname === '/connections/discover') {
         return json(response, 200, await discoverDraft(config, input as unknown as DiscoverRequest));
       }
@@ -230,18 +226,20 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         work.connectionsChanged();
         return json(response, 200, { ok: true });
       }
-      if (url.pathname === '/connections') {
-        const save = modelSave.then(() => saveConnection(config, input as unknown as RelaySaveRequest));
+      // Older backends must reject a checked save, never treat it as an unconditional key rotation.
+      const checked = url.pathname === '/connections/test-and-save';
+      if (checked || url.pathname === '/connections' || url.pathname === '/connections/preset') {
+        if (checked) text(input, 'testModel');
+        const preset = checked ? 'provider' in input : url.pathname === '/connections/preset';
+        const save = modelSave.then(async () => {
+          if (!preset) return saveConnection(config, input as unknown as RelaySaveRequest, factory);
+          await savePresetKey(config, factory, input as unknown as PresetSaveRequest);
+          return { ok: true };
+        });
         modelSave = save.then(() => {}, () => {});
         const saved = await save;
         work.connectionsChanged();
         return json(response, 200, saved);
-      }
-      if (url.pathname === '/connections/preset') {
-        const save = modelSave.then(() => savePresetKey(config, factory, input as unknown as PresetSaveRequest));
-        modelSave = save.catch(() => {});
-        await save;
-        return json(response, 200, { ok: true });
       }
       if (url.pathname === '/desktop-model') {
         const select = modelSave.then(async () => work.selectDesktopModel(input as unknown as DesktopModelRequest, await desktopProviders(config, factory)));
@@ -281,7 +279,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         if (input.method !== 'oauth' && input.method !== 'api_key') throw new Error('无效的登录方式');
         return json(response, 202, accounts.start(text(input, 'provider'), input.method));
       }
-      if (url.pathname === '/auth/cancel') return json(response, 200, accounts.cancel());
+      if (url.pathname === '/auth/cancel') return json(response, 200, accounts.cancel(text(input, 'flowId')));
       if (url.pathname === '/auth/logout') { await accounts.logout(text(input, 'provider')); return json(response, 200, { ok: true }); }
       if (url.pathname === '/auth/answer' || (parts[0] === 'sessions' && parts[2] === 'answer')) {
         if (input.value !== undefined && typeof input.value !== 'string' && typeof input.value !== 'boolean') throw new Error('交互答复必须为文字、布尔值或取消');
@@ -393,7 +391,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     await work.close();
     await stopped;
     pomodoro.close();
-    arcade.close();
     if (existsSync(connectionPath)) unlinkSync(connectionPath);
     if (existsSync(lockPath)) unlinkSync(lockPath);
   }
@@ -406,7 +403,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     writeFileSync(connectionPath, JSON.stringify(connection), { mode: 0o600 });
     work.startBackground();
     return { connection, work, close };
-  } catch (error) { pomodoro.close(); arcade.close(); await work.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
+  } catch (error) { pomodoro.close(); await work.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

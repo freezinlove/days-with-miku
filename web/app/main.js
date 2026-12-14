@@ -328,6 +328,11 @@ async function start() {
   roomChanged = ({mode,long}) => {
     sounds.syncVolume();
     if (!stage) return;
+    if (mode !== 'visible' && curtain.failed()) {
+      curtain.park();
+      void desktop.roomParked();
+      return;
+    }
     stage.setRunHidden(mode === 'background');
     if (mode === 'background' && !paused && !document.body.classList.contains('opening')) curtain.dismiss();
     if (long && mode === 'visible' && !paused) {
@@ -343,24 +348,21 @@ async function start() {
       stage.setActive(false);
       void desktop.roomParked();
     } else if (mode !== 'paused' && paused) {
-      try {
-        curtain.resume(() => {
-          direct();
-          syncShot();
-          crt.pause(false);
-          stage.resume();
-          paused = false;
-        }, long);
-        if (document.body.classList.contains('opening')) {
-          if (stage.state().action === 'startup-greeting') curtain.opening(stage, finishOpening);
-          else finishOpening(true);
-        }
-      } catch (error) {
-        loading.hidden = false;
-        loading.querySelector('span').textContent = '房间恢复失败';
-        retry.hidden = false; retry.disabled = false;
-        retry.onclick = () => { loading.hidden = true; roomChanged(visibility); };
-        console.error(error);
+      const restored = curtain.resume(() => {
+        direct();
+        syncShot();
+        crt.pause(false);
+        stage.resume();
+      }, long, () => roomChanged(visibility));
+      if (!restored) {
+        crt.pause(true);
+        stage.setActive(false);
+        return;
+      }
+      paused = false;
+      if (document.body.classList.contains('opening')) {
+        if (stage.state().action === 'startup-greeting') curtain.opening(stage, finishOpening);
+        else finishOpening(true);
       }
     }
     reportAction(currentAction());

@@ -322,6 +322,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       await until('!document.querySelector("#input").disabled', '模拟模型可用', 25_000);
       modelReady = true;
       if (await read('!!document.querySelector("[data-nav=close]")')) await click('[data-nav=close]');
+      await until('document.querySelector("#ws").inert && !document.body.classList.contains("panel-open")', '设置面板关闭');
       await until(idle, '固定节点或问候结束');
     } catch (error) { console.error('Fixture setup', error); failed.push('model-fixture'); }
 
@@ -346,7 +347,8 @@ export async function checkCompanionFlow(window, shotsDir) {
         console.log('反超到搭话启动', Date.parse(run.startedAt) - Date.parse(score.at), 'ms');
         await until(has(say, '磁带跑纪录'), '取机后收到消息');
         await wait(6200);
-        assert.ok(await read(playing + ' && !' + avatar + ' && ' + scene + '.camera.target==="crt"'));
+        const during = await read('({playing:' + playing + ',avatar:' + avatar + ',shot:' + scene + '.camera.target,panel:document.querySelector(".rb.on")?.dataset.open ?? null})');
+        assert.deepEqual(during, {playing:true, avatar:false, shot:'crt', panel:null});
         key('Escape');
         await until('!' + playing + ' && ' + avatar + ' && document.querySelector("#chat-peek").checkVisibility() && ' +
           has('#chat-peek', '磁带跑纪录'), '回到排行榜后才开始显示预览');
@@ -357,10 +359,13 @@ export async function checkCompanionFlow(window, shotsDir) {
         await pos('#input');
         awayFromChat();
         await until(async () => !await expanded(), '点击空白处收起对话');
+      } catch (error) {
+        await shot('arcade-interrupted');
+        throw error;
       } finally {
         await read('window.mikuCheck.leaveCrt()');
-        await until(scene + '.camera.target==="main" && ' + scene + '.camera.arrived', '回到房间');
       }
+      await until(scene + '.camera.target==="main" && ' + scene + '.camera.arrived', '回到房间');
     }, { needsChat:true });
 
     let draftProof;

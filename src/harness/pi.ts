@@ -14,7 +14,7 @@ import type { ChatEntry, ExecutionFactory, ExecutionSession, InteractionAnswer, 
 import { piNative, webAccessExtension, webAccessId } from './native.js';
 import { configurePiDirectory } from './resources.js';
 import { configureModel, registerConnections } from './models.js';
-import { bookPath, connectionKey, modelRemoved, readBook, requireActiveModel } from '../model-connections.js';
+import { bookPath, connectionKey, modelRemoved, readBook, requireActiveModel, type ConnectionCandidate } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { stepsFromMessages, toolDetail } from './steps.js';
 import { readSession } from './history.js';
@@ -258,7 +258,7 @@ export class PiSessionFactory implements ExecutionFactory {
     return this.runtime;
   }
 
-  private async createRuntime(): Promise<ModelRuntime> {
+  private async createRuntime(book = readBook(this.config)): Promise<ModelRuntime> {
     const { config, apiKey: key } = this;
     const dir = resolve(config.dataDir, 'pi');
     mkdirSync(dir, { recursive: true });
@@ -274,13 +274,13 @@ export class PiSessionFactory implements ExecutionFactory {
     if (key && (!config.model.baseUrl || runtime.getModel(config.model.provider, config.model.model))) {
       await runtime.setRuntimeApiKey(config.model.provider, key);
     }
-    const relays = new Set(readBook(config).connections.map(c => c.id));
+    const relays = new Set(book.connections.map(c => c.id));
     this.presets.set(runtime, runtime.getProviders().filter(provider => !relays.has(provider.id))
       .map(provider => ({ id: provider.id, name: provider.name,
         methods: [...(provider.auth.oauth ? ['oauth' as const] : []), ...(provider.auth.apiKey ? ['api_key' as const] : [])],
         models: runtime.getModels(provider.id).map(({ id, name, contextWindow, maxTokens }) => ({ id, name, contextWindow, maxTokens })),
       })).filter(provider => provider.models.length));
-    await registerConnections(runtime, config);
+    await registerConnections(runtime, config, book);
     return runtime;
   }
 
@@ -304,8 +304,10 @@ export class PiSessionFactory implements ExecutionFactory {
     };
   }
 
-  async testModel(selection: ModelSelection) {
-    const runtime = await this.getRuntime();
+  async testModel(selection: ModelSelection, candidate?: ConnectionCandidate) {
+    // Candidate credentials live only on this request's private Pi runtime.
+    const runtime = candidate ? await this.createRuntime(candidate.book) : await this.getRuntime();
+    if (candidate?.apiKey) await runtime.setRuntimeApiKey(selection.provider, candidate.apiKey);
     const model = runtime.getModel(selection.provider, selection.id);
     if (!model) throw Error('模型缺少能力信息，请先在设置中补充');
     const reply = await runtime.complete(model, { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] },

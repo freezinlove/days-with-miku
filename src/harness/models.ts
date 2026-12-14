@@ -42,8 +42,7 @@ export function configureModel(runtime: ModelRuntime, config: ModelConfig): void
     models: [...runtime.getAllModels(config.provider).filter(m => m.id !== model.id), model] });
 }
 
-export async function registerConnections(runtime: ModelRuntime, config: AppConfig) {
-  const book = readBook(config);
+export async function registerConnections(runtime: ModelRuntime, config: AppConfig, book = readBook(config)) {
   const relays = new Set(book.connections.map(c => c.id));
   const byId = indexModels(runtime, relays);
   const catalogModel = (api: string, id: string) => byId.get(id)?.find(model => model.api === api);

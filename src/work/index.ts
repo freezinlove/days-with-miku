@@ -10,7 +10,7 @@ import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillRevie
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
 import { arcadeInput, companionRole, environmentLine, firstHello, focusInput, greetingInput, outreachInput, ownTimeRole, reflectionPrompt, taskEndPrefix, taskStatuses, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode } from '../companion/index.js';
-import type { ArcadeChange } from '../arcade.js';
+import { Arcade } from '../arcade.js';
 import { WorkMemory } from './personal-memory.js';
 import { batchNotice, noticeParts } from './notices.js';
 import { Outreach } from './outreach.js';
@@ -31,7 +31,7 @@ interface ActiveRun {
   done: Promise<void>;
   deliveries: Promise<unknown>;
   accepting: boolean;
-  privateInput?: (environment: string) => string;
+  privateInput?: (environment: string) => string | undefined;
   confirmEnvironment?: () => void;
   roomAction?: RoomAction;
   replyAfterMs?: number;
@@ -91,14 +91,15 @@ function validateAttachments(paths?: string[]): void {
 export class WorkService {
   private readonly memory: WorkMemory;
   private readonly outreach: Outreach;
+  private readonly arcade: Arcade;
   private readonly ownTime: OwnTime;
   private readonly presence: Presence;
   private listening?: ListeningRequest;
   private roomAction?: RoomAction;
   private focusState?: PomodoroState;
-  private focusNode?: FocusNode;
+  private focusNode?: { node: FocusNode; at: number };
   private focusOwnTime = false;
-  private greeting?: { awayMs: number; firstToday: boolean };
+  private greeting?: { awayMs: number; firstToday: boolean; at: number };
   private chat: { userAt?: number; replyAt?: number };
   private userRevision = 0;
   private readonly firstReplies = new Map<string, number>();
@@ -156,6 +157,8 @@ export class WorkService {
     this.chat = this.store.life('chat') ?? { userAt: activity.userAt };
     this.chat.replyAt = activity.replyAt ?? this.chat.replyAt;
     this.outreach = new Outreach(this.store, now, random, activity);
+    this.arcade = new Arcade(options.dataDir, item => this.store.transaction(() => this.outreach.add(randomUUID(), item)),
+      () => this.now(), random);
     this.memory = new WorkMemory(options.dataDir,this.store,this.companionId,{
       now:()=>this.now(),
       modelRemoved:()=>modelRemoved(options.dataDir,this.getSession(this.companionId).model ?? options.defaultModel?.()),
@@ -258,14 +261,16 @@ export class WorkService {
   reportPresence(state: unknown, restored = false, desktop = false) {
     if (state !== 'here' && state !== 'away') throw new Error('无效的在场状态');
     const firstVisit = this.presence.lastHereAt === undefined;
-    const greeting = this.presence.report(state, this.now());
+    const now = this.now(), greeting = this.presence.report(state, now);
+    if (state === 'away') this.focusNode = undefined;
     if (state === 'away' || this.focusState?.phase && !this.focusState.phase.paused) this.greeting = undefined;
-    else if (!restored && greeting) {
+    else if (!restored && greeting && this.companionModel() && !this.store.hasQueuedCompanion(this.companionId)
+        && this.active.get(this.companionId)?.record.source !== 'user') {
       if (desktop) {
         const last = this.store.lastRun(this.companionId);
         if (!last || (firstVisit && last.trigger === 'introduction')) return;
       }
-      this.greeting = greeting;
+      this.greeting = { ...greeting, at: now };
     }
   }
 
@@ -280,16 +285,16 @@ export class WorkService {
 
   ownTimeSettings() { return this.ownTime.settings(); }
   setOwnTimeLevel(level: unknown) { return this.ownTime.setLevel(level); }
-  arcadeRecord(item: ArcadeChange) {
-    this.store.transaction(() => this.outreach.add(randomUUID(), item));
-  }
+  arcadeBoard() { return this.arcade.board(); }
+  playArcade(input: Record<string, unknown>) { return this.arcade.play(input); }
 
   focusChanged(state: PomodoroState, node?: PomodoroTransition['node']) {
     this.focusState = state;
     const phase = state.phase;
     if (phase && !phase.paused) this.greeting = undefined;
     if (!node) return;
-    this.focusNode = node === 'work' || node === 'rest' && phase?.round !== 1 ? undefined : node;
+    this.focusNode = node === 'work' || node === 'rest' && phase?.round !== 1 || !this.presence.here || !this.companionModel()
+      ? undefined : { node, at: this.now() };
     // A focus session, start to end, has at most one run of her own time. One already running
     // when the session starts is that run.
     if (node === 'start') this.focusOwnTime = !this.ownTime.running;
@@ -307,20 +312,20 @@ export class WorkService {
       .filter(({ id }) => !this.store.life('skill-noted:' + id)) : undefined;
     const userChat = mainChat && active.record.source === 'user';
     const replies = userChat ? this.memory.diaryReplies() : undefined;
-    const leads = userChat ? this.outreach.leads() : [];
+    const scores = userChat ? this.outreach.scores(this.arcade) : [];
     const intro = userChat && !this.store.life('introduction-saved')
       ? this.store.life<string>('introduction') : undefined;
-    if (userChat && (replies || intro || leads.length)) active.confirmEnvironment = () => this.store.transaction(() => {
+    if (userChat && (replies || intro || scores.length)) active.confirmEnvironment = () => this.store.transaction(() => {
       replies?.confirm();
       if (intro) this.store.saveLife('introduction-saved', true);
-      for (const lead of leads) this.outreach.tell(lead.id, now);
+      for (const score of scores) this.outreach.tell(score.id, now);
     });
     const environment = environmentLine({
       now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
       focus: phase && { ...phase, rounds: this.focusState!.settings.rounds },
       listening: song && { ...song, file: line(song.file), title: line(song.title), artist: song.artist && line(song.artist) },
       diaryReplies: replies?.notes,
-      arcadeLeads: leads.map(item => ({ ...item, at: new Date(item.at) })),
+      arcadeScores: scores.map(({ item }) => item),
       introduction: intro ? this.getRun(intro)?.result : undefined,
       roomAction: active ? active.roomAction : this.roomAction, beforeMessage: active?.record.source === 'user',
       ownTime: step && { ...step, detail: step.detail && line(step.detail) }, replyAfterMs: active?.replyAfterMs, skills,
@@ -348,7 +353,7 @@ export class WorkService {
       this.failStorage(error);
       throw new Error(this.storageError, { cause: error });
     }
-    if (chat) { this.chat = chat; this.userRevision++; }
+    if (chat) { this.chat = chat; this.userRevision++; this.greeting = undefined; }
     return afterCommit?.();
   }
 
@@ -365,35 +370,45 @@ export class WorkService {
     }
   }
 
+  private companionModel(main = this.getSession(this.companionId)) {
+    const model = main.model ?? this.options.defaultModel?.();
+    return modelRemoved(this.options.dataDir, model) ? undefined : model;
+  }
+
   private lifeTick(now: number) {
     this.presence.tick(now);
+    if (this.focusNode && now - this.focusNode.at >= minute) this.focusNode = undefined;
+    if (this.greeting && now - this.greeting.at >= minute) this.greeting = undefined;
     if (this.lifeBusy()) return;
     const main = this.getSession(this.companionId);
     const quietFor = now - Math.max(this.chat.userAt ?? -Infinity, this.chat.replyAt ?? -Infinity);
     const phase = this.focusState?.phase;
-    const configured = () => {
-      const model = main.model ?? this.options.defaultModel?.();
-      return modelRemoved(this.options.dataDir, model) ? undefined : model;
-    };
+    const configured = () => this.companionModel(main);
     if (this.presence.here) {
       if (this.focusNode) {
-        if (!configured()) return;
-        const node = this.focusNode, todayMs = this.focusState?.todayMs;
+        const { node } = this.focusNode, todayMs = this.focusState?.todayMs;
         this.focusNode = undefined;
+        if (!configured()) return;
         this.speak(main, `focus-${node}`, environment => focusInput({ environment, node, todayMs }));
         return;
       }
       if (this.greeting) {
-        if (!configured()) return;
         const greeting = this.greeting;
         this.greeting = undefined;
+        if (!configured()) return;
         this.speak(main, 'greeting', environment => greetingInput({ environment, ...greeting }));
         return;
       }
-      const lead = !phase && this.outreach.arcade(now);
+      const lead = !phase && this.outreach.arcade(now, this.arcade);
       if (lead) {
         if (lead.ready && !this.draft && now >= this.inputUntil && configured()) {
-          this.speak(main, 'arcade', environment => arcadeInput(environment, lead.item), lead.item.id);
+          this.speak(main, 'arcade', environment => {
+            // Scores and the leader may change while Pi opens the main session.
+            const current = this.outreach.arcade(this.now(), this.arcade, lead.id);
+            if (current?.ready && this.presence.here && !this.focusState?.phase && !this.draft &&
+                this.now() >= this.inputUntil && !this.store.hasQueuedCompanion(main.id))
+              return arcadeInput(environment, current.item);
+          }, lead.id);
         }
         return;
       }
@@ -415,7 +430,7 @@ export class WorkService {
     this.ownTime.start(model, main.thinking, this.environment());
   }
 
-  private speak(main: SessionRecord, trigger: ProactiveTrigger, input: string | ((environment: string) => string), pendingItemId?: string) {
+  private speak(main: SessionRecord, trigger: ProactiveTrigger, input: string | NonNullable<ActiveRun['privateInput']>, pendingItemId?: string) {
     if (trigger !== 'arcade' && !trigger.startsWith('focus-')) this.outreach.attempt();
     const run: RunRecord = { id: randomUUID(), sessionId: main.id, source: 'review', trigger,
       ...(pendingItemId && { pendingItemId }), input: '', status: 'running', startedAt: '', directives: [] };
@@ -1454,9 +1469,11 @@ export class WorkService {
           const text = initialInput(run);
           const environment = session.id === this.companionId && text.trim() !== '/reload'
             ? this.environment(active) : undefined;
-          return active.privateInput ? active.handle!.run(active.privateInput(environment!))
-            : active.handle!.run(text, run.attachments, environment);
+          if (!active.privateInput) return active.handle!.run(text, run.attachments, environment);
+          const prompt = active.privateInput(environment!);
+          if (prompt !== undefined) return active.handle!.run(prompt);
         })();
+        if (!pending) { run.status = 'interrupted'; return; }
         // Observe rejection immediately while queued steering is being delivered.
         // The original promise is still awaited below; failures are not treated as success.
         void pending.catch(() => {});
@@ -1725,6 +1742,7 @@ export class WorkService {
       await Promise.allSettled(running.map(active => active.done));
     }
     finally {
+      this.arcade.close();
       this.skills.candidates.close();
       this.store.close();
       this.listeners.clear();
