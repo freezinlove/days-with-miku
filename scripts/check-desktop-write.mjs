@@ -102,6 +102,7 @@ export async function checkDesktopWrite(window, profile) {
   }
   try {
     const click = selector => read(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    await click('[data-open=settings]');
     await watchForm("!!document.querySelector('[data-add-provider]')", '打开设置');
     const base = 'http://127.0.0.1:' + relay.address().port + '/v1';
     const saveService = async () => {

@@ -10,7 +10,7 @@ import { WorkService } from './work/index.js';
 import { deleteConnection, desktopProviders, discoverDraft, recordModelTest, requireActiveModel, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
 import { Arcade } from './arcade.js';
 import { Pomodoro } from './pomodoro.js';
-import type { AboutYou, ConnectionInfo, DesktopModelRequest, DiscoverRequest, PresetSaveRequest, RelaySaveRequest, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
+import type { AboutYou, ConnectionInfo, DesktopModelRequest, DiscoverRequest, IntroductionResult, PresetSaveRequest, RelaySaveRequest, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -215,7 +215,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, { ok: true } satisfies TypingReceipt);
       }
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
-      if (url.pathname === '/presence') { work.reportPresence(input.state, input.restored === true); return json(response, 200, { ok: true }); }
+      if (url.pathname === '/presence') { work.reportPresence(input.state, input.restored === true, input.desktop === true); return json(response, 200, { ok: true }); }
+      if (url.pathname === '/introduction') return json(response, 200, work.introduce(input.heard === true) satisfies IntroductionResult);
       if (url.pathname === '/listening') { work.reportListening(input); return json(response, 200, { ok: true }); }
       if (url.pathname === '/own-time') return json(response, 200, work.setOwnTimeLevel(input.level));
       if (url.pathname === '/arcade') return json(response, 200, arcade.play(input));

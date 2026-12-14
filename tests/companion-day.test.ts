@@ -19,7 +19,7 @@ function local(time: string) {
   return +new Date(2026, 11, h < 8 ? 9 : 8, h, m, s ?? 0);
 }
 const start = local('08:00'), midnight = local('00:00');
-const kinds = ['user', 'reply', 'musing', 'items', 'greeting', 'focus-start', 'focus-rest', 'focus-end',
+const kinds = ['user', 'reply', 'musing', 'items', 'arcade', 'introduction', 'greeting', 'focus-start', 'focus-rest', 'focus-end',
   'worker-report', 'own-start', 'own-end', 'here', 'away', 'pomodoro'] as const;
 type Kind = typeof kinds[number];
 type Entry = { at: number; kind: Kind; detail: string };
@@ -212,15 +212,17 @@ function day(id: string, random = seededRandom()) {
       assert.ok(turn.input, `${stamp(turn.at)} did not reach the fake model`);
       if (!turn.run.trigger) continue; // a worker result is a delivery, not an unsolicited social turn
       assert.equal(turn.presence, 'here', `${turn.run.trigger} started while away at ${stamp(turn.at)}`);
-      if (turn.run.trigger === 'outreach') assert.equal(turn.phase, undefined, 'outreach requires the whole focus to be over');
+      if (turn.run.trigger === 'outreach' || turn.run.trigger === 'arcade') assert.equal(turn.phase, undefined, 'outreach requires the whole focus to be over');
       if (turn.phase && !turn.phase.paused) {
         assert.ok(turn.run.trigger === 'focus-start' || turn.run.trigger === 'focus-rest' && turn.phase.round === 1,
           `unexpected speech during running focus at ${stamp(turn.at)}`);
       }
       const item = turn.run.pendingItemId;
-      assert.equal(Array.from(turn.input.matchAll(/^想跟对方说的这件事：$/gm)).length, Number(!!item));
+      if (turn.run.trigger === 'outreach') {
+        assert.equal(Array.from(turn.input.matchAll(/^想跟对方说的这件事：$/gm)).length, Number(!!item));
+      }
       if (item) {
-        assert.equal(turn.run.trigger, 'outreach');
+        assert.ok(turn.run.trigger === 'outreach' || turn.run.trigger === 'arcade');
         assert.ok(!told.has(item), `a handed item was offered again at ${stamp(turn.at)}: ${item}`);
         told.add(item);
       }
@@ -242,7 +244,7 @@ function day(id: string, random = seededRandom()) {
     mkdirSync(dir, { recursive: true });
     const path = join(dir, id + '.md');
     const counts = kinds.map(kind => `${kind}=${entries.filter(e => e.kind === kind).length}`).join(', ');
-    const speech = entries.filter(e => ['musing', 'items', 'greeting', 'focus-start', 'focus-rest', 'focus-end', 'worker-report'].includes(e.kind));
+    const speech = entries.filter(e => ['musing', 'items', 'arcade', 'greeting', 'focus-start', 'focus-rest', 'focus-end', 'worker-report'].includes(e.kind));
     const gaps = speech.slice(1).map((e, i) => (e.at - speech[i]!.at) / second);
     const summary = `${id}: ${counts}; shortest gap=${gaps.length ? Math.min(...gaps) + 's' : 'n/a'}`;
     const lines = entries.sort((a, b) => a.at - b.at).map(e =>
@@ -332,11 +334,12 @@ scenario('03-away-and-back', '一早打开就离开，晚上才回来', async d 
       `starting own-time is forbidden 90 minutes into the ${away} absence`);
   }
   const greeting = d.contacts().find(turn => turn.at >= local('20:00'));
-  assert.equal(greeting?.run.trigger, 'greeting', 'returning after over six hours must first get a greeting');
+  assert.equal(greeting?.run.trigger, 'greeting', 'returning after over three hours must first get a greeting');
   const handedOut = d.contacts().filter(turn => turn.at >= greeting.at && turn.run.pendingItemId);
   const firstSummary = d.own[0]?.summary;
   assert.ok(firstSummary && handedOut.some(turn => turn.input?.includes(firstSummary)), 'the return must surface the first own-time summary');
-  assert.ok(handedOut[0]?.input?.includes('节拍'), 'the oldest waiting item is the arcade record');
+  assert.ok(!d.contacts().some(turn => turn.run.trigger === 'arcade' || turn.input?.includes('节拍')),
+    'a score from the morning must not start a conversation that evening');
   assert.ok(handedOut[1]!.at - handedOut[0]!.at >= 200 * minute, 'the second item must wait out three unanswered contacts');
 });
 
@@ -395,6 +398,7 @@ scenario('06-continuous-workers', '白天开着，同时一直有 worker 在跑'
   });
   assert.equal(d.completedWorkers.length, index, 'every simulated worker must finish');
   const contacts = d.contacts(), reports = contacts.filter(turn => turn.run.source === 'notification');
+  assert.equal(contacts.filter(turn => turn.run.trigger === 'arcade').length, 1);
   assert.equal(reports.length, index, 'the main session must report each worker completion');
   for (const [i, run] of d.completedWorkers.entries()) {
     const elapsed = Date.parse(run.endedAt!) - Date.parse(run.startedAt);

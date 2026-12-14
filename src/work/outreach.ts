@@ -1,14 +1,21 @@
 import type { ItemProject, PendingItem } from '../companion/index.js';
+import type { ArcadeChange } from '../arcade.js';
 import type { WorkStore } from './store.js';
 
 const minute = 60_000;
 const expiry = 3 * 24 * 60 * minute;
+const leadWait = 15_000;
+const leadWindow = leadWait + minute;
 type StoredProject = Omit<ItemProject, 'told'>;
 type ItemInput = Exclude<PendingItem, { kind: 'own-time' }> |
   (Omit<Extract<PendingItem, { kind: 'own-time' }>, 'projects'> & { projects?: StoredProject[] });
 type OmitDate<T> = T extends { at: Date } ? Omit<T, 'at'> & { at: number } : never;
-type StoredItem = OmitDate<ItemInput> & { id: string; told?: boolean };
+type StoredItem = OmitDate<ItemInput> & { id: string; told?: boolean; attempted?: boolean };
 const toldProjectsKey = 'told-projects';
+
+function isPendingLead(item: StoredItem): item is Extract<StoredItem, { kind: 'arcade' }> & { told?: false } {
+  return !item.told && item.kind === 'arcade' && item.who !== item.beaten.holder;
+}
 
 interface Timing {
   proactiveAt: number;
@@ -23,6 +30,8 @@ interface Timing {
 /** The one outreach opportunity implied by persisted messages, pending items and the clock. */
 export class Outreach {
   private timing: Timing;
+  // Avoid looking up scores on every background tick when no lead could still be timely.
+  private arcadeUntil: number;
   constructor(private store: WorkStore, now: number, private random: () => number, history?: { proactiveAt?: number; outreachAt?: number; awaitingAt?: number }) {
     const saved = store.life<Timing>('outreach');
     this.timing = {
@@ -35,6 +44,7 @@ export class Outreach {
       counted: saved?.counted,
     };
     if (this.timing.outreachAt !== undefined) this.timing.outreachGap ??= this.draw(25, 35);
+    this.arcadeUntil = Math.max(0, ...this.leads().map(item => item.at + leadWindow));
     this.save();
   }
 
@@ -88,21 +98,52 @@ export class Outreach {
     this.save();
   }
 
-  add(id: string, item: ItemInput) {
+  add(id: string, item: ItemInput | ArcadeChange) {
+    if (item.kind === 'higher-score') {
+      const lead = this.leads().find(old => old.game === item.game && old.who === item.who);
+      if (lead && item.score > lead.score) this.store.savePendingItem({ ...lead, score: item.score });
+      return;
+    }
     if (item.kind === 'arcade') {
       for (const old of this.store.pendingItems<StoredItem>()) {
-        if (!old.told && old.kind === 'arcade' &&
-            (old.game === undefined ? old.gameName === item.gameName : old.game === item.game)) this.store.deletePendingItem(old.id);
+        if (old.told || old.kind !== 'arcade' ||
+            (old.game === undefined ? old.gameName !== item.gameName : old.game !== item.game)) continue;
+        // Her personal best while still behind must not replace a change of leader.
+        if (isPendingLead(old) && item.who === item.beaten.holder) return;
+        this.store.deletePendingItem(old.id);
       }
     }
     const at = item.at.getTime();
+    if (item.kind === 'arcade' && item.who !== item.beaten.holder) this.arcadeUntil = at + leadWindow;
     this.store.savePendingItem((item.kind === 'own-time'
       ? { ...item, projects: item.projects?.map(({ name, created }) => ({ name, created })), id, at }
       : { ...item, id, at }) satisfies StoredItem);
   }
+
+  leads() {
+    return this.store.pendingItems<StoredItem>().filter(isPendingLead);
+  }
+
+  // Reserve the first 15s for the user. After the following minute only user chat sees the score.
+  arcade(now: number) {
+    if (now >= this.arcadeUntil) return;
+    const lead = this.leads().find(item => !item.attempted && now < item.at + leadWindow);
+    if (lead) return { ready: now >= lead.at + leadWait, item: { ...lead, at: new Date(lead.at) } };
+  }
+
+  // Save with the start of the turn. A stop or failure must not start another attempt next tick.
+  attemptArcade(id: string) {
+    const item = this.store.pendingItem<StoredItem>(id);
+    if (item) this.store.savePendingItem({ ...item, attempted: true });
+  }
+
   next(now: number): { id: string; item: PendingItem } | undefined {
-    this.store.prunePendingItems(now - expiry);
-    const item = this.store.pendingItems<StoredItem>().sort((a, b) => a.at - b.at).find(item => !item.told);
+    let item: StoredItem | undefined;
+    for (const entry of this.store.pendingItems<StoredItem>()) {
+      if (isPendingLead(entry)) continue;
+      if (entry.at <= now - expiry) this.store.deletePendingItem(entry.id);
+      else if (!entry.told && (!item || entry.at < item.at)) item = entry;
+    }
     if (!item) return;
     const at = new Date(item.at);
     if (item.kind === 'arcade') return { id: item.id, item: { ...item, at } };

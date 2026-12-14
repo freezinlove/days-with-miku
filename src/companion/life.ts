@@ -6,6 +6,12 @@ import type { DiaryReply, RoomAction } from '../protocol.js';
 const pad = (n: number) => String(n).padStart(2, '0');
 const weekdays = '日一二三四五六';
 
+export function firstHello(heard: boolean) {
+  return heard
+    ? '你好呀，我是 Miku！\n\n……啊，我刚刚是不是说过了\n\n怎么台下就你一个人，反而更紧张啊……'
+    : '你好呀，我是 Miku！\n\n等一下，我明明练了好几遍的。\n\n一见到你，后半句就忘了……';
+}
+
 /** 12 月 7 日 23:40，星期一 */
 export function localTime(at: Date) {
   return `${at.getMonth() + 1} 月 ${at.getDate()} 日 ${pad(at.getHours())}:${pad(at.getMinutes())}，星期${weekdays[at.getDay()]}`;
@@ -60,6 +66,8 @@ export interface EnvironmentFacts {
   /** The user is answering her last proactive message after this long. */
   replyAfterMs?: number;
   diaryReplies?: DiaryReply[];
+  arcadeLeads?: ArcadeItem[];
+  introduction?: string;
   /** Skill changes she has not been told about yet; main chat only. */
   skills?: { title: string; status: 'pending' | 'applied' }[];
 }
@@ -67,6 +75,7 @@ export interface EnvironmentFacts {
 /** One line at the end of her turn. Only for her; never shown or forwarded. */
 export function environmentLine(f: EnvironmentFacts) {
   const parts = ['现在 ' + localTime(f.now)];
+  if (f.introduction) parts.push('初次见面时我已经发过：' + f.introduction.replace(/\s*\n+\s*/g, ' '));
   parts.push(f.here ? '对方在' : f.lastHere ? `对方 ${duration(f.now.getTime() - f.lastHere.getTime())}前还在，现在不在` : '对方现在不在');
   if (f.focus) {
     const phase = f.focus.kind === 'work' ? `在专注第 ${f.focus.round} / ${f.focus.rounds} 轮` : f.focus.kind === 'longRest' ? '在长休息' : '在休息';
@@ -82,6 +91,9 @@ export function environmentLine(f: EnvironmentFacts) {
   }
   if (f.ownTime) parts.push('我自己的时间：' + stepText(f.ownTime));
   if (f.replyAfterMs !== undefined) parts.push(`对方隔了 ${duration(f.replyAfterMs)}才回我上次主动发的消息`);
+  for (const item of f.arcadeLeads ?? []) {
+    parts.push(`${localTime(item.at)}，小游戏「${item.gameName}」里${arcadeText(item)}。和这次聊天有关时再接着聊`);
+  }
   for (const reply of f.diaryReplies ?? []) {
     const [year,month,day] = reply.date.split('-').map(Number);
     const date = (year === f.now.getFullYear() ? '' : year + ' 年 ') + month + ' 月 ' + day + ' 日';
@@ -163,10 +175,16 @@ export type PendingItem =
   /** who set the new score; beaten is the record it passed (the other player's best, or her own). */
   | { kind: 'arcade'; at: Date; game: string; gameName: string; who: 'user' | 'her'; score: number; beaten: { holder: 'user' | 'her'; score: number } };
 
-function arcadeText(item: Extract<PendingItem, { kind: 'arcade' }>) {
+type ArcadeItem = Extract<PendingItem, { kind: 'arcade' }>;
+
+function arcadeText(item: ArcadeItem) {
   if (item.who === 'user') return `对方打了 ${item.score} 分，超过了我的最高 ${item.beaten.score} 分`;
   return item.beaten.holder === 'user' ? `我打了 ${item.score} 分，超过了对方的最高 ${item.beaten.score} 分`
     : `我打了 ${item.score} 分，破了自己的纪录（原来 ${item.beaten.score} 分）`;
+}
+
+export function arcadeInput(environment: string, item: ArcadeItem) {
+  return `${environment}\n\n刚才玩小游戏「${item.gameName}」，${arcadeText(item)}。这回我先开口，随口说一句我的反应就好，也可以只发个表情，不用报比分。`;
 }
 
 const casual = '这回是我先开口，就是闲聊，不是汇报。像平时给熟人发消息那样说，语气随意，想发表情就发。';
@@ -198,7 +216,7 @@ export function outreachInput(input: { environment: string; item?: PendingItem; 
 
 /** Greetings and focus nodes never carry an item; items wait until she is free (outreach). */
 export function greetingInput(input: { environment: string; awayMs: number; firstToday: boolean }) {
-  const when = input.firstToday && input.awayMs < 6 * 3_600_000 ? '对方今天第一次打开窗口。' : `对方离开了 ${duration(input.awayMs)}，刚回来。`;
+  const when = input.firstToday && input.awayMs < 3 * 3_600_000 ? '对方今天第一次打开窗口。' : `对方离开了 ${duration(input.awayMs)}，刚回来。`;
   return [input.environment,
     when + '我先跟对方打个招呼，一句就好。可以带上早上、深夜这种时候的感觉，不报几点几分，也不把括号里的情况挨个说一遍。不问对方去哪了，也不说多想对方。',
     casual].join('\n\n');

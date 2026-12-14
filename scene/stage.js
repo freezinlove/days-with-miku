@@ -167,10 +167,20 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
   if (!actor) throw Error('缺少人物骨架');
   model.scene.updateMatrixWorld(true);
   const actorMount = group(model.scene); actorMount.attach(actor);
-  function tick(dt) {
-    player.tick(dt); cam.update(dt*30); room.speaker.tick(dt);
+  function mountActor() {
     actorMount.position.copy(room.props.base.position);
     actorMount.quaternion.copy(room.props.seat.quaternion);
+  }
+  function tick(dt) {
+    player.tick(dt); cam.update(dt*30); room.speaker.tick(dt);
+    mountActor();
+  }
+
+  let skipped=0;
+  function elapse(ms) {
+    if(ms<=0)return;
+    player.tick(ms/1000,cam.elapse);
+    skipped+=ms;
   }
 
   // Her monitor follows her hands: PowerShell while she types (and in the gestures that return to
@@ -182,8 +192,8 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
     terminal.advance(ms);
   }
 
-  // Render loop. Hidden or inactive stages draw nothing.
-  let active = true, playing = true, last = 0, dirty = true;
+  // The desktop can keep a hidden stage playing until it explicitly parks it.
+  let active = true, playing = true, last = 0, dirty = true, runHidden = false;
   const area = canvas.parentElement;
   function resize() {
     const w = area.clientWidth, h = area.clientHeight;
@@ -197,28 +207,43 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
   const observer = new ResizeObserver(() => { resizePending = dirty = true; });
   observer.observe(area);
   resize();
-  const visibility = () => {last=0; dirty=true;};
+  const visibility = () => { dirty=true; };
   document.addEventListener('visibilitychange', visibility);
   const draw = () => {
     if (resizePending) { resize(); resizePending = false; }
     renderer.render(scene, camera);
   };
-  let frameBudget = 1000 / maxFps - 1;
-  renderer.setAnimationLoop(now => {
-    if (!active || document.hidden) {last=0; return;}
+  let frameBudget = 1000 / maxFps;
+  // A minimized native compositor can stop requesting frames even with
+  // timer throttling off. Both sources share one clock and one frame budget.
+  let backgroundTimer, nextFrame = 0;
+  function renderFrame() {
+    if (!active || (document.hidden && !runHidden)) return;
+    const now=performance.now();
     const moving = !playing && cam.moving();
     if (!playing && !dirty && !moving) {last=0; return;}
-    if (last && now-last < frameBudget) return;
+    if (last && now + 1 < nextFrame) return;
+    // Keep the cadence when the OS rounds a timer up. Never replay a
+    // missed frame or take a large step to make up for a stalled window.
+    nextFrame = last && now - nextFrame < frameBudget ? nextFrame + frameBudget : now + frameBudget;
     if (last) {
       const dt = Math.min(.15, (now-last)/1000);
       if (playing) { tick(dt); fufuMixer.update(dt); monitor(dt*1000); }
       else if (moving) cam.update(dt*30);
     }
     last = now; draw(); dirty = false;
-  });
+  }
+  renderer.setAnimationLoop(renderFrame);
+
+  function sampleElapsed(){
+    player.sample(); mountActor();
+    fufuMixer.update(skipped/1000); monitor(skipped);
+    skipped=0;
+  }
 
   return {
     dispose() {
+      clearInterval(backgroundTimer);
       observer.disconnect();
       document.removeEventListener('visibilitychange', visibility);
       renderer.setAnimationLoop(null); renderer.dispose(); renderer.forceContextLoss();
@@ -240,8 +265,30 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
     restartFufu: () => fufuMixer.setTime(0),
     state: () => ({...player.state(), camera:cam.state(), bubble:room.bubble.visible, monitor:terminal?.mode()}),
     setActive(value) { active = value; last = 0; dirty = true; },
+    setRunHidden(value) {
+      if (runHidden===value) return;
+      runHidden=value;
+      clearInterval(backgroundTimer);
+      // A fallback check twice per frame avoids missing the budget by
+      // fractions of a millisecond when browser timers are rounded.
+      if (value) backgroundTimer=setInterval(renderFrame,1000/120);
+    },
+    skipGreeting() { player.skipGreeting(); dirty=true; },
+    elapse,
+    resume() {
+      sampleElapsed();
+      draw();
+      last=0; active=true; dirty=false;
+    },
+    crtRect(){
+      const box=new T.Box3().setFromObject(room.crt).applyMatrix4(
+        new T.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+      const r=canvas.getBoundingClientRect();
+      return {left:r.left+(1+box.min.x)*r.width/2,top:r.top+(1-box.max.y)*r.height/2,
+        width:(box.max.x-box.min.x)*r.width/2,height:(box.max.y-box.min.y)*r.height/2};
+    },
     setPlaying(value) { playing = value; last = 0; dirty = true; },
-    setMaxFps(fps) { frameBudget = 1000 / fps - 1; },
+    setMaxFps(fps) { frameBudget = 1000 / fps; },
     /** Advance deterministically, for checks. */
     advance(ms) { for (let left=ms/1000; left>1e-7; left-=1/30) { const dt=Math.min(1/30,left); tick(dt); monitor(dt*1000); } draw(); },
     redraw() { dirty = true; },

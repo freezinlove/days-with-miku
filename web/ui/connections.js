@@ -9,13 +9,48 @@ const compatible = { 'openai-completions': 'OpenAI 兼容', 'anthropic-messages'
 const option = (value, label, selected = false) => `<option value="${esc(value)}"${selected ? ' selected' : ''}>${esc(label)}</option>`;
 const same = (a, b) => !!a && !!b && a.provider === b.provider && a.id === b.id;
 
-export async function connectionForm(pg, { api, desktop, models, edit, signal }) {
+export function connectModel(dialog, options) {
+  const pg = dialog.querySelector('.pg'), controller = new AbortController();
+  dialog.querySelector('[data-close]').onclick = () => dialog.close();
+  dialog.onclose = () => {
+    controller.abort();
+    pg.replaceChildren();
+    if (options.models.ready()) document.getElementById('input').focus();
+  };
+  pg.textContent = '正在读取服务商…';
+  dialog.showModal();
+  void connectionForm(pg, { ...options, signal: controller.signal, dialog })
+    .catch(error => { if (!controller.signal.aborted) pg.textContent = error.message; });
+}
+
+export async function connectionForm(pg, { api, desktop, models, edit, signal, dialog }) {
   let providers = await api('/desktop-providers');
   await models.refresh();
   if (signal.aborted) return;
   let cleanup = [];
-  const replace = html => { for (const fn of cleanup) fn(); cleanup = []; pg.innerHTML = html; };
-  signal.addEventListener('abort', () => { for (const fn of cleanup) fn(); }, { once: true });
+  const back = dialog?.querySelector('[data-back]');
+  const title = dialog?.querySelector('#connection-title');
+  const heading = title?.textContent;
+  if (dialog) back.onclick = () => home();
+  signal.addEventListener('abort', () => {
+    for (const fn of cleanup) fn();
+    if (dialog) {
+      title.textContent = heading;
+      back.hidden = true;
+      back.disabled = false;
+      back.onclick = null;
+    }
+  }, { once: true });
+  const replace = (html, name) => {
+    for (const fn of cleanup) fn();
+    cleanup = [];
+    pg.innerHTML = html;
+    if (dialog) {
+      title.textContent = name || heading;
+      back.hidden = !name;
+      pg.scrollTop = 0;
+    }
+  };
   const $ = s => pg.querySelector(s);
   const reload = async () => { [providers] = await Promise.all([api('/desktop-providers'), models.refresh()]); };
   const pinned = '已创建的工作（包括排队中和之后续做的工作）仍会使用原来的模型。';
@@ -30,6 +65,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
 
   // ---- home: two model slots and the service list ----
   function home(message = '') {
+    if (dialog) return chooser();
     const list = [...providers.relays.map(p => [p, true]), ...providers.native.filter(p => p.configured).map(p => [p, false])];
     replace(`<div class="model-settings">
       <div class="model-slots">
@@ -134,17 +170,32 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
   }
 
   // ---- adding a service ----
+  const backButton = '<button type="button" class="b2" data-back>‹ 返回</button>';
+  const testAction = label => `<div class="connection-actions">
+    <small>测试会发送一次请求，可能计费。</small><button type="submit" class="b1">${label}</button></div>`;
+
   function chooser() {
     const known = new Map(providers.native.map(p => [p.id, p]));
     const first = common.map(id => known.get(id)).filter(Boolean);
     const rest = providers.native.filter(p => !common.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name));
     const card = (p, kind) => `<button type="button" data-${kind}="${esc(p.id)}"><strong>${esc(p.name)}</strong>${p.configured ? '<span>已连接</span>' : ''}</button>`;
-    replace(`<div class="provider-chooser"><button type="button" class="b2" data-back>‹ 返回</button>
+    const available = dialog ? models.get().groups.flatMap(g => g.models.filter(m => m.available).map(m => ({ provider: g.provider, id: m.id }))) : [];
+    replace(`<div class="provider-chooser">
+      ${dialog ? '' : backButton}
+      ${available.length ? `<form class="connection-form"><div class="fld"><label>已有连接<select>${available.map((m,i) => option(i, m.provider+' / '+m.id)).join('')}</select></label></div>
+        ${testAction('测试并使用')}<small data-note role="status"></small></form>` : ''}
       <div class="provider-choices">${first.map(p => card(p, 'native')).join('')}</div>
-      <details class="more-providers"><summary>更多服务商</summary><div class="provider-choices">${rest.map(p => card(p, 'native')).join('')}</div></details>
+      ${rest.length ? `<details class="more-providers"><summary>更多服务商</summary><div class="provider-choices">${rest.map(p => card(p, 'native')).join('')}</div></details>` : ''}
       <p class="from">中转站或自建服务</p>
-      <div class="provider-choices">${Object.entries(compatible).map(([api, name]) => card({ id: api, name }, 'relay')).join('')}</div></div>`);
-    $('[data-back]').onclick = () => home();
+      <div class="provider-choices">${Object.entries(compatible).map(([api, name]) => card({ id: api, name }, 'relay')).join('')}</div>
+    </div>`);
+    if (!dialog) $('[data-back]').onclick = () => home();
+    if (available.length) $('form').onsubmit = event => {
+      event.preventDefault();
+      const {provider,id} = available[Number($('select').value)];
+      const status = $('[data-note]'), note = text => { status.textContent = text; };
+      void busy(pg, note, () => saveAndTest(note, null, provider, id));
+    };
     for (const button of pg.querySelectorAll('[data-native]')) button.onclick = () => nativeEditor(known.get(button.dataset.native));
     for (const button of pg.querySelectorAll('[data-relay]')) button.onclick = () => relayEditor({ api: button.dataset.relay });
   }
@@ -156,46 +207,66 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
   }
 
   // After saving, one short real request tells the user whether the service answers.
-  async function saveAndTest(note, save, provider, id) {
-    note('正在保存…');
-    const saved = await save();
+  async function saveAndTest(note, save, provider, id, draft) {
+    if (dialog && !id) return note('请选择模型');
+    if (save) note('正在保存…');
+    const saved = await save?.();
     const target = saved?.id ?? provider;
+    if (draft && saved?.id) draft.id = saved.id;
     await reload();
     if (signal.aborted) return;
     if (!id) return home('已保存');
-    note('已保存，正在测试连接…');
+    note(save ? '已保存，正在测试连接…' : '正在测试连接…');
     try {
       await api('/desktop-model/test', { provider: target, id });
+      if (signal.aborted) return;
+      if (dialog) {
+        await models.choose('companion', { provider: target, id });
+        if (!signal.aborted) dialog.close();
+        return;
+      }
       // A first working service becomes her model, so a new user can start talking right away.
       if (!models.get().companion.model) await models.choose('companion', { provider: target, id }).catch(() => {});
       await reload();
       if (!signal.aborted) home('已保存，连接测试通过 · ' + id);
     } catch (error) {
+      if (dialog) return note((save ? '已保存，' : '') + '连接未完成：' + error.message);
       await reload().catch(() => {});
       if (!signal.aborted) home('已保存，但测试没通过：' + error.message);
     }
   }
 
+  function editor(name, fields) {
+    replace(`<form class="connection-form">
+      ${dialog ? '' : backButton + '<h3>' + esc(name) + '</h3>'}
+      ${fields}
+      ${dialog ? testAction('保存并测试') : '<div class="connection-actions"><button type="submit" class="b1">保存</button><button type="button" class="b2" data-cancel>取消</button></div>'}
+      <p data-note role="status"></p></form>`, name);
+    if (dialog) ($('input') ?? $('[data-oauth],select'))?.focus({preventScroll:true});
+    else $('[data-back]').onclick = $('[data-cancel]').onclick = () => home();
+  }
+
   function nativeEditor(p, focusModel) {
-    replace(`<form class="connection-form"><button type="button" class="b2" data-back>‹ 返回</button>
-      <h3>${esc(p.name)}</h3>
-      ${p.methods.includes('api_key') ? `<div class="fld"><label>API Key<input data-secret type="password" autocomplete="off" placeholder="${p.hasKey ? '留空沿用已有密钥' : '粘贴这家服务的 API Key'}"></label></div>` : ''}
-      ${p.methods.includes('oauth') ? '<div><button type="button" class="b2" data-oauth>用账号登录</button><div data-auth-flow></div></div>' : ''}
-      ${advanced(p.models.map(m => m.id), focusModel)}
-      <div class="connection-actions"><button type="submit" class="b1">保存</button><button type="button" class="b2" data-cancel>取消</button></div>
-      <p data-note role="status"></p></form>`);
+    const key = p.methods.includes('api_key'), login = p.methods.includes('oauth');
+    const keyId = dialog ? 'connect-key' : 'preset-key';
+    editor(p.name, `
+      <div class="fld provider-auth">
+        ${key ? `<label for="${keyId}">API Key</label>` : ''}
+        ${login ? `<button type="button" class="b2" data-oauth>${key ? '或用账号登录' : '用账号登录'}</button>` : ''}
+        ${key ? `<input id="${keyId}" data-secret type="password" autocomplete="off" placeholder="${p.hasKey ? '留空沿用已有密钥' : '从服务商控制台复制 API Key'}">` : ''}
+        ${login ? '<div data-auth-flow></div>' : ''}
+      </div>
+      ${dialog ? `<div class="fld"><label>聊天模型<select data-chat-model required>${p.models.map(m => option(m.id,m.id)).join('')}</select></label></div>` : advanced(p.models.map(m => m.id), focusModel)}`);
     const form = $('form'), note = text => { form.querySelector('[data-note]').textContent = text; };
-    const overrides = overrideEditor(form, p.overrides);
+    const overrides = dialog ? null : overrideEditor(form, p.overrides);
     if (focusModel) form.querySelector('.advanced').open = true;
     let oauthActive = false;
-    const leave = () => { if (oauthActive) void api('/auth/cancel', {}).catch(() => {}); home(); };
-    $('[data-back]').onclick = $('[data-cancel]').onclick = leave;
     cleanup.push(() => { if (oauthActive) void api('/auth/cancel', {}).catch(() => {}); });
     form.onsubmit = event => {
       event.preventDefault();
       void busy(form, note, async () => {
-        const body = { provider: p.id, apiKey: form.querySelector('[data-secret]')?.value ?? '', overrides: overrides.read() };
-        const testId = models.get().companion.model?.provider === p.id ? models.get().companion.model.id : p.models[0]?.id;
+        const body = { provider: p.id, apiKey: form.querySelector('[data-secret]')?.value ?? '', overrides: overrides?.read() };
+        const testId = dialog ? $('[data-chat-model]').value : models.get().companion.model?.provider === p.id ? models.get().companion.model.id : p.models[0]?.id;
         await saveAndTest(note, () => api('/connections/preset', body), p.id, testId);
       });
     };
@@ -243,23 +314,21 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
   function relayEditor(p, focusModel) {
     const editing = Boolean(p.id), openai = p.api !== 'anthropic-messages';
     const ids = [...(p.models ?? [])];
-    replace(`<form class="connection-form"><button type="button" class="b2" data-back>‹ 返回</button>
-      <h3>${esc(editing ? p.name : compatible[p.api])}</h3>
+    const format = openai ? `<div class="fld"><label>接口格式<select data-protocol>
+      ${option('openai-completions', dialog ? 'Chat Completions' : 'Chat Completions（大多数服务）', p.api !== 'openai-responses')}${option('openai-responses', 'Responses', p.api === 'openai-responses')}</select></label></div>` : '';
+    editor(editing ? p.name : compatible[p.api], `
       <div class="fld"><label>接口地址<input required data-endpoint value="${esc(p.baseUrl ?? '')}" placeholder="${openai ? 'https://…/v1' : 'https://…'}" spellcheck="false"></label></div>
-      <div class="fld"><label>API Key<input data-secret type="password" autocomplete="off" placeholder="${p.hasKey ? '留空沿用已有密钥' : '粘贴这个服务的 API Key'}"></label></div>
+      <div class="fld"><label>API Key<input data-secret type="password" autocomplete="off" placeholder="${p.hasKey ? '留空沿用已有密钥' : '粘贴服务商提供的密钥'}"></label></div>
       <div class="fld"><label for="relay-model">模型 ID</label>
         <div class="model-ids" data-ids></div>
-        <div class="row"><input id="relay-model" data-model list="relay-model-options" autocomplete="off" spellcheck="false" placeholder="从服务商网站复制模型名粘贴到这里"><button type="button" class="b2" data-add-model>添加</button></div>
+        <div class="row"><input id="relay-model" data-model list="relay-model-options" autocomplete="off" spellcheck="false" placeholder="输入或选择模型 ID"><button type="button" class="b2" data-add-model>添加</button></div>
         <datalist id="relay-model-options"></datalist><small data-discover-note></small><small data-model-impact role="status"></small></div>
-      <div class="fld"><label>名称<input data-name value="${esc(p.name ?? '')}" placeholder="留空按地址自动命名"></label></div>
-      ${advanced(ids, focusModel, openai ? `<div class="fld"><label>接口格式<select data-protocol>
-        ${option('openai-completions', 'Chat Completions（大多数服务）', p.api !== 'openai-responses')}${option('openai-responses', 'Responses', p.api === 'openai-responses')}</select></label></div>` : '')}
-      <div class="connection-actions"><button type="submit" class="b1">保存</button><button type="button" class="b2" data-cancel>取消</button></div>
-      <p data-note role="status"></p></form>`);
+      ${dialog ? format : `<div class="fld"><label>名称<input data-name value="${esc(p.name ?? '')}" placeholder="留空按地址自动命名"></label></div>
+        ${advanced(ids, focusModel, format)}`}`);
     const form = $('form'), note = text => { form.querySelector('[data-note]').textContent = text; };
-    const overrides = overrideEditor(form, p.overrides);
+    if (dialog) $('[data-add-model]').hidden = true;
+    const overrides = dialog ? null : overrideEditor(form, p.overrides);
     if (focusModel) form.querySelector('.advanced').open = true;
-    $('[data-back]').onclick = $('[data-cancel]').onclick = () => home();
     const protocol = () => openai ? form.querySelector('[data-protocol]').value : 'anthropic-messages';
     const draft = () => ({ id: p.id, api: protocol(), baseUrl: $('[data-endpoint]').value.trim(), apiKey: $('[data-secret]').value.trim() });
 
@@ -276,7 +345,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
       }));
       const warning = editing && impact(p.id, ids);
       $('[data-model-impact]').textContent = warning ? '保存后，' + warning + pinned : '';
-      overrides.setIds(ids);
+      overrides?.setIds(ids);
     };
     const addModel = () => {
       const input = $('[data-model]');
@@ -285,7 +354,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
       drawIds();
     };
     $('[data-add-model]').onclick = addModel;
-    $('[data-model]').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); addModel(); } };
+    if (!dialog) $('[data-model]').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); addModel(); } };
     drawIds();
 
     // The service's model list only feeds autocomplete; pasting an ID always works.
@@ -301,20 +370,21 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
         const result = await api('/connections/discover', d);
         if (!form.isConnected) return;
         $('#relay-model-options').innerHTML = result.ids.map(id => option(id, id)).join('');
-        hint.textContent = result.ids.length ? '输入时会提示这个服务的 ' + result.ids.length + ' 个模型' : '';
+        hint.textContent = !dialog && result.ids.length ? '输入时会提示这个服务的 ' + result.ids.length + ' 个模型' : '';
       } catch {
-        if (form.isConnected) hint.textContent = '没有拿到模型列表，直接粘贴模型 ID 即可';
+        if (form.isConnected) hint.textContent = '未获取到列表，请直接填写模型 ID。';
       }
     };
     $('[data-model]').onfocus = () => void discover();
 
     form.onsubmit = event => {
       event.preventDefault();
-      addModel();
-      if (!ids.length) return note('请至少添加一个模型 ID');
+      if (dialog) ids.splice(0, ids.length, ...[$('[data-model]').value.trim()].filter(Boolean));
+      else addModel();
+      if (!ids.length) return note(dialog ? '请填写模型 ID' : '请至少添加一个模型 ID');
       void busy(form, note, () => saveAndTest(note, () => api('/connections', {
-        ...draft(), name: $('[data-name]').value.trim(), models: ids, overrides: overrides.read().filter(o => ids.includes(o.id)),
-      }), p.id, ids[0]));
+        ...draft(), name: $('[data-name]')?.value.trim(), models: ids, overrides: overrides?.read().filter(o => ids.includes(o.id)),
+      }), p.id, ids[0], p));
     };
   }
 
@@ -381,8 +451,9 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal })
   async function busy(form, note, fn) {
     if (form.inert) return;
     form.inert = true;
+    if (back) back.disabled = true;
     try { await fn(); } catch (error) { note(error.message); }
-    finally { form.inert = false; }
+    finally { form.inert = false; if (back && !signal.aborted) back.disabled = false; }
   }
 
   if (edit) openProvider(edit.provider, edit.id); else home();

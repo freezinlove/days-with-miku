@@ -114,22 +114,23 @@ try {
     await node('focus-start');
     await foc('skip'); await node('focus-rest');
     await foc('end'); await node('focus-end');
-    // First consume the arcade item normally so the oldest-item rule does not interfere.
-    tick(3 * minute); await node('outreach');
+    // The first user turn received the score privately. Exercise a new lead on another board.
+    await http('/arcade', { game: 'beat', score: 41 });
+    tick(15_000); await node('arcade');
     await send('嗯，我看到啦。');
 
     await http('/own-time', { level: 'normal' });
     await foc('start', { work: 99, rounds: 2 }); await node('focus-start', 2); tick();
     const first = await own(1);
     await foc('end'); await node('focus-end', 2);
-    tick(36 * minute); await node('outreach', 2);
+    tick(36 * minute); await node('outreach');
     await send('我看到你刚才跟我分享的那个了。');
 
     draw = .7; // With an existing project, select polish instead of surf/new.
     await foc('start', { work: 99, rounds: 2 }); await node('focus-start', 3); tick();
     await own(2);
     await foc('end'); await node('focus-end', 3);
-    tick(36 * minute); await node('outreach', 3);
+    tick(36 * minute); await node('outreach', 2);
 
     const project = first.item?.projects?.find(p => p.created)?.name;
     if (!project) throw Error('No newly created project in the first real own-time sample.');

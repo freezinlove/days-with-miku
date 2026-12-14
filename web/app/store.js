@@ -59,6 +59,7 @@ export function createStore(updateRunPreview) {
     if (e.type === 'snapshot') { snapshot(e); return notify(e); }
     if (e.seq <= state.seq) return;
     state.seq = e.seq;
+    const newTurn = e.type === 'run' && e.run?.sessionId === state.companionId && !state.runs.has(e.run.id);
     if (e.storageError) state.storageError = e.storageError;
     if (e.session) state.sessions.set(e.session.id, e.session);
     if (e.run) {
@@ -78,6 +79,7 @@ export function createStore(updateRunPreview) {
     // Backend notices that belong to no run (her own time failed, memory files moved): plain system text.
     if (e.type === 'notice' && !e.runId && e.id) state.notices.set(e.id, e.text);
     notify(e);
+    if (newTurn) return e.run;
   }
 
   const runOf = id => state.runs.get(id);

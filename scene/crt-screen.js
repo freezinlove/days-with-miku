@@ -24,7 +24,7 @@ export function createCrtScreen(stage, { onScore } = {}) {
   let state = { mode: 'now', tracks: [], index: -1, playing: false, progress: 0, folder: '', focus: null, games: [] };
   let tab = 'radio', hover = -1, scroll = 0, picked = 0;
   // A running game: { def, game, input, frame, last }, then its result for a moment.
-  let play = null, result = null, resultTimer = 0;
+  let play = null, result = null, resultTimer = 0, paused = false;
   const gameCanvas = document.createElement('canvas');
   gameCanvas.width = 328 * S; gameCanvas.height = 212 * S;
   const gc = gameCanvas.getContext('2d');
@@ -151,6 +151,7 @@ export function createCrtScreen(stage, { onScore } = {}) {
     g.textAlign = 'left';
   }
   function draw() {
+    if (paused) return;
     if (state.mode === 'list') (play ? playing : result ? finished : tab === 'games' ? arcade : list)();
     else (state.focus ? countdown : station)();
     texture.needsUpdate = true; stage.redraw();
@@ -236,6 +237,15 @@ export function createCrtScreen(stage, { onScore } = {}) {
       play.frame = requestAnimationFrame(frameLoop);
     },
     playing: () => !!play,
+    showingScores: () => state.mode === 'list' && tab === 'games' && !play,
+    pause(value) {
+      paused = value;
+      if (!play) { if (!paused) draw(); return; }
+      cancelAnimationFrame(play.frame);
+      play.input.down.clear(); play.input.pressed.clear();
+      play.last = undefined;
+      if (!paused) play.frame = requestAnimationFrame(frameLoop);
+    },
     key(code, down) {
       if (!play) return;
       if (down && !play.input.down.has(code)) play.input.pressed.add(code);

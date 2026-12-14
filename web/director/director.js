@@ -53,10 +53,37 @@ export class Director {
   }
   between([a, b]) { return a + (b - a) * this.random(); }
 
+  // Use the same decisions offscreen, advancing by deadlines in steady loops.
+  // Re-evaluate brief transitions at the normal director cadence. No old
+  // sounds, score submissions or UI events are delivered while catching up.
+  elapse(stage, until) {
+    const facts = this.prev;
+    if (facts.now == null || until <= facts.now) return;
+    let now = facts.now;
+    while (now < until) {
+      const scene = stage.state();
+      const deadline = !scene.ready || !scene.camera.arrived ? now + 100 :
+        this.phone ? this.phoneUntil : this.activity?.until ?? this.nextGesture ?? until;
+      const next = Math.min(until, deadline > now ? deadline : now + 100);
+      stage.elapse(next - now);
+      now = next;
+      this.direct(stage, { ...facts, now, hour: new Date(now).getHours() });
+    }
+  }
+
+  direct(stage, facts) {
+    const out = this.step(facts, stage.state());
+    stage.followPhone(out.follow);
+    stage.reply(out.reply);
+    if (out.shot) stage.shot(out.shot);
+    if (out.perform) stage.perform(out.perform, false, !!out.quiet);
+    return out;
+  }
+
   /**
    * @param {{now:number, workers:number, companionRunning:boolean, companionStreaming:boolean,
    *   companionRunId?:string, companionSource?:string, companionTrigger?:string, outreach?:boolean, userSendAt?:number,
-   *   revealing?:boolean, choosingMusic?:boolean, chatOpen?:boolean, inputBusy:boolean, panelOpen:boolean, hour:number,
+   *   revealing?:boolean, choosingMusic?:boolean, chatOpen?:boolean, returnToRoom?:boolean, inputBusy:boolean, panelOpen:boolean, hour:number,
    *   ownTime?:boolean, focusing?:boolean, pomodoro?:boolean}} f product facts
    *   (revealing: her reply still has bubbles to show; ownTime: her own time is running;
    *   focusing: a focus phase is counting, not paused; pomodoro: a focus set is on, rests included)
@@ -76,8 +103,8 @@ export class Director {
       this.phone.dismissed = false;
     }
     // She reports the last finished work, or reaches out on her own: phone, without the close-up.
-    if (f.companionRunning && f.companionRunId !== p.companionRunId && !this.phone && f.workers === 0
-      && (f.companionSource === 'notification' || f.outreach)) {
+    if (f.companionRunId && f.companionRunId !== p.companionRunId && !this.phone && f.workers === 0
+      && (f.outreach || (f.companionRunning && f.companionSource === 'notification'))) {
       this.phone = { user: false, since: now, last: now, delegated: false, trigger: f.companionTrigger };
     }
     let remaining = 0;
@@ -96,6 +123,7 @@ export class Director {
       const hold = this.phone.delegated ? timing.afterDelegation : this.phone.user ? timing.quietChat
         : this.phone.trigger === 'focus-start' ? timing.afterFocusStart : timing.afterOwn;
       remaining = speaking ? Infinity : this.phone.last + hold - now;
+      this.phoneUntil = now + remaining;
       if (remaining <= 0) this.phone = null;
     }
     this.prev = f;
@@ -111,17 +139,20 @@ export class Director {
     if (this.phone && target !== 'phone' && (f.chatOpen === false || (free && remaining < travel + 1500))) {
       this.phone.dismissed = true;
     }
-    const close = !!this.phone?.user && free &&
+    const close = !!this.phone?.user && free && !f.returnToRoom &&
       (target === 'phone' || (!working && !this.phone.dismissed && !this.phone.delegated));
     // Don't send a closing panel back through main if pickup reaches its cue during the move.
     const near = close && (target === 'phone' || scene.action === 'phone-reading' ||
       scene.phonePushInMs <= (target === 'portrait' ? 950 : 0));
     const shot = f.choosingMusic ? 'crt' : f.panelOpen ? 'portrait' : near ? 'phone' : 'main';
+    // Her own messages can already be complete at pickup. Use the same
+    // thumb track while the text waits for the grip and between bubbles.
+    const writing = !!this.phone && !this.phone.user && !!f.revealing;
     const out = {
-      reply: want === 'phone-reading' && f.companionStreaming, follow: close,
+      reply: want === 'phone-reading' && (f.companionStreaming || writing), follow: close,
       shot: shot === target ? undefined : shot,
       // Her new reply waits until she is actually reading the phone.
-      holdReply: !!this.phone && scene.action !== 'phone-reading',
+      holdReply: !!this.phone && (scene.action !== 'phone-reading' || (!this.phone.user && !scene.ready)),
     };
     // Centre the shorter welcome inside the same speaking gesture (frames 238–265).
     const cue = this.startupVoice === 'welcome' ? 238 : 234;

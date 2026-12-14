@@ -95,7 +95,7 @@ function domain(url) {
 const bareUrls = html => html.replace(/<a data-href="(https?:[^"]+)">\1<\/a>/g,
   (_, url) => `<a class="lk" data-href="${url}" title="${url}">${esc(domain(url.replaceAll('&amp;', '&')))}</a>`);
 
-export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, onHer, currentAction }) {
+export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, onHer, currentAction, onExpand }) {
   const $ = id => document.getElementById(id);
   const chat = $('chat'), stream = $('stream'), input = $('input'), ctxRow = $('ctx'), comp = $('comp');
   const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
@@ -113,7 +113,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (!textSeen.has(run.id)) textSeen.set(run.id, history ? 0 : Date.now());
     const left = textSeen.get(run.id) + HOLD_MAX - Date.now();
     if (left <= 0) return false;
-    if (!hold || document.hidden) {
+    if (!hold || document.hidden || document.body.classList.contains('away')) {
       textSeen.set(run.id, 0);
       return false;
     }
@@ -125,9 +125,14 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
 
   // New replies come out one bubble at a time; what was there when the window opened shows at once.
   const paced = new Map();
-  function reveal(key, parts, history) {
+  function reveal(key, parts, history, run) {
     let pace = paced.get(key);
     if (!pace) paced.set(key, pace = { shown: history ? Infinity : 1, heard: history ? Infinity : 0, timer: 0 });
+    if (document.hidden || document.body.classList.contains('away')) {
+      clearTimeout(pace.timer);
+      pace.timer = 0;
+      pace.shown = Math.max(pace.shown, parts.length);
+    }
     if (pace.shown < parts.length && !pace.timer) {
       const next = parts[pace.shown];
       pace.timer = setTimeout(() => { pace.timer = 0; pace.shown++; render(store.state); },
@@ -135,7 +140,11 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     }
     const visible = Math.min(pace.shown, parts.length);
     // Each new bubble of hers is announced once; what was there on opening is not.
-    if (visible > pace.heard) { pace.heard = visible; onHer?.(); }
+    if (visible > pace.heard) {
+      const first = pace.heard === 0;
+      pace.heard = visible;
+      onHer?.(first ? run : undefined);
+    }
     return visible;
   }
 
@@ -145,7 +154,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     const cwd = store.state.sessions.get(store.state.companionId)?.cwd;
     const md = source => bareUrls(markdown(source, chipLinks(ctx.renderFile, cwd)));
     const { parts: all, pending } = segments(text, done);
-    const parts = all.slice(0, reveal(key, all, history));
+    const parts = all.slice(0, reveal(key, all, history, run));
     const more = parts.length < all.length;
     const bodies = parts.map(part => part.kind === 'sticker' ? '' : md(part.text));
     // Entries into reported work go at the bottom of her last card, or after her last message.
@@ -411,7 +420,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       animate(badge, [{ scale: '.72' }, { scale: '1.12', offset: .48 }, { scale: '1' }], 230);
     shownUnread = badge.hidden ? 0 : unread.length;
     badge.textContent = unread.length > 99 ? '99+' : String(unread.length);
-    if (expanded || transient) return expanded && hidePeek();
+    if (expanded || transient || chat.hidden) return expanded && hidePeek();
     // What needs the user stays until it is handled; her newest line shows for a few seconds.
     const urgent = list.findLast(item => item.ask || item.key === 'storage-error') ??
       list.findLast(item => item.urgent && !seen.has(item.key));
@@ -429,9 +438,10 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (ms) peekTimer = setTimeout(hidePeek, ms);
   }
   function hidePeek() { clearTimeout(peekTimer); peek.hidden = true; }
-  function setExpanded(on) {
+  function setExpanded(on, manual = false) {
     if (expanded === on) return;
     expanded = on;
+    onExpand?.(on, manual);
     localStorage.setItem('chat-expanded', String(on));
     layout();
     render(store.state);
@@ -451,10 +461,9 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     pinned = true;
     stream.scrollTop = stream.scrollHeight;
   }
-  opener.onclick = () => { setExpanded(true); input.focus(); };
-  peek.onclick = () => { setExpanded(true); input.focus(); };
+  opener.onclick = peek.onclick = () => { setExpanded(true); (input.disabled ? $('connect') : input).focus(); };
   // Clicking the room outside the conversation puts it away; the side rail and panels do not.
-  $('stage').addEventListener('pointerdown', () => { if (expanded) setExpanded(false); });
+  $('stage').addEventListener('pointerdown', () => { if (expanded) setExpanded(false, true); });
 
   // Only the user scrolling up unpins the view; scrolls caused by layout (the box growing) never do.
   let layoutAt = 0;
@@ -816,6 +825,12 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   document.addEventListener('visibilitychange', () => render(store.state));
 
   return {
+    // Start the unread preview when it can actually be seen between games.
+    setHidden(hidden) {
+      if (chat.hidden === hidden) return;
+      chat.hidden = hidden;
+      if (!hidden) render(store.state);
+    },
     /** The director's "not reading the phone yet": hold her new bubbles and the peek. */
     holdReply(on) {
       if (hold === on) return;
@@ -829,12 +844,15 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     onContextChange(fn) { contextListeners.add(fn); return () => contextListeners.delete(fn); },
     busy: () => !!input.value.trim(),
     expanded: () => expanded,
+    collapse: () => setExpanded(false),
     /** Her reply still has bubbles waiting to show (paced or held). */
     revealing: () => revealing,
     focus: () => { setExpanded(true); input.focus(); },
-    setEnabled(on, placeholder) {
+    setEnabled(on, placeholder, connect = false) {
+      $('connect').hidden = !connect;
+      comp.querySelector('.row1').hidden = connect;
       input.disabled = sendButton.disabled = $('sticker-btn').disabled = !on;
-      comp.classList.toggle('disabled', !on);
+      comp.classList.toggle('disabled', !on && !connect);
       if (!on && picker.matches(':popover-open')) picker.hidePopover();
       input.placeholder = on ? hint() : placeholder;
     },

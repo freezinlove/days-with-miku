@@ -26,18 +26,17 @@ export function createSounds({ volume, startupVoice }) {
   // A message arriving just after a button click still needs its own cue.
   const last = { control: -Infinity, send: -Infinity, receive: -Infinity };
   let speaking;
+  const hidden = () => document.hidden || document.body.classList.contains('away');
   function syncVolume() {
-    master.gain.value = document.hidden ? 0 : Math.min(1, volume() * 1.6);
+    if (hidden()) speaking?.stop();
+    master.gain.value = hidden() ? 0 : Math.min(1, volume() * 1.6);
   }
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) speaking?.stop();
-    syncVolume();
-  });
+  document.addEventListener('visibilitychange', syncVolume);
   return {
     syncVolume,
     play(name) {
       const sample = samples.get(name);
-      if (!sample || document.hidden || !volume()) return;
+      if (!sample || hidden() || !volume()) return;
       const isVoice = Object.hasOwn(voice, name);
       if (isVoice) {
         if (speaking) return;
@@ -57,6 +56,7 @@ export function createSounds({ volume, startupVoice }) {
         source.onended = () => { speaking = undefined; };
       }
       source.start();
+      return true;
     },
   };
 }

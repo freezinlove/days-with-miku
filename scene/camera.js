@@ -113,7 +113,16 @@ export function cameraPlayer(camera, baked, light) {
       else{target=close;next=null;}
     }
   }
-  return {set, replay,update,moving:()=>!!next||inTransit(),
+  const moving=()=>!!next||inTransit();
+  // An interrupted route can pass through main on the way to another shot.
+  // Only step through those few moving frames, regardless of time away.
+  function elapse(frames){
+    while(frames>0 && moving()){
+      update(Math.min(1,frames));
+      frames-=1;
+    }
+  }
+  return {set, replay,update,moving,elapse,
     state:()=>({target,route,frame:Math.round(frame),arrived:!next&&!inTransit()})};
 }
 

@@ -23,8 +23,7 @@ export async function checkDiary(window, shot) {
     await until(query(css)+'?.checkVisibility()');
     await read('(()=>{const input='+query(css)+';input.value='+JSON.stringify(value)+';input.dispatchEvent(new Event("input",{bubbles:true}))})()');
   }
-  await until("document.querySelector('#ws .wh b')?.textContent.trim()==='设置'");
-  await click('[data-nav=close]');
+  await until("document.querySelector('#ws').hidden");
   const date=await read("new Intl.DateTimeFormat('sv-SE').format(new Date())");
   const month = date.slice(0,7);
   const dir = join(data,'memory','journal');

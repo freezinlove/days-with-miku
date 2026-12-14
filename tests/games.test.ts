@@ -3,8 +3,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { games } from '../web/games/index.js';
-import { Arcade } from '../src/arcade.js';
-import type { PendingItem } from '../src/companion/index.js';
+import { Arcade, type ArcadeChange } from '../src/arcade.js';
 import { temporary } from './helpers.js';
 
 const none = () => ({ down: new Set<string>(), pressed: new Set<string>() });
@@ -23,7 +22,7 @@ test('the CRT games match the arcade ids and each one ends', () => {
 
 test('every leaderboard starts with a beatable score and crossing it creates one pending item', () => {
   const tmp = temporary();
-  const items: Extract<PendingItem, { kind: 'arcade' }>[] = [];
+  const items: ArcadeChange[] = [];
   let draw = 0;
   const arcade = new Arcade(tmp.root, item => items.push(item), () => 1000, () => draw);
   const disk = new DatabaseSync(join(tmp.root, 'arcade.sqlite'), { readOnly: true });
@@ -39,8 +38,9 @@ test('every leaderboard starts with a beatable score and crossing it creates one
       assert.equal(items.filter(item => item.game === game.id).length, 0);
       arcade.play({ game: game.id, score: score + 1 });
       arcade.play({ game: game.id, score: score + 2 });
-      assert.deepEqual(items.filter(item => item.game === game.id).map(item => [item.kind, item.who, item.score, item.beaten]),
-        [['arcade', 'user', score + 1, { holder: 'her', score }]]);
+      assert.deepEqual(items.filter(item => item.game === game.id).map(item =>
+        [item.kind, item.who, item.score, item.kind === 'arcade' ? item.beaten : undefined]),
+        [['arcade', 'user', score + 1, { holder: 'her', score }], ['higher-score', 'user', score + 2, undefined]]);
     }
     for (const [i, game] of board.games.entries()) {
       draw = (i + 0.25) / board.games.length;

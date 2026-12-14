@@ -7,6 +7,7 @@ import {Object3D, Quaternion, Vector3} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {cameraPlayer, pose, trimRoute} from '../scene/camera.js';
 import {actionRoutes, performancePlayer} from '../scene/performance.js';
+import {Director} from '../web/director/director.js';
 
 const root=new URL('../',import.meta.url);
 const json=async path=>JSON.parse(await readFile(new URL(path,root),'utf8'));
@@ -396,3 +397,48 @@ const tipTravel=tips.map((tip,i)=>1000*tip.getWorldPosition(new Vector3()).dista
 assert(tipTravel.every(mm=>mm<0.05),'Ponytail jumped at the phone-to-keyboard handoff (mm): '+tipTravel.join(' / '));
 console.log('Ponytail displacement across the last 0.001 frame of the phone handoff (world mm, left/right):',
   tipTravel.map(mm=>mm.toFixed(4)).join(' / '));
+
+// Exercise the same clocks as the minimized desktop with the shipped rig.
+{
+  const live=await glb('performer'), camera=new Object3D();
+  const cam=cameraPlayer(camera,meta.cameras,{value:0});
+  const actor=performancePlayer(live,meta,preset,props,cam.set,messages,()=>{},()=>{},{start:'startup-greeting'});
+  actor.skipGreeting();
+  const stage={
+    state:()=>({...actor.state(),camera:cam.state()}), perform:actor.trigger,
+    reply:actor.setReply,followPhone:actor.setFollow,shot:cam.set,
+    elapse:ms=>actor.tick(ms/1000,cam.elapse),
+  };
+  const d=new Director({random:()=>.5});
+  const start=new Date(2026,11,14,12).getTime();
+  const facts={hour:12,workers:0,userSendAt:start,chatOpen:true,companionRunning:true};
+  d.direct(stage,{...facts,now:start});
+  d.elapse(stage,start+3500);
+  assert.equal(actor.state().action,'idle-to-phone');
+  assert.equal(cam.state().target,'phone');
+  assert.equal(cam.state().frame,Math.round(1+actor.state().frame-meta.clips['idle-to-phone'].cameraFrame),
+    'the push only advances after its cue');
+  d.direct(stage,{...facts,now:start+3500,companionRunning:false,workers:1});
+  d.elapse(stage,start+63500);
+  actor.sample();
+  assert.equal(actor.state().action,'typing');
+  assert.equal(cam.state().target,'main');
+  assert.ok(cam.state().arrived);
+  d.direct(stage,{...facts,now:start+63500,companionRunning:false});
+  d.elapse(stage,start+120000);
+  assert.equal(actor.state().action,'seated-idle');
+  const prior=live.scene.getObjectByName('頭').quaternion.clone();
+  d.elapse(stage,start+600000);
+  assert.equal(actor.state().action,'handheld-play');
+  assert.ok(live.scene.getObjectByName('頭').quaternion.equals(prior),'offscreen time must not sample poses');
+  actor.sample();
+  assert.ok(!live.scene.getObjectByName('頭').quaternion.equals(prior));
+  d.elapse(stage,start+1320000);
+  assert.equal(actor.state().action,'seated-idle');
+  d.elapse(stage,start+1800000);
+  assert.equal(actor.state().action,'handheld-play');
+  d.direct(stage,{...facts,now:start+1800000,userSendAt:start+1800000});
+  d.elapse(stage,start+1801000);
+  assert.equal(actor.state().action,'handheld-message','a recent incoming message survives a long absence');
+  console.log('Verified offscreen phone cue, delegation, idle life and a new arrival after 30 minutes.');
+}

@@ -9,6 +9,20 @@ const turn = (n: number, status = 'returned') => ({
 });
 const snapshot = { type: 'snapshot', seq: 0, companionId: 'main', sessions: [], tasks: [] };
 
+test('first live appearance of a proactive turn reaches the director once, never on snapshot or replay', () => {
+  const store = createStore(updateRunPreview);
+  const hello = { ...turn(1), source:'review', trigger:'introduction' };
+  store.apply({ ...snapshot, runs:[] });
+  assert.equal(store.apply({ type:'run', seq:1, run:hello }), hello);
+  assert.equal(store.companionRun(), undefined, 'a preset never pretends to run a model');
+  assert.equal(store.apply({ type:'run', seq:2, run:hello }), undefined);
+  assert.equal(store.apply({ ...snapshot, seq:3, runs:[hello] }), undefined);
+  const greeting = { ...turn(2,'running'), source:'review', trigger:'greeting' };
+  assert.equal(store.apply({ type:'run', seq:2, run:greeting }), undefined);
+  assert.equal(store.apply({ type:'run', seq:4, run:greeting }), greeting);
+  assert.equal(store.apply({ type:'run', seq:5, run:{...greeting,status:'returned'} }), undefined);
+});
+
 test('director reads use the current task and run after queue transitions and snapshots', () => {
   const store = createStore(updateRunPreview);
   const task = { id:'t', runId:'r', sessionId:'worker' };

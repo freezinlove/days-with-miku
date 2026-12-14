@@ -218,7 +218,7 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       a.setEffectiveWeight(type==='torso'?torso:type==='hair'?hair:type==='thumbs'?body*(1-replyWeight):body);
     }
   }
-  function step(dt) {
+  function step(dt,samplePose=true) {
     const old=current.frame;
     current.frame+=dt; age+=dt;
     if (previous) previous.frame+=dt;
@@ -251,11 +251,18 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       else if (a?.length) h=Math.min(h,sample(a,local(current,true)));
       else if(b?.length) h=1-sample(b,local(previous,true));
     }
-    for (const actions of parts.values()) for (const a of Object.values(actions)) a.enabled=false;
     const replying=reply && current.key==='phone-reading';
     const release=isPutdown(current.key)?edges.readingToPutdown.activeReplyFadeOutFrames:edges.reply.exitFrames;
     replyWeight=T.MathUtils.clamp(replyWeight+(replying?dt/edges.reply.enterFrames:-dt/release),0,1);
     if (replyWeight>0) replyFrame+=dt; else replyFrame=1;
+    if(samplePose)sample(w,h,torso);
+    if (previous && w>=.999999 && h>=.999999 && torso>=.999999) {
+      if(entryLayer)entryLayer(0,0,0);
+      entryLayer=null;previous=null;
+    }
+  }
+  function sample(w,h,torso){
+    for (const actions of parts.values()) for (const a of Object.values(actions)) a.enabled=false;
     const coreWeight=entryLayer?w:torso;
     if (previous) apply(previous,1-w,1-h,1-coreWeight);
     apply(current,w,h,coreWeight);
@@ -317,10 +324,6 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     } else {props.yawn.position.set(0,0,0);props.yawn.quaternion.identity();}
     props.greeting?.(current.key==='startup-greeting'?local(current):previous?.key==='startup-greeting'?local(previous):0,
       current.key==='startup-greeting'?w:1-w);
-    if (previous && w>=.999999 && h>=.999999 && torso>=.999999) {
-      if(entryLayer)entryLayer(0,0,0);
-      entryLayer=null;previous=null;
-    }
   }
   const ready=()=>!!actionRoutes[current.key] && !previous && !pendingMessage;
   const sway={...defaults,torsoFrames:15};
@@ -370,16 +373,29 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     return true;
   }
   if(start==='startup-greeting'){current={key:start,frame:1};destination='seated-idle';handoff=nextHandoff(start);}
+  // While offscreen, split only at cues and handoffs. The camera gets the time
+  // before a cue under its old target, and only the remainder under its new one.
+  function advance(seconds,moveCamera){
+    let frames=seconds*fps;
+    while(frames>1e-7){
+      const cue=pushFrame(current.key);
+      const n=Math.min(frames,moveCamera?Infinity:1,scheduled?scheduled.due-current.frame:Infinity,
+        pendingMessage?.left??Infinity,handoff?handoff.at-current.frame:Infinity,
+        moveCamera && cue>current.frame ? cue-current.frame : Infinity);
+      moveCamera?.(n);
+      tickBubble(n/fps);step(n,!moveCamera);frames-=n;
+      if(scheduled && current.frame>=scheduled.due-1e-7)fire(scheduled.edge);
+    }
+  }
   step(0);
   return {
-    tick(seconds){
-      let frames=seconds*fps;
-      while(frames>1e-7){
-        const n=Math.min(frames,1,scheduled?scheduled.due-current.frame:Infinity,
-          pendingMessage?.left??Infinity,handoff?handoff.at-current.frame:Infinity);
-        tickBubble(n/fps);step(n);frames-=n;
-        if(scheduled && current.frame>=scheduled.due-1e-7)fire(scheduled.edge);
-      }
+    tick:advance,
+    sample:()=>step(0),
+    skipGreeting(){
+      if(current.key!=='startup-greeting')return;
+      current={key:handoff.key,frame:handoff.frame};
+      handoff=null;previous=null;age=0;
+      step(0);
     },
     trigger, cancel(){scheduled=null;},
     toggleReply(){if(ready() && current.key==='phone-reading') reply=!reply;},

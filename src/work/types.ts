@@ -38,7 +38,7 @@ export interface TaskMessage {
   attachments?: string[];
 }
 
-export type ProactiveTrigger = 'outreach' | 'greeting' | 'focus-start' | 'focus-rest' | 'focus-end';
+export type ProactiveTrigger = 'outreach' | 'arcade' | 'greeting' | 'introduction' | 'focus-start' | 'focus-rest' | 'focus-end';
 
 export interface RunRecord {
   trigger?: ProactiveTrigger;

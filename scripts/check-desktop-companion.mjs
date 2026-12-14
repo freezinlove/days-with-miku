@@ -131,6 +131,8 @@ export async function checkCompanionFlow(window, shotsDir) {
       } else if (last?.role === 'tool' && mode === 'worker') {
         if (tools.includes('task_start')) result = '已经交给她啦。';
         else { await hold('worker', 30_000); result = 'Worker finished.'; }
+      } else if (text.includes('小游戏「磁带跑」') && text.includes('超过了我的最高')) {
+        result = '我的磁带跑纪录被你抢走了！';
       } else if (text.includes('R2-FIRST')) {
         const id = ++sequence;
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -322,6 +324,44 @@ export async function checkCompanionFlow(window, shotsDir) {
       if (await read('!!document.querySelector("[data-nav=close]")')) await click('[data-nav=close]');
       await until(idle, '固定节点或问候结束');
     } catch (error) { console.error('Fixture setup', error); failed.push('model-fixture'); }
+
+    await item('arcade', async () => {
+      if (await expanded()) awayFromChat();
+      await pos('#chat-open');
+      const avatar = 'document.querySelector("#chat-open").checkVisibility()';
+      const playing = 'window.mikuCheck.playing()';
+      try {
+        await read("window.mikuCheck.openCrt('games', 'tape-run')");
+        await until(scene + '.camera.target==="crt" && ' + scene + '.camera.arrived && ' + avatar, '排行榜显示聊天头像');
+        await read("window.mikuCheck.playGame('tape-run')");
+        await until(playing + ' && !' + avatar, '游玩时隐藏头像');
+        await shot('arcade-play');
+        await until('!' + playing + ' && ' + avatar, '结算时显示头像');
+        await shot('arcade-score');
+        const score = (await http('/arcade')).games.find(g => g.id === 'tape-run').you[0];
+        assert.ok(score.score > 15);
+        await wait(3600);
+        await read("window.mikuCheck.playGame('solder')");
+        const run = await until(async () => (await main()).find(r => r.trigger === 'arcade' && r.result), '收到反超消息', 45_000);
+        console.log('反超到搭话启动', Date.parse(run.startedAt) - Date.parse(score.at), 'ms');
+        await until(has(say, '磁带跑纪录'), '取机后收到消息');
+        await wait(6200);
+        assert.ok(await read(playing + ' && !' + avatar + ' && ' + scene + '.camera.target==="crt"'));
+        key('Escape');
+        await until('!' + playing + ' && ' + avatar + ' && document.querySelector("#chat-peek").checkVisibility() && ' +
+          has('#chat-peek', '磁带跑纪录'), '回到排行榜后才开始显示预览');
+        await wait(250);
+        await shot('arcade-peek');
+        await click('#chat-open');
+        await until(expanded, '点击排行旁的头像展开对话');
+        await pos('#input');
+        awayFromChat();
+        await until(async () => !await expanded(), '点击空白处收起对话');
+      } finally {
+        await read('window.mikuCheck.leaveCrt()');
+        await until(scene + '.camera.target==="main" && ' + scene + '.camera.arrived', '回到房间');
+      }
+    }, { needsChat:true });
 
     let draftProof;
     if (modelReady) {

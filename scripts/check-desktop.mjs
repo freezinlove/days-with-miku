@@ -9,6 +9,7 @@ import { checkDiary } from './check-desktop-diary.mjs';
 import { checkPomodoroFlow } from './check-desktop-pomodoro.mjs';
 import { checkCompanionFlow } from './check-desktop-companion.mjs';
 import { checkDesktopWrite } from './check-desktop-write.mjs';
+import { checkWelcome, checkResume } from './check-desktop-welcome.mjs';
 import { checkResourcesFlow, prepareResourcesFixture } from './check-desktop-resources.mjs';
 
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
@@ -41,7 +42,55 @@ app.once('browser-window-created', async (_event, window) => {
     const shots = process.env.MIKU_CHECK_SHOTS;
     if (shots) mkdirSync(shots,{recursive:true});
     const capture = async name => { if (shots) writeFileSync(join(shots,name+'.png'),(await page.capturePage()).resize({width:1152}).toPNG()); };
-    if (process.argv.includes('--diary')) {
+    stage = '初见与无模型启动';
+    if (await page.executeJavaScript("!document.querySelector('#ws').hidden")) throw Error('启动时不应打开设置');
+    if (!window.isVisible()) window.showInactive();
+    const welcome = process.argv.includes('--welcome');
+    if (!welcome) await page.executeJavaScript("localStorage.setItem('room-tour','done');document.querySelector('#curtain[open]')?.click()");
+    else {
+      await page.executeJavaScript(`(() => {
+        let pickup = false, typing = false, bubble = false, prematureUI = false;
+        let lastDraw, lastTime, handoffGap = 0;
+        function sample() {
+          const pose = mikuCheck.scene();
+          const frame = mikuCheck.frames();
+          if (frame !== lastDraw) {
+            const now = performance.now();
+            if (!document.querySelector('#stream .say')) {
+              prematureUI ||= getComputedStyle(document.querySelector('#ui')).visibility !== 'hidden';
+            }
+            if (lastTime && ((pose.action === 'startup-greeting' && pose.frame >= 302) ||
+              pose.action === 'seated-idle' || (pose.action === 'idle-to-phone' && pose.frame < 30)))
+              handoffGap = Math.max(handoffGap, now-lastTime);
+            lastDraw = frame;
+            lastTime = now;
+          }
+          pickup ||= pose.action === 'idle-to-phone';
+          bubble ||= pose.bubble;
+          if (!document.getElementById('chat-peek').hidden || document.querySelector('#stream .say')) {
+            window.firstMessagePose = { ...pose, pickup, typing, bubble, prematureUI, handoffGap };
+            return;
+          }
+          typing ||= pose.action === 'phone-reading' && pose.reply;
+          requestAnimationFrame(sample);
+        }
+        sample();
+      })()`);
+      await wait(1000);
+      await capture('opening');
+    }
+    while (!await page.executeJavaScript("!document.body.classList.contains('opening') && !document.querySelector('#connect').hidden && document.querySelector('#stream').textContent.includes('你好呀')")) {
+      if (Date.now() > deadline) throw Error('初见消息或连接入口未出现');
+      await wait(100);
+    }
+    if (welcome) await page.executeJavaScript('new Promise(resolve => requestAnimationFrame(resolve))');
+    if (process.argv.includes('--resume')) {
+      stage = '后台一分钟与恢复首帧';
+      await checkResume(window,capture);
+    } else if (welcome) {
+      stage = '初见、模型连接向导和参观';
+      await checkWelcome(window,capture);
+    } else if (process.argv.includes('--diary')) {
       stage = '日记';
       await checkDiary(window,capture);
     } else if (process.argv.includes('--pomodoro')) {

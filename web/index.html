@@ -12,11 +12,11 @@
 <script defer src="/csv/papaparse.min.js"></script>
 <script type="importmap">{"imports":{"three":"/three/three.module.js","three/addons/":"/addons/"}}</script>
 </head>
-<body data-shot="main">
+<body data-shot="main" class="opening">
 <div id="stage"><canvas aria-label="Miku 的房间"></canvas></div>
 <div id="vig"></div>
 
-<div id="ui">
+<div id="ui" inert>
   <div class="music" id="music" hidden></div>
   <div class="rail" id="rail-top"><div id="rail-actions"></div></div>
   <div id="pomodoro"></div>
@@ -27,6 +27,7 @@
     <div class="stream" id="stream" aria-live="polite"></div>
     <button id="chat-latest" hidden>回到最新 ↓</button>
     <div class="comp" id="comp">
+      <button id="connect" hidden><span>我也想跟她打个招呼<small>先给 Miku 选个聊天模型</small></span><svg class="i"><use href="#back"/></svg></button>
       <div class="ctx" id="ctx" hidden></div>
       <div class="row1">
         <button class="ib0" id="attach-btn" title="添加文件或文件夹" aria-label="添加文件或文件夹" popovertarget="attach-menu"><svg class="i"><use href="#plus"/></svg></button>
@@ -53,6 +54,17 @@
 </div>
 <div class="hint" id="hint" hidden></div>
 <div id="loading" role="status"><span>正在进入房间…</span><button id="retry-room" hidden>重试</button></div>
+<dialog id="connection" aria-labelledby="connection-title">
+  <header>
+    <button data-back aria-label="返回服务商列表" hidden><svg class="i"><use href="#back"/></svg></button>
+    <h2 id="connection-title" tabindex="-1" autofocus>选择模型服务商</h2>
+    <button data-close aria-label="关闭"><svg class="i"><use href="#x"/></svg></button>
+  </header>
+  <div class="pg"></div>
+</dialog>
+<div id="tour-hint" hidden></div>
+<dialog id="tour" aria-label="房间指引"></dialog>
+<dialog id="curtain" aria-label="点击或按 Esc 跳过"><canvas></canvas></dialog>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="list" viewBox="0 0 16 16"><path d="M6 4h7.5M6 8h7.5M6 12h7.5"/><circle cx="2.8" cy="4" r=".6"/><circle cx="2.8" cy="8" r=".6"/><circle cx="2.8" cy="12" r=".6"/></symbol>

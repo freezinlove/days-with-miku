@@ -53,6 +53,7 @@ export async function checkResourcesFlow(window, profile, capture = async () => 
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: desk-fixture\ndescription: A fixture Skill with a long description that should be cut with an ellipsis instead of pushing the switch out of the row.\n---\n# Fixture\n\nBody.\n');
   await request(process.env.MIKU_HOME, '/resources', { action: 'add', source: JSON.stringify({ mcpServers: { local: { command: 'node', args: ['-e', ''] } } }) });
 
+  await click('[data-open=settings]');
   await until("document.querySelector('#ws .wh b')?.textContent.trim() === '设置'");
   await click('[data-page=ext]');
   await until("!!document.querySelector('.res-head [data-add]') && !!document.querySelector('[data-res]')");

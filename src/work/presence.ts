@@ -45,6 +45,6 @@ export class Presence {
     this.saved.lastHereAt = now;
     this.saved.lastHereDay = localDay(now);
     this.save();
-    if (this.here && (firstToday || awayMs >= 6 * hour)) return { awayMs, firstToday };
+    if (this.here && (firstToday || awayMs >= 3 * hour)) return { awayMs, firstToday };
   }
 }

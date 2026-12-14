@@ -12,7 +12,7 @@ const pages = [['model', '模型'], ['ext', '工具与扩展'], ['miku', 'Miku']
 const item = /^\s*[-*]\s+(.*\S)\s*$/;
 const remembered = text => text.split(/\r?\n/).map((line, at) => ({ at, text: item.exec(line)?.[1] })).filter(line => line.text);
 
-export function settingsPanel({ api, desktop, music, models, store }) {
+export function settingsPanel({ api, desktop, music, models, store, showTour }) {
   return {
     render(el, params, nav) {
       let page = pages.some(([key]) => key === params.page) ? params.page : 'model';
@@ -78,6 +78,7 @@ export function settingsPanel({ api, desktop, music, models, store }) {
           pg.innerHTML = `<label class="rng"><span style="text-align:left;color:inherit">音乐</span><input type="range" min="0" max="100" value="${volume}" data-volume><span>${volume}</span></label>
             <div class="fld"><label>音乐文件夹</label><div class="row"><input readonly value="${esc(listing.folder)}"><button class="b2" data-folder>更换…</button></div><small>${listing.files.length} 首。CRT 上的歌单来自这里</small></div>
             <div class="fld"><label>数据位置</label><div class="row"><input readonly value="${esc(info.dataDir)}"><button class="b2" data-open-data>打开文件夹</button></div><small>对话、记忆、月笔记和任务记录都在这里</small></div>
+            <button class="b2" data-tour>重新参观房间 →</button>
             <div class="about"><b>Days with Miku</b><span>${esc(info.version)}</span>
               <div class="sw"><div><b>源代码</b><span>github.com/freezinlove/days-with-miku</span></div><button class="b2" data-url="https://github.com/freezinlove/days-with-miku">打开</button></div></div>`;
           pg.dataset.dir = info.dataDir;
@@ -85,6 +86,7 @@ export function settingsPanel({ api, desktop, music, models, store }) {
       };
       el.onclick = async event => {
         const t = event.target.closest('button'); if (!t) return;
+        if (t.hasAttribute('data-tour')) return showTour();
         if (t.dataset.page) return show(t.dataset.page);
         // A reply that arrives after the user moved to another page must not pull them back.
         const at = view, current = () => view === at && !at.signal.aborted;

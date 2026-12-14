@@ -25,9 +25,7 @@ export async function checkPomodoroFlow(window, shot = async () => {}, realInput
   const panelOpen = "!document.querySelector('.focus-panel').hidden";
   const idle = `document.querySelector('.focus-start')?.checkVisibility() && !document.querySelector('#focus-clock').inert`;
   await a.until(idle);
-  // A fresh profile has no model, so startup opens settings once its checks finish; let that land first.
-  await a.until("document.querySelector('#ws .wh b')?.textContent.trim() === '设置'");
-  await a.click('[data-nav=close]');
+  await a.until("document.querySelector('#ws').hidden");
   assert.equal(await a.read("!!document.querySelector('[data-page=focus]')"), false, '设置页不再有番茄钟一页');
   await a.click('.focus-more');
   await a.until("!document.querySelector('#focus-clock').hidden && /轮，共/.test(document.querySelector('.focus-total').textContent)");

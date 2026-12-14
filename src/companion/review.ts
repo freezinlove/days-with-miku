@@ -2,7 +2,7 @@ import stickers from '../../shared/stickers.json' with { type: 'json' };
 import type { RunRecord } from '../work/index.js';
 
 type Entry = { at: string; text: string; label?: string };
-const triggers = { greeting:'问候', outreach:'主动开口', 'focus-start':'开始专注', 'focus-rest':'专注休息', 'focus-end':'结束专注' };
+const triggers = { introduction:'初见', greeting:'问候', outreach:'主动开口', arcade:'小游戏反超', 'focus-start':'开始专注', 'focus-rest':'专注休息', 'focus-end':'结束专注' };
 
 export const reviewRequest = `请按回顾指引处理新增材料。四项各自选择，可以都不写。
 

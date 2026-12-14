@@ -16,6 +16,9 @@ import { events, request, sendRoomAction, sendTyping } from '../dist/client.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Own name, so preferences live in their own user-data folder.
 app.setName('Days with Miku');
+// Keep the scene clock running during the one-minute grace period without
+// overriding the page's visibility (including full occlusion on Windows).
+app.commandLine.appendSwitch('disable-background-timer-throttling');
 if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on('second-instance', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -215,6 +218,7 @@ handle('prefs:get', async () => prefs());
 handle('prefs:set', async (_event, value) => savePrefs(value && typeof value === 'object' ? value : {}));
 handle('pomodoro:command', (_event, action, values) => pomodoro.command(action, values));
 handle('presence:visible', (_event, visible) => presence.visible(visible));
+handle('room:parked', () => presence.parked());
 
 function editMenu(window) {
   const page = window.webContents;
@@ -241,9 +245,10 @@ function editMenu(window) {
 async function open() {
   if (mainWindow) return;
   const window = mainWindow = new BrowserWindow({
-    width: 1600, height: 900, minWidth: 960, minHeight: 540, backgroundColor: '#0d1220', title: 'Days with Miku',
+    width: 1600, height: 900, minWidth: 960, minHeight: 540, backgroundColor: '#000000', title: 'Days with Miku',
+    icon: join(root, 'desktop', 'miku.ico'),
     autoHideMenuBar: true, show: false,
-    webPreferences: { preload: join(root, 'desktop/preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: true, autoplayPolicy: 'no-user-gesture-required' },
+    webPreferences: { preload: join(root, 'desktop/preload.cjs'), contextIsolation: true, sandbox: true, autoplayPolicy: 'no-user-gesture-required' },
   });
   window.once('ready-to-show', () => window.show());
   pomodoro.bind(window);
@@ -284,7 +289,7 @@ app.whenReady().then(async () => {
   serve();
   if (process.platform === 'win32' && !app.isPackaged) app.setAppUserModelId(process.execPath);
   pomodoro = desktopPomodoro((path, body) => request(config.dataDir, path, body, 2500));
-  presence = desktopPresence((state, restored) => request(config.dataDir, '/presence', { state, restored }, 2500));
+  presence = desktopPresence((state, restored) => request(config.dataDir, '/presence', { state, restored, desktop:true }, 2500));
   try { await ensureBackend(); }
   catch (error) { dialog.showErrorBox('Days with Miku', String(error.message ?? error)); }
   await open();

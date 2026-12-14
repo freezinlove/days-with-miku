@@ -65,9 +65,6 @@ export class WorkStore {
   tellPendingItem(id: string) {
     this.db.prepare("UPDATE pending_items SET body=json_set(body,'$.told',json('true')) WHERE id=?").run(id);
   }
-  prunePendingItems(cutoff: number) {
-    this.db.prepare("DELETE FROM pending_items WHERE json_extract(body,'$.at')<=?").run(cutoff);
-  }
   ownTimeRuns(through?: string, limit = -1): RunRecord[] {
     const rows = this.db.prepare(`SELECT runs.body FROM runs JOIN sessions
       ON sessions.id=json_extract(runs.body,'$.sessionId')

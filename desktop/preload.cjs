@@ -22,6 +22,8 @@ if (desktopPage) contextBridge.exposeInMainWorld('miku', {
   }),
   onEvent: callback => listen('api:event', callback),
   onConnection: callback => listen('api:connection', callback),
+  onRoomVisibility: callback => listen('room:visibility', callback),
+  roomParked: () => ipcRenderer.invoke('room:parked'),
   music: { list: () => ipcRenderer.invoke('music:list'), choose: () => ipcRenderer.invoke('music:choose') },
   files: { pick: () => ipcRenderer.invoke('files:pick'), pickFolder: () => ipcRenderer.invoke('files:pick-folder'),
     // Dropped files carry their path only through webUtils; main tells files from folders.

@@ -87,6 +87,19 @@ test('putting chat away before pickup cancels only the pending close-up until th
   assert.equal(d.step({ ...sent, now: 13000, userSendAt: 13000 }, ready('phone-reading')).shot, 'phone');
 });
 
+test('returning for the room tour ends the close-up without interrupting the phone action', () => {
+  const d = new Director();
+  const sent = { ...base, userSendAt: 1, chatOpen: true };
+  assert.equal(d.step({ ...sent, now: 1 }, ready('phone-reading')).shot, 'phone');
+  const closed = { ...sent, chatOpen: false, returnToRoom: true };
+  const out = d.step({ ...closed, now: 200 }, ready('phone-reading', 'phone'));
+  assert.equal(out.shot, 'main');
+  assert.equal(out.follow, false);
+  assert.equal(out.perform, undefined);
+  d.step({ ...closed, now: 300 }, ready('phone-reading'));
+  assert.equal(d.step({ ...sent, now: 2600 }, ready('phone-reading')).shot, undefined);
+});
+
 test('a user message picks up the phone with the close-up; quiet chat puts it down', () => {
   const d = new Director({ random: () => .5 });
   let out = d.step({ ...base, now: 0 }, ready('seated-idle'));
@@ -182,6 +195,27 @@ test('she picks up the phone herself to reach out: no message bubble from any id
     assert(out.perform?.endsWith('/phone-reading'), action + ': ' + out.perform);
     assert.equal(out.quiet, true, action);
     assert.equal(out.follow, false, 'No close-up for her own message');
+  }
+});
+
+test('a ready-made greeting uses the same quiet pickup, thumb track and hold as a generated greeting', () => {
+  for (const trigger of ['greeting', 'introduction']) {
+    const d = new Director();
+    const turn = { ...base, now: 0, companionRunId: 'hello', companionSource: 'review',
+      companionTrigger: trigger, outreach: true, companionRunning: trigger === 'greeting' };
+    const pickup = d.step(turn, ready('seated-idle'));
+    assert.equal(pickup.perform, 'idle-message/phone-reading');
+    assert.equal(pickup.quiet, true);
+    assert.equal(pickup.follow, false);
+    assert.equal(pickup.holdReply, true);
+    const writing = d.step({ ...base, now: 3600, revealing: true }, { ...ready('phone-reading'), ready: false });
+    assert.equal(writing.reply, true);
+    assert.equal(writing.holdReply, true);
+    const delivered = d.step({ ...base, now: 4000, revealing: true }, ready('phone-reading'));
+    assert.equal(delivered.holdReply, false);
+    assert.equal(delivered.shot, undefined);
+    assert.equal(d.step({ ...base, now: 4100 }, ready('phone-reading')).reply, false);
+    assert.equal(d.step({ ...base, now: 4000 + timing.afterOwn }, ready('phone-reading')).perform, 'phone-putdown/seated-idle');
   }
 });
 
