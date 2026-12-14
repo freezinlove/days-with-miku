@@ -911,7 +911,7 @@ test('three own-time summaries trigger review with chronological dialogue and se
     const review = f.factory.opened.find(o => o.memoryReview)!;
     await until(() => f.factory.pending.has(review.id));
     const text = f.factory.inputs.find(i => i.id === review.id)!.text;
-    assert.match(text, /第一件作品[\s\S]*在第一与第二件之间[\s\S]*第二件作品[\s\S]*第三件作品/);
+    assert.match(text, /自己的时间】\n第一件作品[\s\S]*在第一与第二件之间[\s\S]*自己的时间】\n第二件作品[\s\S]*自己的时间】\n第三件作品/);
     assert.doesNotMatch(text, /（现在 /);
     f.factory.finish(review.id);
     await until(() => !!f.work.getSession(f.main()).memoryProgress?.ownTimeThrough);

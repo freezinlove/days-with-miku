@@ -41,6 +41,46 @@ test('monthly journal uses the local write date, preserves old entries and group
   } finally { store.close();tmp.cleanup(); }
 });
 
+test('Miku keeps line breaks within an entry and reserves a blank line for separate reviews',()=>{
+  const tmp=temporary(), store=new WorkStore(':memory:');
+  const date='2026-12-14', now=()=>new Date(2026,11,14,9).getTime();
+  const dir=tmp.dir('memory'), diary=new Diary(dir,store,now,()=>{});
+  try {
+    const first=diary.reviewBatch();
+    first.append('第一段。\r\n\r\n \t\r\n第二段。\n第三段。');
+    first.append('第一段。\n第二段。\n第三段。');
+    first.finish();
+    const second=diary.reviewBatch();
+    second.append('晚些时候。\n\n\n又想起一件事。');
+    second.finish();
+    const body='第一段。\n第二段。\n第三段。\n\n晚些时候。\n又想起一件事。';
+    assert.equal(diary.page(date,'miku').text,body);
+    assert.equal(readFileSync(join(dir,'journal','2026-12.md'),'utf8'),'# 2026-12\n\n## '+date+'\n\n'+body+'\n');
+    const user='我写的第一段。\n\n第二段。';
+    diary.save(date,user,'');
+    diary.comment({date,diary:'miku',text:user},'user');
+    assert.equal(diary.page(date,'user').text,user);
+    assert.equal(diary.page(date,'miku').comments[0]!.text,user);
+  } finally {store.close();tmp.cleanup();}
+});
+
+test('legacy hour headings separate entries without changing the original text or absorbing new entries',()=>{
+  const tmp=temporary(), store=new WorkStore(':memory:');
+  const date='2026-12-14', now=()=>new Date(2026,11,14,10).getTime();
+  const file=join(tmp.dir('memory/journal'),'2026-12.md');
+  const diary=new Diary(join(tmp.root,'memory'),store,now,()=>{});
+  try {
+    const old='# 2026-12\r\n\r\n## 写于 2026-12-14 09 时\r\n甲\r\n\r\n乙\r\n\r\n## 写于 2026-12-14 09 时\r\n丙\r\n';
+    writeFileSync(file,old);
+    assert.equal(diary.page(date,'miku').text,'甲\n乙\n\n丙');
+    assert.equal(readFileSync(file,'utf8'),old);
+    diary.append('丁\n\n戊');
+    diary.append('己');
+    assert.equal(readFileSync(file,'utf8'),old+'\r\n## 2026-12-14\r\n\r\n丁\r\n戊\r\n\r\n己\r\n');
+    assert.equal(diary.page(date,'miku').text.replaceAll('\r\n','\n'),'甲\n乙\n\n丙\n\n丁\n戊\n\n己');
+  } finally {store.close();tmp.cleanup();}
+});
+
 test('HTTP diary draft conflicts, dates, authors, parallel comments, restart and silence',async()=>{
   const tmp=temporary(), factory=new ControlledFactory(), config=loadConfig(tmp.root);
   const now=()=>new Date(2026,11,13,20).getTime();
@@ -71,14 +111,15 @@ test('HTTP diary draft conflicts, dates, authors, parallel comments, restart and
 });
 
 test('comments carry previous context once, separate from new material and her published replies',()=>{
-  const at='2026-12-13T04:00:00.000Z', date='2026-12-10';
+  const at='2027-01-02T04:00:00.000Z', date='2026-12-10';
   const page={date,at,text:'一场旧雨',diary:'user' as const,edited:false,newComments:[1,2],comments:[
-    {author:'user' as const,at,text:'旧留言甲'},
+    {author:'user' as const,at:'2026-12-10T12:00:00.000Z',text:'旧留言甲'},
     {author:'user' as const,at,text:'第一次追问'},
     {author:'user' as const,at,text:'第二次追问'},
   ]};
   const review=diaryMaterial([page]);
   assert.equal(review.length,2);
+  assert.match(review[0]!.text,/对方（2026 年 .*旧留言甲[\s\S]*对方（2027 年 .*第一次追问/);
   assert.match(review[0]!.text,/【前情 · 对方的日记 · 2026-12-10 · 仅供理解留言】[\s\S]*一场旧雨[\s\S]*旧留言甲[\s\S]*【对方的日记 · 2026-12-10 · 对方的新留言】[\s\S]*第一次追问/);
   assert.doesNotMatch(review[1]!.text,/一场旧雨|旧留言甲|第一次追问/);
   const updated=diaryMaterial([{...page,edited:true}]).map(item=>item.text).join('\n');
@@ -110,6 +151,8 @@ test('journal context keeps whole calendar days, legacy hours and Unicode charac
   const excerpt = journalExcerpt(huge);
   assert.ok(excerpt.shortened);
   assert.equal(excerpt.text,'## 2026-12-03\n\n最后一段');
+  assert.equal(journalExcerpt(huge.replace('\r\n\r\n','\n')).text,excerpt.text);
+  assert.equal(journalExcerpt(huge.replace('\r\n\r\n','\n上一则末段\n\n')).text,excerpt.text);
   assert.equal(excerpt.completeDays.size,0);
   const tail = journalExcerpt('## 2026-12-03\n\n'+'🌙'.repeat(5010)+'尾').text;
   assert.equal(Array.from(tail).length,4000);
@@ -191,6 +234,7 @@ test('normal review receives new material and old page context, retries without 
     await say();tick();await until(()=>reviews().length===1);
     const first=reviews()[0]!;
     const material=factory.inputs.find(i=>i.id===first.id)!.text;
+    assert.match(material,/<new_experiences>\n## 2026-12-13[\s\S]*对方的日记 · 2026-11-23 · 本次新增或更新于 2026 年 12 月 13 日/);
     assert.match(material,/新钢琴日记/);
     assert.match(material,/窗边旧记[\s\S]*那扇灯/);
     assert.doesNotMatch(material,/无关的旧页|旧草稿/);

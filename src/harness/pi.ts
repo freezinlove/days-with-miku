@@ -653,10 +653,10 @@ export class PiSessionFactory implements ExecutionFactory {
       if (event.type === 'message_end') {
         if (event.message.role === 'assistant') {
           lastAssistant = event.message;
-          if (options.skillReview) {
+          if (options.skillReview || options.memoryReview) {
             const usage = event.message.usage;
-            // Hermes session_input_tokens counts the uncached input bucket.
-            reviewInputTokens += usage.input;
+            // Memory review measures the full input. Hermes counts only the uncached bucket.
+            reviewInputTokens += usage.input + (options.memoryReview ? usage.cacheRead + usage.cacheWrite : 0);
             emit({ type: 'review-usage', iterations, inputTokens: reviewInputTokens });
           }
           if (event.message.content.some(part => part.type === 'toolCall')) toolIterations++;

@@ -1,4 +1,4 @@
-import { taskEndPrefix } from '../companion/index.js';
+import { taskEndPrefix, taskStatuses } from '../companion/index.js';
 import type { RunRecord, TaskRecord } from './types.js';
 
 export function batchNotice(tasks: TaskRecord[], results: Map<string, string>) {
@@ -11,6 +11,17 @@ export function batchNotice(tasks: TaskRecord[], results: Map<string, string>) {
   }
   return { input, taskIds: tasks.map(task => task.id), noticeOffsets,
     reportedRuns: Object.fromEntries(tasks.map(task => [task.id, task.runId])) };
+}
+
+// Use only the header sent at the time. A task may already be on a later run.
+export function reviewNotice(run: RunRecord) {
+  return noticeParts(run.input, run).flatMap(({ id, text }) => {
+    const [header, state] = text.split(/\r?\n/, 2);
+    const prefix = taskEndPrefix + '「', suffix = '」（taskId: ' + id + '）';
+    if (!id || !header?.startsWith(prefix) || !header.endsWith(suffix)) return [];
+    const status = Object.values(taskStatuses).find(value => state === '状态：' + value);
+    return status ? ['「' + header.slice(prefix.length, -suffix.length) + '」 · ' + status] : [];
+  });
 }
 
 // Old batches lack offsets. A header in a worker's prose may look just like a

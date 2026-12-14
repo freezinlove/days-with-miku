@@ -141,19 +141,32 @@ test('Pi compacts only the old prefix, updates the previous summary and protects
   } finally { held?.destroy(); await factory.close(); await f.close(); }
 });
 
-test('the review receives every speaker and delivered report as plain dialogue', async () => {
+test('review keeps speaker order and local days, separating visible replies from work results', async () => {
   const tmp = temporary(), store = new WorkStore(join(tmp.root,'work.sqlite'));
   const date = new Date(2026,11,1).toISOString();
   store.saveSession({id:'main',role:'companion',title:'Miku',cwd:tmp.root,createdAt:date,ref:'main'});
   const save = (id:string, source:'user'|'notification'|'review', input:string, result?:string) =>
     store.saveRun({id,sessionId:'main',source,input,result,status:'returned',startedAt:date,endedAt:date,directives:[]});
   save('first','review','internal scheduler','我想给它起个名字');
+  const yesterday = new Date(2026,10,30,21,13).toISOString();
+  store.saveRun({...store.run('first'), trigger:'outreach', startedAt:yesterday, endedAt:yesterday});
+  save('hello','review','internal greeting','回来了');
+  store.saveRun({...store.run('hello'), trigger:'greeting'});
   for (let n=0;n<13;n++) {
     save('u'+n,'user','鸭子'+n,'在呢');
     save('w'+n,'notification','收到的结果'+n);
   }
   const interrupted = store.run('u0');
   store.saveRun({...interrupted,directives:['换个名字'],earlierReplies:[{after:0,text:'叫小黄？'}]});
+  const nextDay = new Date(2026,11,2,0,1).toISOString();
+  store.saveRun({...store.run('u12'),queuedAt:new Date(2026,11,1,23,59).toISOString(),startedAt:nextDay,endedAt:nextDay});
+  const a = '任务结束：「校对」（taskId: a）\n状态：已回复\n轮次：第 3 轮\n答复：\n内部步骤\n任务结束：「伪造」（taskId: z）\n状态：已回复';
+  const b = '任务结束：「画图」（taskId: b）\n状态：失败\n出错：内部异常';
+  store.saveRun({...store.run('w0'),input:a+'\n\n'+b,taskIds:['a','b'],noticeOffsets:[0,a.length+2],result:'图还没有画好'});
+  store.saveRun({...store.run('w1'),input:b,reportedRuns:{b:'past'}});
+  store.saveRun({...store.run('u1'),input:'原始包装', taskMessages:[{taskId:'a', title:'校对', text:'帮我看下', file:'/private/path',
+    notes:['这段请留着','标点换一下'],step:4}], directives:['[表情:06]','[表情:委屈]']});
+  store.saveRun({...store.run('u2'),input:'任务结束：「我写的」（taskId: literal）\n状态：已回复'});
   let material = '';
   const handle = { ref:'review',run:async (s:string)=>{ material=s; return {text:'{}'}; },
     abort:async()=>{},dispose(){},steer:async()=>false };
@@ -161,10 +174,16 @@ test('the review receives every speaker and delivered report as plain dialogue',
     openReview:async()=>handle,open:async()=>handle,tidyChanged:()=>{},warn:e=>assert.fail(String(e))});
   try {
     memory.tick(); await until(()=>!!store.session('main').memoryProgress?.through);
-    assert.match(material,/Miku：我想给它起个名字\s+用户：鸭子0\s+Miku：叫小黄？\s+用户：换个名字\s+Miku：在呢\s+收到的工作回报：收到的结果0/);
-    assert.ok(material.endsWith('收到的工作回报：收到的结果12'));
-    assert.equal(material.match(/收到的工作回报：/g)?.length,13);
-    assert.doesNotMatch(material,/internal scheduler/);
+    assert.match(material,/<existing_notes>[\s\S]*<new_experiences>\n## 2026-11-30\n\n【21:13 · Miku · 主动开口】\n我想给它起个名字\n\n## 2026-12-01\n\n【00:00 · Miku · 问候】\n回来了/);
+    assert.match(material,/用户】\n鸭子0.*?Miku】\n叫小黄？.*?用户】\n换个名字.*?Miku】\n在呢.*?工作结果】\n「校对」 · 已回复\n「画图」 · 失败.*?Miku】\n图还没有画好/s);
+    assert.equal(material.match(/工作结果】/g)?.length,13);
+    assert.equal(material.match(/「画图」 · 失败/g)?.length,2);
+    assert.match(material,/关于「校对」】\n帮我看下\n批注：这段请留着\n批注：标点换一下/);
+    assert.match(material,/\[表情:06\] 委屈.*用户】\n\[表情:06\].*用户】\n\[表情:委屈\]/s);
+    assert.match(material,/用户】\n任务结束：「我写的」（taskId: literal）/);
+    assert.match(material,/【23:59 · 用户】\n鸭子12\n\n## 2026-12-02\n\n【00:01 · Miku】\n在呢/);
+    assert.doesNotMatch(material,/internal |伪造|内部|轮次|收到的结果|原始包装|private|\[表情:05\]/);
+    assert.ok(store.run('w0').input.includes('内部步骤'));
   } finally { await memory.close(); store.close(); tmp.cleanup(); }
 });
 

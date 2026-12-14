@@ -29,11 +29,19 @@ export async function checkDiary(window, shot) {
   const month = date.slice(0,7);
   const dir = join(data,'memory','journal');
   mkdirSync(dir,{recursive:true});
-  writeFileSync(join(dir,month+'.md'),'# '+month+'\n\n## 写于 '+date+' 14 时\n\n对面楼的灯一扇一扇亮起来。数到第七扇的时候，有一盏又灭了。\n\n## 写于 '+date+' 22 时\n\n我把它留在了七里面。说不定人家只是去厨房倒杯水。');
-  const reply = text=>request(data,'/diary/comment',{date,diary:'miku',text});
-  await reply('那我这扇，今晚记得也算进去。');
+  const first = '对面楼的灯一扇一扇亮起来。\n数到第七扇的时候，有一盏又灭了。';
+  const second = '我把它留在了七里面。\n说不定人家只是去厨房倒杯水。';
+  writeFileSync(join(dir,month+'.md'),'# '+month+'\n\n## 写于 '+date+' 14 时\n\n'+first.replace('\n','\n\n')+'\n\n## '+date+'\n\n'+second);
+  const comments = ['后来它又亮起来了吗？','亮啦。','那我这扇，今晚记得也算进去。','你这扇我单独数。'];
+  const thread = join(data,'memory','diary',month);
+  mkdirSync(thread,{recursive:true});
+  writeFileSync(join(thread,date.slice(8)+'.miku.jsonl'),comments.map((text,i)=>
+    JSON.stringify({author:i%2?'miku':'user',at:new Date(Date.now()-(comments.length-i)*60000).toISOString(),text})+'\n').join(''));
   await click('[data-open=diary]');
   await until("document.querySelector('.diary-prose')?.textContent.includes('厨房')");
+  assert.equal(await read(query('.diary-prose')+'.innerText'),first+'\n\n'+second);
+  const visibleComments = "[...document.querySelectorAll('.diary-comment')].filter(row=>row.checkVisibility()).map(row=>row.lastElementChild.textContent)";
+  assert.deepEqual(await read(visibleComments),comments);
   const pose = 'mikuCheck.scene().camera';
   const arrive = name => until(pose+'.target==="'+name+'" && '+pose+'.arrived');
   await arrive('portrait');
@@ -61,9 +69,18 @@ export async function checkDiary(window, shot) {
   await until("mikuCheck.scene().action==='typing'");
   await frame('diary-focus');
   await click('[data-focus=end]');
-  await fill('.diary-reply input','留住草稿');
-  await read(`window.draftField=document.querySelector('.diary-reply input');
+  const field = '.diary-reply textarea';
+  const draft = '留住草稿\n第二行';
+  const widthBefore = await read(query(field)+'.clientWidth');
+  assert.ok(await read(query('.diary-reply button')+'.hidden'));
+  await fill(field,draft);
+  await read(`window.draftField=document.querySelector('${field}');
     draftField.focus();draftField.setSelectionRange(1,3)`);
+  assert.equal(await read('draftField.clientWidth'),widthBefore);
+  assert.ok(await read('draftField.clientHeight > parseFloat(getComputedStyle(draftField).lineHeight)'));
+  for (const flag of ['shiftKey','isComposing']) {
+    assert.ok(await read(`draftField.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true,${flag}:true}))`));
+  }
   const other=await read("new Intl.DateTimeFormat('sv-SE').format(new Date(Date.now()-2*86400000))");
   await request(data,'/diary',{date:other,text:'另一页更新',expected:''});
   await wait(300);
@@ -78,13 +95,16 @@ export async function checkDiary(window, shot) {
     window.dispatchEvent(new Event('focus'))`);
   assert.equal(await read(query('.diary-nav input')+'.max'),date);
   await click('[data-next]');
-  await until(query('.diary-reply input')+'?.value==="留住草稿"');
+  await until(query(field)+'?.value==='+JSON.stringify(draft));
   await click('.diary-reply button');
-  await until("document.querySelectorAll('.diary-comment').length===2");
-  await reply('我等会儿回来。');
-  await click('[data-earlier]');
-  await until("document.querySelectorAll('.diary-comment').length===3");
-  await click('[data-earlier]');
+  await until(visibleComments+'.length===5');
+  await fill(field,'我等会儿回来。');
+  await read(query(field)+".dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true}))");
+  await until(visibleComments+'.length===6');
+  assert.deepEqual(await read(visibleComments),[...comments,draft,'我等会儿回来。']);
+  assert.equal((await request(data,'/diary?diary=miku&date='+date)).comments.at(-2).text,draft);
+  await request(data,'/diary/comment',{date,diary:'miku',text:'我回来了。'});
+  await until(visibleComments+'.length===7');
   await click('[data-write]');
   await fill('.diary textarea','今天录琴多收了两秒雨声。');
   await click('[data-author=miku]');
@@ -118,6 +138,11 @@ export async function checkDiary(window, shot) {
   await wait(500);
   await shot('diary-min');
   assert.ok(await read('(()=>{const page=document.querySelector(".diary");return page.scrollWidth<=page.clientWidth && page.scrollHeight<=page.clientHeight+1})()'));
+  await fill(field,'a'.repeat(600));
+  assert.ok(await read(`(()=>{const page=document.querySelector('.diary-page'), input=document.querySelector('${field}');
+    return page.scrollWidth<=page.clientWidth && input.form.getBoundingClientRect().bottom<=page.getBoundingClientRect().bottom+1 &&
+      input.scrollHeight>input.clientHeight &&
+      input.clientHeight<=4*parseFloat(getComputedStyle(input).lineHeight)+1})()`));
   const earlier=await read(`(()=>{const picker=document.querySelector('.diary-nav input');
     picker.stepDown(7);picker.dispatchEvent(new Event('change'));return picker.value})()`);
   await click('[data-write]');

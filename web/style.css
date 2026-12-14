@@ -571,22 +571,32 @@ body.offline #comp{opacity:.6}
 .diary-nav button:disabled{opacity:.28;cursor:default}
 .diary-nav label{position:relative;white-space:nowrap}
 .diary-nav label input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;min-width:0}
-.diary-nav label:focus-within{outline:1px solid var(--teal-ink)}
+.diary-nav label:focus-within{box-shadow:0 2px var(--teal-ink)}
 .diary-page{flex:1;min-height:0;overflow-y:auto;overflow-wrap:anywhere;padding-right:.7rem;margin-right:-.7rem}
-.diary-page:has(textarea){display:flex;flex-direction:column;gap:1rem}
-.diary-prose,.diary-page textarea{white-space:pre-wrap;letter-spacing:.025em;font:400 max(14px,1.28rem)/2 "Noto Serif SC","Songti SC","SimSun",serif}
-.diary-page textarea{display:block;flex:1;width:100%;min-height:6em;resize:none;border:0;padding:0;background:none;color:inherit}
+.diary-page:has(>textarea){display:flex;flex-direction:column;gap:1rem}
+.diary-prose,.diary-page>textarea{white-space:pre-wrap;letter-spacing:.025em;font:400 max(14px,1.28rem)/2 "Noto Serif SC","Songti SC","SimSun",serif}
+.diary-prose p{margin:0}
+.diary-prose p+p{margin-top:1em}
+.diary-page>textarea{display:block;flex:1;width:100%;min-height:6em;resize:none;border:0;padding:0;background:none;color:inherit;caret-color:var(--teal-ink)}
+.diary-page>textarea:focus{box-shadow:inset 0 -2px var(--teal-ink)}
+@media (forced-colors:none){#ws .diary-page textarea:focus-visible{outline:none}}
 .diary-latest{white-space:pre-wrap;max-height:35%;overflow:auto;color:var(--paper-mid)}
 .diary-actions{display:flex;align-items:center;justify-content:space-between;padding:.4rem .1rem}
 .diary-actions button:disabled{opacity:.44;cursor:default}
-.diary-comments{margin-top:2rem;padding-top:1.5rem;border-top:1px solid var(--paper-line)}
-.diary-comment,.diary-reply{display:flex;align-items:flex-start;gap:.88em;margin-bottom:.95em;line-height:1.8;white-space:pre-wrap}
+.diary-comments{margin-top:1.75rem;padding-top:1.45rem;border-top:1px solid var(--paper-line);display:flex;flex-direction:column;gap:.93em}
+.diary-comment{display:flex;align-items:flex-start;gap:.87em;line-height:1.75;white-space:pre-wrap}
 .diary-comment .av{width:max(22px,2rem);height:max(22px,2rem);box-shadow:none}
-.diary-reply{align-items:center;margin:.3rem .2rem}
-.diary-reply input{flex:1;min-width:0;border:0;background:none;color:inherit;font:inherit;padding:.36rem 0}
-.diary-reply input::placeholder{color:var(--paper-faint)}
-.diary [data-earlier],.diary-empty{color:var(--paper-faint);margin:0 0 1em}
-.diary button:enabled:hover,.diary-reply button,.diary [data-save]{color:var(--teal-ink)}
+.diary-comment+.diary-reply{margin-top:.4em}
+.diary-reply{position:relative}
+.diary-reply label{display:block;cursor:text;padding:.8em 3.4em .8em 1em;border-radius:.8em;background:#faf5eb;transition:background-color .16s,box-shadow .16s}
+.diary-reply textarea{display:block;width:100%;resize:none;field-sizing:content;max-height:4lh;padding:0;border:0;background:none;color:inherit;caret-color:var(--teal-ink);font:inherit;line-height:1.6}
+.diary-reply textarea::placeholder{color:var(--paper-faint);opacity:.94}
+.diary-reply label:focus-within{background:#fffcf4;box-shadow:inset 0 0 0 1.5px var(--teal-ink)}
+.diary-empty{color:var(--paper-faint);margin:0 0 1em}
+.diary button:enabled:hover,.diary [data-save]{color:var(--teal-ink)}
+.diary-reply button{position:absolute;right:max(9px,.53em);bottom:.53em;width:2.14em;height:2.14em;display:grid;place-items:center;border-radius:50%;background:var(--teal-ink);color:#fffcf4}
+.diary .diary-reply button:enabled:hover{background:#205e56;color:#fffcf4}
+.diary-reply button .i{width:1.15em;height:1.15em;stroke-width:1.7}
 .diary .bad{margin:.5rem 0 0}
 
 /* Focus uses the same clock as the in-room CRT. */
@@ -808,7 +818,7 @@ pre.wrap .diff-line i{width:2.6rem;padding-right:.6rem;text-indent:0;color:var(-
     opacity:0;pointer-events:none;transition:opacity 90ms,display 90ms allow-discrete,overlay 90ms allow-discrete
   }
   @keyframes unfold{from{opacity:.15;scale:.965}}
-  #chat-latest,#ctx,.focus-panel details[open]>:not(summary){animation:reveal .14s var(--ease-out)}
+  #chat-latest,#ctx,.diary-reply button,.focus-panel details[open]>:not(summary){animation:reveal .14s var(--ease-out)}
   @keyframes reveal{from{opacity:.2;translate:0 .3rem}}
 }
 @media (prefers-reduced-motion:reduce){

@@ -4,14 +4,20 @@ import { localTime } from './life.js';
 
 export interface DiaryUpdate extends DiaryPage { at:string; newComments:number[]; edited:boolean }
 
+// A comment on an old page can be years apart from both the page and this review.
+function diaryTime(at: string) {
+  const date = new Date(at);
+  return date.getFullYear() + ' 年 ' + localTime(date);
+}
+
 export function diaryMaterial(pages: DiaryUpdate[], completeDays?: ReadonlySet<string>) {
   const entries: { at:string; text:string }[] = [];
   for (const {date,diary,text,at,edited,comments,newComments} of pages) {
     const page = (diary === 'user' ? '对方' : '你') + '的日记 · ' + date;
-    if (edited) entries.push({at,text:'【'+page+' · 本次新增或更新于 '+localTime(new Date(at))+'】\n'+text});
+    if (edited) entries.push({at,text:'【'+page+' · 本次新增或更新于 '+diaryTime(at)+'】\n'+text});
     const line = (i:number) => {
       const item = comments[i]!;
-      return (item.author === 'miku' ? '你' : '对方')+'（'+localTime(new Date(item.at))+'）：'+item.text;
+      return (item.author === 'miku' ? '你' : '对方')+'（'+diaryTime(item.at)+'）：'+item.text;
     };
     // Only new user comments are events. Intervening replies belong with the next user comment.
     let start=0;

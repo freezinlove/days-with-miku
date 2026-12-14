@@ -215,9 +215,4 @@ export function focusInput(input: { environment: string; node: FocusNode; todayM
   return [input.environment, lead, casual].join('\n\n');
 }
 
-/** Material label for her own time inside a review. */
-export function ownTimeMaterial(at: Date, summary: string) {
-  return `【我自己的时间，${localTime(at)}】\n${summary.trim()}`;
-}
-
 export const outreachOpening = `这回是我先开口。我挑一件最近没和对方聊过的新鲜事来说，可以是我自己在意的、从笔记或别的事联想开去的，也可以是想问问对方的。刚聊过的话题和正在做的事不再拿出来说，整理里「最近聊过的话题」列的也算刚聊过，我自己前几次主动说起的事也算。要是想一起做点什么，我先把主意说出来，等对方愿意了再动手。`;

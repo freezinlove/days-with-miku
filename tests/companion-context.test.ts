@@ -221,13 +221,14 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     offset += 61_000;
     work.backgroundTick();
     await until(() => !!work.getSession(id).memoryProgress?.through, 8000);
-    assert.ok(review.includes('用户：DB_INPUT'));
+    assert.ok(review.includes('用户】\nDB_INPUT'));
     assert.ok(!review.includes('ENVIRONMENT_NOT_IN_SUMMARY'));
-    assert.ok(review.includes('收到的工作回报：' + notice));
-    assert.ok(!review.includes('用户：' + notice));
-    assert.ok(review.includes('用户：' + literal));
-    assert.ok(review.includes('用户：' + panel));
-    assert.ok(review.includes('用户：' + steeredPanel));
+    assert.ok(review.includes('工作结果】\n收到工作回报'));
+    assert.ok(!review.includes(notice));
+    assert.ok(review.includes('用户】\n' + literal));
+    assert.ok(review.includes('用户 · 关于「作品」 · 有附件】\n' + panelWords));
+    assert.ok(review.includes('用户 · 关于「作品」 · 有附件】\nSTEERED_PANEL'));
+    assert.doesNotMatch(review,/test-task|panel-material\.txt|ATTACHMENT_TEXT|OUTREACH_PRIVATE_MATERIAL/);
     assert.ok(!review.includes('PI_ONLY_INPUT'));
     assert.ok(review.includes('RECENT_FOREGROUND_' + long));
     assert.ok(!review.includes('阈值整理'));
@@ -265,7 +266,8 @@ test('personal notes and journal excerpts stay fixed until successful idle or Pi
     await work.wait(id);
     assert.equal(work.getRun(runId).status, 'returned');
   };
-  const lastSystem = () => prompt(f.requests.findLast(request => prompt(request) !== contextSummaryPrompt)!);
+  // The background reviewer can finish after the foreground request on reopen.
+  const lastSystem = () => prompt(f.requests.findLast(request => prompt(request).includes('fixture companion'))!);
   try {
     mkdirSync(notebooks, { recursive: true });
     writeFileSync(page, 'SELF_AT_OPEN');

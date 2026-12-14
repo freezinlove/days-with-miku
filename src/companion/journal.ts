@@ -1,12 +1,22 @@
 // Use the same heading offsets for the desktop page, appending and the model's snapshot.
-// Legacy hours on one date belong to the same day.
+// A legacy hour (second capture) marks one entry, not the whole day.
 export function journalSections(month: string) {
-  return [...month.matchAll(/^##[ \t]+(?:写于[ \t]+)?(\d{4}-\d{2}-\d{2})(?:[ \t]+\d{1,2}[ \t]*时)?[ \t]*\r?$/gm)];
+  return [...month.matchAll(/^##[ \t]+(?:写于[ \t]+)?(\d{4}-\d{2}-\d{2})(?:[ \t]+(\d{1,2})[ \t]*时)?[ \t]*\r?$/gm)];
+}
+
+export function journalEntry(text: string) {
+  return text.split(/\r\n?|\n/).filter(line => line.trim()).join('\n');
 }
 
 export function journalDay(month: string, date: string) {
   const headers = journalSections(month);
-  return headers.flatMap((h,i) => h[1] === date ? [month.slice(h.index + h[0].length,headers[i+1]?.index).trim()] : []).join('\n\n');
+  const sections: string[] = [];
+  for (const [i, header] of headers.entries()) {
+    if (header[1] !== date) continue;
+    const text = month.slice(header.index + header[0].length,headers[i+1]?.index).trim();
+    if (text) sections.push(header[2] ? journalEntry(text) : text);
+  }
+  return sections.join('\n\n');
 }
 
 const journalBudget = 4000;
@@ -37,8 +47,10 @@ export function journalExcerpt(month: string, referencedDays: readonly string[] 
   const heading = last ? '## ' + last + '\n\n' : '';
   const body = last ? journalDay(month,last) : month.trim();
   let start = tailStart(body, journalBudget - heading.length);
-  // Keep complete paragraphs unless the final paragraph alone exceeds the budget.
+  // Prefer whole entries, then whole paragraphs within an oversized last entry.
   if (start) {
+    const line = body.indexOf('\n',start-1);
+    if (line >= 0) start = line+1;
     for (const gap of body.matchAll(/\r?\n[ \t]*\r?\n/g)) {
       const next = gap.index + gap[0].length;
       if (next >= start) { start = next; break; }

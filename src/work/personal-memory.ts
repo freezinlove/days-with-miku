@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { Diary, replaceNote } from './diary.js';
 import { join } from 'node:path';
-import { diaryMaterial, diaryTools, ownTimeMaterial, PersonalNotes } from '../companion/index.js';
+import { diaryMaterial, diaryTools, PersonalNotes, reviewConversation, reviewMaterial } from '../companion/index.js';
+import { reviewNotice } from './notices.js';
 import type { AppTool, ExecutionSession } from '../harness/index.js';
 import type { WorkStore } from './store.js';
 import type { RunRecord, SessionRecord } from './types.js';
@@ -9,22 +10,6 @@ import type { RunRecord, SessionRecord } from './types.js';
 type Progress = NonNullable<SessionRecord['memoryProgress']>;
 const minute = 60_000;
 const hour = 60 * minute;
-
-function conversation(run: RunRecord) {
-  const lines: { at: string; text: string }[] = [];
-  const add = (text: string, at = run.startedAt) => lines.push({ at, text });
-  if (run.source === 'user') add('用户：' + run.input);
-  if (run.source === 'notification') add('收到的工作回报：' + run.input);
-  const replies = [...run.earlierReplies ?? []];
-  if (run.result) replies.push({ after:run.replyAfter ?? run.directives.length, text:run.result });
-  for (let i = 0; i <= run.directives.length; i++) {
-    if (i) add('用户：' + run.directives[i - 1]!);
-    for (const reply of replies) {
-      if (Math.min(reply.after,run.directives.length) === i) add('Miku：' + reply.text, reply === replies.at(-1) && run.result ? run.endedAt : run.startedAt);
-    }
-  }
-  return lines;
-}
 
 export class WorkMemory {
   readonly diary: Diary;
@@ -88,10 +73,12 @@ export class WorkMemory {
     const referenced = batch.pages.filter(page=>page.diary==='miku').map(page=>page.date);
     const latest = this.notes.recentJournal(referenced);
     const pages = this.notes.reviewContext(new Date(this.options.now()), aboutYou, latest);
-    const entries = [...runs.flatMap(conversation), ...diaryMaterial(batch.pages,latest?.completeDays), ...ownTime.map(run => ({
-      at: run.endedAt!, text: ownTimeMaterial(new Date(run.endedAt!), run.result ?? ''),
-    }))].sort((a, b) => a.at.localeCompare(b.at));
-    const material = [pages, ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
+    const material = reviewMaterial(pages, [
+      // At the same timestamp, a finished activity precedes the next message.
+      ...ownTime.map(run => ({ at:run.endedAt!, label:'自己的时间', text:run.result ?? '' })),
+      ...runs.flatMap(run => reviewConversation(run, run.source === 'notification' ? reviewNotice(run) : [])),
+      ...diaryMaterial(batch.pages, latest?.completeDays),
+    ]);
     const handle = await this.options.openReview(this.notes.dir, aboutYou, diaryTools(batch));
     this.reviewer = handle;
     try {

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DiaryAuthor, DiaryComment, DiaryPage, DiaryReply } from '../protocol.js';
-import { journalDay, journalSections, type DiaryUpdate } from '../companion/index.js';
+import { journalDay, journalEntry, journalSections, type DiaryUpdate } from '../companion/index.js';
 import type { WorkStore } from './store.js';
 
 function localDate(now: number) {
@@ -151,7 +151,7 @@ export class Diary {
   append(text:string) {
     this.recover();
     const date = localDate(this.now()), path = this.month(date);
-    const body = content(text);
+    const body = journalEntry(content(text));
     if (/^#{1,2}\s/m.test(body)) throw new Error('只提供正文，月份和日期标题由程序添加。');
     const publication = digest(JSON.stringify(['journal',date,body]));
     if (this.published().includes(publication)) return;
@@ -160,7 +160,7 @@ export class Diary {
     const last = headers.findLastIndex(h=>h[1]===date);
     const end = last < 0 ? month.length : headers[last+1]?.index ?? month.length;
     const eol = month.includes('\r\n') ? '\r\n' : '\n';
-    const entry = (last < 0 ? '## '+date+'\n\n' : '') + body;
+    const entry = (last < 0 || headers[last]![2] ? '## '+date+'\n\n' : '') + body;
     const result=month.slice(0,end).trimEnd()+eol+eol+entry.replace(/\r?\n/g,eol)+eol+(end<month.length ? eol+month.slice(end) : '');
     this.saveFile({date,diary:'miku',at:new Date(this.now()).toISOString()},result,publication);
   }

@@ -11,7 +11,7 @@ function day(offset = 0, date = new Date()) {
 export function diaryPanel({ api, store }) {
   const drafts = new Map(), replies = new Map();
   return { render(el) {
-    let date = day(), author = 'miku', editing = false, expanded = false, page;
+    let date = day(), author = 'miku', editing = false, page;
     let ticket = 0, closed = false, saving = false;
     el.innerHTML = `<div class="diary">
       ${header({title:'日记',right:'<button class="ib" data-write aria-label="写日记" title="写日记">'+icon('edit')+'</button>'})}
@@ -36,7 +36,7 @@ export function diaryPanel({ api, store }) {
     }
     function navigate(next, who, write = false) {
       const direction = next !== date ? (next > date ? 1 : -1) : who !== author ? (who === 'user' ? 1 : -1) : 0;
-      date = next; author = who; editing = write; expanded = false;
+      date = next; author = who; editing = write;
       page = null;
       body.replaceChildren(); body.scrollTop = 0;
       problem();
@@ -57,12 +57,12 @@ export function diaryPanel({ api, store }) {
         if (closed || id !== ticket) return;
         if (editing && $('textarea')) return;
         if (page && page.text===result.text && JSON.stringify(page.comments)===JSON.stringify(result.comments)) return;
-        const input = $('.diary-reply input');
+        const input = $('.diary-reply textarea');
         const focused = input && input === document.activeElement;
         page = result;
         draw();
         turnPage(body, direction);
-        const restored = $('.diary-reply input');
+        const restored = $('.diary-reply textarea');
         if (focused && restored) {
           restored.focus({ preventScroll:true });
           restored.setSelectionRange(input.selectionStart,input.selectionEnd);
@@ -93,27 +93,34 @@ export function diaryPanel({ api, store }) {
         } else enable();
         input.focus({preventScroll:true});
       } else {
-        const comments = page.comments;
-        body.innerHTML = page.text.trim() ? `<div class="diary-prose">${esc(page.text)}</div>
+        const prose = author === 'miku' ? esc(page.text) : page.text.split(/\r?\n\r?\n/).map(p=>`<p>${esc(p)}</p>`).join('');
+        body.innerHTML = page.text.trim() ? `<div class="diary-prose">${prose}</div>
           <div class="diary-comments">
-            ${comments.length>2 ? `<button data-earlier aria-expanded="${expanded}">${expanded ? '收起较早留言' : '展开前面 '+(comments.length-2)+' 条留言'}</button>` : ''}
-            ${comments.slice(expanded ? 0 : -2).map(c=>`<div class="diary-comment">
+            ${page.comments.map(c=>`<div class="diary-comment">
               <span class="av ${c.author==='user'?'you':''}" role="img" aria-label="${c.author==='user'?'我':'Miku'}"></span><span>${esc(c.text)}</span>
             </div>`).join('')}
-          </div>
-          <form class="diary-reply"><input aria-label="写留言" placeholder="写留言…" autocomplete="off"><button>发送</button></form>`
+            <form class="diary-reply">
+              <label><textarea rows="1" aria-label="写留言" placeholder="写下留言…" autocomplete="off"></textarea></label>
+              <button aria-label="发送留言">${icon('send')}</button>
+            </form>
+          </div>`
           : `<p class="diary-empty">${author==='user'?'这一天还空着。':'这一天，她没有落笔。'}</p>`;
         const form = $('form');
         if (form) {
-          const input = form.querySelector('input'), send = form.querySelector('button');
+          const input = form.querySelector('textarea'), send = form.querySelector('button');
           input.value = replies.get(key()) || '';
           send.hidden = !input.value.trim(); send.disabled = saving;
           input.oninput = () => {
             if (input.value) replies.set(key(),input.value); else replies.delete(key());
             send.hidden = !input.value.trim();
+            form.scrollIntoView({block:'nearest'});
+          };
+          input.onkeydown = e => {
+            if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+            e.preventDefault();
+            form.requestSubmit();
           };
           form.onsubmit = e => { e.preventDefault(); if (input.value.trim()) save(false,{text:input.value}); };
-          if ($('[data-earlier]')) $('[data-earlier]').onclick = ()=>{ expanded = !expanded; draw(); $('[data-earlier]').focus({preventScroll:true}); };
         }
       }
       body.scrollTop = top;
