@@ -435,6 +435,19 @@ const illustratedDaylight = `
       return mix(mix(shadow, mid, weights.x), lit, weights.y);
     }
 
+    #ifdef DAYLIGHT_D2
+      // Face and body share pigments. Their shapes still determine the light bands.
+      vec3 skinPalette(vec2 weights) {
+        #ifdef NIGHT_CEL
+          return palette(${swatch(0x8e6591)}, ${swatch(0xd49594)}, ${swatch(0xffce9e)}, weights);
+        #elif defined(SUNSET_WINDOW)
+          return palette(${swatch(0xc88081)}, ${swatch(0xfcc398)}, ${swatch(0xffdd94)}, weights);
+        #else
+          return palette(${swatch(0xc397aa)}, ${swatch(0xeec5bf)}, ${swatch(0xffe1c5)}, weights);
+        #endif
+      }
+    #endif
+
     #if defined(DAYLIGHT_D2) && (defined(CHARACTER_FACE) || defined(SHOULDER_SHADOW))
       // The upper neck and its base are split between the face and body meshes.
       float neckMask(vec3 p) {
@@ -537,6 +550,16 @@ const illustratedDaylight = `
           color = mix(color, ${swatch(0xacfff1)}, max(0.68*sheen, 0.84*rim));
         #endif
         return mix(shaded, color, coverage);
+      #elif defined(PMX_SCLERA)
+        // Preserve the artist's blue-grey upper lid shadow on face_z2b.
+        #ifdef NIGHT_CEL
+          vec3 ivory = ${swatch(0xe3e9ef)};
+        #elif defined(SUNSET_WINDOW)
+          vec3 ivory = ${swatch(0xffefd9)};
+        #else
+          vec3 ivory = ${swatch(0xf4f7fc)};
+        #endif
+        return mix(shaded, paint * ivory, .80);
       #elif defined(PMX_SKIN)
         #ifdef DAYLIGHT_D2
           #ifdef CHARACTER_FACE
@@ -554,16 +577,25 @@ const illustratedDaylight = `
               // Preserve the authored nose/mouth fade without projecting the
               // hard PMX light threshold across the front of the face.
               weights.y=.68*smoothstep(.34,1.,band);
-              vec3 color = palette(${swatch(0x8e6591)}, ${swatch(0xd49594)}, ${swatch(0xffce9e)}, weights);
+            #endif
+            vec3 color = skinPalette(weights);
+            #ifdef NIGHT_CEL
               color+=vec3(.002,.033,.072)*screenSide*(1.-shade);
-            #elif defined(SUNSET_WINDOW)
-              vec3 color = palette(${swatch(0xc88081)}, ${swatch(0xfcc398)}, ${swatch(0xffdd94)}, weights);
-            #else
-              vec3 color = palette(${swatch(0xc397aa)}, ${swatch(0xeec5bf)}, ${swatch(0xffe1c5)}, weights);
             #endif
           #else
             vec2 weights = vec2(celStep(-0.43, 0.34, reflected), celStep(0.74, 0.18, band));
-            #ifdef NIGHT_CEL
+            #if defined(CHARACTER_VOLUME) && defined(SHOULDER_SHADOW)
+              // Match the face under each key light while retaining occlusion
+              // under the collar, sleeves and between the fingers.
+              #ifdef NIGHT_CEL
+                weights.y *= .64;
+              #elif defined(SUNSET_WINDOW)
+                weights.x = mix(.54, 1., weights.x);
+              #else
+                weights.x = mix(.61, 1., weights.x);
+              #endif
+              vec3 color = skinPalette(weights);
+            #elif defined(NIGHT_CEL)
               vec3 color = palette(${swatch(0x925a83)}, ${swatch(0xc98483)}, ${swatch(0xe7af87)}, weights);
             #elif defined(SUNSET_WINDOW)
               vec3 color = palette(${swatch(0xda8c80)}, ${swatch(0xfaba8b)}, ${swatch(0xffcf88)}, weights);
@@ -596,7 +628,11 @@ const illustratedDaylight = `
         // Preserve the authored expression, brows and the markings on the arm.
         float skin = smoothstep(0.36, 0.8, paint.r) * smoothstep(0.18, 0.65, paint.g);
         color = mix(color, ${swatch(0xfff2da)}, 0.7 * rim);
-        return mix(shaded, color * min(vec3(1.), paint / ${swatch(0xf8ebdb)}), coverage * skin);
+        vec3 pigment = min(vec3(1.), paint / ${swatch(0xf8ebdb)});
+        #if defined(CHARACTER_VOLUME) && defined(SHOULDER_SHADOW)
+          pigment = mix(pigment, vec3(1.), .52 * skin * (1. - neckMask(bindPosition)));
+        #endif
+        return mix(shaded, color * pigment, coverage * skin);
       #elif defined(PMX_EYE)
         float blue = smoothstep(0.015, 0.19, paint.b - paint.r);
         vec3 iris = mix(${swatch(0x10306b)}, ${swatch(0x50e9f7)}, smoothstep(0.02, 0.58, paint.g));
@@ -923,7 +959,7 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
       #if defined(PMX_HAIR)
         float edgeLight=smoothstep(.68,.91,grazing)*smoothstep(.08,.58,windowFace);
         surface*=mix(vec3(.345,.43,.47),vec3(.66,.77,.84),edgeLight);
-      #elif defined(CHARACTER_VOLUME) && defined(CHARACTER_FACE)
+      #elif defined(CHARACTER_VOLUME) && (defined(CHARACTER_FACE) || defined(SHOULDER_SHADOW))
         surface*=mix(vec3(.603,.641,.745),vec3(.545,.582,.708),neckMask(bindPosition));
       #elif defined(CHARACTER_VOLUME) && defined(PMX_SKIN)
         surface*=vec3(.545,.582,.708);
@@ -931,7 +967,7 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
         surface*=vec3(.458,.53,.64);
       #elif defined(PMX_SKIN)
         surface*=vec3(.38,.44,.56);
-      #elif defined(PMX_EYE)
+      #elif defined(PMX_EYE) || defined(PMX_SCLERA)
         surface*=vec3(.72,.79,.86);
       #elif defined(DAYLIGHT_FABRIC)
         surface*=mix(vec3(.26,.34,.42),vec3(.395,.465,.55),band);
@@ -945,7 +981,16 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
         surface*=vec3(.52,.58,.65);
       #endif
     #endif
-    gl_FragColor = vec4(surface, opacity);` + colorOutput;
+    gl_FragColor = vec4(surface, opacity);
+    #include <colorspace_fragment>
+    #ifdef SHOULDER_PRINT
+      // The solid red stroke in v4_tr has alpha 161/255. Preserve its original
+      // display colour, and use the softer texels as coverage over the skin.
+      const float stroke = 161. / 255.;
+      gl_FragColor.rgb /= max(stroke, opacity);
+      gl_FragColor.a = min(1., opacity / stroke);
+    #endif
+  }`;
 
 const nightMaterialDefines = {
   'hair_shd.png': {PMX_HAIR:1},
@@ -953,15 +998,20 @@ const nightMaterialDefines = {
   'eye_shd.png': {PMX_EYE:1},
 };
 
-export function characterMaterial(spec, maps, lighting, {faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, bakedNight=false, characterVolume=false, characterLook, crown, softenShirtShadow, refineShoulderShadow, alphaCutout}) {
-  const transparent = !alphaCutout && spec.alpha < 0.98;
+export function characterMaterial(spec, maps, lighting, {
+  faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, bakedNight=false,
+  characterVolume=false, characterLook, crown, sclera=false, shoulderPrint=false,
+  softenShirtShadow, refineShoulderShadow, alphaCutout,
+}) {
+  const transparent = shoulderPrint || (!alphaCutout && spec.alpha < 0.98);
   const windowCel = daylightCharacter && characterLook === 'd2';
   const cel = windowCel || (daylightCharacter && characterLook === 'cel');
   const illustrated = cel || (daylightCharacter && characterLook === 'clear');
   const colorBands = daylightCharacter && characterLook === 'bands';
   const midtone = colorBands || (daylightCharacter && characterLook === 'midtone');
   const material = new T.ShaderMaterial({
-    defines:{...nightMaterialDefines[spec.shd], ...(faceShadowFade && {CHARACTER_FACE:1}),
+    defines:{...(sclera ? {PMX_SCLERA:1} : nightMaterialDefines[spec.shd]),
+      ...(faceShadowFade && {CHARACTER_FACE:1}), ...(shoulderPrint && {SHOULDER_PRINT:1}),
       ...(daylight && {DAYLIGHT_WINDOW:1}),
       ...(sunset && {SUNSET_WINDOW:1}),
       ...(nightCel && {NIGHT_CEL:1}),

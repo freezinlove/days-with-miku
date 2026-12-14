@@ -172,12 +172,15 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
       mesh.receiveShadow = true; continue;
     }
     if (!spec.alpha) {mesh.visible=false; continue;}
-    const isFace = ['face','face_z','face_z2','face_z2b'].some(name=>specs[name]===spec);
+    const eyeWhite = spec === specs.face_z2 || spec === specs.face_z2b;
+    const isFace = spec === specs.face || spec === specs.face_z || (eyeWhite && !characterVolume);
     const crown = spec === specs.hair || spec === specs.hair_b;
     const {material, depth} = characterMaterial(spec, maps, lighting, {
       faceShadowFade: isFace ? faceShadowFade : null,
       daylight, daylightCharacter, sunset, nightCel, bakedNight, characterLook:look,
       crown, characterVolume,
+      sclera: characterVolume && eyeWhite,
+      shoulderPrint: characterVolume && spec === specs.bo_tr,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,
       alphaCutout: spec === specs.sode_tr,
