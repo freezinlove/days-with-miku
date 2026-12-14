@@ -104,6 +104,8 @@ def main():
     parser.add_argument("--lighting",choices=("daylight","dusk"),default="daylight")
     parser.add_argument("--output",type=Path,help="Destination for the local preview overlay")
     parser.add_argument("--reuse-captures",action="store_true",help="Assemble from completed captures and UV bake in the work directory")
+    parser.add_argument("--reuse-night-lighting",action="store_true",
+                        help="Keep the existing night lamps, irradiance, and exterior when tuning desk shadows")
     parser.add_argument("--desk-finishes",action="store_true",help="Bake the four daytime desk samples on the existing atlas")
     parser.add_argument("--pegboard-finishes",action="store_true",help="Include the desk samples and both daylight pegboards")
     parser.add_argument("--room-finishes",action="store_true",help="Include both boards, the desk, chair, walls, noticeboard and cabinets")
@@ -116,6 +118,8 @@ def main():
     sunset=opt.sunset_from is not None
     night_cel=opt.night_from is not None
     relight=sunset or night_cel
+    if opt.reuse_night_lighting and not (night_cel and opt.reuse_captures):
+        parser.error("--reuse-night-lighting requires --night-from and --reuse-captures")
     if relight:
         source=(opt.night_from or opt.sunset_from).resolve()
         if opt.output is None or opt.output.resolve()==source:
@@ -156,18 +160,24 @@ def main():
         base_room=room
         room=work/f"{opt.lighting}-room"
         room.mkdir(exist_ok=True)
+        if opt.reuse_night_lighting:
+            verify_layout(base_room,room)
+            for name in ("night-irradiance.npy","night-direct.npy","night-sources.json"):
+                if not (room/name).is_file():
+                    parser.error(f"Missing cached {name}. Rerun without --reuse-night-lighting.")
         for name in ("geometry.npz","objects.json","surface-uv.npz","keyboard-bare.png",
                      "exterior.json",*(f"outside-{i}.npz" for i in range(6))):
             shutil.copyfile(base_room/name,room/name)
-        for mode in ("settings","clouds","exterior-layers"):
-            capture(opt.blender,mode,settings if mode=="settings" else room,opt.lighting)
+        if not opt.reuse_night_lighting:
+            for mode in ("settings","clouds","exterior-layers"):
+                capture(opt.blender,mode,settings if mode=="settings" else room,opt.lighting)
     if opt.desk_finishes:
         capture(opt.blender,"desk-finishes",room,opt.lighting)
     if opt.pegboard_finishes:
         capture(opt.blender,"pegboard-finishes",room,opt.lighting)
     if opt.cabinet_b:
         capture(opt.blender,"cabinet-b",room,opt.lighting)
-        if night_cel:
+        if night_cel and not opt.reuse_night_lighting:
             subprocess.run([opt.blender,"-b","--disable-autoexec",str(ART/"scene/dayswithmiku.blend"),
                             "--python-exit-code","19","-P",str(ART/"tools/night-irradiance.py"),
                             "--",str(room)],cwd=ROOT,check=True)
@@ -205,11 +215,13 @@ def main():
     Image.open(room/"keyboard-bare.png").convert("RGB").save(dst/"keyboard-bare.webp",quality=97,method=4)
     if relight:
         if night_cel:
-            from daylight_props import finish_night
+            from daylight_props import finish_night, DESK_TOP
             finish_night(dst,room)
             original["nightCel"]=True
             original["nightVolume"]=True
             original["nightSources"]=json.loads((room/"night-sources.json").read_text("utf8"))
+            x,y,w,h=DESK_TOP
+            original["nightSources"]["deskShadowUv"]=[v/2048 for v in (x,y,x+w,y+h)]
         else:
             from daylight_props import finish_sunset
             finish_sunset(dst)

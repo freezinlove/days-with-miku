@@ -69,6 +69,24 @@ def finish_sunset(dst):
         Image.fromarray(sheet).save(path,lossless=True,method=3)
 
 
+DESK_TOP=(503,9,852,510)
+
+
+def desk_visibility(lamp,source):
+    """Return the lamp contribution and the fraction in cast shadow."""
+    from scipy.ndimage import gaussian_filter
+    visibility=np.clip(lamp/np.maximum(source,.05),0,1)
+    # Keep 35% of the old transition centred on the same visibility. On
+    # steep silhouettes allow one texel of antialiasing in the packed atlas.
+    guide=gaussian_filter(visibility,.70,mode="nearest")
+    width=np.maximum(.47*.35,1.85*np.hypot(*np.gradient(guide)))
+    t=np.clip(.5+(guide-.515)/width,0,1)
+    coverage=t*t*(3-2*t)
+    strength=.98*np.clip((source-.18)/.8,0,1)
+    result=np.maximum(0,lamp+strength*source*(coverage-visibility))
+    return result,strength*(1-coverage)
+
+
 def finish_night(dst,room):
     """Combine indirect colour and linear Cycles irradiance in existing charts."""
     from scipy.ndimage import gaussian_filter
@@ -83,16 +101,19 @@ def finish_night(dst,room):
             # bounced colour inside the shadow and outside the direct beam.
             source=gaussian_filter(direct_lamp[sy:sy+h,sx:sx+w],.85,mode="nearest")
             lamp=gaussian_filter(energy[sy:sy+h,sx:sx+w,0],.48,mode="nearest")
-            visibility=np.clip(lamp/np.maximum(source,.05),0,1)
-            t=np.clip((visibility-.28)/.47,0,1)
-            coverage=t*t*(3-2*t)
-            strength=.79*np.clip((source-.18)/.8,0,1)
-            field[:,:,0]=np.maximum(0,lamp+strength*source*(coverage-visibility))
+            field[:,:,0],shadow=desk_visibility(lamp,source)
         # R tracks the desk disk, G the long wall light. Their source colours
         # are applied to irradiance, never interpolated into display RGB.
         direct=field @ np.array([[1.,.85,.52],[1.,.735,.29]],np.float32)
         pixels=sheet[y:y+h,x:x+w].astype(np.float32)/255
         ambient=np.where(pixels<=.04045,pixels/12.92,((pixels+.055)/1.055)**2.4)
+        if table:
+            # A cool bounce in the umbra only. Keep the ambient luminance
+            # and let the warm light fade naturally outside the beam.
+            luma=np.array([.2126,.7152,.0722],np.float32)
+            cool=np.array([.70,.77,1.52],np.float32)
+            cool/=cool @ luma
+            ambient+=.30*shadow[:,:,None]*((ambient @ luma)[:,:,None]*cool-ambient)
         signal=ambient+direct*reflectance*gain
         # Soft shoulder for papers and other high-albedo materials.
         over=np.maximum(0,signal-.71)
@@ -157,7 +178,7 @@ def finish_night(dst,room):
                 area=np.s_[y:y+h,x:x+w]
                 sheet[area]=tint(original[area],"paper")
             for box,albedo,gain in (
-                ((503,9,852,510),[.96,.88,.63],.039),     # wood
+                (DESK_TOP,[.96,.88,.63],.039),           # wood
                 ((573,1356,208,201),[.46,.38,.41],.07),  # floor
                 ((335,1066,316,276),[.93,.98,.8],.15),   # side wall
                 ((663,1066,329,276),[1.,.95,.71],.16),   # return wall
@@ -166,7 +187,7 @@ def finish_night(dst,room):
                 ((793,1454,196,99),[.40,.45,.6],.18),
                 ((11,10,470,504),[.35,.19,.21],.19),    # felt
             ):
-                light_chart(sheet,box,albedo,gain,table=box[:2]==(503,9))
+                light_chart(sheet,box,albedo,gain,table=box==DESK_TOP)
             # Printed receivers use their local pigment for the diffuse term.
             for x,y,w,h in ((486,537,602,262),(847,810,316,190),(486,810,349,233),
                             (1100,537,196,259),(612,1582,565,389),(1188,1582,228,264),

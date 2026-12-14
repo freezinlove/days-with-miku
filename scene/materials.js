@@ -31,6 +31,9 @@ const colorOutput = '\n#include <colorspace_fragment>\n}';
 
 const directionalVisibility = `
       uniform float shadowDepthRange;
+      #ifdef DESK_SHADOW
+        uniform vec4 deskShadowUv;
+      #endif
       vec2 shadowDepthSlope() {
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
           vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
@@ -51,7 +54,7 @@ const directionalVisibility = `
           return (depth + dot(vec2(texel) - pixel, depthPerTexel) - blocker) * shadowDepthRange;
         }
       #endif
-      float contactVisibility(vec2 depthSlope) {
+      float contactVisibility(vec2 depthSlope, vec2 uv) {
         #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
           if (!receiveShadow) return 1.;
           vec3 coord = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
@@ -62,6 +65,12 @@ const directionalVisibility = `
           ivec2 edge = ivec2(size) - 1;
           vec2 depthPerTexel = depthSlope / size;
           float depth = coord.z + directionalLightShadows[0].shadowBias;
+          #ifdef DESK_SHADOW
+            // The desktop shares a batch with the back wall. Concentrate
+            // the same 16 samples near the centre only on the desk UV island.
+            bool desk = all(greaterThanEqual(uv,deskShadowUv.xy)) && all(lessThan(uv,deskShadowUv.zw));
+            float total = 0.;
+          #endif
           float occlusion = 0.;
           // The tent weights vary continuously as the receiver moves between texels.
           for (int y = 0; y < 4; ++y) {
@@ -70,9 +79,16 @@ const directionalVisibility = `
               float gap = shadowGap(tap, edge, pixel, depthPerTexel, depth);
               float coverage = smoothstep(0., 0.002, gap) * mix(0.64, 0.19, smoothstep(0.035, 0.29, gap));
               vec2 weight = 2. - abs(vec2(tap) - pixel);
+              #ifdef DESK_SHADOW
+                if (desk) weight *= weight * weight;
+                total += weight.x * weight.y;
+              #endif
               occlusion += weight.x * weight.y * coverage;
             }
           }
+          #ifdef DESK_SHADOW
+            if (desk) return 1. - occlusion / total;
+          #endif
           return 1. - occlusion / 16.;
         #else
           return 1.;
@@ -195,12 +211,13 @@ const softShadow = `
 
 // Surface light is baked in object space. Shadow lookup uses the deformed
 // world position so the same receiver works on the swivel chair and key morphs.
-export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower, exhibit=false, fixture=null, keyboard, printMask, inkColor, shadowDepthRange}) {
+export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower, exhibit=false, fixture=null, deskShadowUv, keyboard, printMask, inkColor, shadowDepthRange}) {
   const defines = {};
   if (chairMap) Object.assign(defines, {CHAIR_SHADOW:1, USE_UV1:1});
   if (cushion) defines.DAYLIGHT_CUSHION = 1;
   if (boardDelta) defines.BOARD_LIGHT = 1;
   if (exhibit) defines.EXHIBIT_LIGHT = 1;
+  if (deskShadowUv) defines.DESK_SHADOW = 1;
   if (fixture) defines.FIXTURE = 1;
   if (keyboard) defines.KEY_SURFACE = 1;
   if (printMask) defines.KEY_INK = 1;
@@ -211,6 +228,7 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
     uniforms:{
       ...T.UniformsUtils.clone(T.UniformsLib.lights), base:{value:base},
       ...(fixture && {deskSource:{value:new T.Vector4(...fixture.desk)},stripSource:{value:new T.Vector4(...fixture.strip)}}),
+      ...(deskShadowUv && {deskShadowUv:{value:new T.Vector4(...deskShadowUv)}}),
       shadowDepthRange:{value:shadowDepthRange}, chairMap:{value:chairMap},
       boardDelta:{value:boardDelta}, boardPower, keyboard:{value:keyboard}, printMask:{value:printMask}, inkColor:{value:inkColor},
     },
@@ -303,9 +321,9 @@ export function surfaceMaterial({base, chairMap, cushion, boardDelta, boardPower
            // A desk-local shadow must fade before the rear cabinet. The
            // cabinet has its own baked contact and strip illumination.
            float deskReach = smoothstep(-1.67,-.78,displayPos.z);
-           vec3 shaded = lit * mix(1.,contactVisibility(depthSlope),deskReach);
+           vec3 shaded = lit * mix(1.,contactVisibility(depthSlope,surfaceUv),deskReach);
         #else
-           vec3 shaded = lit * contactVisibility(depthSlope);
+           vec3 shaded = lit * contactVisibility(depthSlope,surfaceUv);
         #endif
         #ifdef FIXTURE
           // Preserve the visible diffuser as the brightest object. The

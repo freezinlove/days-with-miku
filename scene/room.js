@@ -235,7 +235,8 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
       const [base,boardDelta,chairMap]=await Promise.all([
         tex('surface-'+page+'.webp'),board && tex('board-delta-'+page+'.png'),chair && tex('chair-shadow.webp'),
       ]);
-      return surfaceMaterial({base,boardDelta,chairMap,cushion,boardPower:light,exhibit,fixture:fixture?nightSources:null,shadowDepthRange});
+      return surfaceMaterial({base,boardDelta,chairMap,cushion,boardPower:light,exhibit,
+        fixture:fixture?nightSources:null,deskShadowUv:exhibit && nightSources?.deskShadowUv,shadowDepthRange});
     })());
     mesh.material=await mats.get(matKey);
     mesh.receiveShadow=!part.startsWith('城区')&&part!=='sky';
