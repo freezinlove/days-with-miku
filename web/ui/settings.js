@@ -2,7 +2,7 @@
 // remembers about you), general (music, data, about).
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { turnPage } from './motion.js';
-import { header } from './panel.js';
+import { header, icon } from './panel.js';
 import { connectionForm } from './connections.js';
 import { mountResources } from './resources.js';
 import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
@@ -75,10 +75,10 @@ export function settingsPanel({ api, desktop, music, models, store, showTour }) 
         async general() {
           const [prefs, listing, info] = await Promise.all([desktop.prefs.get(), desktop.music.list(), desktop.app.info()]);
           const volume = Math.round((prefs.volume ?? .3) * 100);
-          pg.innerHTML = `<label class="rng"><span style="text-align:left;color:inherit">音乐</span><input type="range" min="0" max="100" value="${volume}" data-volume><span>${volume}</span></label>
+          pg.innerHTML = `<label class="rng"><span>音乐</span><input type="range" min="0" max="100" value="${volume}" data-volume><span>${volume}</span></label>
             <div class="fld"><label>音乐文件夹</label><div class="row"><input readonly value="${esc(listing.folder)}"><button class="b2" data-folder>更换…</button></div><small>${listing.files.length} 首。CRT 上的歌单来自这里</small></div>
             <div class="fld"><label>数据位置</label><div class="row"><input readonly value="${esc(info.dataDir)}"><button class="b2" data-open-data>打开文件夹</button></div><small>对话、记忆、月笔记和任务记录都在这里</small></div>
-            <button class="b2" data-tour>重新参观房间 →</button>
+            <button class="b2" data-tour>重新参观房间${icon('back')}</button>
             <div class="about"><b>Days with Miku</b><span>${esc(info.version)}</span>
               <div class="sw"><div><b>源代码</b><span>github.com/freezinlove/days-with-miku</span></div><button class="b2" data-url="https://github.com/freezinlove/days-with-miku">打开</button></div></div>`;
           pg.dataset.dir = info.dataDir;

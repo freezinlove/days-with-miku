@@ -93,7 +93,7 @@ export function diaryPanel({ api, store }) {
         } else enable();
         input.focus({preventScroll:true});
       } else {
-        const prose = author === 'miku' ? esc(page.text) : page.text.split(/\r?\n\r?\n/).map(p=>`<p>${esc(p)}</p>`).join('');
+        const prose = page.text.split(/\r?\n\r?\n/).map(p=>`<p>${esc(p)}</p>`).join('');
         body.innerHTML = page.text.trim() ? `<div class="diary-prose">${prose}</div>
           <div class="diary-comments">
             ${page.comments.map(c=>`<div class="diary-comment">

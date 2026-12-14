@@ -39,6 +39,8 @@ export async function checkDiary(window, shot) {
   await click('[data-open=diary]');
   await until("document.querySelector('.diary-prose')?.textContent.includes('厨房')");
   assert.equal(await read(query('.diary-prose')+'.innerText'),first+'\n\n'+second);
+  assert.equal(await read("document.querySelectorAll('.diary-prose > p').length"), 2, '段内换行保留，空行分段');
+  assert.ok(await read("getComputedStyle(document.querySelector('.diary-prose')).fontFamily === getComputedStyle(document.body).fontFamily"));
   const visibleComments = "[...document.querySelectorAll('.diary-comment')].filter(row=>row.checkVisibility()).map(row=>row.lastElementChild.textContent)";
   assert.deepEqual(await read(visibleComments),comments);
   const pose = 'mikuCheck.scene().camera';

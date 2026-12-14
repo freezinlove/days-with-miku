@@ -1,9 +1,8 @@
 // Music: the user's folder through the desktop, one audio element, the top-right row.
 // Song choice happens on the CRT; this module only reports state to whoever draws it, and
 // tells the backend what is playing so she knows (memory only there).
-import { escapeHtml as esc } from './markdown.js';
+import { icon } from './panel.js';
 
-const icon = (id, cls = 'i') => `<svg class="${cls}"><use href="#${id}"/></svg>`;
 export function trackFrom(file) {
   const name = file.replace(/\.[^.]+$/, '');
   const cut = name.indexOf(' - ');
@@ -29,13 +28,27 @@ export function createMusic({ desktop, api, onChange, onVolume }) {
     api('/listening', body).catch(() => { reported = ''; });
   }
 
+  // Keep the controls mounted across song changes so focus and release motion survive.
+  row.innerHTML = `<span class="tt"><b></b><span></span></span>
+    <span class="ctl">
+      <button data-m="prev" title="上一首" aria-label="上一首">${icon('prev')}</button>
+      <button class="pp" data-m="pp">${icon('play')}</button>
+      <button data-m="next" title="下一首" aria-label="下一首">${icon('next')}</button>
+    </span>
+    <span class="bar"><i></i></span>`;
+  const title = row.querySelector('.tt b'), artist = row.querySelector('.tt span');
+  const toggle = row.querySelector('.pp'), bar = row.querySelector('.bar i');
   function render() {
     const track = tracks[index];
     row.hidden = !track;
     if (!track) return;
-    row.innerHTML = `<span class="tt"><b>${esc(track.title)}</b><span>${esc(track.artist)}</span></span>
-      <span class="ctl"><button data-m="prev" title="上一首">${icon('prev')}</button><button class="pp" data-m="pp" title="${audio.paused ? '播放' : '暂停'}">${icon(audio.paused ? 'play' : 'pause', '')}</button><button data-m="next" title="下一首">${icon('next')}</button></span>
-      <span class="bar"><i style="width:${(state().progress * 100).toFixed(2)}%"></i></span>`;
+    title.textContent = title.title = track.title;
+    artist.textContent = artist.title = track.artist;
+    artist.hidden = !track.artist;
+    toggle.title = audio.paused ? '播放' : '暂停';
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.querySelector('use').setAttribute('href', audio.paused ? '#play' : '#pause');
+    bar.style.width = (state().progress * 100).toFixed(2) + '%';
   }
   async function play(i) {
     if (!tracks.length) return;
@@ -102,8 +115,7 @@ export function createMusic({ desktop, api, onChange, onVolume }) {
     return { loud: Math.min(1, all / peak), beat };
   }
   audio.addEventListener('timeupdate', () => {
-    const bar = row.querySelector('.bar i');
-    if (bar) bar.style.width = (state().progress * 100).toFixed(2) + '%';
+    bar.style.width = (state().progress * 100).toFixed(2) + '%';
     if (Date.now() - tick > 2000) { tick = Date.now(); onChange(state()); }
   });
   return {

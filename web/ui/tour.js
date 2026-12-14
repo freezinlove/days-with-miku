@@ -27,6 +27,9 @@ export function roomTour(stage, free) {
   const dialog = document.getElementById('tour'), hint = document.getElementById('tour-hint');
   const key = 'room-tour';
   let timer, index, steps;
+  // The room never waits for this local subset. Keep one typeface for the whole tour.
+  let handReady = false;
+  document.fonts.load('400 22px Xiaolai', '房间').then(fonts => { handReady = fonts.length > 0; }, () => {});
   const $ = selector => dialog.querySelector(selector);
   const available = () => free() && stage.state().camera.arrived && !document.querySelector('dialog[open], :popover-open, .focus-panel:not([hidden]), #stream .ask')
     && !document.body.matches('.ui-hidden,.opening,.away');
@@ -40,6 +43,7 @@ export function roomTour(stage, free) {
 
   function invite() {
     dialog.className = 'invitation';
+    dialog.toggleAttribute('data-hand', handReady);
     dialog.innerHTML = `<div class="tour-copy"><strong>啊，对了！还没带你参观我的房间呢。</strong><br>
       <strong>要一起逛逛吗？</strong> <em>(๑˃ᴗ˂)و</em>
       <nav><button data-go>好呀 ${arrow}</button><button data-exit>我自己逛逛</button></nav></div>`;
@@ -49,6 +53,7 @@ export function roomTour(stage, free) {
   }
   function begin(start) {
     steps = stops.slice(start).filter(([target]) => target === 'crt' || document.querySelector(target)?.checkVisibility());
+    if (!dialog.open) dialog.toggleAttribute('data-hand', handReady);
     dialog.className = 'guiding';
     dialog.innerHTML = `<div class="spot"></div>
       <svg class="pencil" aria-hidden="true"><path/><path/></svg>
@@ -171,7 +176,8 @@ export function roomTour(stage, free) {
       page.intro = 'chat';
       // available() waits for the last bubble in the normal chat queue.
       if (!open) schedule(() => {
-        hint.textContent = '点点头像看消息呀！ (｡･ω･)ﾉﾞ';
+        hint.toggleAttribute('data-hand', handReady);
+        hint.innerHTML = '点点头像看消息呀！ <em>(｡･ω･)ﾉﾞ</em>';
         hint.hidden = false;
       }, 450);
     },

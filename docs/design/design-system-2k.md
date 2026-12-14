@@ -2,7 +2,7 @@
 
 **Windows 桌面版 · 2560 × 1440 · 2026-12-15**
 
-这是待实施的设计方案。适用于[产品设计第 11 节](<../Days with Miku 产品设计文档.md>)中的桌面界面。当前实现和模块归属见[开发实施指南](../开发实施指南.md)。
+桌面版已接入这套规范，适用于[产品设计第 11 节](<../Days with Miku 产品设计文档.md>)中的桌面界面。当前实现和模块归属见[开发实施指南](../开发实施指南.md)。
 
 > **温柔、干净、可爱、圆润，同时有一定的精致感。**
 >
@@ -18,7 +18,7 @@
 | 陪伴界面 | 聊天、日记、手绘引导 | 气泡柔和，书页宽松。用笔迹、颜文字和轻微回弹表现亲近感 |
 | 功能界面 | 设置、连接、任务、做法、成果 | 操作清楚、对齐紧凑。单张纸面内用留白和细线分组，反馈简短 |
 
-以 2K 内容区为基准。功能图标选定 **Hugeicons Free · Stroke Rounded**。第 3 节列出图标映射，第 6 节界定各页面的共用规则与例外，第 7 节区分实测和待验收项，第 9 节收录 66 个全局 CSS 变量。系统菜单、用户作品和场景内画面各有自己的样式边界。
+以 2K 内容区为基准。功能图标选定 **Hugeicons Free · Stroke Rounded**。第 3 节列出图标映射，第 6 节界定各页面的共用规则与例外，第 7 节区分实测和待验收项，第 9 节索引 66 个全局 CSS 变量。系统菜单、用户作品和场景内画面各有自己的样式边界。
 
 ## 1. 字体先定角色
 
@@ -27,19 +27,19 @@
 | 菜单、表单、聊天、日记读写、留言、引导说明 | `--f-ui` | Noto Sans SC | 正文 400，标题、选中项和主要动作 500 |
 | 番茄钟和调节时长的数字 | `--f-clock` | Cascadia Mono | 沿用倒计时现有 500、等宽数字、字距 −0.04em |
 | 代码、终端输出、需要逐列对齐的内容 | `--f-mono` | Cascadia Mono | 400，正常字距。与倒计时分别维护 |
-| 初见头像提示、导览邀请、步骤标题与结束语 | `--f-hand` | 小赖字体 Regular（选定，待接入） | 400，标题轻微倾斜，颜文字单独走符号字体 |
+| 初见头像提示、导览邀请、步骤标题与结束语 | `--f-hand` | 小赖字体 Regular（本地子集） | 400，标题轻微倾斜，颜文字单独走符号字体 |
 
 ### 倒计时的样子保留
 
-在 Windows 隔离窗口中检查了 [番茄钟](../../web/ui/pomodoro.js) 的实际字形。倒计时的 5 个字符均由 Cascadia Mono 绘制，字体文件报告的字面为 CascadiaMonoRoman-SemiBold。现有 CSS 请求的是 500。建议保持这个请求值和字距，单独给它一个字体变量，避免以后修改代码字体时连带改变它。当前 [样式表](../../web/style.css) 把倒计时和代码都指向 `--f-mono`，没有加载工程中的 Nunito 作为倒计时字体。
+在 Windows 隔离窗口中检查了 [番茄钟](../../web/ui/pomodoro.js) 的实际字形。倒计时的 5 个字符均由 Cascadia Mono 绘制，字体文件报告的字面为 CascadiaMonoRoman-SemiBold。桌面时钟保留 500 字重与原字距，使用独立的 `--f-clock`，代码用 `--f-mono`。
 
 按 2560 × 1440 试套，数字字号为 59.39px。25:00、11:11、08:08、09:59、00:00 的显示宽度均为 162.125px。普通时间戳仍用黑体，数值需要对齐时只打开 `tabular-nums`。
 
-正文使用项目已有的本地 Noto Sans SC 400 和 500，中文、英文和普通数字共用。当前 `--f-her` 已经指向 `--f-ui`，迁移完 `.say` 和 `.note-her` 后可去掉这个别名。双方聊天用同一阅读字号，以气泡颜色、位置区分说话人。常规标题用 500，避免浏览器合成更粗的字重。普通正文保留默认字距，长文的段距相对正文用 `em`。
+正文使用项目已有的本地 Noto Sans SC 400 和 500，中文、英文和普通数字共用。双方聊天用同一阅读字号，以气泡颜色、位置区分说话人。常规标题用 500，避免浏览器合成更粗的字重。普通正文保留默认字距，长文的段距相对正文用 `em`。
 
 ### 日记保留书页感
 
-两位作者的日记正文、编辑区、导航和留言都用 `--f-ui`。用宽松的行距、段距和纸面留白保留书页感。阅读态按相同的空行规则生成段落，段内保留单换行。当前 [diary.js](../../web/ui/diary.js) 只对用户正文分段，迁移时把该显示规则共用于 Miku 的正文，保留原文和编辑区换行，避免空行与段距叠加。
+两位作者的日记正文、编辑区、导航和留言都用 `--f-ui`。用宽松的行距、段距和纸面留白保留书页感。阅读态按相同的空行规则生成段落，段内保留单换行。[日记面板](../../web/ui/diary.js) 只在显示时分段，保留原文和编辑区换行。
 
 | 位置 | 字号变量 | 2K 字号与字重 | 排版 |
 | --- | --- | --- | --- |
@@ -54,7 +54,7 @@
 
 - 标题用奶黄色，保留轻微倾斜。说明文字和操作用正排黑体。保留手绘箭头、圈线、薄荷绿星点和颜文字。头像提示中的颜文字与导览标题旁的颜文字一样单独排版，避免缺字。
 - [导览文案](../../web/ui/tour.js) 中的 9 个步骤标题、邀请两行、结束语和头像提示共 13 段，去除颜文字后含 74 个不同字符，三款字体均覆盖。文案修改时复核新增字。
-- 小赖的完整 TTF 约 22.2 MB。接入时优先随应用提供仅含固定标题的本地字形子集，保留[版权声明和 OFL 1.1 许可全文](https://raw.githubusercontent.com/lxgw/kose-font/v3.126/OFL.txt)，遵循[字体修改与命名条件](https://openfontlicense.org/open-font-license-official-text/)。不要让启动等待字体下载。标题测量前确认字体可用，加载失败时本轮用界面黑体，避免箭头定位后文字跳动。
+- 小赖的完整 TTF 约 22.2 MB。项目随附 [15.5 KiB 的 WOFF2 子集](../../web/fonts/xiaolai-tour.woff2)和[版权声明与 OFL 1.1 许可](../../web/fonts/Xiaolai-OFL.txt)。保留固定标题的 74 个字符和空格。修改标题时用原版 Regular 3.126 和 FontTools 重新提取相应字符，保留版权与许可信息，遵守[字体修改与命名条件](https://openfontlicense.org/open-font-license-official-text/)。房间启动无需等待手写体，导览打开前确认其可用，本轮未就绪则持续使用界面黑体，避免定位后文字跳动。
 
 ## 2. 2K 是设计基准，缩放看内容区
 
@@ -113,11 +113,11 @@
 
 右侧五个入口以 `--icon-lg` 为基准，外径按图标尺寸除以 0.46 计算，包含描边。2K 下为 40px / 约 87px。角标与进度环跟随外圈。头像与未读角标、发送按钮与箭头也各自按外形定比例，未读数多位时仅向横向扩展。番茄钟的数字和操作图标按同一行中线对齐。小窗口先扩大透明点击区，避免放大图形或让热区相互覆盖。
 
-音乐保留一行和细进度线。右侧纸面与上方入口从进度线下方开始。悬停提示从圆钮左边缘向外留 `--space-4`，通过按钮自身宽度定位，取代固定的 `right: 4.2rem`。第 6 节给出局部示例。
+音乐保留一行和细进度线。右侧纸面与上方入口从进度线下方开始。悬停提示从圆钮左边缘向外留 `--space-4`，通过按钮自身宽度定位，取代固定的 `right: 4.2rem`。定位规则在[房间样式](../../web/style.css)中。
 
 ### 功能图标统一用 Hugeicons Free · Stroke Rounded
 
-选用 [Hugeicons 免费圆角描边系列](https://github.com/hugeicons/hugeicons#license)，核对版本为 `@hugeicons/core-free-icons@4.5.0`。书页、文件夹、播放键本身都有柔和的转角，整套覆盖当前 40 个 SVG 标识。按需取用免费包中的图形，随分发保留该版本的版权声明与 MIT 许可全文。无需引入 Pro、整套字体、在线请求或运行时图标依赖。
+选用 [Hugeicons 免费圆角描边系列](https://github.com/hugeicons/hugeicons#license)，核对版本为 `@hugeicons/core-free-icons@4.5.0`。书页、文件夹、播放键本身都有柔和的转角，整套覆盖当前 40 个 SVG 标识。按需取用免费包中的图形，随分发保留该版本的[版权声明与 MIT 许可全文](../../web/design/Hugeicons-LICENSE.txt)。无需引入 Pro、整套字体、在线请求或运行时图标依赖。
 
 | 场景 | 图形 | 交互 |
 | --- | --- | --- |
@@ -127,7 +127,7 @@
 
 14px 小档留给有文字辅助的行内图形。日记、文件改动等细节较多的独立按钮至少用中号，避免缩小后笔画挤在一起。
 
-保留 [web/index.html](../../web/index.html) 的 symbol 标识。迁移时将图形和 `viewBox="0 0 24 24"` 一起替换，移除子路径上写死的 `stroke`、`stroke-width` 和 `fill`，让外层 SVG 控制描边与填充。只对完成迁移的 24 单位图形启用无单位线宽 `--icon-stroke: 1.8`。
+保留 [web/index.html](../../web/index.html) 的 symbol 标识。导入图形时将路径和 `viewBox="0 0 24 24"` 一起替换，移除子路径上写死的 `stroke`、`stroke-width` 和 `fill`，让外层 SVG 控制描边与填充。24 单位图形使用无单位线宽 `--icon-stroke: 1.8`。
 
 普通入口、上一首、下一首、调节按钮保持描边。音乐的播放和暂停、番茄钟的播放、暂停和结束可用同一图形的闭合轮廓作实心填充，让主要操作更醒目。实心样式限定在媒体控件内，任务状态和工具栏仍用描边。
 
@@ -157,7 +157,7 @@ svg.i {
 
 脚本共用 [panel.js](../../web/ui/panel.js) 的 `icon()`，收拢聊天和音乐中的重复拼接。静态 HTML 继续用同一组 `<use>`。纯图标按钮由按钮提供可访问名称，内部装饰 SVG 隐藏于辅助技术。添加、移除、返回和翻页等功能性文字符号也改用同一套图标，前进可镜像返回。原生展开标记、正文标点、导览手绘线条和颜文字、头像、贴纸、应用图标保持各自用途。
 
-**现有标识与免费包导出名**。表中包括预留图形，按实际调用迁移，不据此增加入口。编辑用铅笔，画笔用笔刷，引用步骤与引用文件分别用引号和回转箭头。
+**现有标识与免费包导出名**。表中包括预留图形，只在实际需要时显示。编辑用铅笔，画笔用笔刷，引用步骤与引用文件分别用引号和回转箭头。
 
 | 标识 | Hugeicons | 标识 | Hugeicons |
 | --- | --- | --- | --- |
@@ -275,115 +275,19 @@ web/
     connections.js   继续共用模型连接逻辑和表单结构
 ~~~
 
-在 [web/index.html](../../web/index.html) 按 tokens、controls、页面样式的顺序加载。保留现有根字号和根级 `color-scheme: dark`。原样式表的 24 个根变量中，23 个名称沿用，`--f-her` 的两个调用点迁完后合入 `--f-ui`。全局变量只在 tokens.css 定义一次。移除重复的局部覆盖，特别是 ID 选择器、`font` 简写、固定图标宽高和脚本内联样式。音乐播放图标也要带上 `.i` 类。
+[桌面入口](../../web/index.html) 依次加载 [tokens.css](../../web/design/tokens.css)、[controls.css](../../web/design/controls.css) 和 [页面样式](../../web/style.css)。保留画幅根字号和根级 `color-scheme: dark`。共享变量只在 tokens.css 定义一次。
 
 现有 `.b1`、`.b2`、`.ib`、`.fld`、`.wh`、`.li` 可以原地复用。脚本保留实际测量、坐标和状态，颜色与外观交给 CSS。例如 [批注](../../web/ui/annotate.js) 随手画和重新显示的笔迹都从同一条样式取 `--amber`，避免两处写死色值。头像 URL、预览高度、成果剩余空间属于运行时或局部布局变量，留在原位。
 
-~~~css
-/* 公共控件的用法示意。原页面的同类覆盖需要一起清理。 */
-.b1, .fld input, .fld select {
-  box-sizing: border-box;
-  min-height: var(--control-min);
-  padding: var(--space-3) var(--space-4);
-  font: var(--weight-regular) var(--text-body) / var(--leading-tight) var(--f-ui);
-  border-radius: var(--radius-control);
-}
-.b1 {
-  padding-inline: var(--space-6);
-  font-weight: var(--weight-medium);
-  background: #514737;
-  color: var(--paper-2);
-}
-.b1:enabled:hover { background: var(--paper-ink); }
-.provider-choices button {
-  min-height: var(--choice-min);
-  border-radius: clamp(10px, 18 * var(--ui-unit), 20px);
-  background: var(--paper-2);
-  border: 1px solid var(--paper-line);
-}
-.provider-choices button:enabled:hover { border-color: var(--paper-mid); }
-.ws, #connection { border-radius: var(--radius-panel); }
-.focus-strip .focus-dial {
-  font: var(--weight-medium) var(--text-clock) / 1.4 var(--f-clock);
-  letter-spacing: -.04em;
-  font-variant-numeric: tabular-nums;
-}
-~~~
+### 页面局部规则
 
-### 页面局部样式示例
-
-以下示例放在页面样式中。音乐顶部、按钮高度和进度线下沿共同决定纸面起点。上方入口再向下留 0.6rem，右下入口维持底部定位。成果面板也要从同一个起点计算剩余高度。发送箭头约占圆钮直径的 54%，输入框半径按单行高度确定。
-
-~~~css
-#ui {
-  --rail-size: max(var(--hit-min), var(--icon-lg) / .46);
-  --music-top: 1.9rem;
-  --bar-offset: .75rem;
-  --panel-top: max(5rem, var(--music-top) + var(--hit-min) + var(--bar-offset) + var(--space-2));
-}
-.music { top: var(--music-top); max-inline-size: 54vw; }
-.music .tt { min-inline-size: 0; font-size: var(--text-body); }
-.music .tt > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.music .tt span { font-size: var(--text-label); }
-.music .ctl { flex: none; }
-.music .ctl button {
-  inline-size: var(--hit-min);
-  block-size: var(--hit-min);
-  display: grid;
-  place-items: center;
-}
-.music .bar { bottom: calc(-1 * var(--bar-offset)); }
-#rail-top { top: calc(var(--panel-top) + .6rem); }
-.rb { inline-size: var(--rail-size); block-size: var(--rail-size); }
-/* 100% follows the button padding box. Include the 1px outer edge. */
-.rb .tip { right: calc(100% + var(--space-4) + 1px); }
-.ws {
-  top: var(--panel-top);
-  right: max(7.2rem, 2.2rem + var(--rail-size) + var(--space-2));
-}
-.ws:has(.result-bar) {
-  max-height: calc(100dvh - var(--panel-top) - 2.2rem);
-  --result-space: calc(100dvh - var(--panel-top) - 8.8rem);
-}
-
-.m .bub {
-  font: var(--weight-regular) var(--text-chat) / var(--leading-reading) var(--f-ui);
-  border-radius: 1.07em;
-}
-.m.her .bub, .m.her:not(.tail) .bub { border-bottom-left-radius: .32em; }
-.m.me .bub { border-bottom-right-radius: .32em; }
-.peek .bub { font: var(--weight-regular) var(--text-body) / var(--leading-ui) var(--f-ui); }
-.chat-open .badge { background: #bf4654; color: #fff; }
-.comp {
-  --send-size: max(var(--hit-min), var(--icon-md) / .54);
-  border-radius: max(1.8rem, var(--send-size) / 2 + .65rem);
-}
-.send { inline-size: var(--send-size); block-size: var(--send-size); }
-
-.diary .wh b { font-size: var(--text-title); font-weight: var(--weight-medium); }
-.diary-nav [data-author] { font-size: var(--text-body); }
-.diary-nav [aria-pressed="true"] { font-weight: var(--weight-medium); }
-.diary-nav label { font-size: var(--text-label); font-variant-numeric: tabular-nums; }
-.diary-prose, .diary-page > textarea {
-  font: var(--weight-regular) var(--text-chat) / 2 var(--f-ui);
-  letter-spacing: .025em;
-  white-space: pre-wrap;
-}
-.diary-prose p + p { margin-top: 1em; }
-
-#tour-hint, #tour strong {
-  font: var(--weight-regular) max(22px, 2.1rem) / 1.35 var(--f-hand);
-}
-#tour .tour-line p {
-  font: var(--weight-regular) max(17px, 1.48rem) / 1.65 var(--f-ui);
-}
-~~~
+音乐顶部、按钮高度和进度线下沿共同决定纸面起点。上方入口再向下留 0.6rem，右下入口维持底部定位。成果面板从同一个起点计算剩余高度。发送箭头约占圆钮直径的 54%，输入框半径按单行高度确定。参见[页面样式](../../web/style.css)中的 `--panel-top`、`--rail-size` 和 `--send-size`。
 
 重复出现且承担同一用途的值进入 tokens，重复的控件行为进入现有组件，单处造型留在所属样式。三类界面共用同一套基础变量。第一版无需主题系统、独立 npm 包、JSON 转换、CSS 预处理器或组件展示站。
 
 ### 页面覆盖与例外
 
-按 [桌面入口](../../web/app/main.js)、[界面模块](../../web/ui/) 和样式表核对。下表是迁移与验收边界，列出的专属造型保留在对应模块。
+按 [桌面入口](../../web/app/main.js)、[界面模块](../../web/ui/) 和样式表核对。下表是样式归属与验收边界，列出的专属造型保留在对应模块。
 
 | 区域 | 共用的设计规则 | 单独保留或重点检查 |
 | --- | --- | --- |
@@ -425,106 +329,25 @@ web/
 
 **本轮微调复测**。同样九种内容区下，导览标题试用完整的小赖字体，说明与日记读写共用 Noto Sans SC。2K 样页的按钮、服务商选项和纸面圆角分别为 16、18、28px。右侧提示完全展开时与圆钮的间距为 10～18px，2K 为 16px。
 
-样页检查覆盖局部布局和计算样式。音效时长来自已有 WAV 文件，实际声画同步、回弹手感、字体子集、房间背景上的可读性、键盘操作和系统缩放仍需接入后验证。
+以上数据来自设计阶段的样页。实际接入后的桌面验证条件、实测结果和未覆盖项见[开发与验收记录](../开发与验收记录.md)。
 
-## 8. 落地顺序
+## 8. 分区回归检查
 
-1. **第一批**　建立两个 CSS 文件，统一黑体、功能图标和两处模型表单。把 SVG 画布、线宽、旧覆盖和许可一起处理。检查 14px 小图标、提示间距和固定热区。两处表单同字号、同按钮高度，长服务商名称可换行，折叠态在最小窗口可操作。
-2. **第二批**　推广到聊天、任务、做法、日记、音乐和番茄钟。对照最小窗口、2K 和 4K，检查圆钮比例、进度线与面板间距、日记读写切换及多行气泡。确认倒计时换秒不抖，静音或减少动态效果仍能辨认当前状态。
-3. **第三批**　接入手写标题及许可，清理成果预览、批注与脚本中的静态视觉值。验证拖拽批注、长文本、键盘焦点、减少动态效果和冷启动首次显示。检查标题字体回退、颜文字和手绘箭头定位，试听不同操作的回弹与起音。
+1. **第一批**　黑体、功能图标和两处模型表单。核对 SVG 画布、线宽与许可。检查 14px 小图标、提示间距和固定热区。两处表单同字号、同按钮高度，长服务商名称可换行，折叠态在最小窗口可操作。
+2. **第二批**　聊天、任务、做法、日记、音乐和番茄钟。对照最小窗口、2K 和 4K，检查圆钮比例、进度线与面板间距、日记读写切换及多行气泡。确认倒计时换秒不抖，静音或减少动态效果仍能辨认当前状态。
+3. **第三批**　手写标题、成果预览与批注。验证拖拽批注、长文本、键盘焦点、减少动态效果和冷启动首次显示。检查标题字体回退、颜文字和手绘箭头定位，试听不同操作的回弹与起音。
 
 每批按[模块表](../开发实施指南.md#2-模块与数据归属)选择相应检查。桌面检查命令为 `npm run desktop:check -- --welcome`，可按范围替换末尾参数为 `--pomodoro`、`--diary` 或 `--resources`。另在 2K、实际最小窗口、非 16∶9 内容区和 Windows 缩放下检查焦点、长文本和溢出。960 × 540 的内容区试套不能代替带标题栏的最小窗口验证。
 
-## 9. 完整 Token 草案
+## 9. Token 库入口
 
-计划文件为 `web/design/tokens.css`。它依赖根字号 `max(8px, min(1vw, 1.7778vh))`，只定义变量。正式接入后，具体数值由该文件维护，本文保留用途与验收基准。
+全部定义见 [web/design/tokens.css](../../web/design/tokens.css)。本表说明选择规则，具体值以实现为准。
 
-~~~css
-/* Days with Miku
-   2560 × 1440 content viewport, CSS pixels at 100% zoom.
-   Draft for web/design/tokens.css. Keep the existing root-size rule.
-   Values are consumed by controls and screen styles. */
-:root {
-  /* One design pixel at 2560 × 1440. Layout still uses the existing rem. */
-  --ui-unit: calc(1rem / 25.6);
-
-  /* Text roles. The clock is independent of the code editor. */
-  --f-ui: "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
-  --f-clock: "Cascadia Mono", Consolas, ui-monospace, monospace;
-  --f-mono: "Cascadia Mono", Consolas, ui-monospace, "Noto Sans SC", monospace;
-  --f-hand: "Xiaolai", var(--f-ui);
-  --text-meta:  clamp(12px, 20 * var(--ui-unit), 22px);
-  --text-label: clamp(13px, 22 * var(--ui-unit), 24px);
-  --text-body:  clamp(14px, 24 * var(--ui-unit), 26px);
-  --text-chat:  clamp(16px, 28 * var(--ui-unit), 30px);
-  --text-title: clamp(18px, 32 * var(--ui-unit), 36px);
-  --text-clock: max(20px, 2.32rem);
-  --weight-regular: 400;
-  --weight-medium: 500;
-  --leading-tight: 1.35;
-  --leading-ui: 1.55;
-  --leading-reading: 1.75;
-
-  /* A 4px step on the reference viewport, bounded independently of type. */
-  --space-1:  clamp(2.5px, 4 * var(--ui-unit), 4.5px);
-  --space-2:  calc(2 * var(--space-1));
-  --space-3:  calc(3 * var(--space-1));
-  --space-4:  calc(4 * var(--space-1));
-  --space-6:  calc(6 * var(--space-1));
-  --space-8:  calc(8 * var(--space-1));
-  --space-10: calc(10 * var(--space-1));
-
-  /* Sizes are minima for interactive elements, not fixed row heights. */
-  --control-min: clamp(36px, 64 * var(--ui-unit), 72px);
-  --choice-min:  clamp(44px, 88 * var(--ui-unit), 96px);
-  --hit-min:     clamp(32px, 52 * var(--ui-unit), 56px);
-  --icon-sm:     clamp(14px, 24 * var(--ui-unit), 28px);
-  --icon-md:     clamp(18px, 32 * var(--ui-unit), 36px);
-  --icon-lg:     clamp(20px, 40 * var(--ui-unit), 44px);
-  --icon-stroke: 1.8;
-  --radius-sm:      clamp(5px, 8 * var(--ui-unit), 10px);
-  --radius-control: clamp(8px, 16 * var(--ui-unit), 18px);
-  --radius-popover: clamp(12px, 20 * var(--ui-unit), 24px);
-  --radius-panel:   clamp(14px, 28 * var(--ui-unit), 32px);
-
-  /* Dark controls over the room. */
-  --night: #0d1220;
-  --ink: #ece5d6;
-  --muted: #a3a9bf;
-  --faint: #727a96;
-  --dark: rgba(24, 29, 49, .93);
-  --line: rgba(236, 229, 214, .10);
-  --line-2: rgba(236, 229, 214, .18);
-
-  /* Paper, editable surfaces and text. */
-  --paper: #ece2cc;
-  --paper-2: #f1e8d6;
-  --paper-ink: #3b3327;
-  --paper-mid: #5d5444;
-  --paper-faint: #6f6450;
-  --paper-soft: #8a7b62;
-  --paper-line: rgba(59, 51, 39, .10);
-  --paper-line-2: rgba(59, 51, 39, .16);
-  --paper-hover: rgba(59, 51, 39, .06);
-  --paper-selected: rgba(59, 51, 39, .10);
-  --field-bg: rgba(255, 255, 255, .45);
-
-  /* Accents and feedback. Light variants are for dark surfaces. */
-  --teal: #3aa597;
-  --teal-ink: #21685e;
-  --teal-light: #a8eae4;
-  --amber: #e0a14a;
-  --rose: #a33f42;
-  --rose-light: #f0a2a3;
-  --green: #276943;
-  --shadow-panel: 0 1.4rem 3rem -1rem rgb(0 0 0 / .40);
-  --shadow-popover: 0 .35rem 1.4rem rgb(0 0 0 / .32);
-  --focus-ring: 2px solid var(--teal-ink);
-
-  /* Standard UI motion only. The scene, opening and ribbons keep their clocks. */
-  --duration-quick: 120ms;
-  --duration-normal: 180ms;
-  --duration-reveal: 300ms;
-  --ease-out: cubic-bezier(.2, .8, .25, 1);
-}
-~~~
+| 用途 | 变量 |
+| --- | --- |
+| 画幅 | `--ui-unit` |
+| 字体与排版 | `--f-*`、`--text-*`、`--weight-*`、`--leading-*` |
+| 留白和圆角 | `--space-*`、`--radius-*` |
+| 操作和图标 | `--control-min`、`--choice-min`、`--hit-min`、`--icon-*` |
+| 纸面、夜色和状态 | `--paper*`、`--field-bg`、`--night`、`--dark`、`--ink`、`--muted`、`--faint`、`--line*`、`--teal*`、`--amber`、`--rose*`、`--green` |
+| 阴影、焦点和过渡 | `--shadow-*`、`--focus-ring`、`--duration-*`、`--ease-out` |

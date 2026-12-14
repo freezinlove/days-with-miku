@@ -68,6 +68,10 @@ export async function checkWelcome(window, capture) {
     }
   };
   const snapshot = () => request(process.env.MIKU_HOME, '/snapshot');
+  const formMetrics = () => read(`['[data-secret]', '.connection-actions .b1'].map(selector => {
+    const el = document.querySelector('.connection-form ' + selector);
+    return [getComputedStyle(el).fontSize, el.offsetHeight];
+  })`);
   const arrival = await read('window.firstMessagePose');
   assert.equal(arrival.prematureUI, false, '第一条消息前应只显示房间');
   const roomControls = 'Array.from(document.querySelectorAll("#music,#pomodoro,#rail-top,#rail-low")).filter(el => el.checkVisibility({visibilityProperty:true})).length';
@@ -121,6 +125,9 @@ export async function checkWelcome(window, capture) {
   await click('#connection [data-native=openai]');
   assert.ok(await read('document.querySelector("#connection [data-chat-model]").value'));
   assert.equal(await read('document.querySelector("#connection-title").textContent'), 'OpenAI');
+  const size = window.getContentSize();
+  const initialForm = await formMetrics();
+  assert.deepEqual(initialForm[0], initialForm[1], '首次连接的输入框和主操作应对齐');
   await capture('preset');
   await click('#connection [data-back]');
   await click('#connection [data-relay=anthropic-messages]');
@@ -133,6 +140,7 @@ export async function checkWelcome(window, capture) {
   assert.ok(await read('document.querySelector("#connection [data-back]").hidden'));
   window.setContentSize(960,540);
   await wait(300); await capture('connection-small');
+  assert.ok(await read(chooser + '.parentElement.scrollWidth <= ' + chooser + '.parentElement.clientWidth + 1'));
   assert.ok(await read(chooser + '.parentElement.scrollHeight <= ' + chooser + '.parentElement.clientHeight + 1'));
   await click('#connection [data-relay=openai-completions]');
   await wait(400); await capture('endpoint');
@@ -172,6 +180,9 @@ export async function checkWelcome(window, capture) {
     await wait(350); await capture('invite');
     await click('#tour [data-go]');
     const current = 'Array.from(document.querySelectorAll("#tour .tour-dots button")).findIndex(b => b.hasAttribute("aria-current")) + 1';
+    assert.ok(await read(`document.querySelector('#tour').hasAttribute('data-hand') &&
+      getComputedStyle(document.querySelector('#tour .tour-line p')).fontFamily === getComputedStyle(document.body).fontFamily`),
+      '本地手写标题已就绪，说明文字沿用界面字体');
     assert.equal(await read('document.querySelectorAll("#tour .tour-dots button").length'), 8);
     assert.equal(await read('document.querySelector("#tour nav").innerText.trim()'), '');
     await click('#tour .tour-dots button:nth-child(4)');
@@ -198,6 +209,14 @@ export async function checkWelcome(window, capture) {
       await click('#tour [data-next]');
     }
     await click('#tour [data-go]');
+    // The two entry points use the same control sizes at the same viewport.
+    window.setContentSize(...size);
+    await click('[data-open=settings]');
+    await until('!!document.querySelector("#ws [data-add-provider]")');
+    await click('#ws [data-add-provider]');
+    await click('#ws [data-native=openai]');
+    await until('!!document.querySelector("#ws [data-secret]")');
+    assert.deepEqual(await formMetrics(), initialForm, '设置与首次连接的字号和控件高度应一致');
     const {runs} = await snapshot();
     assert.deepEqual(runs.map(r=>r.trigger),['introduction']);
     assert.equal(sent,2);

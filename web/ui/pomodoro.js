@@ -23,7 +23,7 @@ export function createPomodoro({ desktop, onState }) {
       <div class="focus-strip">
         <button class="focus-dial" type="button" aria-controls="focus-panel" aria-expanded="false">25:00</button>
         <button class="focus-start" type="submit" title="开始专注" aria-label="开始专注">${icon('play')}</button>
-        <button type="button" data-focus="pause" hidden></button>
+        <button type="button" data-focus="pause" hidden>${icon('pause')}</button>
         <button type="button" data-focus="end" title="结束" aria-label="结束" hidden>${icon('stop')}</button>
         <button class="focus-more" type="button" aria-controls="focus-panel" aria-expanded="false" title="番茄钟设置" aria-label="番茄钟设置">${icon('sliders')}</button>
       </div>
@@ -115,7 +115,7 @@ export function createPomodoro({ desktop, onState }) {
       if (pause.title !== label) {
         pause.title = label; pause.setAttribute('aria-label',label);
         pause.dataset.focus = current.paused ? 'resume' : 'pause';
-        pause.innerHTML = icon(current.paused ? 'play' : 'pause');
+        pause.querySelector('use').setAttribute('href', current.paused ? '#play' : '#pause');
       }
     }
     $('.focus-today').textContent = '今日专注 ' + (state.todayMs >= 60_000 ? shortDuration(Math.floor(state.todayMs / 60_000)) : Math.floor(state.todayMs / 1000) + ' 秒');

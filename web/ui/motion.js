@@ -1,7 +1,15 @@
 // Animate only on user navigation or first reveal. Live renders keep their position.
-export function animate(element, frames, duration = 150, easing = 'cubic-bezier(.2,.8,.25,1)') {
+let defaults;
+export function animate(element, frames, duration, easing) {
   if (!element || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  return element.animate(frames, { duration, easing });
+  if (!defaults) {
+    const tokens = getComputedStyle(document.documentElement);
+    defaults = {
+      duration: parseFloat(tokens.getPropertyValue('--duration-normal')),
+      easing: tokens.getPropertyValue('--ease-out').trim(),
+    };
+  }
+  return element.animate(frames, { duration: duration ?? defaults.duration, easing: easing ?? defaults.easing });
 }
 
 export function turnPage(element, direction) {

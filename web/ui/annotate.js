@@ -74,7 +74,7 @@ export function createAnnotator({ chat, desktop }) {
       canvas.querySelectorAll('.mark,.pin,.cm.saved').forEach(e => e.remove());
       ink.innerHTML = '';
       [...draft.notes, ...(editor?.fresh ? [editor.note] : [])].forEach((n, i) => {
-        if (n.path) ink.insertAdjacentHTML('beforeend', `<path d="${n.path}" fill="none" stroke="#e0a14a" stroke-width="2.5" stroke-linecap="round"/>`);
+        if (n.path) ink.insertAdjacentHTML('beforeend', `<path d="${n.path}"/>`);
         else canvas.insertAdjacentHTML('beforeend', `<div class="mark" style="left:${n.r.x - 3}px;top:${n.r.y - 3}px;width:${n.r.w + 6}px;height:${n.r.h + 6}px"></div>`);
         const px = Math.min(n.r.x + n.r.w + 4, canvas.clientWidth - 26), py = Math.max(n.r.y - 10, 4);
         // A note left empty is just its number; the number itself opens it again.
@@ -158,7 +158,6 @@ export function createAnnotator({ chat, desktop }) {
       const scale = c.width / canvas.clientWidth;
       pts = [[(e.clientX - c.left) / scale, (e.clientY - c.top) / scale]];
       path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('fill', 'none'); path.setAttribute('stroke', '#e0a14a'); path.setAttribute('stroke-width', '2.5'); path.setAttribute('stroke-linecap', 'round');
       ink.append(path);
     });
     ink.addEventListener('pointermove', e => {

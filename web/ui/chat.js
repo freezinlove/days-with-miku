@@ -6,8 +6,8 @@ import { deliveryContext } from './chat-results.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { plainLine, segments } from './segments.js';
 import { mountStickerPicker, stickerHtml, stickerTag } from './stickers.js';
+import { icon } from './panel.js';
 
-const icon = id => `<svg class="i"><use href="#${id}"/></svg>`;
 const failed = { failed: '这一轮没有完成', stopped: '已停止', interrupted: '后台重启，这一轮被中断' };
 const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?(?:length|window)|maximum context|image|vision|multimodal|api[ _-]?key|unauthori[sz]ed|authentication|\b40[13]\b/i;
 const dots = '<div class="dots"><i></i><i></i><i></i></div>';
@@ -376,8 +376,8 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       if (el.className !== cls) el.className = cls;
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; fillThumb(item.key, el); }
       if (previous ? previous.nextSibling !== el : stream.firstChild !== el) (previous ? previous.after(el) : stream.prepend(el));
-      // Scale towards the speaker's corner without moving the scroll anchor.
-      if (arriving) animate(el, [{ opacity: .28, scale: '.95' }, { opacity: 1, scale: '1' }], 175);
+      // Animate only new bubbles without changing the scroll anchor.
+      if (arriving) animate(el, [{ opacity: .28, translate: '0 .35rem' }, { opacity: 1, translate: '0 0' }]);
       previous = el;
     });
     attention(list);
@@ -434,7 +434,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     const changed = peek.hidden || peek.textContent !== text;
     peek.innerHTML = system ? `<div class="sys">${esc(text)}</div>` : `<div class="bub say">${esc(text)}</div>`;
     peek.hidden = false;
-    if (changed) animate(peek, [{ opacity: .3, translate: '-.45rem 0' }, { opacity: 1, translate: '0 0' }], 180);
+    if (changed) animate(peek, [{ opacity: .3, translate: '-.45rem 0' }, { opacity: 1, translate: '0 0' }]);
     if (ms) peekTimer = setTimeout(hidePeek, ms);
   }
   function hidePeek() { clearTimeout(peekTimer); peek.hidden = true; }
@@ -449,7 +449,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       animate(stream, [{ opacity: .1, translate: '0 .65rem' }, { opacity: 1, translate: '0 0' }], 190);
       animate(comp, [{ opacity: .4 }, { opacity: 1 }], 140);
     } else {
-      animate(opener, [{ scale: '.82' }, { scale: '1.045', offset: .55 }, { scale: '1' }], 180);
+      animate(opener.querySelector('.portrait'), [{ scale: '.82' }, { scale: '1.045', offset: .55 }, { scale: '1' }], 180);
     }
   }
   function layout() {

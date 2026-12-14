@@ -1,6 +1,7 @@
 // Settings → 模型: her model, the model for new work, and the services they come from.
 import { modelLimit } from '../../dist/model-limits.js';
 import { escapeHtml as esc } from './markdown.js';
+import { icon } from './panel.js';
 import { thinkingLabels } from './models.js';
 
 // Shown first when adding a service; every other built-in service sits under "更多".
@@ -79,7 +80,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
         <div><b>${esc(p.name)}</b><span><i class="provider-dot ${p.hasKey || p.authenticated ? 'ready' : ''}"></i>${esc(status(p))}</span></div>
         <button class="b2" data-provider-edit="${esc(p.id)}">编辑</button>${custom ? `<button class="b2 danger" data-provider-delete="${esc(p.id)}">删除</button>` : ''}</div>`).join('')
         : '<p class="from">还没有服务商。添加一个，填上 API Key 就能用。</p>'}</div>
-      <div><button class="b1" data-add-provider>＋ 添加服务商</button></div>
+      <div><button class="b1" data-add-provider>${icon('plus')}添加服务商</button></div>
       <p class="from" data-provider-note role="status">${esc(message)}</p></div>`);
     const renderSlots = () => {
       for (const slot of pg.querySelectorAll('.slot')) renderSlot(slot.querySelector('[data-slot]'), slot.dataset.role);
@@ -170,7 +171,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
   }
 
   // ---- adding a service ----
-  const backButton = '<button type="button" class="b2" data-back>‹ 返回</button>';
+  const backButton = `<button type="button" class="b2" data-back>${icon('back')}返回</button>`;
   const testAction = label => `<div class="connection-actions">
     <small>测试会发送一次请求，可能计费。</small><button type="submit" class="b1">${label}</button></div>`;
 
@@ -338,7 +339,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
         chip.className = 'model-id';
         chip.textContent = id;
         const remove = document.createElement('button');
-        remove.type = 'button'; remove.textContent = '×'; remove.setAttribute('aria-label', '移除 ' + id);
+        remove.type = 'button'; remove.innerHTML = icon('x'); remove.setAttribute('aria-label', '移除 ' + id);
         remove.onclick = () => { ids.splice(ids.indexOf(id), 1); drawIds(); };
         chip.append(remove);
         return chip;

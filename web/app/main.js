@@ -121,7 +121,7 @@ async function start() {
   }
   // Keep controls mounted across navigation so focus, hover and the running ring are continuous.
   const railButton = (name, glyph, label, dim = false) =>
-    `<button class="rb${dim ? ' dim' : ''}" data-open="${name}">${icon(glyph)}<span class="tip">${label}</span></button>`;
+    `<button class="rb${dim ? ' dim' : ''}" data-open="${name}" aria-label="${label}">${icon(glyph)}<span class="tip" aria-hidden="true">${label}</span></button>`;
   $('rail-actions').innerHTML = railButton('tasks','list','任务') + railButton('skills','book','做法') + railButton('diary','diary','日记');
   $('rail-low').innerHTML = railButton('hide','eye','只看她',true) + railButton('settings','gear','设置',true);
   const rail = name => document.querySelector(`.rb[data-open="${name}"]`);
