@@ -25,8 +25,13 @@ export function cameraPlayer(camera, baked, light) {
   const routes = Object.fromEntries(Object.entries(baked).map(([name, route]) => [name, trimRoute(route)]));
   let target='main', route=null, frame=1, dest='main';
   let next=null;
-  // Portrait can interrupt an authored move. Blend directly from the live pose in both directions.
-  const portrait = [0.30,1.13,1.09,...new T.Quaternion().setFromEuler(new T.Euler(-0.065,0.086,0,'YXZ')).toArray()];
+  // Frame seated idle against the window, clear of the monitor on the left.
+  const portrait = [0.42,1.14,1.32,...new T.Quaternion().setFromEuler(new T.Euler(-0.078,0.12,0,'YXZ')).toArray()];
+  const desk = routes['phone-camera-in'].poses;
+  const distance = row => new T.Vector3().fromArray(portrait).distanceTo(new T.Vector3().fromArray(row));
+  const phoneSpan = distance(desk.at(-1)), mainSpan = distance(desk[0]);
+  const previous = new T.Vector3(), rotation = new T.Quaternion(), turn = new T.Quaternion();
+  let lastStep = 0;
   let blend;
   function set(which) {
     next=null;
@@ -36,19 +41,44 @@ export function cameraPlayer(camera, baked, light) {
       frame = route ? routes[route].poses.length : 1;
       dest = which;
       const to = route ? routes[route].poses.at(-1) : which==='portrait' ? portrait : routes['phone-camera-in'].poses[0];
-      blend = {poses:[[...camera.position.toArray(),...camera.quaternion.toArray()],to],
-        start:light.value, end:route ? routes[route].light.at(-1) ?? 0 : 0, t:0};
+      const start = camera.position.clone(), end = new T.Vector3().fromArray(to);
+      const from = camera.quaternion.clone(), look = new T.Quaternion().fromArray(to,3);
+      // The desk move arcs forward. From the phone, ease sideways while backing up.
+      const entering = which==='portrait';
+      const phone = which==='phone' || (entering && target==='phone');
+      const span = Math.min(1, start.distanceTo(end) / (phone ? phoneSpan : mainSpan));
+      const arc = phone ? new T.Vector3(.034,.008,0) : new T.Vector3(-.026,.014,-.05);
+      arc.multiplyScalar(span);
+      // Swing around the monitor when settings interrupts the CRT view.
+      arc.x += .72 * Math.max(0, 1 - Math.min(start.z,end.z));
+      const duration = Math.max(8, (phone ? 22.5 : 28.5) * Math.sqrt(span), from.angleTo(look)*36);
+      blend = {start,end,from,look,arc,entering,duration,elapsed:0,
+        // Carry the live velocity briefly when the destination changes mid-move.
+        velocity:lastStep ? start.clone().sub(previous).divideScalar(lastStep) : new T.Vector3(),
+        spin:lastStep ? from.clone().multiply(rotation.clone().invert()) : new T.Quaternion(),
+        step:lastStep || 1, light:light.value, endLight:route ? routes[route].light.at(-1) ?? 0 : 0};
     }
     target=which;
   }
   function update(frames) {
+    if (frames<=0) return;
+    lastStep = inTransit() ? frames : 0;
+    if (lastStep) {
+      previous.copy(camera.position);
+      rotation.copy(camera.quaternion);
+    }
     if (blend) {
-      const t = blend.t = Math.min(1,blend.t + frames/17);
-      const w = t*t*(3-2*t);
-      pose(blend.poses,1+w,camera);
+      const b = blend;
+      const t = Math.min(1,(b.elapsed+=frames)/b.duration);
+      const w = t*t*(3-2*t) + 1.6*t*t*(1-t)*(1-t);
+      const bow = 4*w*(1-w);
+      const carry = b.elapsed * Math.max(0,1-b.elapsed/6)**2;
+      camera.position.lerpVectors(b.start,b.end,w).addScaledVector(b.arc,bow).addScaledVector(b.velocity,carry);
+      camera.quaternion.slerpQuaternions(b.from,b.look,w+(b.entering ? .025 : -.025)*bow)
+        .premultiply(turn.identity().slerp(b.spin,carry/b.step));
       camera.updateMatrixWorld();
-      light.value=T.MathUtils.lerp(blend.start,blend.end,w);
-      if (t===1) blend=null;
+      light.value=T.MathUtils.lerp(b.light,b.endLight,w);
+      if (t===1) { blend=null; lastStep=0; }
       return;
     }
     if (target==='portrait') return;
@@ -71,6 +101,7 @@ export function cameraPlayer(camera, baked, light) {
     } else if (route==='phone-camera-out' && dir<0 && frame===1) {
       route='phone-camera-in'; frame=routes[route].poses.length; dest='phone';
     }
+    if (!inTransit()) lastStep=0;
   }
   const inTransit=()=>!!blend || (route ? dest!==target || frame<routes[route].poses.length : target!=='main' && target!=='portrait');
   function replay(key) {

@@ -2,8 +2,6 @@
 // Each step compares where she should be with where the performer is, and picks one
 // legal exit when the performer is ready. Single commands are never queued.
 
-import { VoiceCues } from './voice.js';
-
 const MIN = 60_000;
 /** @type {{quietChat:number, afterOwn:number, afterFocusStart:number, afterDelegation:number, idleBeforeActivity:[number, number], handheld:[number, number], sleep:[number, number], gesture:[number, number]}} */
 export const timing = {
@@ -37,10 +35,17 @@ export function sleepChance(hour) {
   return .15;
 }
 
+// The existing 'true' marker means the introduction has already run.
+export function startupGreeting(stage, random = Math.random) {
+  if (!stage) return { startupVoice: 'startup', next: 'true' };
+  if (stage === 'true') return { startupVoice: 'welcome', next: 'random' };
+  return { startupVoice: random() < .5 ? 'startup' : 'welcome', next: null };
+}
+
 export class Director {
-  constructor({ random = Math.random } = {}) {
+  constructor({ random = Math.random, startupVoice = 'startup' } = {}) {
     this.random = random;
-    this.voice = new VoiceCues();
+    this.startupVoice = startupVoice;
     this.phone = null;            // {user, since, last, delegated, trigger?}
     this.prev = {};               // previous facts, for edge detection
     this.idleSince = null; this.activity = null; this.nextGesture = null;
@@ -51,28 +56,31 @@ export class Director {
   /**
    * @param {{now:number, workers:number, companionRunning:boolean, companionStreaming:boolean,
    *   companionRunId?:string, companionSource?:string, companionTrigger?:string, outreach?:boolean, userSendAt?:number,
-   *   revealing?:boolean, choosingMusic?:boolean, inputBusy:boolean, panelOpen:boolean, hour:number,
+   *   revealing?:boolean, choosingMusic?:boolean, chatOpen?:boolean, inputBusy:boolean, panelOpen:boolean, hour:number,
    *   ownTime?:boolean, focusing?:boolean, pomodoro?:boolean}} f product facts
    *   (revealing: her reply still has bubbles to show; ownTime: her own time is running;
    *   focusing: a focus phase is counting, not paused; pomodoro: a focus set is on, rests included)
-   * @param {{action:string, frame?:number, pending?:string|null, ready:boolean, camera:{target:string}}} scene performer state
+   * @param {{action:string, frame?:number, pending?:string|null, ready:boolean, phonePushInMs?:number, camera:{target:string}}} scene performer state
    * @returns {{perform?:string, quiet?:boolean, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt'|'portrait',
-   *   holdReply:boolean, herPlay?:boolean, voice?:string}} quiet: she picks up the phone herself, without the message bubble
+   *   holdReply:boolean, herPlay?:boolean, voice?:'startup'|'welcome'}} quiet: she picks up the phone herself, without the message bubble
    */
   step(f, scene) {
     const p = this.prev, now = f.now;
+    const target = scene.camera.target;
     // She types while a worker or her own time runs, and through a focus phase.
     const working = f.workers > 0 || !!f.ownTime || !!f.focusing;
     // A message from the user: she picks up the phone only when she is not at the keyboard.
     if (f.userSendAt && f.userSendAt !== p.userSendAt && !working) {
       if (this.phone) { this.phone.user = true; this.phone.last = now; this.phone.delegated = false; }
       else this.phone = { user: true, since: now, last: now, delegated: false };
+      this.phone.dismissed = false;
     }
     // She reports the last finished work, or reaches out on her own: phone, without the close-up.
     if (f.companionRunning && f.companionRunId !== p.companionRunId && !this.phone && f.workers === 0
       && (f.companionSource === 'notification' || f.outreach)) {
       this.phone = { user: false, since: now, last: now, delegated: false, trigger: f.companionTrigger };
     }
+    let remaining = 0;
     if (this.phone) {
       // The hold counts from her last bubble on screen, not from the end of the turn.
       const speaking = f.companionRunning || !!f.revealing;
@@ -87,8 +95,8 @@ export class Director {
       if (f.inputBusy && !this.phone.delegated) this.phone.last = now;
       const hold = this.phone.delegated ? timing.afterDelegation : this.phone.user ? timing.quietChat
         : this.phone.trigger === 'focus-start' ? timing.afterFocusStart : timing.afterOwn;
-      const end = speaking ? Infinity : this.phone.last + hold;
-      if (now >= end) this.phone = null;
+      remaining = speaking ? Infinity : this.phone.last + hold - now;
+      if (remaining <= 0) this.phone = null;
     }
     this.prev = f;
     let want;
@@ -97,30 +105,36 @@ export class Director {
     else want = this.idleLife(now, f.hour, scene.action, !!(f.focusing || f.pomodoro));
     if (want !== 'seated-idle' && want !== 'handheld-play' && want !== 'sleep-breathing') { this.idleSince = null; this.activity = null; this.playedThrough = false; }
 
-    const close = !!this.phone?.user && !f.panelOpen && !f.choosingMusic;
+    // Skip a short visit for this exchange, including the rest of the CRT return via main.
+    const travel = target === 'portrait' ? 750 : target === 'crt' ? 4200 : 2400;
+    const free = !f.panelOpen && !f.choosingMusic;
+    if (this.phone && target !== 'phone' && (f.chatOpen === false || (free && remaining < travel + 1500))) {
+      this.phone.dismissed = true;
+    }
+    const close = !!this.phone?.user && free &&
+      (target === 'phone' || (!working && !this.phone.dismissed && !this.phone.delegated));
+    // Don't send a closing panel back through main if pickup reaches its cue during the move.
+    const near = close && (target === 'phone' || scene.action === 'phone-reading' ||
+      scene.phonePushInMs <= (target === 'portrait' ? 950 : 0));
+    const shot = f.choosingMusic ? 'crt' : f.panelOpen ? 'portrait' : near ? 'phone' : 'main';
     const out = {
       reply: want === 'phone-reading' && f.companionStreaming, follow: close,
+      shot: shot === target ? undefined : shot,
       // Her new reply waits until she is actually reading the phone.
       holdReply: !!this.phone && scene.action !== 'phone-reading',
     };
-    const target = scene.camera.target;
-    const reading = close && scene.action === 'phone-reading' && scene.ready;
-    if (f.choosingMusic) {
-      if (target !== 'crt') out.shot = 'crt';
-    } else if (f.panelOpen) {
-      if (target !== 'portrait') out.shot = 'portrait';
-    } else if (target === 'portrait' || target === 'crt') out.shot = reading ? 'phone' : 'main';
-    else if (reading && target === 'main') out.shot = 'phone';
-    else if (!this.phone && target === 'phone' && !/^(phone|idle-to-phone|handheld-to-phone|wake-to-phone)/.test(scene.action)) out.shot = 'main';
-    const voice = this.voice.step(scene, this.phone);
-    if (voice) out.voice = voice;
+    // Centre the shorter welcome inside the same speaking gesture (frames 238–265).
+    const cue = this.startupVoice === 'welcome' ? 238 : 234;
+    if (this.startupVoice && scene.action === 'startup-greeting' && scene.frame >= cue) {
+      if (scene.frame <= cue + 6 && !scene.pending) out.voice = this.startupVoice;
+      this.startupVoice = undefined;
+    }
     if (!scene.ready) return out;
     out.perform = this.exit(scene.action, want, now);
     // Only the user's message arrives as a bubble; when she reaches out or reports, she just picks it up.
     if (want === 'phone-reading' && out.perform && !this.phone.user) out.quiet = true;
     if (out.perform === 'handheld-dock/seated-idle' && this.playedThrough) out.herPlay = true;
     if (out.perform?.startsWith('handheld-')) this.playedThrough = false;
-    if (!f.choosingMusic && !f.panelOpen && out.perform?.startsWith('phone-putdown') && scene.camera.target === 'phone') out.shot = 'main';
     return out;
   }
 

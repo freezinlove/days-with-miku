@@ -1,21 +1,22 @@
 // Decode bundled samples once. Nothing is scheduled while waiting for a file.
 const ui = { click: .37, open: 1, close: .44, on: .45, off: 2, send: 1.7, receive: .50 };
-const voice = { startup: 1, welcome: .81, notice: .76, think: .8, win: .68, turn: .76, sleepy: .81, wake: .81 };
+const voice = { startup: .6, welcome: .6 * .81 };
 
-export function createSounds({ volume }) {
+export function createSounds({ volume, startupVoice }) {
   const ctx = new AudioContext();
   const master = ctx.createGain();
   master.connect(ctx.destination);
   const samples = new Map();
   for (const [group, levels] of [['ui', ui], ['voice', voice]]) {
     for (const [name, gain] of Object.entries(levels)) {
+      if (group === 'voice' && name !== startupVoice) continue;
       const url = new URL('../media/' + group + '/' + name + '.wav', import.meta.url);
       void fetch(url).then(r => {
         if (!r.ok) throw Error(String(r.status));
         return r.arrayBuffer();
       }).then(data => ctx.decodeAudioData(data)).then(buffer => {
         const level = ctx.createGain();
-        level.gain.value = group === 'voice' ? gain * .75 : gain;
+        level.gain.value = gain;
         level.connect(master);
         samples.set(name, { buffer, level });
       }).catch(error => console.warn('音频加载失败', name, error));

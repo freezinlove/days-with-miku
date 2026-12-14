@@ -34,7 +34,7 @@ export function rerender(el, update) {
   if (active && !active.isConnected) ((focused && el.querySelector(focused)) || el).focus({ preventScroll: true });
 }
 
-export function createPanel({ panels, onChange }) {
+export function createPanel({ panels, onChange, enterLead }) {
   const ws = document.getElementById('ws');
   ws.tabIndex = -1;
   let stack = [], cleanup = null, waiting = null;
@@ -71,8 +71,14 @@ export function createPanel({ panels, onChange }) {
     ws.hidden = false;
     cleanup = panels[top.kind].render(ws, top.params ||= {}, nav) || null;
     if (!swap) {
-      motion = animate(ws, [from ?? { opacity: .12, translate: '1.3rem 0' },
-        { opacity: 1, translate: '0 0' }], 200);
+      // Let the camera clear the paper first. A quick reversal can start partway through the fade.
+      const lead = enterLead();
+      const end = { opacity: 1, translate: '0 0' };
+      motion = from && Number(from.opacity) > .08 ? animate(ws, [from, end], 200) : animate(ws, [
+        from ?? { opacity: 0, translate: '1.5rem 0' },
+        { opacity: .08, translate: '1.2rem 0', offset: lead/(lead+410), easing: 'cubic-bezier(.4,0,.22,1)' },
+        end,
+      ], lead+410, 'linear');
     } else if (direction) {
       turnPage(ws.querySelector('.wb, .pg, .diary-page'), direction);
     }

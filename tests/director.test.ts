@@ -36,6 +36,57 @@ test('choosing music owns the CRT shot until the picker closes', () => {
   assert.equal(director.step({ ...music, choosingMusic: false }, ready('typing', 'crt')).shot, 'main');
 });
 
+test('leaving a panel follows the pickup cue even while the hands are still blending', () => {
+  const sent = { ...base, userSendAt: 1, now: 1 };
+  const d = new Director();
+  const pickup = { ...ready('idle-to-phone', 'portrait'), ready: false, phonePushInMs: -3 };
+  assert.equal(d.step({ ...sent, panelOpen: true }, pickup).shot, undefined);
+  assert.equal(d.step(sent, { ...pickup, phonePushInMs: 850 }).shot, 'phone');
+  assert.equal(d.step(sent, { ...pickup, phonePushInMs: 1200 }).shot, 'main');
+  assert.equal(d.step({ ...sent, now: 100 }, pickup).shot, 'phone');
+  const reading = { ...ready('phone-reading', 'portrait'), ready: false };
+  assert.equal(d.step({ ...sent, now: 200 }, reading).shot, 'phone');
+  assert.equal(d.step({ ...sent, now: 300, panelOpen: true }, reading).shot, undefined);
+  assert.equal(d.step({ ...sent, now: 400, choosingMusic: true }, reading).shot, 'crt');
+  assert.equal(d.step({ ...sent, now: 500 }, ready('phone-reading', 'crt')).shot, 'phone');
+});
+
+test('closing near putdown skips a short visit to the phone, without dropping an existing close-up early', () => {
+  for (const overlay of ['portrait', 'crt']) {
+    const d = new Director();
+    const sent = { ...base, userSendAt: 1 };
+    d.step({ ...sent, now: 1 }, ready('seated-idle'));
+    const now = timing.quietChat - 300;
+    assert.equal(d.step({ ...sent, now }, ready('phone-reading', overlay)).shot, 'main');
+    assert.equal(d.step({ ...sent, now: now + 100 }, ready('phone-reading')).shot, undefined);
+    assert.equal(d.step({ ...sent, now: now + 200 }, ready('phone-reading', 'phone')).shot, undefined);
+    assert.equal(d.step({ ...sent, now: now + 301 }, ready('phone-reading', 'phone')).shot, 'main');
+  }
+  // Enough time from main, but not after the extra 1.8 s out of CRT.
+  const crt = new Director();
+  crt.step({ ...base, userSendAt: 1, now: 1 }, ready('seated-idle'));
+  assert.equal(crt.step({ ...base, userSendAt: 1, now: 13400 }, ready('phone-reading', 'crt')).shot, 'main');
+  assert.equal(crt.step({ ...base, userSendAt: 1, now: 13500 }, ready('phone-reading')).shot, undefined);
+  const d = new Director();
+  const sent = { ...base, userSendAt: 1, panelOpen: true };
+  d.step({ ...sent, now: 1, companionRunning: true }, ready('phone-reading', 'portrait'));
+  d.step({ ...sent, now: 10, workers: 1 }, ready('phone-reading', 'portrait'));
+  const close = { ...sent, now: 50, workers: 1, panelOpen: false };
+  assert.equal(d.step(close, ready('phone-reading', 'portrait')).shot, 'main');
+  assert.equal(d.step({ ...close, now: 150 }, ready('phone-reading')).shot, undefined);
+});
+
+test('putting chat away before pickup cancels only the pending close-up until the next send', () => {
+  const d = new Director();
+  const sent = { ...base, userSendAt: 1, chatOpen: true };
+  d.step({ ...sent, now: 1 }, ready('handheld-play'));
+  const out = d.step({ ...sent, now: 500, chatOpen: false }, { ...ready('handheld-message'), ready: false });
+  assert.equal(out.follow, false);
+  assert.equal(out.holdReply, true);
+  assert.equal(d.step({ ...sent, now: 12000 }, ready('phone-reading')).shot, undefined);
+  assert.equal(d.step({ ...sent, now: 13000, userSendAt: 13000 }, ready('phone-reading')).shot, 'phone');
+});
+
 test('a user message picks up the phone with the close-up; quiet chat puts it down', () => {
   const d = new Director({ random: () => .5 });
   let out = d.step({ ...base, now: 0 }, ready('seated-idle'));

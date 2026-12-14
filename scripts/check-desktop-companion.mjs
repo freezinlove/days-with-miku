@@ -664,8 +664,12 @@ export async function checkCompanionFlow(window, shotsDir) {
     }, { needsChat:true });
 
     await item('diary-phone',async()=>{
-      await until(scene + '.action === "phone-reading"', '手机阅读动作');
+      await until(scene + '.action==="phone-reading" && '+scene+'.camera.target==="phone" && '+scene+'.camera.arrived','手机近景到位');
       await click('[data-open=diary]');
+      await until(`(() => {
+        const {target,arrived}=mikuCheck.scene().camera, x=mikuCheck.head().x/innerWidth;
+        return target==='portrait' && !arrived && x>.44 && x<.59 && Number(getComputedStyle(document.querySelector('#ws')).opacity)<.5;
+      })()`, '面板遮住她之前看得到手机近景到面板的移动');
       await until(scene + '.camera.target==="portrait" && '+scene+'.camera.arrived','手机动作期间打开日记');
       assert.equal(await read(scene + '.action'), 'phone-reading');
       const pos = await read('({ x:mikuCheck.head().x/innerWidth, y:mikuCheck.head().y/innerHeight })');

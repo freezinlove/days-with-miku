@@ -1,6 +1,6 @@
 // Desktop entry: wires the live room, backend facts, the director and the interface together.
 import { updateRunPreview } from '../../dist/preview.js';
-import { Director, roomAction } from '../director/director.js';
+import { Director, roomAction, startupGreeting } from '../director/director.js';
 import { createStore } from './store.js';
 import { chatFilePath, createChat } from '../ui/chat.js';
 import { modelSettings } from '../ui/models.js';
@@ -39,7 +39,8 @@ async function start() {
 
   let stage, crt, music;
   const currentAction = (scene = stage?.state()) => document.hidden ? null : roomAction(scene?.action);
-  const sounds = createSounds({ volume: () => music?.volume() ?? 0 });
+  const { startupVoice, next: nextGreeting } = startupGreeting(localStorage.getItem('miku-introduced'));
+  const sounds = createSounds({ startupVoice, volume: () => music?.volume() ?? 0 });
   const chat = createChat({
     store, api, desktop, currentAction,
     onOpenTask: params => openTaskResult(nav,params),
@@ -70,6 +71,8 @@ async function start() {
   } });
   let panelShown = false;
   const nav = createPanel({
+    // Sample once. Reclining with the handheld puts her much farther to the right.
+    enterLead: () => (stage?.head()?.x > innerWidth * .78 ? 650 : 320),
     panels: {
       diary: diaryPanel({ api, store }),
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
@@ -83,7 +86,8 @@ async function start() {
       if (top) { choosingMusic = false; pomodoro.collapse(); }
       if (top?.kind === 'skills' || top?.kind === 'skill') { localStorage.setItem('skills-seen-at', String(Date.now())); skillDot(); }
       if (top?.kind === 'tasks' || top?.kind === 'task') localStorage.setItem('tasks-seen-at', String(Date.now()));
-      renderRail(); stage?.setMaxFps(top ? 30 : 60);
+      renderRail();
+      direct();
     },
   });
 
@@ -162,16 +166,19 @@ async function start() {
   let shot = 'main', choosingMusic = false;
   function openCrt(tab = 'radio', gameId) {
     if (!crt) return;
-    nav.close(); choosingMusic = true;
+    choosingMusic = true;
+    nav.close();
     crt.show(tab, gameId);
+    direct();
     if (tab === 'games') void refreshBoard();
   }
-  function leaveCrt() { choosingMusic = false; }
+  function leaveCrt() { choosingMusic = false; direct(); }
   $('back-scene').onclick = leaveCrt;
   // The CRT shows its list once the camera has arrived; leaving switches it back at once.
   let crtMode = 'now';
   function syncShot() {
     const camera = stage.state().camera;
+    stage.setMaxFps(camera.target === 'portrait' && camera.arrived ? 30 : 60);
     const mode = camera.target === 'crt' && camera.arrived ? 'list' : 'now';
     if (mode !== crtMode) { crtMode = mode; crt.update({ mode }); }
     if (camera.target === shot) return;
@@ -242,7 +249,7 @@ async function start() {
   const herNow = createHerNow({ store, parent: $('ui') });
 
   // ---- director: product facts → performer and camera ----
-  const director = new Director();
+  const director = new Director({ startupVoice });
   // Only changes go over the bridge. Keep one report in flight and resync on a new snapshot.
   let reportedAction = null, reportingAction = false;
   function reportAction(action) {
@@ -255,7 +262,7 @@ async function start() {
     }).finally(() => { reportingAction = false; });
   }
   document.addEventListener('visibilitychange', () => reportAction(currentAction()));
-  setInterval(() => {
+  function direct() {
     if (!stage) return;
     const run = store.companionRun();
     const scene = stage.state();
@@ -264,7 +271,8 @@ async function start() {
       now: Date.now(), workers: store.activeWorkers(),
       companionRunning: !!run, companionStreaming: !!run && !!store.preview(run.id)?.text,
       companionRunId: run?.id, companionSource: run?.source, companionTrigger: run?.trigger, outreach: run?.source === 'review',
-      revealing: chat.revealing(), choosingMusic, userSendAt, inputBusy: chat.busy(), panelOpen: !!nav.current(), hour: new Date().getHours(),
+      revealing: chat.revealing(), choosingMusic, userSendAt, inputBusy: chat.busy(), chatOpen: chat.expanded(),
+      panelOpen: !!nav.current(), hour: new Date().getHours(),
       ownTime: !!store.state.activity?.running, focusing: focus?.kind === 'work' && !focus.paused, pomodoro: !!focus,
     }, scene);
     if (out.voice) sounds.play(out.voice);
@@ -276,7 +284,8 @@ async function start() {
     herNow.update(shot === 'main' && !document.body.classList.contains('ui-hidden') ? stage.head() : null);
     if (out.herPlay) void api('/arcade', { herPlay: true }).then(result => receiveBoard(result.board), () => {});
     syncShot();
-  }, 100);
+  }
+  setInterval(direct, 100);
 
   // Handles for the desktop check script (scripts/check-desktop-companion.mjs) only.
   window.mikuCheck = {
@@ -307,12 +316,13 @@ async function start() {
       const [{ createStage }, { createCrtScreen }] = await Promise.all([import('../../scene/stage.js'), import('../../scene/crt-screen.js')]);
       const canvas = document.querySelector('#stage canvas').cloneNode(false);
       $('stage').replaceChildren(canvas);
-      stage = await createStage(canvas, { assets: '/assets/', fit: 'cover' });
+      stage = await createStage(canvas, { assets: '/assets/', fit: 'cover', onCameraCue: direct });
       crt = createCrtScreen(stage, { onScore: submitScore });
       crt.update({ ...music.state(), focus, games: boardRows() });
       void refreshBoard();
-      stage.setMaxFps(nav.current() ? 30 : 60);
+      direct();
       loading.hidden = true;
+      if (nextGreeting) localStorage.setItem('miku-introduced', nextGreeting);
     } catch (error) {
       stage?.dispose(); stage = crt = undefined;
       loading.querySelector('span').textContent = '房间加载失败';

@@ -80,6 +80,8 @@ function loopPhaseLayer(mixer, sourceTracks, targetTracks) {
 export function performancePlayer(model, meta, preset, props, onCamera, messages, popBubble, tickBubble, {start='typing'}={}) {
   const mixer=new T.AnimationMixer(model.scene);
   const edges=meta.phone.sequence, enter=meta.phone.entry.typing;
+  const push=meta.phone.camera.push.trigger;
+  const pushFrame=key=>key===push.clip ? push.localFrame : meta.clips[key].cameraFrame;
   const defaults={bodyBlendFrames:preset.bodyAndAccessories.body.durationSeconds*fps,
     accessoryBlendFrames:preset.bodyAndAccessories.accessories.durationSeconds*fps};
   const masks=new Set(meta.phone.clips['phone-reply'].mask);
@@ -230,9 +232,8 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
         pendingMessage=null;
       }
     } else {
-      const push=meta.phone.camera.push.trigger;
-      const pushFrame=key===push.clip?push.localFrame:meta.clips[key].cameraFrame;
-      if(old<pushFrame && f>=pushFrame && follow)onCamera('phone');
+      const cue=pushFrame(key);
+      if(old<cue && f>=cue && follow)onCamera('phone');
       if(handoff && f>=handoff.at-1e-7)goto(handoff.key,handoff.rule,handoff.frame);
     }
     const w=previous?smooth((age-(blend.bodyDelay||0))/blend.bodyBlendFrames):1;
@@ -385,6 +386,7 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     setReply(value){reply=!!value;},
     setFollow(value){follow=value;},
     state:()=>({action:current.key,frame:local(current),period:meta.clips[current.key].period,destination,reply,follow,
+      phonePushInMs:pushFrame(current.key)==null ? undefined : (pushFrame(current.key)-current.frame)*1000/fps,
       ready:ready(),pending:pendingMessage?.key||null,lastExit,
       scheduled:scheduled?{edge:scheduled.edge.id,label:scheduled.edge.label,frame:scheduled.frame}:null}),
   };

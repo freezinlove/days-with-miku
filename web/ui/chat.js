@@ -828,6 +828,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     updateAnnotation, context: () => context, system,
     onContextChange(fn) { contextListeners.add(fn); return () => contextListeners.delete(fn); },
     busy: () => !!input.value.trim(),
+    expanded: () => expanded,
     /** Her reply still has bubbles waiting to show (paced or held). */
     revealing: () => revealing,
     focus: () => { setExpanded(true); input.focus(); },

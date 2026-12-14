@@ -16,15 +16,9 @@
 
 ## 动作语音
 
-使用 Crypton Future Media 的 HATSUNE MIKU V6 Original、Soft 及 Yamaha VOCALOID7 编辑器制作。两条同人语音来自 rinrin 的[ミクVoice vol.1](https://piapro.jp/t/8w6J)。项目维护者确认已取得本项目使用及分发授权。第三方素材保留各自的权利归属。
+| 文件 | 场景 | 版本 | 播放增益 |
+| --- | --- | --- | --- |
+| [startup.wav](voice/startup.wav) | 首次启动，第三次起 50% | 「ミクだよ～」，HATSUNE MIKU V6 Original 与 VOCALOID7 制作，按欢迎语的音高调整并柔化起音 | 0.60 |
+| [welcome.wav](voice/welcome.wav) | 第二次启动，第三次起 50% | 「おかえり」，rinrin 的[ミクVoice vol.1](https://piapro.jp/t/8w6J) 第 21 条，使用调低音高并柔化高频的版本 | 0.60 × 0.81 |
 
-| 文件 | 场景 | 选用版本 |
-| --- | --- | --- |
-| voice/startup.wav | 启动问候 | ミクだよ，清透柔和版 |
-| voice/welcome.wav | 回归问候 | おかえり，rinrin 第 21 条调低版 |
-| voice/notice.wav | 普通来信 | 嗯？上扬 |
-| voice/think.wav | 托腮 | えっと，真人节奏 A |
-| voice/win.wav | 掌机微笑 | やった，rinrin 第 7 条原调 |
-| voice/turn.wav | 掌机来信 | あれ？柔化版 |
-| voice/sleepy.wav | 靠椅犯困 | ねむ，Soft B |
-| voice/wake.wav | 睡眠来信 | 嗯，中文第二条短降调 |
+项目维护者确认已取得本项目使用及分发授权。第三方素材保留各自的权利归属。

@@ -20,19 +20,19 @@ function displayGeometry(surface) {
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number}} options
+ * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, onCameraCue?:(id:string)=>void}} options
  */
-export async function createStage(canvas, {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60}={}) {
+export async function createStage(canvas, {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60, onCameraCue}={}) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});
   try {
-    return await assembleStage(renderer, canvas, assets, fit, start, maxFps);
+    return await assembleStage(renderer, canvas, assets, fit, start, maxFps, onCameraCue);
   } catch (error) {
     renderer.dispose(); renderer.forceContextLoss();
     throw error;
   }
 }
 
-async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
+async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCameraCue) {
   const json = async file => {
     const response = await fetch(assets + file);
     if (!response.ok) throw new Error(file + ' 载入失败');
@@ -160,7 +160,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps) {
 
   // Performer and camera. The shared skeleton travels with the swivel seat.
   const cam = cameraPlayer(camera, room.meta.cameras, room.light);
-  const player = performancePlayer(model, room.meta, preset, room.props, id=>cam.set(id),
+  const player = performancePlayer(model, room.meta, preset, room.props, onCameraCue ?? cam.set,
     room.messages, room.popBubble, room.tickBubble, {start});
   const headBone = model.scene.getObjectByName('頭'), headTip = model.scene.getObjectByName('頭先');
   const actor = model.scene.getObjectByName('Miku_V4_arm');

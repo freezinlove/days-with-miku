@@ -1,50 +1,49 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Director } from '../web/director/director.js';
-import { VoiceCues } from '../web/director/voice.js';
+import { Director, startupGreeting } from '../web/director/director.js';
 
-test('voice follows local frames and does not replay on a held pose, a loop or a skipped cue', () => {
-  for (const [action, at, name] of [
-    ['startup-greeting',234,'startup'], ['chin-rest',47,'think'], ['fall-asleep',148,'sleepy'],
-    ['handheld-play',273,'win'],
-  ] as const) {
-    const cues = new VoiceCues(() => 0);
-    const step = (frame:number) => cues.step({action,frame}, null);
-    assert.equal(step(at-1),undefined);
-    assert.equal(step(at+2),name);
-    assert.equal(step(at+2),undefined);
-    assert.equal(step(1),undefined);
-    assert.equal(step(at),undefined);
-    cues.step({action:'typing',frame:1},null);
-    assert.equal(step(at+20),undefined);
+test('only the first two launches have fixed greetings, then each draw is independent', () => {
+  const noDraw = () => assert.fail('unexpected random draw');
+  const first = startupGreeting(null, noDraw);
+  assert.deepEqual(first, { startupVoice: 'startup', next: 'true' });
+  const second = startupGreeting(first.next, noDraw);
+  assert.deepEqual(second, { startupVoice: 'welcome', next: 'random' });
+  for (const value of [0, .499999, .5, .999999]) {
+    assert.deepEqual(startupGreeting(second.next, () => value),
+      { startupVoice: value < .5 ? 'startup' : 'welcome', next: null });
   }
-  const silent = new VoiceCues(() => .99);
-  assert.equal(silent.step({action:'chin-rest',frame:47},null),undefined);
-  assert.equal(silent.step({action:'handheld-play',frame:273,pending:'handheld-message'},null),undefined);
 });
 
-test('one reaction per phone approach, with a separate welcome only for a return greeting', () => {
-  const facts = { now:1000, workers:0, companionRunning:false, companionStreaming:false,
-    inputBusy:false, panelOpen:false, hour:12 };
-  const pose = (action:string, frame:number) => ({action, frame, ready:false, camera:{target:'main'}});
-  for (const [action,frame,voice] of [
-    ['idle-to-phone',23,'notice'], ['handheld-message',19,'turn'], ['sleep-message',86,'wake'],
+const facts = { now:1000, workers:0, companionRunning:false, companionStreaming:false,
+  inputBusy:false, panelOpen:false, hour:12 };
+const pose = (action:string, frame:number, pending?:string) =>
+  ({ action, frame, pending, ready:false, camera:{target:'main'} });
+
+for (const [startupVoice, cue] of [['startup',234], ['welcome',238]] as const) {
+  test(`${startupVoice} plays once on the opening gesture, never on a late or interrupted cue`, () => {
+    for (const frame of [cue, cue + 2, cue + 6, cue + 7]) {
+      const d = new Director({ startupVoice });
+      const step = (n:number) => d.step(facts, pose('startup-greeting',n)).voice;
+      assert.equal(step(cue - 1), undefined);
+      assert.equal(step(frame), frame <= cue + 6 ? startupVoice : undefined);
+      assert.equal(step(frame), undefined);
+      assert.equal(step(cue), undefined);
+      assert.equal(d.step(facts,pose('phone-reading',1)).voice, undefined);
+    }
+    const d = new Director({ startupVoice });
+    assert.equal(d.step(facts,pose('startup-greeting',cue,'seated-idle')).voice, undefined);
+    assert.equal(d.step(facts,pose('startup-greeting',cue + 1)).voice, undefined);
+  });
+}
+
+test('everyday actions, messages and return greetings have no voice', () => {
+  const d = new Director();
+  for (const [action,frame] of [
+    ['chin-rest',47], ['handheld-play',273], ['fall-asleep',148],
+    ['idle-to-phone',23], ['phone-pickup',9], ['handheld-message',19], ['sleep-message',86],
   ] as const) {
-    const d = new Director();
-    d.voice = new VoiceCues(() => 0);
-    const sent = {...facts,userSendAt:1000};
-    assert.equal(d.step(sent,pose(action,1)).voice,undefined);
-    assert.equal(d.step(sent,pose(action,frame)).voice,voice);
-    assert.equal(d.step({...sent,userSendAt:1001},pose(action,frame+1)).voice,undefined);
-    assert.equal(d.step(sent,pose('phone-reading',1)).voice,undefined);
+    assert.equal(d.step({...facts,userSendAt:1000}, pose(action,frame)).voice, undefined);
   }
-  for (const trigger of ['greeting','outreach','focus-start','notification']) {
-    const d = new Director();
-    d.voice = new VoiceCues(() => 0);
-    const auto = {...facts,companionRunning:true,companionRunId:'r',companionSource:trigger==='notification'?'notification':'review',
-      companionTrigger:trigger,outreach:trigger!=='notification'};
-    assert.equal(d.step(auto,pose('handheld-message',19)).voice,undefined);
-    assert.equal(d.step(auto,pose('phone-reading',2)).voice,trigger==='greeting'?'welcome':undefined);
-    assert.equal(d.step(auto,pose('phone-reading',3)).voice,undefined);
-  }
+  const back = {...facts,companionRunning:true,companionRunId:'r',outreach:true,companionTrigger:'greeting'};
+  assert.equal(new Director().step(back,pose('phone-reading',1)).voice, undefined);
 });
