@@ -44,8 +44,8 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
   const textures = new T.TextureLoader();
   const gltf = new GLTFLoader();
   const shadowNear = 0.3, shadowFar = 5;
-  const [info, specs, preset, fufu, room] = await Promise.all([
-    json('room.json'), json('materials.json'), json('transitions.json'), gltf.loadAsync(assets + 'fufu-idle.glb'),
+  const [info, specs, preset, fufu, touches, room] = await Promise.all([
+    json('room.json'), json('materials.json'), json('transitions.json'), gltf.loadAsync(assets + 'fufu-idle.glb'), json('touches.json'),
     loadRoom(scene, gltf, textures, displayGeometry, renderer.capabilities.getMaxAnisotropy(), shadowFar-shadowNear, assets),
   ]);
   const model = room.model;
@@ -161,7 +161,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
   // Performer and camera. The shared skeleton travels with the swivel seat.
   const cam = cameraPlayer(camera, room.meta.cameras, room.light);
   const player = performancePlayer(model, room.meta, preset, room.props, onCameraCue ?? cam.set,
-    room.messages, room.popBubble, room.tickBubble, {start});
+    room.messages, room.popBubble, room.tickBubble, {start,touches});
   const headBone = model.scene.getObjectByName('頭'), headTip = model.scene.getObjectByName('頭先');
   const actor = model.scene.getObjectByName('Miku_V4_arm');
   if (!actor) throw Error('缺少人物骨架');
@@ -172,7 +172,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
     actorMount.quaternion.copy(room.props.seat.quaternion);
   }
   function tick(dt) {
-    player.tick(dt); cam.update(dt*30); room.speaker.tick(dt);
+    player.tick(dt); cam.update(dt*30); room.speaker.tick(dt); room.crtBody.tick(dt);
     mountActor();
   }
 
@@ -249,15 +249,17 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
       renderer.setAnimationLoop(null); renderer.dispose(); renderer.forceContextLoss();
     },
     renderer, scene, camera, crt:room.crt, radio:room.radio,
+    crtFeedback:room.crtBody.set, crtBody:room.crtBody, deskOccluders:room.deskOccluders,
     /** Exits available from the current loop. */
     routes: () => actionRoutes[player.state().action] || [],
     /** Trigger an exit; returns false when the performer is mid-clip or the exit is not legal.
      *  quiet: an exit into the phone without the message bubble (she picks it up herself). */
     perform: (id, random=false, quiet=false) => player.trigger(id, random, quiet),
     cancel: () => player.cancel(),
+    touch: player.touch,
     reply: on => player.setReply(on),
     followPhone: on => player.setFollow(on),
-    shot: id => cam.set(id),
+    shot(id) { player.fadeTouch(); cam.set(id); },
     replayCamera: key => cam.replay(key),
     popBubble: () => room.popBubble(),
     /** Music at the desk speaker: loudness and beat, 0..1 each; 0, 0 when nothing plays. */
@@ -281,7 +283,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
       last=0; active=true; dirty=false;
     },
     crtRect(){
-      const box=new T.Box3().setFromObject(room.crt).applyMatrix4(
+      const box=room.crtBody.bounds.clone().applyMatrix4(
         new T.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
       const r=canvas.getBoundingClientRect();
       return {left:r.left+(1+box.min.x)*r.width/2,top:r.top+(1-box.max.y)*r.height/2,
@@ -300,7 +302,9 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, onCam
       const base = toPage(headBone.getWorldPosition(new T.Vector3()).project(camera));
       const tip = toPage(headTip.getWorldPosition(new T.Vector3()).project(camera));
       if (base.z > 1 || tip.z > 1) return null;
-      return {x:(base.x + tip.x) / 2, y:(base.y + tip.y) / 2, r:Math.hypot(tip.x - base.x, tip.y - base.y) * .9};
+      // 頭先 extends past the crown. Keep the hit circle on the face and headphones.
+      return {x:base.x + (tip.x-base.x)*.34, y:base.y + (tip.y-base.y)*.34,
+        r:Math.hypot(tip.x - base.x, tip.y - base.y) * .445};
     },
   };
 }

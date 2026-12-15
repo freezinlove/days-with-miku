@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {createCrtBody} from './crt-body.js';
 import {surfaceMaterial} from './materials.js';
 import {createSpeaker,isSpeakerPart} from './speaker.js';
 
@@ -26,7 +27,7 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     }));
     return maps.get(name);
   };
-  const parts={};
+  const parts={}, crtLight={value:0};
   const brushes=[];
   const speaker=createSpeaker(scene);
   room.scene.traverse(mesh=>{if(mesh.isMesh)brushes.push(mesh);});
@@ -37,12 +38,13 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
       return;
     }
     const chair=['back','seat','base'].includes(part), cone=isSpeakerPart(part);
-    const matKey=[page,board,chair,cone].join('-');
+    const crt=part==='crt';
+    const matKey=[page,board,chair,cone,crt].join('-');
     if (!mats.has(matKey)) mats.set(matKey,(async ()=>{
       const [base,boardDelta,chairMap]=await Promise.all([
         tex('surface-'+page+'.webp'),board && tex('board-delta-'+page+'.png'),chair && tex('chair-shadow.webp'),
       ]);
-      return surfaceMaterial({base,boardDelta,chairMap,boardPower:light,shadowDepthRange,speaker:cone&&speaker.material});
+      return surfaceMaterial({highlight:crt && crtLight,base,boardDelta,chairMap,boardPower:light,shadowDepthRange,speaker:cone&&speaker.material});
     })());
     mesh.material=await mats.get(matKey);
     mesh.receiveShadow=!part.startsWith('城区')&&part!=='sky';
@@ -72,18 +74,20 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
   screen.computeVertexNormals();
   glassMap.colorSpace=T.SRGBColorSpace;
   const tube=new T.Mesh(screen,new T.ShaderMaterial({
-    side:T.DoubleSide,uniforms:{signal:{value:radioMap},glass:{value:glassMap}},
+    side:T.DoubleSide,uniforms:{signal:{value:radioMap},glass:{value:glassMap},highlight:crtLight},
     vertexShader:`varying vec2 st; varying float sheen;
       void main(){st=uv;vec3 p=(modelViewMatrix*vec4(position,1.)).xyz;
       sheen=pow(1.-abs(dot(normalize(normalMatrix*normal),normalize(-p))),2.);
       gl_Position=projectionMatrix*vec4(p,1.);}`,
-    fragmentShader:`varying vec2 st; varying float sheen; uniform sampler2D signal,glass;
+    fragmentShader:`varying vec2 st; varying float sheen; uniform sampler2D signal,glass; uniform float highlight;
       void main(){vec4 ink=texture2D(glass,st);vec3 rgb=texture2D(signal,st).rgb*vec3(.65,.56,.47);
-      gl_FragColor=vec4(mix(rgb,ink.rgb,ink.a*(.2+.8*sheen)),1.);
+      gl_FragColor=vec4(mix(rgb,ink.rgb,ink.a*(.2+.8*sheen+.035*highlight))*(1.+.12*highlight),1.);
       #include <colorspace_fragment>
       }`,
   }));
   scene.add(tube);
+  const crtBody=createCrtBody(scene,parts.crt,tube,crtLight);
+  const deskOccluders=parts['动态阴影 · 桌上遮挡物'];
   keyMap.flipY=false;
   keyMap.anisotropy=Math.min(8,maxAnisotropy);
   const {center,size}=meta.keyboard;
@@ -123,7 +127,7 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     cloth.clothTime.value=T.MathUtils.lerp(lo[0],hi[0],t%1);
     cloth.clothWeight.value=frame?weight*T.MathUtils.lerp(lo[1],hi[1],t%1):0;
   }
-  return {model,meta,caps,ink,cloth,light,messages,popBubble,tickBubble,bubble,faceShadowFade,speaker,crt:tube,
+  return {model,meta,caps,ink,cloth,light,messages,popBubble,tickBubble,bubble,faceShadowFade,speaker,crt:tube,crtBody,deskOccluders,
     props:{phone:phone.scene,base,seat,hinge,phoneHinge,yawn:back,handheld,phonePivot,gamePivot,greeting}};
 }
 

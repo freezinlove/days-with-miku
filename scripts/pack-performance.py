@@ -134,6 +134,7 @@ zones=[]
 for o in objs:
     name=o["name"];collections=o["collections"]
     if "玻璃 · 整面窗" in name:zone="glass"
+    elif name.startswith("CRT · ") and not name.startswith("CRT · 后线"):zone="crt"
     elif o["group"]!="static":zone=o["group"]
     elif collections[0].startswith("城区"):zone=collections[0]
     elif any("天空" in c for c in collections):zone="sky"

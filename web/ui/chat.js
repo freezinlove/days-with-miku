@@ -462,9 +462,6 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     stream.scrollTop = stream.scrollHeight;
   }
   opener.onclick = peek.onclick = () => { setExpanded(true); (input.disabled ? $('connect') : input).focus(); };
-  // Clicking the room outside the conversation puts it away; the side rail and panels do not.
-  $('stage').addEventListener('pointerdown', () => { if (expanded) setExpanded(false, true); });
-
   // Only the user scrolling up unpins the view; scrolls caused by layout (the box growing) never do.
   let layoutAt = 0;
   const layoutMoved = () => Date.now() - layoutAt < 250;
@@ -843,7 +840,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     onContextChange(fn) { contextListeners.add(fn); return () => contextListeners.delete(fn); },
     busy: () => !!input.value.trim(),
     expanded: () => expanded,
-    collapse: () => setExpanded(false),
+    collapse: (manual = false) => setExpanded(false, manual),
     /** Her reply still has bubbles waiting to show (paced or held). */
     revealing: () => revealing,
     focus: () => { setExpanded(true); input.focus(); },

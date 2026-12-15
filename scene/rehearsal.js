@@ -32,6 +32,8 @@ async function start() {
     if (b && stage.perform(b.dataset.edge, timing.value === 'random')) stage.redraw();
   };
   field('cancel-exit').onclick = () => { stage.cancel(); stage.redraw(); };
+  const touch = field('touch');
+  touch.onclick = () => stage.touch();
   reply.onclick = () => { replying = !replying; stage.reply(replying); };
   field('follow').onchange = e => stage.followPhone(e.target.checked);
   field('play').onclick = e => {
@@ -46,6 +48,8 @@ async function start() {
     const frame = Math.floor(s.frame + 1e-7);
     const phaseText = s.period ? '第 ' + Math.min(frame, s.period) + ' / ' + s.period + ' 帧' : '第 ' + frame + ' 帧';
     if (phaseText !== lastPhase) { phase.textContent = phaseText; lastPhase = phaseText; }
+    touch.hidden = !s.touchAvailable;
+    touch.disabled = !playing || !s.ready || !!s.scheduled || s.touching;
     const key = [s.action, s.ready, s.reply, s.destination, s.pending, s.scheduled?.edge, s.scheduled?.frame,
       s.lastExit?.edge, s.lastExit?.frame, s.lastExit?.responseFrame, cameraTarget].join('|');
     if (lastStatus === key) return;

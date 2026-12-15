@@ -1,7 +1,7 @@
 {
   "format": 2,
-  "bundle": "4f0a69dca4011b9609daf17f45e7ff7c903758f0f2a368652afa1dac41851f36",
-  "artRevision": "e3dd89a83380fcd95f1d0e8f956812de8cfbf8cd",
+  "bundle": "5ea9969e1c309818f1f20b6f7277004f054f86e37c54e9e8b87ff8d1c0754d1c",
+  "artRevision": "8c54edf0abbe17bcc45141b8f32b4acbfe77d810",
   "sources": {
     "animation/actions/camera-achievements.blend": "009dcd27e05b6d53150e12cb79020a9d6e338249ff74ae880649272105bf0c21",
     "animation/actions/camera-crt.blend": "812bbe0a90555a3671b8064c50c09f0d7990ab4602cb63813ee4a9060ed48674",
@@ -31,13 +31,17 @@
     "animation/actions/sleep-breathing.blend": "f57e6f7814008c2d817103ee028518745eedf9bcfd8b1ceb1cdf0a53b49f28f7",
     "animation/actions/sleep-message.blend": "60e479b79cc3e1138680317c7a23f4ed676b8a9067b992a4a97e41e5401d6fcc",
     "animation/actions/startup-greeting.blend": "6c0ea78ed1baeccce58e6852fe012b31727f58c56dbca06dfa7cdf42a9e8df1a",
+    "animation/actions/touch-handheld.blend": "1025756885e325d71c68e4ecb556e7e76d54469a78e3aa40d3694e1157e7cdef",
+    "animation/actions/touch-idle.blend": "77eaca8a04326d10ad2adc3cbb9b3f2cf212fd7d1ec47c52b26b7a380ee86c30",
+    "animation/actions/touch-phone.blend": "2d100e92645708aae0c788663437f826e5875a0a3318fac7fd0e4a6de4216fba",
+    "animation/actions/touch-typing.blend": "bce2885b2ec980de99bb3f31c3c62aa5246bd4a0354c9b58b5b48d92a1a36996",
     "animation/actions/typing-to-idle.blend": "ff871824adae95a4c9e6e040e5e36349852a3616f6befd94645401d914b9592f",
     "animation/actions/typing.blend": "0eb9a1ae64ff6999ed4e099488f3f555dec00c8a7c19dd102051315977c41bc6",
     "animation/actions/wake-to-phone.blend": "414e49a4f3f1cbc9aafea243011a5bccc4fc8409eb6406f3aa9de8207cb535ba",
     "animation/actions/wake-up.blend": "c4742fe023332cc604958207a0fc8e98f815f23789c180dc9e0294a8240b1208",
     "animation/characters/miku.blend": "32504aa2bd931c159300c97453f9e7d3bb1d46fc99879f0c8499fc4d5b259102",
     "animation/characters/source.json": "6e5a543be49bb241853f010bd23b150f4bc31b9f78fdbf3ddaf7538c405e0b1d",
-    "animation/library.lock.json": "01480f4e59d9fba10e02aa17ce177c9410f85bb330d0b35320ef651fb5639715",
+    "animation/library.lock.json": "34362d67dd868e6611b9039dbb9f2f92a7c1aecd98ff3b003361aef3077622b1",
     "animation/phone-sequence.json": "fec2255bf62d6f2dfb9bf4eb8b27dfaa7404f4929af70f9337f0ff96ac563327",
     "animation/props/phone.blend": "e564882b5a80a1acfd2a2237dc24b74812c401a4a92959b118fe11e977a9d56b",
     "animation/scene/dayswithmiku.blend": "c6b4a499d002bf471ad8ad3ee62b3908b9a4c9a7ff8b59bfc1fadea26b5afd94",
@@ -48,10 +52,11 @@
     "scripts/capture-exterior.py": "a3381194b7933b460d2def0d3ac23d2c0f59301f5fec13384f0ce7dfd8bf3982",
     "scripts/capture-room-surfaces.py": "bd7f48dd30baf239ccb08ba5da801f107471e1a09792a3aa577f4b485ee8a5e8",
     "scripts/export-message-bubble.py": "6dfd08a74fdff808152403bd0285afa2c2a33c4a119f977d03837490434db285",
-    "scripts/export-performance.py": "3fb882e5b129c5cee6027973195524a8cc30ce200e2fa01246ee148b305ce158",
+    "scripts/export-performance.py": "4b91ed88af8ac0de18d355e28296ba6c0f27975f46675a9794bff64eee6c6d6c",
     "scripts/export-test-phone.py": "c24105996a1e15c77f1a63e297c0b151ade13a1e4b2a10a1b4124144751cb4bd",
     "scripts/export-three-scene.py": "f4f4db894bb3046c46c3ef6bccf22fefe788e94a5b4b2610d35e80920b2669b9",
-    "scripts/pack-performance.py": "4ac21e3af293dbfa17ad3193881c4899d686175a4630149668ca95d9d4ac4512"
+    "scripts/export-touches.py": "742fbd58b631a34e3c090ed0a3cbbd5970539b590dafa540c7e993ddae5625b5",
+    "scripts/pack-performance.py": "96110a87b00dbb032b9ba313068d300271abf0602f0ef365536d478e5e0e6bcc"
   },
   "files": {
     "board-delta-0.png": "53f46d3dd50da408bfcf65e764fa9ca14630d568d96b1731a5bc0ad16ea4f68b",
@@ -73,7 +78,7 @@
     "outside-4.webp": "ef15ef36a85395ef51abeb9af16e391c4ca4f0e3f80142b4c527c807368026ed",
     "outside-5.webp": "53aed12096ee4f4148cfa1a04c3e432a2f6fd902458a9e2c41153f87624ef2d9",
     "performance.json": "dafd94639a30f44053682d467252a23b0bd0a8a77f64d43765bb3ac7b1f1744a",
-    "performer.glb": "1e45515f17395061a5cc23787f397c0c5201f166ee40f8031095710c11175fc9",
+    "performer.glb": "e71cbcf771fe54758d9acc04317572fc883a36f37ab5cc976ea3b9283f4c2140",
     "phone.glb": "5acd19dc33eaea42ad36750e7d61e7906bb209c5c220fc73a3eb638cf0605fd6",
     "radio.json": "1a1d4f9c505b49e792dfacae20d291d73d46bf4438c6f7de5a44ed89e6316e8d",
     "radio.png": "2220530441e6c47b5833f62ca423f41bc049bc7af5d51c63e1773a92fe9d9563",
@@ -82,7 +87,7 @@
     "surface-1.webp": "55e1ddffdda0f65954bbe24b32485a6d3641576b287dfa4d5136d3b23cd7a937",
     "surface-2.webp": "1a8613a136349bfd337f28b42e837d04df0b68119d67272bad1035afd92b875f",
     "surface-3.webp": "e8a78d0854b6d17991ea6ec65d1d2dd7dde010e3a0eaae7f8d6fda7c368a0b77",
-    "surfaces.glb": "8a79b09da3b476c4396522c1c3c6db452939bdacfaf80c45791aacc6f0be73f0",
+    "surfaces.glb": "4d559044bd1971f043e000493069f82e5fc45c24fbc82a93e77f37e8281fd505",
     "textures/body_sb.png": "ca0b8d657eeb912276e61b652700afd749e558d611647ce87edf04fb93237547",
     "textures/body_shd.png": "f8d76868d1bf28e798e845d50fba8cee866f25a11cb018cb72bc28e2e9fa3f41",
     "textures/cheek.png": "8f11e212ff3a75c780bd1585c72213aab0e6202f477cc46f803f78429277d59a",
@@ -109,6 +114,7 @@
     "textures/v4_clo1.png": "62b955e5ca0d1db4f2ac23f08302c579b5a301cfcf8276b2ddf6a2fcd7240294",
     "textures/v4_hair1.png": "ba7b7bda45031c1e7a155c0a4348c86b8feb3e71676efa70b4d0309a06d14ea5",
     "textures/v4_tr.png": "94bfc2c21898bf9e381c7524703e1c764223399713e58f612ab2f4f91fd6f2bb",
+    "touches.json": "cd64d33bcd54f54c50b78ae258d3d2b1d6d9c3fd084749a87f2f4335418b4ffe",
     "transitions.json": "5f470b2c45e1541597e04b757b348fcc10d81929aef52544dd6ad6b2bf58494a"
   }
 }

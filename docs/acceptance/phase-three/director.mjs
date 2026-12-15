@@ -14,14 +14,14 @@ async function check(root) {
     runs.push({id, sessionId:id, status:'returned', startedAt:new Date(1000*i).toISOString()});
     return {id, runId:id, sessionId:id, title:id};
   });
-  const hint = createHerNow({ store, parent:document.body });
+  const hint = createHerNow(store);
   const snapshot = {type:'snapshot',seq:0,runs,tasks,companionId:'main',sessions:[]};
   store.apply(snapshot);
   await Promise.resolve();
   const tick = () => {
     store.companionRun();
     store.activeWorkers();
-    hint.update({x:1,y:2,r:3});
+    return hint();
   };
   tick();
   let reads = 0;
@@ -38,18 +38,14 @@ async function check(root) {
   }
   const measurements = {msPer100Ticks:+ms.toFixed(2),idleReads:idle,streamReads:reads-idle};
   if (reads) throw Error(JSON.stringify(measurements));
-  hint.pointer({x:1,y:2});
   const run = {...runs.at(-1), status:'running'};
   store.apply({type:'run',seq:101,run});
   store.apply({type:'tool-start',seq:102,runId:run.id,name:'read',detail:'demo.md'});
   await Promise.resolve();
-  tick();
-  const el = document.querySelector('.her-now');
-  if (!el.classList.contains('on') || !el.textContent.includes('正在看 demo.md')) throw Error('missing tool hint');
+  if (tick() !== '在帮你翻资料') throw Error('missing or unsafe activity hint');
   store.apply({type:'run',seq:103,run:{...run,status:'returned'}});
   await Promise.resolve();
-  tick();
-  if (el.classList.contains('on')) throw Error('stale tool hint');
+  if (tick()) throw Error('stale tool hint');
   return JSON.stringify(measurements);
 }
 

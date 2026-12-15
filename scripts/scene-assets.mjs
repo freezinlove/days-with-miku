@@ -14,7 +14,7 @@ export async function sceneAssets({ checkSources = false } = {}) {
     throw Error('场景包编号与文件清单不符');
   }
   for (const required of ['room.json', 'materials.json', 'transitions.json', 'surfaces.glb', 'performer.glb',
-    'phone.glb', 'performance.json', 'radio.json', 'fufu-idle.glb', 'message-bubble.glb']) {
+    'phone.glb', 'performance.json', 'touches.json', 'radio.json', 'fufu-idle.glb', 'message-bubble.glb']) {
     if (!Object.hasOwn(lock.files, required)) throw Error('Missing scene asset in lock: ' + required);
   }
   for (const [name, expected] of entries) {

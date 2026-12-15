@@ -13,7 +13,7 @@ art = root / "animation"
 out = Path(sys.argv[sys.argv.index("--") + 1])
 index = json.loads((art / "library.lock.json").read_text("utf8"))
 names = {Path(path).stem: entry["action"] for path, entry in index.items() if path.startswith("actions/")}
-result = {"names": list(names), "bones": {}, "props": {}, "cameras": {}}
+result = {"names": list(names), "bones": {}, "props": {}, "cameras": {}, "touches": {}}
 
 # These clips bind their body and mirrored accessory channels directly to the rig.
 # Read evaluated joint-to-parent transforms, independent of camera and chair placement.
@@ -72,6 +72,30 @@ for key in ("typing", "seated-idle", "headphone-listen", "chin-rest", "recline-a
             x, y, z = [curve.evaluate(f) for curve in loc]
             q = camera_basis @ Quaternion([curve.evaluate(f) for curve in rot]).normalized() @ camera_basis.conjugated()
             rows.append([x, z, -y, q.x, q.y, q.z, q.w])
+
+# Touch actions store local offsets. Check the original head rotation and
+# expression curves without evaluating the shipped layer or its reference pose.
+for key in sorted(k for k in names if k.startswith("touch-")):
+    with bpy.data.libraries.load(str(art / "actions" / (key + ".blend"))) as (_, dst):
+        dst.actions = [names[key]]
+    action, = dst.actions
+    strip = action.layers[0].strips[0]
+    arm = strip.channelbag(action.slots["OBMiku_V4_arm"]).fcurves
+    face = strip.channelbag(action.slots["KEKey.004"]).fcurves
+    head = [arm.find('pose.bones["頭"].rotation_quaternion', index=i) for i in range(4)]
+    hair = action["独立发束轨道"]
+    strands = hair.layers[0].strips[0].channelbag(hair.slots["OBMiku_V4_arm"]).fcurves
+    samples = {}
+    for name in ("左马尾 · 连续截面 37", "右马尾 · 连续截面 37", "刘海 · 弯曲 04"):
+        path = 'pose.bones["' + name + '"].'
+        channel = "location" if name.startswith(("左", "右")) else "rotation_quaternion"
+        curves = [strands.find(path + channel, index=i) for i in range(3 if channel == "location" else 4)]
+        samples[name] = [[curve.evaluate(f) for curve in curves] for f in range(1, int(hair.frame_range.y) + 1)]
+    rows = []
+    result["touches"][action["基础循环"]] = {"body": rows, "hair": samples}
+    for f in range(1, int(action.frame_range.y) + 1):
+        q = Quaternion([curve.evaluate(f) for curve in head]).normalized()
+        rows.append([[q.x, q.y, q.z, q.w], {c.data_path.split('"')[1]: c.evaluate(f) for c in face}])
 
 for key in ("phone-camera-in", "phone-camera-out", "camera-crt", "camera-achievements"):
     with bpy.data.libraries.load(str(art / "actions" / (key + ".blend"))) as (_, dst):

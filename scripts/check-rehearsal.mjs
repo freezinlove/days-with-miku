@@ -3,10 +3,12 @@ import {readFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {sceneAssets} from './scene-assets.mjs';
 import {mock} from 'node:test';
-import {Object3D, Quaternion, Vector3} from 'three';
+import {AnimationMixer, BoxGeometry, Mesh, Object3D, Quaternion, Vector3} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {cameraPlayer, pose, trimRoute} from '../scene/camera.js';
 import {actionRoutes, performancePlayer} from '../scene/performance.js';
+import {createCrtBody} from '../scene/crt-body.js';
+import {touchLayer} from '../scene/touch.js';
 import {Director} from '../web/director/director.js';
 
 const root=new URL('../',import.meta.url);
@@ -15,6 +17,25 @@ const release=await json('scene-assets.lock.json');
 await sceneAssets();
 const path='scene-assets/'+release.bundle+'/';
 const meta=await json(path+'performance.json');
+// A fast tap can fit between two render frames. A drag out must not bounce.
+{
+  const room=new Object3D(), shell=new Mesh(new BoxGeometry()), glass=new Mesh(), light={value:0};
+  room.add(shell,glass);
+  const body=createCrtBody(room,[shell],glass,light);
+  body.set(true); body.tick(.12);
+  assert.equal(light.value,1);
+  body.set(true,true); body.set(false,false,true);
+  body.tick(.06);
+  assert.equal(shell.parent,glass.parent);
+  assert.equal(shell.parent.scale.x,.985);
+  assert.equal(body.targets[0].scale.x,1);
+  body.tick(.10); assert.equal(shell.parent.scale.x,1.006);
+  body.tick(.10); assert.equal(shell.parent.scale.x,1);
+  body.set(true,true); body.tick(.06); body.set(false); body.tick(.10);
+  assert(shell.parent.scale.x<1);
+  body.tick(.1); assert.equal(shell.parent.scale.x,1);
+  assert.equal(light.value,0);
+}
 // A panel may interrupt both a phone close-up and its return, without visiting main.
 {
   const camera=new Object3D(), light={value:0};
@@ -61,6 +82,61 @@ async function glb(name){
   return new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'');
 }
 const model=await glb('performer');
+const touches=await json(path+'touches.json');
+assert.deepEqual(Object.keys(touches).sort(),['handheld-play','phone-reading','seated-idle','typing']);
+{
+  const layer=touchLayer(model,touches), mixer=new AnimationMixer(model.scene);
+  const head=model.scene.getObjectByName('頭');
+  const tips=['左','右'].map(side=>model.scene.getObjectByName(side+'马尾_·_连续截面_37'));
+  const bang=model.scene.getObjectByName('刘海_·_弯曲_04');
+  assert(!layer.play('sleep-breathing'));
+  for(const [loop,clip] of Object.entries(touches)){
+    const base=mixer.clipAction(model.animations.find(a=>a.name===loop)).play();
+    for(const phase of [1, 414, 710]){
+      mixer.setTime(phase/30);
+      const q=head.quaternion.clone();
+      const hands=(clip.release ? ['右'] : ['左','右']).map(s=>model.scene.getObjectByName(s+'手首2'));
+      const saved=hands.map(h=>h.getWorldPosition(new Vector3()));
+      assert(layer.play(loop));
+      assert(!layer.play(loop));
+      const tails=tips.map(tip=>{
+        const world=tip.getWorldPosition(new Vector3());
+        return {tip,world,local:head.worldToLocal(world.clone()),rigid:0,actual:0,settle:0};
+      });
+      const fringe=bang.quaternion.clone();
+      assert.equal(clip.frames-clip.bodyFrames,15);
+      let peak=0, sweep=0;
+      for(let i=0;i<clip.frames;i++){
+        layer.sample();
+        const angle=head.quaternion.angleTo(q);
+        peak=Math.max(peak,angle);
+        if(i===0 || i>=clip.bodyFrames-1) assert(angle<.001,loop+' did not return to neutral');
+        sweep=Math.max(sweep,bang.quaternion.angleTo(fringe));
+        for(const tail of tails){
+          const rigid=head.localToWorld(tail.local.clone()).distanceTo(tail.world);
+          const actual=tail.tip.getWorldPosition(new Vector3()).distanceTo(tail.world);
+          tail.rigid=Math.max(tail.rigid,rigid);
+          tail.actual=Math.max(tail.actual,actual);
+          if(i>=clip.bodyFrames) tail.settle=Math.max(tail.settle,actual);
+          if(i===0 || i===clip.frames-1) assert(actual<.00001,loop+' hair endpoint drift');
+        }
+        hands.forEach((h,j)=>assert(h.getWorldPosition(new Vector3()).distanceTo(saved[j])<.0001,loop+' wrist slid'));
+        layer.restore();
+        assert(head.quaternion.equals(q),'base accumulated a touch');
+        layer.advance(1);
+      }
+      assert(sweep>.02 && fringe.equals(bang.quaternion),loop+' fringe response');
+      for(const tail of tails){
+        assert(tail.actual<tail.rigid && tail.settle>.001,loop+' tail too rigid or lost its follow-through');
+        assert(tail.tip.getWorldPosition(new Vector3()).distanceTo(tail.world)<1e-6,loop+' hair accumulated an offset');
+      }
+      assert(!layer.active && peak>.03 && peak<.4,loop+' head rotation '+peak);
+    }
+    base.stop();
+  }
+  mixer.stopAllAction();
+  console.log('Verified four touch layers at three phases, hair lag and settling, supporting wrists, return to neutral and repeat suppression.');
+}
 const props=Object.fromEntries(['phone','handheld','base','seat','hinge','phoneHinge','yawn'].map(k=>[k,new Object3D()]));
 props.gamePivot=new Vector3();props.phonePivot=new Vector3();
 let bubbles=0;
@@ -84,7 +160,7 @@ assert.equal(opening.state().action,'seated-idle');
 assert.equal(opening.state().frame,226);
 assert(!Object.values(actionRoutes).flat().some(edge=>edge.clip==='startup-greeting'),'The greeting only opens the scene');
 const player=performancePlayer(model,meta,preset,props,key=>cameras.push(key),
-  messages,()=>bubbles++,()=>{});
+  messages,()=>bubbles++,()=>{},{touches});
 const reactionDelay=messages.bubbleExpandedFrame-1+messages.reactionDelaySeconds*30;
 assert.equal(reactionDelay,23.5);
 const bubble=await glb(messages.bubbleAction);
@@ -374,6 +450,13 @@ for (const phase of [45, 225, 675, 900.5]) {
     until(destination);
   }
 }
+assert(player.touch());
+const phoneAt=player.state().frame;
+frame(8);
+assert(player.state().touching && player.state().frame!==phoneAt && !player.touch());
+player.fadeTouch();
+frame(5);
+assert(!player.state().touching);
 console.log('Verified loop exits, reaction timing, grip, authored handoffs, thumb mask and both idle-message destinations at four reaction phases.');
 // The putdown hair keeps its authored clock when it becomes the outgoing clip.
 player.toggleReply();

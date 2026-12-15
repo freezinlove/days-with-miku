@@ -250,18 +250,28 @@ export async function checkCompanionFlow(window, shotsDir) {
 
     await item('17', async () => {
       await until(scene + '.camera.target==="main" && '+scene+'.camera.arrived','关面板后回到主机位');
-      // Use actual scene hit testing: the CRT-hint appears only when the real pointer hits its glass.
+      // Use actual scene hit testing: find the case first, then wait for the dwell and fade.
       const canvas = await read('(()=>{const r=document.querySelector("#stage").getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})()');
       let at;
-      for (let y = .22; y <= .8 && !at; y += .04) {
-        for (let x = .24; x <= .85 && !at; x += .04) {
+      for (let y = .58; y <= .8 && !at; y += .04) {
+        for (let x = .23; x <= .30 && !at; x += .04) {
           const point = { x: Math.round(canvas.x + x * canvas.w), y: Math.round(canvas.y + y * canvas.h) };
           move(point); await wait(12);
-          if (await read('!document.querySelector("#hint").hidden && document.querySelector("#hint").textContent.includes("电台")')) at = point;
+          if (await read('document.querySelector("#stage").style.cursor==="pointer" && document.querySelector("#stage").matches(":hover")')) at = point;
         }
       }
       assert.ok(at, '真实鼠标应能命中 CRT');
+      await until('document.querySelector("#hint.on")?.textContent.includes("电台")', 'CRT 悬停标签');
+      await wait(220);
       await shot('r2-17-before');
+      input({ type:'mouseDown', ...at, button:'left', clickCount:1 });
+      await wait(130);
+      await shot('r2-17-press');
+      const outside = { x:Math.round(canvas.w / 2), y:Math.round(canvas.h / 2) };
+      move(outside);
+      input({ type:'mouseUp', ...outside, button:'left', clickCount:1 });
+      await wait(200);
+      assert.equal(await read(scene + '.camera.target'), 'main', '拖出取消');
       const t = Date.now();
       clickAt(at);
       let moving;
@@ -556,7 +566,21 @@ export async function checkCompanionFlow(window, shotsDir) {
         elapsed = Date.now() - start;
         return value;
       }, 'worker 跑着时头顶可悬停', 13_000);
-      assert.ok(line);
+      assert.doesNotMatch(line, /worker|R2|\.md/i);
+      await wait(230);
+      await shot('r2-18-work-hover');
+      await until(scene + '.ready && ' + scene + '.camera.arrived && ' + scene + '.action==="typing"', '打字循环稳定');
+      const head = await read('window.mikuCheck.head()');
+      const point = {x:Math.round(head.x), y:Math.round(head.y)};
+      const before = (await main()).length;
+      clickAt(point);
+      await until(scene + '.touching', '轻触开始');
+      assert.ok(await expanded(), '轻触保留聊天');
+      await until('!' + scene + '.touching', '轻触结束');
+      clickAt(point); await wait(150);
+      assert.equal(await read(scene + '.touching'), false, '冷却期内不重播');
+      assert.equal((await main()).length, before, '没有产生新的聊天');
+      assert.ok(await read(herNow), '冷却时仍能悬停');
       console.log('18 worker', js({ elapsed, initial, line }));
     }, { needsChat:true });
 
@@ -598,7 +622,8 @@ export async function checkCompanionFlow(window, shotsDir) {
       await until(scene + '.action === "typing"', '自己的时间在敲键盘');
       assert.equal(await read(scene + '.monitor'), 'replay');
       const line = await until(hoverHead, '自己的时间头顶悬停');
-      assert.match(line, /正在写/);
+      assert.match(line, /^在(记点东西|做一个小东西)$/);
+      await wait(230);
       await shot('r2-18-own-hover');
       pending.own?.();
       await until(async () => !(await snap()).activity.running, '自己的时间结束');
