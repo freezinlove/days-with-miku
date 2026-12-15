@@ -15,12 +15,13 @@ import { createMusic } from '../ui/music.js';
 import { createSounds } from '../ui/sound.js';
 import { diaryPanel } from '../ui/diary.js';
 import { createPomodoro } from '../ui/pomodoro.js';
+import { installTooltips } from '../ui/tooltips.js';
 import { roomPointer } from '../ui/room-pointer.js';
 import { createHerNow } from '../ui/her-now.js';
 import { games } from '../games/index.js';
 import { applyAvatar } from '../ui/avatar.js';
 import { createCurtain } from '../ui/curtain.js';
-import { roomTour } from '../ui/tour.js';
+import { createTours } from '../ui/tour.js';
 import { connectModel } from '../ui/connections.js';
 
 const desktop = window.miku;
@@ -28,6 +29,7 @@ const api = (path, body) => desktop.request(path, body);
 const $ = id => document.getElementById(id);
 const store = createStore(updateRunPreview);
 applyAvatar();
+installTooltips();
 let userSendAt = 0, pendingSkills = false;
 let visibility = { mode: 'visible', long: false }, roomChanged;
 desktop.onRoomVisibility(next => {
@@ -95,7 +97,8 @@ async function start() {
     enterLead: () => (stage?.head()?.x > innerWidth * .78 ? 650 : 320),
     panels: {
       diary: diaryPanel({ api, store }),
-      tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck }),
+      tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck,
+        onPreview: (holder, kind) => tour?.result(holder, kind) }),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, store }), skill: skillPanel({ api, store, onChanged: refreshSkills, onOpenTask: openSourceTask }),
       settings: settingsPanel({ api, desktop, music, models, store, showTour: () => {
@@ -122,7 +125,7 @@ async function start() {
   }
   // Keep controls mounted across navigation so focus, hover and the running ring are continuous.
   const railButton = (name, glyph, label, dim = false) =>
-    `<button class="rb${dim ? ' dim' : ''}" data-open="${name}" aria-label="${label}">${icon(glyph)}<span class="tip" aria-hidden="true">${label}</span></button>`;
+    `<button class="rb${dim ? ' dim' : ''}" data-open="${name}" aria-label="${label}">${icon(glyph)}</button>`;
   $('rail-actions').innerHTML = railButton('tasks','list','任务') + railButton('skills','book','做法') + railButton('diary','diary','日记');
   $('rail-low').innerHTML = railButton('hide','eye','只看她',true) + railButton('settings','gear','设置',true);
   const rail = name => document.querySelector(`.rb[data-open="${name}"]`);
@@ -394,7 +397,7 @@ async function start() {
       });
       crt = createCrtScreen(stage, { onScore: submitScore });
       crt.update({ ...music.state(), focus, games: boardRows() });
-      tour = roomTour(stage, () => !nav.current() && shot === 'main' && !chat.expanded() &&
+      tour = createTours(stage, () => !nav.current() && shot === 'main' && !chat.expanded() &&
         !chat.busy() && !store.companionRun() && !chat.revealing() && visibility.mode === 'visible');
       void refreshBoard();
       direct();

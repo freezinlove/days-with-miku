@@ -19,7 +19,7 @@ export function fileTab(tabs, id, runId, file) {
   return tab;
 }
 
-const button = (attrs, name, glyph) => `<button class="ib" ${attrs} aria-label="${name}" title="${name}">${icon(glyph)}</button>`;
+const button = (attrs, name, glyph) => `<button class="ib" ${attrs} aria-label="${name}">${icon(glyph)}</button>`;
 
 function fileLocation(cwd, file) {
   const path = file.replaceAll('\\','/');
@@ -39,24 +39,26 @@ export function resultHeader({tabs, active, files, changes, viewingChanges, task
     const name = names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : tab.file;
     return `<div class="file-tab" data-current="${tab === active}" data-missing="${!!tab.missing}">
       <button data-tab="${i}" aria-current="${tab === active}" title="${esc(tab.file)}">${icon('file')}<span>${esc(name)}</span></button>
-      ${button('data-close-tab="'+i+'"','关闭 '+esc(name),'x')}</div>`;
+      ${button('data-close-tab="'+i+'" data-tip="关闭此标签"','关闭 '+esc(name),'x')}</div>`;
   }).join('');
-  const picker = files.length ? button('popovertarget="result-picker"','打开任务成果','plus') +
+  const picker = files.length ? `<button class="ib txt" popovertarget="result-picker" aria-label="查看全部成果">成果${icon('back')}</button>` +
     '<div popover id="result-picker" class="menu result-menu">' + files.map(file =>
       `<button data-pick-file="${esc(file)}" aria-current="${file === active?.file}">${icon('file')}${esc(file)}</button>`).join('') + '</div>' : '';
-  const changesTab = changes ? `<button class="changes-tab" data-view-changes aria-current="${!active && viewingChanges}">${icon('changes')}改动</button>` : '';
+  const changesTab = changes ? `<button class="changes-tab" data-view-changes aria-label="查看文件改动" aria-current="${!active && viewingChanges}">${icon('changes')}改动</button>` : '';
   const path = active && fileLocation(cwd,active.file);
   const parts = path?.split('/') || [];
   const name = parts.pop();
   return `<div class="result-bar">
-    ${active && !active.id ? '' : button('data-back-to-tasks','返回任务','back')}
-    ${changesTab}<div class="file-tabs">${items || (changes ? '' : '<span class="result-title">'+esc(taskTitle)+'</span>')}</div>
-    ${picker}${button('data-nav="close"','关闭面板','x')}</div>` +
+    ${active && !active.id ? '' : button('data-back-to-tasks','返回任务列表','back')}
+    <div class="result-switch">${picker}${changesTab}<div class="file-tabs">${items || (changes ? '' : '<span class="result-title">'+esc(taskTitle)+'</span>')}</div></div>
+    ${button('data-nav="close"','关闭面板','x')}</div>` +
     (path ? `<div class="file-actions"><span class="file-path" title="${esc(path)}"><bdi>${parts.map(esc).join(' / ')}${parts.length ? ' / ' : ''}<strong>${esc(name)}</strong></bdi></span>
-      ${button('data-retry-file','刷新当前文件','refresh')}
-      ${active.id ? button('data-reference aria-pressed="false"','引用到聊天','reply') : ''}
-      ${button('data-file-open="lead"','用系统应用打开','ext')}
-      ${button('data-file-open="folder"','在资源管理器中显示','folder')}</div>` : '');
+      <div class="file-tools">
+        ${button('data-retry-file','刷新当前文件','refresh')}
+        ${button('data-file-open="lead"','用系统应用打开','ext')}
+        ${button('data-file-open="folder"','在资源管理器中显示','folder')}
+      </div>
+      ${active.id ? `<button class="ib txt" data-reference aria-pressed="false" aria-label="引用到聊天">${icon('reply')}引用</button>` : ''}</div>` : '');
 }
 
 export const linesOf = text => text ? text.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n') : [];
@@ -87,7 +89,7 @@ export function changesHtml(changes) {
     const added = lines.filter(([type]) => type === 'ad').length;
     const stats = written ? '+'+content.length : '+'+added+' −'+lines.filter(([type]) => type === 'rm').length;
     const more = content.length > lines.length ? '<button class="more" data-expand-write="'+i+'">展开剩余 '+(content.length-lines.length)+' 行</button>' : '';
-    return `<details class="file-change" ${i === 0 ? 'open' : ''}><summary>${icon('back')}<span>${esc(file.path)}</span><small>${stats}</small>${button('data-change-file="'+esc(file.path)+'"','打开文件','ext')}</summary>
+    return `<details class="file-change" ${i === 0 ? 'open' : ''}><summary>${icon('back')}<span>${esc(file.path)}</span><small>${stats}</small>${button('data-change-file="'+esc(file.path)+'"','在面板中预览文件','file')}</summary>
       <pre>${lines.map(lineHtml).join('')}</pre>${more}</details>`;
   }).join('');
 }

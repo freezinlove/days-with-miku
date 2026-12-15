@@ -111,6 +111,12 @@
   --shadow-panel: 0 1.4rem 3rem -1rem rgb(0 0 0 / .40);
   --shadow-popover: 0 .35rem 1.4rem rgb(0 0 0 / .32);
   --focus-ring: 2px solid var(--teal-ink);
+  --tip-radius: var(--space-3);
+  --tip-gap: var(--space-2);
+  --tip-delay: 400ms;
+  --tip-next: 80ms;
+  --tour-ink: #fff0ca;
+  --tour-mint: #a0f5dc;
 
   /* Standard UI motion only. The scene, opening and ribbons keep their clocks. */
   --duration-quick: 120ms;

@@ -17,7 +17,7 @@ function answer(response, value, sequence) {
   response.end('data: [DONE]\n\n');
 }
 
-export async function checkDesktopWrite(window, profile) {
+export async function checkDesktopWrite(window, profile, capture) {
   const dir = process.env.MIKU_HOME, page = window.webContents;
   const read = expression => page.executeJavaScript(expression);
   async function until(predicate, label) {
@@ -190,6 +190,17 @@ export async function checkDesktopWrite(window, profile) {
     assert.ok(await read("document.querySelector('#ctx').hidden"), 'browsing alone leaves the composer empty');
     await click('[data-change-file]');
     await until(() => read("!!document.querySelector('[data-reference]')"), 'file reference action');
+    assert.ok(await read("!document.querySelector('#tour[open]')"));
+    await until(() => read("!!document.querySelector('#tour.invitation.result-guide[open]')"), 'first preview invitation');
+    await wait(350); await capture('result-invite');
+    await click('#tour [data-go]');
+    assert.equal(await read('document.querySelectorAll("#tour .tour-dots button").length'),4);
+    for (let step = 1; step <= 4; step++) {
+      await wait(450); await capture('result-' + step);
+      await click('#tour [data-next]');
+    }
+    assert.ok(await read(`!document.querySelector('#tour').open && document.querySelector('#ctx').hidden &&
+      document.querySelector('[data-result]').innerText.includes('first')`), 'tour leaves the file and chat unchanged');
     await click('[data-reference]');
     await until(() => read("!document.querySelector('#ctx').hidden"), 'composer carries original task');
     await send(second);

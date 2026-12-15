@@ -14,7 +14,7 @@ export function diaryPanel({ api, store }) {
     let date = day(), author = 'miku', editing = false, page;
     let ticket = 0, closed = false, saving = false;
     el.innerHTML = `<div class="diary">
-      ${header({title:'日记',right:'<button class="ib" data-write aria-label="写日记" title="写日记">'+icon('edit')+'</button>'})}
+      ${header({title:'日记',right:'<button class="ib" data-write aria-label="写日记">'+icon('edit')+'</button>'})}
       <div class="diary-nav">
         <button data-author="miku">Miku</button><button data-author="user">我</button>
         <button class="ib" data-prev aria-label="前一天">${icon('back')}</button>

@@ -176,7 +176,7 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
           // Undoing a new skill deletes it. For an edit, undo restores the previous files.
           const label = created ? '删除这个做法' : '撤销这次改动';
           const right = c.status === 'applied' ? `<button class="ib${created ? ' danger' : ''}" data-do="undo"
-            ${created ? `data-confirm="删除做法「${esc(c.title || c.name)}」？"` : ''} aria-label="${label}" title="${label}">${icon(created ? 'trash' : 'undo')}</button>` : '';
+            ${created ? `data-confirm="删除做法「${esc(c.title || c.name)}」？"` : ''} aria-label="${label}">${icon(created ? 'trash' : 'undo')}</button>` : '';
           const sources = (c.sources || []).map(s => `<button class="link" data-source-task="${esc(s.sessionId)}">「${esc(s.title || '一项任务')}」</button>`).join('、');
           rerender(el, () => { el.innerHTML = header({ title: c.title || c.name, back: true, right, sub: c.title && c.title !== c.name ? esc(c.name) : '' }) + `
             ${right ? '<div class="pad bad" data-note role="alert" hidden></div>' : ''}

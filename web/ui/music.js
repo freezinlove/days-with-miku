@@ -31,9 +31,9 @@ export function createMusic({ desktop, api, onChange, onVolume }) {
   // Keep the controls mounted across song changes so focus and release motion survive.
   row.innerHTML = `<span class="tt"><b></b><span></span></span>
     <span class="ctl">
-      <button data-m="prev" title="上一首" aria-label="上一首">${icon('prev')}</button>
+      <button data-m="prev" aria-label="上一首">${icon('prev')}</button>
       <button class="pp" data-m="pp">${icon('play')}</button>
-      <button data-m="next" title="下一首" aria-label="下一首">${icon('next')}</button>
+      <button data-m="next" aria-label="下一首">${icon('next')}</button>
     </span>
     <span class="bar"><i></i></span>`;
   const title = row.querySelector('.tt b'), artist = row.querySelector('.tt span');
@@ -45,8 +45,7 @@ export function createMusic({ desktop, api, onChange, onVolume }) {
     title.textContent = title.title = track.title;
     artist.textContent = artist.title = track.artist;
     artist.hidden = !track.artist;
-    toggle.title = audio.paused ? '播放' : '暂停';
-    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-label', audio.paused ? '播放' : '暂停');
     toggle.querySelector('use').setAttribute('href', audio.paused ? '#play' : '#pause');
     bar.style.width = (state().progress * 100).toFixed(2) + '%';
   }

@@ -20,21 +20,30 @@ export async function mountPlayer(holder,kind) {
   return holder.querySelector(kind);
 }
 
-export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,previousHeight,scrollTop = 0, pagePosition,onMissing}) {
+export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,previousHeight,scrollTop = 0, pagePosition,onMissing,onPreview}) {
   let closed = false, url, detach, media, reading, refreshError, hasText = false;
   const kind = fileKind(file), isText = ['table','document','code'].includes(kind);
   // Keep the list or previous tab's space until this preview can size itself.
   holder.setAttribute('aria-busy','true');
   if (previousHeight) holder.style.setProperty('--preview-height', previousHeight + 'px');
-  const ready = () => holder.removeAttribute('aria-busy');
+  let dismiss;
+  function ready() {
+    if (closed || !holder.hasAttribute('aria-busy')) return;
+    holder.removeAttribute('aria-busy');
+    dismiss = onPreview?.(holder,kind);
+  }
+  function stopPreview() {
+    holder.removeAttribute('aria-busy');
+    dismiss?.();
+  }
   function unsupported() {
-    ready();
+    stopPreview();
     holder.className = 'wb';
     holder.innerHTML = '<div class="file-state"><b>暂不支持预览此格式</b><button data-file-open="folder">在资源管理器中显示</button></div>';
   }
   function failure(message) {
     if (closed) return;
-    ready();
+    stopPreview();
     holder.className = 'wb';
     const missing = message.startsWith('原位置找不到');
     onMissing(missing);
@@ -51,7 +60,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
       if (kind === 'image') {
         holder.innerHTML = '<div class="image-scroll"><div class="canvas"></div></div>';
         const actions = holder.parentElement.querySelector('.file-actions');
-        actions.querySelector('[data-reference], [data-file-open]').insertAdjacentHTML('beforebegin','<button class="ib image-zoom" aria-label="放大图片" title="放大图片">'+icon('search')+'</button>');
+        actions.querySelector('[data-file-open]').insertAdjacentHTML('beforebegin','<button class="ib image-zoom" aria-label="放大图片">'+icon('search')+'</button>');
         const viewport = holder.querySelector('.image-scroll'), zoom = actions.querySelector('.image-zoom');
         canvas = viewport.firstElementChild;
         const fit = () => {
@@ -61,7 +70,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
         zoom.onclick = () => {
           const enlarge = canvas.style.zoom !== '2';
           viewport.classList.toggle('zoomed',enlarge);
-          canvas.style.zoom = enlarge ? '2' : '1'; zoom.title = enlarge ? '适应面板' : '放大图片'; zoom.setAttribute('aria-label',zoom.title);
+          canvas.style.zoom = enlarge ? '2' : '1'; zoom.setAttribute('aria-label',enlarge ? '适应面板' : '放大图片');
         };
       }
       canvas.innerHTML = kind === 'page' ? '<iframe class="page-frame" title="网页成果" sandbox="allow-scripts allow-same-origin"></iframe>' : '<img class="page-img" alt="图片成果">';
@@ -139,7 +148,6 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
       if (signal.aborted) return;
       const top = hasText ? holder.scrollTop : scrollTop;
       refreshError?.remove();
-      ready();
       if (kind === 'table') showTable(text, top);
       else if (hljs) {
         const language = file.split('.').pop().toLowerCase();
@@ -150,6 +158,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
       } else holder.innerHTML = '<article class="doc md">' + (/\.txt$/i.test(file) ? '<div class="plain-text">' + esc(text) + '</div>' : markdown(text)) + '</article>';
       if (kind !== 'table') holder.scrollTop = top;
       hasText = true;
+      ready();
     } catch (error) {
       if (signal.aborted) return;
       if (!hasText) return failure(error.message);
@@ -170,7 +179,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
   const stopWatching = desktop.preview.onChanged?.(host => { if (url && new URL(url).hostname === host) void reload(); });
   void load().then(() => { if (!closed && !isText) holder.scrollTop = scrollTop; }).catch(error => failure(error.message.replace(/^Error invoking remote method .*?: Error: /,'')));
   return () => {
-    closed = true; reading?.abort(); refreshError?.remove(); detach?.(); stopWatching?.();
+    closed = true; stopPreview(); reading?.abort(); refreshError?.remove(); detach?.(); stopWatching?.();
     if (media) { media.onplay = media.onpause = media.onerror = media.onended = null; media.pause(); media.removeAttribute('src'); media.load(); onPlayback(false); }
     if (url) void desktop.preview.close(url);
   };
