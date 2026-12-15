@@ -3,7 +3,8 @@ import { lstatSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSyn
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ownTimeInput, type ItemProject, type OwnTimeMood } from '../companion/index.js';
 import type { ExecutionSession, HarnessEvent, ModelSelection } from '../harness/index.js';
-import type { ActivityState, OwnTimeLevel, OwnTimeSettings } from '../protocol.js';
+import type { ActivityState, OwnTimeLevel, OwnTimeSettings, PomodoroState } from '../protocol.js';
+import { localDay } from './presence.js';
 import type { WorkStore } from './store.js';
 import type { RunRecord, SessionRecord } from './types.js';
 
@@ -78,12 +79,14 @@ function firstSentence(summary: string) {
   return Array.from(match ? line.slice(0, match.index + 1) : line).slice(0, 80).join('');
 }
 
-interface Saved { level: OwnTimeLevel; next?: number; latest?: string; errors?: string[] }
+const thresholds = { normal: [[1, 2], [3, 4], [14, 16]], low: [[3, 4], [10, 12]] } as const;
+interface Saved { level: OwnTimeLevel; day: number; draws: number[]; latest?: string; errors?: string[] }
 export class OwnTime {
   readonly studio: string;
   activity: ActivityState;
   private saved: Saved;
-  private startup?: { at: number; sample: number; previousNext?: number };
+  private starts: number[];
+  private lastEnd: number;
   private job?: Promise<void>;
   private handle?: ExecutionSession;
   private closing = false;
@@ -92,22 +95,24 @@ export class OwnTime {
     now(): number; random(): number;
     open(session: SessionRecord, onEvent: (event: HarnessEvent) => void): Promise<ExecutionSession>;
     activity(value: ActivityState): void;
-    finished(id: string, at: Date, summary: string, projects: Omit<ItemProject, 'told'>[]): void;
+    finished(id: string, at: Date, summary: string, projects: Pick<ItemProject, 'name' | 'created'>[]): void;
     errorText(error: unknown): string;
     warn(error: string): void;
     storageError(error: unknown): void;
   }) {
     this.studio = resolve(dir, 'companion-workspace', 'studio');
     const saved = store.life<Saved>('own-time');
+    const recent = store.recentOwnTimeStarts();
+    this.starts = recent.map(run => run.start);
+    this.lastEnd = recent[0] ? recent[0].end || recent[0].start : -Infinity;
+    const day = localDay(options.now());
     this.saved = {
+      day, draws: saved?.day === day ? saved.draws : this.draws(),
       level: saved?.level === 'low' || saved?.level === 'off' ? saved.level : 'normal',
-      next: Number.isFinite(saved?.next) ? saved?.next : undefined,
       latest: typeof saved?.latest === 'string' ? saved.latest : undefined,
       errors: Array.isArray(saved?.errors) ? saved.errors.filter(error => typeof error === 'string') : undefined,
     };
     this.activity = { running: false, latest: this.saved.latest };
-    this.startup = { at: options.now(), sample: options.random(), previousNext: this.saved.next };
-    this.setStartupCooldown();
     this.save();
   }
 
@@ -115,27 +120,33 @@ export class OwnTime {
   setLevel(level: unknown) {
     if (level !== 'off' && level !== 'low' && level !== 'normal') throw new Error('无效的自己的时间档位');
     this.saved.level = level;
-    this.setStartupCooldown();
     this.save();
     return this.settings();
   }
 
   get running() { return !!this.job; }
-  /** focused: a focus session's one run, which does not wait for the cooldown. */
-  ready(now: number, focused: boolean) {
-    return !this.running && this.saved.level !== 'off' && (focused || now >= (this.saved.next ?? -Infinity));
-  }
-
   private save() { this.store.saveLife('own-time', this.saved); }
-  private setStartupCooldown() {
-    if (!this.startup || this.saved.level === 'off') return;
-    const { at, sample, previousNext } = this.startup;
-    const min = this.saved.level === 'low' ? 180 : 60;
-    this.saved.next = Math.max(previousNext ?? -Infinity, at + (min + 60 * sample) * minute);
+  private draws() { return thresholds.normal.map(() => this.options.random()); }
+
+  ready(now: number, togetherMs: number, group?: PomodoroState['group']) {
+    const level = this.saved.level;
+    if (this.running || level === 'off' || now - this.lastEnd < 60 * minute) return false;
+    const day = localDay(now);
+    if (day !== this.saved.day) {
+      this.saved.day = day;
+      this.saved.draws = this.draws();
+      this.save();
+    }
+    const count = this.starts.filter(at => at >= day).length;
+    const range = thresholds[level][count];
+    if (!range) return false;
+    // A run in progress at focus start also counts for this entire set.
+    if (group) return group.workedMs >= 5 * minute && this.lastEnd < group.startedAt;
+    const [lo, hi] = range;
+    return togetherMs >= (lo + (hi - lo) * this.saved.draws[count]!) * 60 * minute;
   }
 
   start(model: ModelSelection, thinking: string | undefined, environment: string) {
-    this.startup = undefined;
     this.job = Promise.resolve().then(() => this.run(model, thinking, environment))
       .catch(error => {
         this.activity = { running: false, latest: this.saved.latest };
@@ -150,6 +161,7 @@ export class OwnTime {
       cwd: this.studio, model, thinking, createdAt: at };
     const run: RunRecord = { id: randomUUID(), sessionId: session.id, source: 'review', input: '', status: 'running', startedAt: at, directives: [] };
     this.store.transaction(() => { this.store.saveSession(session); this.store.saveRun(run); });
+    this.starts = [Date.parse(at), ...this.starts.slice(0, 2)];
     this.options.activity(this.activity);
     const written = new Set<string>();
     const paths = new Map<string, string>();
@@ -198,9 +210,8 @@ export class OwnTime {
       const ended = new Date(this.options.now());
       run.endedAt = ended.toISOString();
       run.status = this.closing ? 'interrupted' : run.error !== undefined ? 'failed' : 'returned';
-      const min = this.saved.level === 'low' ? 240 : 120;
-      this.saved.next = ended.getTime() + min * (1 + this.options.random()) * minute;
-      let projects: Omit<ItemProject, 'told'>[] = [];
+      this.lastEnd = ended.getTime();
+      let projects: Pick<ItemProject, 'name' | 'created'>[] = [];
       if (run.status === 'returned') {
         try {
           const previous = new Map(before.map(({ name, modified }) => [name, modified]));

@@ -53,7 +53,7 @@ export function settingsPanel({ api, desktop, music, models, store, showTour }) 
           pg.innerHTML = `<div class="fld"><label>她自己的时间</label>
             <div class="seg" role="radiogroup" aria-label="她自己的时间">${levels.map(([value, name]) =>
               `<button role="radio" aria-checked="${own.level === value}" data-own-time="${value}">${name}</button>`).join('')}</div>
-            <small>没事的时候她会上网逛逛、写点东西、做点小玩意；一起专注时她也去做自己的。这些和她主动找你说话一样，会用你的模型调用量；选“少”或“关”可以减少。</small></div>
+            <small>她会用你的模型上网逛逛、写点东西。每天最多 3 次，选“少”最多 2 次。一起专注满 5 分钟后也可能开始，计入当天次数。</small></div>
             <div class="fld"><div class="fld-head"><label>她的档案</label>
               ${persona.custom ? '<button class="b2" data-reset-persona>恢复默认</button>' : ''}<button class="b2" data-edit-persona>编辑</button></div>
               <article class="doc md profile">${markdown(persona.text)}</article>

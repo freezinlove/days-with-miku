@@ -132,7 +132,7 @@ export async function checkCompanionFlow(window, shotsDir) {
         if (tools.includes('task_start')) result = '已经交给她啦。';
         else { await hold('worker', 30_000); result = 'Worker finished.'; }
       } else if (text.includes('小游戏「磁带跑」') && text.includes('超过了我的最高')) {
-        result = '我的磁带跑纪录被你抢走了！';
+        result = '哎！\n\n[表情:10]\n\n我的磁带跑纪录被你抢走了！';
       } else if (text.includes('R2-FIRST')) {
         const id = ++sequence;
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -343,10 +343,18 @@ export async function checkCompanionFlow(window, shotsDir) {
         assert.ok(score.score > 15);
         await wait(3600);
         await read("window.mikuCheck.playGame('solder')");
+        // During this round there are no other UI sounds. Count actual Web Audio starts.
+        await read(`(() => {
+          const proto = AudioBufferSourceNode.prototype, start = proto.start;
+          window.r2Obs.cues = 0;
+          proto.start = function (...args) { window.r2Obs.cues++; return start.apply(this, args); };
+          window.r2Obs.restoreSound = () => { proto.start = start; };
+        })()`);
         const run = await until(async () => (await main()).find(r => r.trigger === 'arcade' && r.result), '收到反超消息', 45_000);
         console.log('反超到搭话启动', Date.parse(run.startedAt) - Date.parse(score.at), 'ms');
         await until(has(say, '磁带跑纪录'), '取机后收到消息');
         await wait(6200);
+        assert.equal(await read('window.r2Obs.cues'), 1, '主动消息的三个气泡只响一次');
         const during = await read('({playing:' + playing + ',avatar:' + avatar + ',shot:' + scene + '.camera.target,panel:document.querySelector(".rb.on")?.dataset.open ?? null})');
         assert.deepEqual(during, {playing:true, avatar:false, shot:'crt', panel:null});
         key('Escape');
@@ -363,7 +371,7 @@ export async function checkCompanionFlow(window, shotsDir) {
         await shot('arcade-interrupted');
         throw error;
       } finally {
-        await read('window.mikuCheck.leaveCrt()');
+        await read('window.r2Obs.restoreSound?.(); window.mikuCheck.leaveCrt()');
       }
       await until(scene + '.camera.target==="main" && ' + scene + '.camera.arrived', '回到房间');
     }, { needsChat:true });
@@ -578,11 +586,15 @@ export async function checkCompanionFlow(window, shotsDir) {
     await item('18-own', async () => {
       await until(idle, '模型和 worker 报告结束');
       if (await expanded()) awayFromChat();
-      // New startup cooldown intentionally prevents an immediate idle run. A real focus phase
-      // still starts own time immediately, so no time travel or persisted-state edits are needed.
+      // Let the real desktop heartbeat accrue five minutes without changing persisted state.
       await http('/own-time', { level:'normal' });
       await click('.focus-start');
-      await until(async () => { const a=(await snap()).activity; return a.running && a.step; }, '自己的时间进入写文件步骤', 35_000);
+      await until(async () => (await http('/pomodoro')).group?.workedMs >= 2000, '专注已计时');
+      assert.equal((await snap()).activity.running, false, '开始几秒不执行自己的时间');
+      await until(async () => { const a=(await snap()).activity; return a.running && a.step; }, '自己的时间进入写文件步骤', 345_000);
+      const worked = (await http('/pomodoro')).group.workedMs;
+      console.log('自己的时间开始时本组累计专注', worked, 'ms');
+      assert.ok(worked >= 300_000);
       await until(scene + '.action === "typing"', '自己的时间在敲键盘');
       assert.equal(await read(scene + '.monitor'), 'replay');
       const line = await until(hoverHead, '自己的时间头顶悬停');
@@ -648,10 +660,10 @@ export async function checkCompanionFlow(window, shotsDir) {
       try {
         await chat();
         await click('#attach-btn');
-        // The popover becomes visible before its toggle handler positions it.
+        // Check the rendered anchor and hit target, independent of CSS positioning tokens.
         const file = await until(`(() => {
           const menu = document.querySelector('#attach-menu:popover-open');
-          if (!menu?.style.bottom) return;
+          if (!menu || menu.getBoundingClientRect().bottom > document.querySelector('#comp').getBoundingClientRect().top) return;
           const button = menu.querySelector('[data-pick="file"]');
           const r = button.getBoundingClientRect();
           const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
@@ -675,7 +687,12 @@ export async function checkCompanionFlow(window, shotsDir) {
       const probe = async () => (await main()).find(r => r.input === 'R2-PICKER');
       await until(async () => (await probe())?.status === 'queued', '选表情前的消息入队');
       await click('#sticker-btn');
-      await until(`document.querySelector('#sticker-pick:popover-open')?.style.bottom`, '表情面板定位');
+      await until(`(() => {
+        const picker = document.querySelector('#sticker-pick:popover-open');
+        if (!picker) return false;
+        const rect = picker.getBoundingClientRect();
+        return rect.width > 0 && rect.bottom <= document.querySelector('#comp').getBoundingClientRect().top;
+      })()`, '表情面板定位');
       await wait(2300);
       assert.equal((await probe()).status, 'queued', '选表情时不应在两秒启动');
       let flipped;

@@ -17,7 +17,7 @@ export interface PomodoroTransition {
   node?: PomodoroNode;
 }
 type Phase = PomodoroPhase & { checkpoint?: number };
-interface Saved { settings: PomodoroSettings; phase?: Phase }
+interface Saved { settings: PomodoroSettings; phase?: Phase; group?: PomodoroState['group'] }
 
 function settings(input: unknown, previous: PomodoroSettings, running: boolean): PomodoroSettings {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('请选择番茄钟参数');
@@ -111,7 +111,10 @@ export class Pomodoro {
       const current = saved.phase, start = current.checkpoint!;
       const elapsed = Math.min(at - start, current.remainingMs);
       if (elapsed <= 0) break;
-      if (current.kind === 'work') this.record(current.id, start, start + elapsed);
+      if (current.kind === 'work') {
+        this.record(current.id, start, start + elapsed);
+        if (saved.group) saved.group.workedMs += elapsed;
+      }
       current.remainingMs -= elapsed;
       current.checkpoint = start + elapsed;
       if (current.remainingMs > 0) break;
@@ -127,7 +130,7 @@ export class Pomodoro {
     const phase = current && { id: current.id, kind: current.kind, round: current.round, durationMs: current.durationMs,
       remainingMs: current.remainingMs, paused: current.checkpoint === undefined || at - current.checkpoint > this.heartbeatGrace };
     return { settings: this.saved.settings, phase, totalMinutes: totalMinutes(this.saved.settings),
-      todayMs: Number(today) };
+      todayMs: Number(today), group: current && this.saved.group };
   }
 
   command(input: Record<string, unknown>) {
@@ -154,7 +157,10 @@ export class Pomodoro {
 
       const current = saved.phase;
       if (action === 'settings' || action === 'start' && !current) saved.settings = settings(input.settings, saved.settings, !!current);
-      if (action === 'start' && !current) saved.phase = phase('work', 1, at, saved.settings);
+      if (action === 'start' && !current) {
+        saved.phase = phase('work', 1, at, saved.settings);
+        saved.group = { startedAt: at, workedMs: 0 };
+      }
       if (action === 'suspend' || action === 'detach') pause(current);
       if (current && expected && current.id === input.phaseId) {
         if (action === 'pause') pause(current);
@@ -166,6 +172,7 @@ export class Pomodoro {
           transitioned = true;
         }
       }
+      if (!saved.phase) delete saved.group;
       this.write(saved);
       this.db.exec('COMMIT');
     } catch (error) {

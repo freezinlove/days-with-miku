@@ -827,10 +827,12 @@ test('skills settings persist and emit SSE, and new foreground workers use the c
 });
 
 test('review changes only appear once in the main environment, never in own time or as an outreach trigger', { timeout: 10000 }, async () => {
+  // Keep the accumulated hour on the same side of the local 05:00 boundary.
   const clock = workClock();
+  const noon = new Date(clock.now()).setHours(12, 0, 0, 0) - clock.now();
   const tmp = temporary(), factory = new ControlledFactory();
   const work = new WorkService({ dataDir: tmp.dir('state'), companionPrompt: '', factory,
-    now: clock.now, random: () => 0, defaultModel: () => ({ provider: 'fake', id: 'fake' }) });
+    now: () => clock.now() + noon, random: () => 0, defaultModel: () => ({ provider: 'fake', id: 'fake' }) });
   const db = work.skills.candidates, cwd = tmp.dir('project'), root = tmp.dir('state/pi/miku-skills');
   const open = work.createSession('user', '普通会话', cwd), hidden = work.getSession(work.companionId);
   const seed = (name: string, id = open.id, title?: string, review = true) => db.stage(name, 'reason', { ...source, sessionId: id }, [
@@ -856,10 +858,16 @@ test('review changes only appear once in the main environment, never in own time
     clock.tick(work, 10 * 60_000); // Skill changes cannot trigger outreach.
     assert.equal(work.snapshot().runs.some(run => run.trigger === 'outreach'), false);
     assert.equal(work.snapshot().activity.running, false);
-    clock.tick(work, 50 * 60_000); // Own time first becomes due an hour after startup.
+    // A greeting doesn't count as unanswered, so the first ordinary chat is due at 45 minutes.
+    clock.tick(work, 35 * 60_000);
+    await until(() => factory.pending.has(main));
+    assert.equal(work.snapshot().runs.at(-1)?.trigger, 'outreach');
+    assert.doesNotMatch(factory.inputs.at(-1)!.text, /新的做法|周报格式|auto-method/);
+    factory.finish(main, 'NO_REPLY'); await work.wait(main);
+    clock.tick(work, 15 * 60_000); // The first own-time threshold is one hour of presence.
     const ownId = () => factory.opened.find(o => o.ownTime)?.id;
     await until(() => !!ownId() && factory.pending.has(ownId()!));
-    assert.equal(factory.inputs.filter(item => item.id === main).length, 1);
+    assert.equal(factory.inputs.filter(item => item.id === main).length, 2);
     assert.doesNotMatch(factory.inputs.find(item => item.id === ownId())!.text, /新的做法|周报格式|auto-method/);
     factory.finish(ownId()!, '整理了一下。');
     await until(() => !work.snapshot().activity.running);

@@ -139,11 +139,11 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
         paceMs(next.kind === 'sticker' ? '' : (next.title || '') + next.text));
     }
     const visible = Math.min(pace.shown, parts.length);
-    // Each new bubble of hers is announced once; what was there on opening is not.
+    // One sound per proactive turn. Ordinary chat still announces each new bubble.
     if (visible > pace.heard) {
       const first = pace.heard === 0;
       pace.heard = visible;
-      onHer?.(first ? run : undefined);
+      if (!run?.trigger || (first && key === run.id + '/e0')) onHer?.(first ? run : undefined);
     }
     return visible;
   }
@@ -236,7 +236,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       for (let i = 0; i <= run.directives.length; i++) {
         if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i], started, history);
         if (!waiting) run.earlierReplies?.forEach((item, n) => {
-          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, undefined, seenAt(`${run.id}/e${n}`, started, history), history).more || more;
+          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, run.trigger ? run : undefined, seenAt(`${run.id}/e${n}`, started, history), history).more || more;
         });
         if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) {
           split = list.length;

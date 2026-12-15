@@ -31,8 +31,10 @@ test('default length, final work with no rest, multiple rounds and long rest at 
     assert.equal(f.tick(60_000).transitioned, true);
     assert.equal(f.state().phase, undefined);
     assert.equal(f.state().todayMs, 60_000);
+    assert.equal(f.state().group, undefined);
     f.command('start', { settings: { rounds: 4, rest: 1, longEnabled: true, longEvery: 2, longRest: 2 } });
     assert.equal(f.state().totalMinutes, 8);
+    assert.equal(f.state().group?.workedMs, 0);
     for (const [ms, kind, round] of [
       [60_000, 'rest', 1], [60_000, 'work', 2], [60_000, 'longRest', 2],
       [120_000, 'work', 3], [60_000, 'rest', 3], [60_000, 'work', 4],
@@ -41,6 +43,7 @@ test('default length, final work with no rest, multiple rounds and long rest at 
       assert.equal(result.transitioned, true);
       assert.equal(result.state.phase?.kind, kind);
       assert.equal(result.state.phase?.round, round);
+      assert.equal(result.state.group?.workedMs, result.state.todayMs - 60_000);
     }
     assert.equal(f.tick(60_000).state.phase, undefined);
     assert.equal(f.state().todayMs, 300_000);
@@ -112,6 +115,8 @@ test('sleep, closing, a lost heartbeat and a backend restart preserve only confi
     f.elapse(5_000); f.restart();
     assert.equal(f.state().phase?.paused, true);
     assert.equal(f.state().phase?.id, saved.phase?.id);
+    assert.deepEqual(f.state().group, saved.group);
+    assert.equal(f.state().group?.workedMs, 7_000);
     assert.equal(f.state().phase?.remainingMs, saved.phase?.remainingMs);
     f.command('resume'); f.tick(20_000);
     assert.equal(f.state().phase?.paused, true);

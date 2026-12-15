@@ -53,6 +53,8 @@ export interface PomodoroPhase {
 export interface PomodoroState {
   settings: PomodoroSettings; phase?: PomodoroPhase;
   totalMinutes: number; todayMs: number;
+  /** Only work actually elapsed in the current set, across rounds and pauses. */
+  group?: { startedAt: number; workedMs: number };
 }
 
 // ---- Companion life: presence, listening, her own time and the CRT arcade ----

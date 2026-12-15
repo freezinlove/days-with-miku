@@ -65,6 +65,13 @@ export class WorkStore {
   tellPendingItem(id: string) {
     this.db.prepare("UPDATE pending_items SET body=json_set(body,'$.told',json('true')) WHERE id=?").run(id);
   }
+  // Include failed and interrupted starts. A restart never refunds an activity.
+  recentOwnTimeStarts() {
+    return this.db.prepare(`SELECT json_extract(r.body,'$.startedAt') AS start, json_extract(r.body,'$.endedAt') AS end
+      FROM sessions s JOIN runs r ON json_extract(r.body,'$.sessionId')=s.id
+      WHERE json_extract(s.body,'$.ownTime')=1 ORDER BY r.rowid DESC LIMIT 3`).all()
+      .map(row => ({ start: Date.parse(String(row.start)), end: Date.parse(String(row.end)) }));
+  }
   ownTimeRuns(through?: string, limit = -1): RunRecord[] {
     const rows = this.db.prepare(`SELECT runs.body FROM runs JOIN sessions
       ON sessions.id=json_extract(runs.body,'$.sessionId')

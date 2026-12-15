@@ -39,9 +39,7 @@ function seededRandom() {
 }
 
 function unanswered(input: string) {
-  // The first miss is worded in the singular, not written as a number.
-  const count = input.match(/已经连续 (\d+) 次/);
-  return count ? Number(count[1]) : Number(input.includes('对方还没回，窗口一直开着'));
+  return Number(input.match(/连续 (\d+) 次主动聊天/)?.[1] ?? 0);
 }
 
 function day(id: string, random = seededRandom()) {
@@ -93,7 +91,7 @@ function day(id: string, random = seededRandom()) {
             : liveMain.run.trigger === 'focus-start' ? '那我也开始啦'
             : liveMain.run.trigger === 'focus-rest' ? '歇一会儿吧'
             : liveMain.run.trigger === 'focus-end' ? '今天就到这儿'
-            : input.includes('可以轻轻问一句还在不在') ? '嘿，你还在嘛？' : '刚想到一点小事';
+            : '刚想到一点小事';
           return { text: line };
         },
         async steer() { return false; },
@@ -224,11 +222,12 @@ function day(id: string, random = seededRandom()) {
         told.add(item);
       }
     }
+    assert.ok(own.length <= 3, 'daily cap includes focus');
     for (const [i, run] of own.entries()) {
       const at = run.entry.at;
       assert.notEqual(run.entry.detail, 'unknown', `own-time has no recognized mood at ${stamp(at)}`);
       assert.ok(run.end !== undefined && run.summary, `own-time did not finish at ${stamp(at)}`);
-      if (i) assert.ok(own[i - 1]!.end! <= at, `two own-time turns overlapped at ${stamp(at)}`);
+      if (i) assert.ok(own[i - 1]!.end! + hour <= at, `two own-time turns overlapped at ${stamp(at)}`);
       assert.ok(!run.duringMain, `own-time started while the main session was busy at ${stamp(at)}`);
       assert.equal(run.workers, 0, `own-time started with running/queued worker work at ${stamp(at)}`);
     }
@@ -302,25 +301,20 @@ scenario('01-side-by-side', '白天开着干自己的活，偶尔聊几句', asy
 scenario('02-unanswered', '开着但整天不理她', async d => {
   await d.play('03:00', { '08:00': () => d.present('here') });
   assert.ok(!d.entries.some(e => e.kind === 'user'), 'the user must stay silent all day');
-  const chain = d.contacts(); // The opening greeting is the first unanswered contact.
-  let checks = 0, capSeen = false;
-  assert.equal(chain[0]?.run.trigger, 'greeting');
+  assert.equal(d.contacts()[0]?.run.trigger, 'greeting');
+  const chain = d.outreach();
+  assert.equal(d.own.length, 3);
+  assert.ok(chain.length >= 3);
   for (const [i, turn] of chain.entries()) {
-    if (!i) continue;
-    assert.equal(turn.run.trigger, 'outreach');
     const input = turn.input ?? '';
-    assert.equal(unanswered(input), i, `${stamp(turn.at)} must tell the model about ${i} unanswered contacts`);
-    if (input.includes('可以轻轻问一句还在不在')) checks++;
-    // Only an earlier outreach sets the 30-minute item interval. Greeting still counts in backoff.
+    assert.equal(unanswered(input), i);
+    assert.doesNotMatch(input, /窗口一直开着|轻轻问一句还在不在/);
+    if (i >= 2) assert.ok(turn.run.pendingItemId, 'two misses pause idle chatter');
+    if (!i) continue;
     const base = turn.run.pendingItemId ? 30 : 67.5;
-    const need = turn.run.pendingItemId && i === 1 ? 3 * minute : Math.min(4 * hour, base * minute * 2 ** i);
     const gap = turn.at - chain[i - 1]!.at;
-    assert.ok(gap >= need, `${stamp(turn.at)}: ${i} unanswered, expected ≥${need / minute}min, got ${gap / minute}min`);
-    if (need === 4 * hour && gap <= need + second) capSeen = true;
+    assert.ok(gap >= Math.min(240, base * 2 ** i) * minute);
   }
-  assert.ok(capSeen, 'an eligible uninterrupted turn must demonstrate the four-hour cap');
-  assert.ok(checks <= 2, 'the backend must not keep inviting “还在嘛” checks');
-  assert.ok(chain.filter(turn => turn.run.result?.includes('还在嘛')).length <= 2, 'the scripted replies must not keep asking “还在嘛”');
 }, () => 0.5);
 
 scenario('03-away-and-back', '一早打开就离开，晚上才回来', async d => {
@@ -337,12 +331,12 @@ scenario('03-away-and-back', '一早打开就离开，晚上才回来', async d 
   assert.ok(firstSummary && handedOut.some(turn => turn.input?.includes(firstSummary)), 'the return must surface the first own-time summary');
   assert.ok(!d.contacts().some(turn => turn.run.trigger === 'arcade' || turn.input?.includes('节拍')),
     'a score from the morning must not start a conversation that evening');
-  assert.ok(handedOut[1]!.at - handedOut[0]!.at >= 200 * minute, 'the second item must wait out three unanswered contacts');
+  assert.ok(d.own[0]!.entry.at >= local('20:50'), 'time spent away cannot unlock her own time');
 });
 
 scenario('04-after-midnight', '熬夜到凌晨三点', async d => {
-  const script: Record<string, () => void | Promise<void>> = { '08:00': () => d.present('away'), '18:00': () => d.present('here') };
-  for (let at = local('18:15'); at <= local('03:00'); at += 40 * minute) {
+  const script: Record<string, () => void | Promise<void>> = { '08:00': () => d.present('away'), '23:00': () => d.present('here') };
+  for (let at = local('23:15'); at <= local('03:00'); at += 40 * minute) {
     script[stamp(at).slice(11, 16)] = () => d.say('还醒着，聊一句');
   }
   await d.play('03:05', script);

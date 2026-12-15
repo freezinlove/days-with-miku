@@ -105,7 +105,7 @@ test('reopening derives contact times from the matching turns even beyond the de
   const work = new WorkService({ dataDir, companionPrompt: '', factory: new ControlledFactory() });
   t.after(async () => { await work.close(); db.close(); tmp.cleanup(); });
   const timing = db.life<{ awaitingAt: number; outreachAt: number; proactiveAt: number }>('outreach')!;
-  assert.equal(timing.awaitingAt, Date.parse(time(2)));
+  assert.equal(timing.awaitingAt, undefined); // greetings and silent returns never expect a reply
   assert.equal(timing.outreachAt, Date.parse(time(3)));
   assert.equal(timing.proactiveAt, Date.parse(time(4)));
   await work.send('main', 'hello again');

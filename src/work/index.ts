@@ -13,7 +13,7 @@ import { arcadeInput, companionRole, environmentLine, firstHello, focusInput, gr
 import { Arcade } from '../arcade.js';
 import { WorkMemory } from './personal-memory.js';
 import { batchNotice, noticeParts } from './notices.js';
-import { Outreach } from './outreach.js';
+import { Outreach, type Share } from './outreach.js';
 import { OwnTime } from './own-time.js';
 import { Presence } from './presence.js';
 import type { PomodoroTransition } from '../pomodoro.js';
@@ -31,7 +31,8 @@ interface ActiveRun {
   done: Promise<void>;
   deliveries: Promise<unknown>;
   accepting: boolean;
-  privateInput?: (environment: string) => string | undefined;
+  privateInput?: (environment: string, active: ActiveRun) => string | undefined;
+  share?: Share;
   confirmEnvironment?: () => void;
   roomAction?: RoomAction;
   replyAfterMs?: number;
@@ -98,7 +99,7 @@ export class WorkService {
   private roomAction?: RoomAction;
   private focusState?: PomodoroState;
   private focusNode?: { node: FocusNode; at: number };
-  private focusOwnTime = false;
+  private readonly focusSpoken = new Map<FocusNode, number>();
   private greeting?: { awayMs: number; firstToday: boolean; at: number };
   private chat: { userAt?: number; replyAt?: number };
   private userRevision = 0;
@@ -152,7 +153,7 @@ export class WorkService {
     for (const folder of ['plans', 'research', 'projects']) mkdirSync(resolve(existing?.cwd ?? cwd, folder), { recursive: true });
     this.companionId = existing?.id ?? this.createSession('companion', 'Miku', cwd).id;
     const now = this.now(), random = options.random ?? Math.random;
-    this.presence = new Presence(this.store, now);
+    this.presence = new Presence(this.store, now, random);
     const activity = this.lastActivity();
     this.chat = this.store.life('chat') ?? { userAt: activity.userAt };
     this.chat.replyAt = activity.replyAt ?? this.chat.replyAt;
@@ -215,7 +216,7 @@ export class WorkService {
       if (run.trigger === 'outreach') outreachAt ??= Date.parse(run.endedAt);
       if (run.status === 'returned' && run.result) {
         proactiveAt ??= Date.parse(run.endedAt);
-        if (!run.trigger?.startsWith('focus-') && position > userPosition) awaitingAt ??= Date.parse(run.endedAt);
+        if (run.trigger === 'outreach' && position > userPosition) awaitingAt ??= Date.parse(run.endedAt);
       }
       if (outreachAt !== undefined && proactiveAt !== undefined && (awaitingAt !== undefined || position <= userPosition)) break;
     }
@@ -261,7 +262,8 @@ export class WorkService {
   reportPresence(state: unknown, restored = false, desktop = false) {
     if (state !== 'here' && state !== 'away') throw new Error('无效的在场状态');
     const firstVisit = this.presence.lastHereAt === undefined;
-    const now = this.now(), greeting = this.presence.report(state, now);
+    const now = this.now(), greeting = this.presence.report(state, now, restored);
+    if (greeting) this.outreach.resetUnanswered();
     if (state === 'away') this.focusNode = undefined;
     if (state === 'away' || this.focusState?.phase && !this.focusState.phase.paused) this.greeting = undefined;
     else if (!restored && greeting && this.companionModel() && !this.store.hasQueuedCompanion(this.companionId)
@@ -293,12 +295,10 @@ export class WorkService {
     const phase = state.phase;
     if (phase && !phase.paused) this.greeting = undefined;
     if (!node) return;
-    this.focusNode = node === 'work' || node === 'rest' && phase?.round !== 1 || !this.presence.here || !this.companionModel()
-      ? undefined : { node, at: this.now() };
-    // A focus session, start to end, has at most one run of her own time. One already running
-    // when the session starts is that run.
-    if (node === 'start') this.focusOwnTime = !this.ownTime.running;
-    if (node === 'end') this.focusOwnTime = false;
+    const now = this.now();
+    this.focusNode = node === 'work' || node === 'rest' && phase?.round !== 1 ||
+      !this.presence.here || !this.companionModel() || now - (this.focusSpoken.get(node) ?? -Infinity) < minute
+      ? undefined : { node, at: now };
   }
 
   private environment(active?: ActiveRun) {
@@ -318,7 +318,7 @@ export class WorkService {
     if (userChat && (replies || intro || scores.length)) active.confirmEnvironment = () => this.store.transaction(() => {
       replies?.confirm();
       if (intro) this.store.saveLife('introduction-saved', true);
-      for (const score of scores) this.outreach.tell(score.id, now);
+      for (const score of scores) this.store.tellPendingItem(score.id);
     });
     const environment = environmentLine({
       now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
@@ -375,6 +375,10 @@ export class WorkService {
     return modelRemoved(this.options.dataDir, model) ? undefined : model;
   }
 
+  private canSpeak(now: number) {
+    return this.presence.here && !this.draft && now >= this.inputUntil;
+  }
+
   private lifeTick(now: number) {
     this.presence.tick(now);
     if (this.focusNode && now - this.focusNode.at >= minute) this.focusNode = undefined;
@@ -384,54 +388,61 @@ export class WorkService {
     const quietFor = now - Math.max(this.chat.userAt ?? -Infinity, this.chat.replyAt ?? -Infinity);
     const phase = this.focusState?.phase;
     const configured = () => this.companionModel(main);
-    if (this.presence.here) {
+    if (this.canSpeak(now)) {
       if (this.focusNode) {
-        const { node } = this.focusNode, todayMs = this.focusState?.todayMs;
+        const { node, at } = this.focusNode;
         this.focusNode = undefined;
         if (!configured()) return;
-        this.speak(main, `focus-${node}`, environment => focusInput({ environment, node, todayMs }));
+        this.speak(main, `focus-${node}`, environment => {
+          if (this.now() - at >= minute || this.focusState?.phase?.id !== phase?.id) return;
+          this.focusSpoken.set(node, this.now());
+          return focusInput({ environment, node, todayMs: this.focusState?.todayMs });
+        });
         return;
       }
       if (this.greeting) {
         const greeting = this.greeting;
         this.greeting = undefined;
         if (!configured()) return;
-        this.speak(main, 'greeting', environment => greetingInput({ environment, ...greeting }));
+        this.speak(main, 'greeting', environment => {
+          if (this.now() - greeting.at < minute && !(this.focusState?.phase && !this.focusState.phase.paused))
+            return greetingInput({ environment, ...greeting });
+        });
         return;
       }
       const lead = !phase && this.outreach.arcade(now, this.arcade);
       if (lead) {
-        if (lead.ready && !this.draft && now >= this.inputUntil && configured()) {
+        if (lead.ready && now - (this.chat.replyAt ?? -Infinity) >= 10_000 && configured()) {
           this.speak(main, 'arcade', environment => {
-            // Scores and the leader may change while Pi opens the main session.
             const current = this.outreach.arcade(this.now(), this.arcade, lead.id);
-            if (current?.ready && this.presence.here && !this.focusState?.phase && !this.draft &&
-                this.now() >= this.inputUntil && !this.store.hasQueuedCompanion(main.id))
-              return arcadeInput(environment, current.item);
+            if (current?.ready && !this.focusState?.phase) return arcadeInput(environment, current.item);
           }, lead.id);
         }
         return;
       }
-      if (!phase && quietFor >= 3 * minute && !this.store.hasWorkerWork()) {
+      if (!phase && quietFor >= 3 * minute && this.presence.canShare(now) && !this.ownTime.running && !this.store.hasWorkerWork()) {
         const next = this.outreach.next(now);
         if (this.outreach.eligible(now, !!next) && configured()) {
-          const unanswered = this.outreach.unanswered(now);
-          this.speak(main, 'outreach', environment => outreachInput({ environment, item: next?.item, unanswered }), next?.id);
+          this.speak(main, 'outreach', (environment, active) => {
+            if (this.focusState?.phase || !this.presence.canShare(this.now()) || this.store.hasWorkerWork()) return;
+            const share = this.outreach.next(this.now());
+            if (share?.id !== next?.id) return;
+            active.share = share;
+            return outreachInput({ environment, item: share?.item, unanswered: this.outreach.unanswered(this.now()) });
+          }, next?.id);
           return;
         }
       }
     }
-    const focused = phase?.kind === 'work' && !phase.paused;
-    if (phase ? !focused || !this.focusOwnTime : this.presence.awayMs(now) >= 90 * minute || quietFor < 5 * minute) return;
-    if (!this.ownTime.ready(now, focused) || this.store.hasWorkerWork()) return;
+    if (phase ? phase.kind !== 'work' || phase.paused || !this.focusState?.group
+      : this.presence.awayMs(now) >= 90 * minute || quietFor < 5 * minute) return;
+    if (!this.ownTime.ready(now, this.presence.togetherMs(now), this.focusState?.group) || this.store.hasWorkerWork()) return;
     const model = configured();
     if (!model) return;
-    if (focused) this.focusOwnTime = false;
     this.ownTime.start(model, main.thinking, this.environment());
   }
 
   private speak(main: SessionRecord, trigger: ProactiveTrigger, input: string | NonNullable<ActiveRun['privateInput']>, pendingItemId?: string) {
-    if (trigger !== 'arcade' && !trigger.startsWith('focus-')) this.outreach.attempt();
     const run: RunRecord = { id: randomUUID(), sessionId: main.id, source: 'review', trigger,
       ...(pendingItemId && { pendingItemId }), input: '', status: 'running', startedAt: '', directives: [] };
     if (typeof input === 'function') return this.startRun(main, run, input);
@@ -452,10 +463,9 @@ export class WorkService {
   }
 
   private recordReply(run: RunRecord, userRevision: number) {
-    const spoken = run.status === 'returned' && !!run.result?.trim();
-    if (run.trigger && run.trigger !== 'arcade') {
-      const contact = !run.trigger.startsWith('focus-');
-      this.outreach.finished(this.now(), spoken && contact && userRevision === this.userRevision, run.trigger === 'outreach');
+    const spoken = run.status === 'returned' && (!!run.result?.trim() || !!run.earlierReplies?.length);
+    if (run.trigger && run.trigger !== 'arcade' && run.status !== 'interrupted') {
+      this.outreach.finished(this.now(), spoken && userRevision === this.userRevision, run.trigger === 'outreach');
     }
     if (spoken) {
       this.chat.replyAt = this.now();
@@ -1470,7 +1480,10 @@ export class WorkService {
           const environment = session.id === this.companionId && text.trim() !== '/reload'
             ? this.environment(active) : undefined;
           if (!active.privateInput) return active.handle!.run(text, run.attachments, environment);
-          const prompt = active.privateInput(environment!);
+          // Opening Pi can take time. A user message, pending result or draft wins this race.
+          if (!this.canSpeak(this.now()) || this.store.hasQueuedCompanion(session.id) ||
+              this.options.notifyCompanion !== false && this.store.hasPendingNotice()) return;
+          const prompt = active.privateInput(environment!, active);
           if (prompt !== undefined) return active.handle!.run(prompt);
         })();
         if (!pending) { run.status = 'interrupted'; return; }
@@ -1539,7 +1552,17 @@ export class WorkService {
             if (item?.runId === runId) this.store.saveTask({ ...item, noticePending: false });
           }
         }
-        if (run.status === 'returned' && run.pendingItemId) this.outreach.tell(run.pendingItemId, Date.parse(run.endedAt!));
+        if (run.status === 'returned' && session.id === this.companionId) {
+          if (run.trigger === 'arcade' && run.pendingItemId && (run.result?.trim() || run.earlierReplies?.length)) this.store.tellPendingItem(run.pendingItemId);
+          if (active.share) this.outreach.finishShare(active.share);
+          const files = Object.values(run.reportedRuns ?? {}).flatMap(id => {
+            const report = this.store.run(id);
+            const cwd = this.getSession(report.sessionId).cwd;
+            return (report.files ?? []).map(path => resolve(cwd, path));
+          });
+          const text = [...(run.earlierReplies?.map(r => r.text) ?? []), run.result].join('\n');
+          this.outreach.shown(this.ownTime.studio, text, files, Date.parse(run.startedAt), Date.parse(run.endedAt!));
+        }
       });
       const outreach = this.isOutreach(run);
       if (session.id === this.companionId && !this.closing) this.recordReply(run, active.userRevision);
@@ -1727,6 +1750,7 @@ export class WorkService {
     const memoryStopped = this.memory.close();
     try {
       if (!this.storageError) {
+        this.presence.tick(this.now(), true);
         const unfinished = this.store.unfinished();
         this.pauseInterruptedSchedules(new Set(unfinished.filter(run => !run.stopRequested).map(run => run.sessionId)));
         this.endQueued(unfinished.filter(run => run.status === 'queued'), 'interrupted', '后台关闭，排队消息保留但不自动执行。');

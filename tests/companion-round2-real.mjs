@@ -82,6 +82,9 @@ try {
     await http('/pomodoro', { action, owner: 'round2-real', phaseId, ...(settings && { settings }) });
     tick();
   };
+  async function workFiveMinutes() {
+    for (let i = 0; i < 60; i++) { clock += 5000; await foc('tick'); }
+  }
   const studio = join(data, 'companion-workspace', 'studio');
   const store = new WorkStore(join(data, 'work.sqlite'));
   const entries = async ref => (await readFile(ref, 'utf8')).trim().split(/\r?\n/).map(l => JSON.parse(l));
@@ -119,15 +122,17 @@ try {
     tick(15_000); await node('arcade');
     await send('嗯，我看到啦。');
 
+    tick(minute);
     await http('/own-time', { level: 'normal' });
-    await foc('start', { work: 99, rounds: 2 }); await node('focus-start', 2); tick();
+    await foc('start', { work: 99, rounds: 2 }); await node('focus-start', 2); await workFiveMinutes();
     const first = await own(1);
     await foc('end'); await node('focus-end', 2);
     tick(36 * minute); await node('outreach');
     await send('我看到你刚才跟我分享的那个了。');
 
+    clock += 25 * minute;
     draw = .7; // With an existing project, select polish instead of surf/new.
-    await foc('start', { work: 99, rounds: 2 }); await node('focus-start', 3); tick();
+    await foc('start', { work: 99, rounds: 2 }); await node('focus-start', 3); await workFiveMinutes();
     await own(2);
     await foc('end'); await node('focus-end', 3);
     tick(36 * minute); await node('outreach', 2);
