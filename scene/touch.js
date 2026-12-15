@@ -1,5 +1,35 @@
 import * as T from 'three';
 
+function sleeveGuides(joint, side, prefix) {
+  const elbow=joint(side+'ひじ'), roll=joint(side+'手捩'), wrist=joint(side+'手首R');
+  const elbowRest=elbow.quaternion.clone(), rollInverse=roll.quaternion.clone().invert();
+  const wristRest=wrist.quaternion.clone();
+  const names=['Bend1','Bend2','Bend3','Roll0','Roll1','Roll2','Roll3','Cuff'];
+  const guides=names.map(name=>({bone:joint(prefix+name), saved:new T.Quaternion()}));
+  const local=new T.Quaternion(), twist=new T.Quaternion(), swing=new T.Quaternion();
+  const spin=new T.Quaternion(), part=new T.Quaternion();
+  function sample() {
+    for (const {bone,saved} of guides) saved.copy(bone.quaternion);
+    local.copy(elbowRest).invert().multiply(elbow.quaternion).normalize();
+    twist.set(0,local.y,0,local.w).normalize();
+    spin.copy(twist).multiply(roll.quaternion).multiply(rollInverse).normalize();
+    swing.copy(local).multiply(twist.invert());
+    for (let index=1;index<=3;index++) {
+      part.identity().slerp(swing,index/4);
+      guides[index-1].bone.quaternion.copy(elbowRest).multiply(part);
+    }
+    for (let index=0;index<4;index++) {
+      part.identity().slerp(spin,index/4);
+      guides[index+3].bone.quaternion.copy(elbowRest).multiply(swing).multiply(part);
+    }
+    guides[7].bone.quaternion.copy(wristRest).slerp(wrist.quaternion,.5);
+  }
+  function restore() {
+    for (const {bone,saved} of guides) bone.quaternion.copy(saved);
+  }
+  return {sample,restore};
+}
+
 // Blender supplies local rotation, translation and facial offsets at 30 fps.
 // Restore before the next mixer sample: Three skips writing unchanged tracks.
 export function touchLayer(model, clips) {
@@ -17,6 +47,7 @@ export function touchLayer(model, clips) {
     return bone;
   }
   const clipsByLoop = new Map();
+  const sleeves=[sleeveGuides(joint,'左','SleeveL'),sleeveGuides(joint,'右','SleeveR')];
   for (const [loop, clip] of Object.entries(clips)) {
     const joints = Object.entries(clip.rotations).map(([name, rows]) => {
       const bone = joint(name);
@@ -41,6 +72,7 @@ export function touchLayer(model, clips) {
   let current, applied, at = 0, fadeStart, fadeFrames, strength;
   function restore() {
     if (!applied) return;
+    for (const sleeve of sleeves) sleeve.restore();
     for (const {arm,local} of applied.grips) arm.position.copy(local);
     for (const {bone,base} of applied.joints) bone.quaternion.copy(base);
     for (const {bone,base} of applied.offsets) bone.position.copy(base);
@@ -78,6 +110,7 @@ export function touchLayer(model, clips) {
       arm.position.add(arm.parent.worldToLocal(point).sub(arm.parent.worldToLocal(wrist)));
       hand.quaternion.copy(hand.parent.getWorldQuaternion(delta).invert()).multiply(rotation).normalize();
     }
+    for (const sleeve of sleeves) sleeve.sample();
     for (const {values,base} of morphs) {
       for (let i=0;i<values.length;i++) base[i]=values[i];
       for (const shape of current.shapes) {

@@ -5,7 +5,7 @@
 const MIN = 60_000;
 /** @type {{touchCooldown:number, quietChat:number, afterOwn:number, afterFocusStart:number, afterDelegation:number, idleBeforeActivity:[number, number], handheld:[number, number], sleep:[number, number], gesture:[number, number]}} */
 export const timing = {
-  touchCooldown: 10_000,
+  touchCooldown: 5_000,
   // Phone: how long she holds it after her last bubble shows (a chat with the user, a turn she started, the focus start)
   quietChat: 18_000, afterOwn: 5_000, afterFocusStart: 2_000, afterDelegation: 2_000,
   // Idle life

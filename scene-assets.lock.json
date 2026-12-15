@@ -58,18 +58,20 @@
     "animation/tools/window-cabinet.py": "de07324d81de389570773c7a048939676235b1b56075132422b97ce224bc415d",
     "animation/transitions.json": "5f470b2c45e1541597e04b757b348fcc10d81929aef52544dd6ad6b2bf58494a",
     "scripts/bake-room-atlas.py": "875263ff1484ef40458a6c9cde65934de91796e585301ea80492a4b444a87fc2",
-    "scripts/build-daylight-preview.py": "7caa8991191f74848684c2b8658d11dde154fa7e5a1ed8110954bfb441c8a056",
+    "scripts/build-daylight-preview.py": "2a60391b27f77599521b666b1829232176eb65b5f9c8968c2d2a92d47c6e0cc8",
     "scripts/capture-exterior.py": "a3381194b7933b460d2def0d3ac23d2c0f59301f5fec13384f0ce7dfd8bf3982",
     "scripts/capture-room-surfaces.py": "f863cb97496a5c08c6bf9bef6a948adc9d8e5eedb1300e9dde3b74a7cf1f2587",
     "scripts/daylight_props.py": "1a0fa4a67f500ee3317a1ab038d1dd28389871c2c9a796bbb45807fdf762c8b5",
     "scripts/export-message-bubble.py": "6dfd08a74fdff808152403bd0285afa2c2a33c4a119f977d03837490434db285",
-    "scripts/export-performance.py": "c65165ea66b9eeedfafee0f5f7d0e25ec759599df4b26d567475ee3add6a9392",
+    "scripts/export-performance.py": "9e7e78919d533913be297f4c871a52d7685906761888b497bd68c1296997f675",
     "scripts/export-test-phone.py": "c24105996a1e15c77f1a63e297c0b151ade13a1e4b2a10a1b4124144751cb4bd",
     "scripts/export-three-scene.py": "f4f4db894bb3046c46c3ef6bccf22fefe788e94a5b4b2610d35e80920b2669b9",
     "scripts/export-touches.py": "742fbd58b631a34e3c090ed0a3cbbd5970539b590dafa540c7e993ddae5625b5",
     "scripts/fit_sleeves.py": "7ed62bf0b89532388cee67d1a32ad52047f5004b26365d3d3527ebf44b47117c",
-    "scripts/pack-performance.py": "b65a3dcc3dcd7431f828bdf7b1a85820b071ad2fdb24dbab3b81298672aeea43"
+    "scripts/pack-performance.py": "b65a3dcc3dcd7431f828bdf7b1a85820b071ad2fdb24dbab3b81298672aeea43",
+    "scripts/room_inputs.py": "6d5cfdb9964fa68c334d3bb0db0d11fffa614af24378a138ee54a04cc950c3f8"
   },
+  "lightingFingerprint": "d0eabf23342704bdb19d3b3971e1d52aa8dc9a9178ed975c47903ebca8a4ca19",
   "files": {
     "crt-glass.png": "fd9e8cd01f4dd806a97cd904eb06e3969e287345e0d565134e476af58c51368a",
     "fufu-idle.glb": "479113e14017e3f1b1829f51cb26b87f962348a885077e251f55c730a593b503",

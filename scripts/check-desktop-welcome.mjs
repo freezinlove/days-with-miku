@@ -125,6 +125,80 @@ export async function checkResume(window, capture) {
   await waitFor("!document.body.classList.contains('opening')", '重开问候未交给桌面');
   assert.equal(await covered(),false);
   console.log('30 分钟隐藏事件及同日重开：坐姿问候、色带与配音记录通过');
+  await waitFor('mikuCheck.scene().ready', '同日重开未进入稳定循环');
+  const checks = await read(`(async () => {
+    const original = Date.prototype.getHours;
+    const rows = [];
+    let frame, last, peak = 0;
+    function sample(now) {
+      if (last) peak = Math.max(peak, now - last);
+      last = now;
+      frame = requestAnimationFrame(sample);
+    }
+    const periods = ['daylight','dusk','night-cel'];
+    const current = periods.indexOf(mikuCheck.scene().lighting);
+    const initial = mikuCheck.scene();
+    frame = requestAnimationFrame(sample);
+    try {
+      for (let step = 1; step <= 3; step++) {
+        const index = (current + step) % 3;
+        const boundary = [6,16,19][index];
+        Date.prototype.getHours = function () { return boundary - (this.getTime() > Date.now()+30000 ? 0 : 1); };
+        const from = mikuCheck.scene().lighting;
+        await mikuCheck.syncLighting();
+        const prepared = mikuCheck.scene().lighting;
+        Date.prototype.getHours = () => boundary;
+        await mikuCheck.syncLighting();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const after = mikuCheck.scene();
+        rows.push({from, prepared, expected: periods[index], actual: after.lighting, peak,
+          textures: mikuCheck.textures(), continuous: after.action === initial.action && after.camera.target === initial.camera.target});
+        peak = 0;
+      }
+    } finally {
+      Date.prototype.getHours = original;
+      cancelAnimationFrame(frame);
+    }
+    return rows;
+  })()`);
+  console.table(checks);
+  for (const row of checks) {
+    assert.equal(row.prepared,row.from,'预热不能提前换景');
+    assert.equal(row.actual,row.expected);
+    assert.ok(row.continuous,'换景不能重置动作或机位');
+    assert.equal(row.textures,checks[0].textures,'换景不能累积纹理');
+    assert.ok(row.peak>0 && row.peak<1000,'换景不应造成秒级停顿');
+  }
+  const original = checks.at(-1).actual;
+  const boundary = { 'night-cel': 6, daylight: 16, dusk: 19 }[original];
+  await read(`{
+    const hours = Date.prototype.getHours, fetchRoom = window.fetch;
+    window.restoreLightingTest = () => {
+      Date.prototype.getHours = hours;
+      window.fetch = fetchRoom;
+      delete window.restoreLightingTest;
+    };
+    window.fetch = (url, ...args) => String(url).endsWith('/room.json')
+      ? Promise.resolve(new Response('', {status:404})) : fetchRoom(url, ...args);
+    void 0;
+  }`);
+  try {
+    for (const before of [true, false]) {
+      visibility('paused', 61000);
+      await waitFor('document.getElementById("curtain").open', '模拟换景前未停绘');
+      const parked = await frames();
+      await read(`Date.prototype.getHours = function () {
+        return ${boundary} - (${before} && this.getTime() < Date.now()+30000 ? 1 : 0);
+      }; void 0`);
+      visibility('visible', 62000);
+      await waitFor(`!document.getElementById("curtain").open || ${retry}.checkVisibility()`, '光照异常时恢复超时');
+      assert.equal(await covered(), false, '下一时段不可用时应保留当前房间');
+      assert.equal(await read('mikuCheck.scene().lighting'), original);
+      assert.ok(await frames() > parked);
+    }
+  } finally {
+    await read('window.restoreLightingTest()');
+  }
 }
 
 export async function checkWelcome(window, capture) {

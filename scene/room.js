@@ -12,8 +12,7 @@ export function group(parent, pos) {
   const node=new T.Group();parent.add(node);if(pos)node.position.copy(pos);return node;
 }
 
-async function addDaylightClouds(scene,textures,directory,variant,layered,sunset=false) {
-  const map=await textures.loadAsync(directory+'daylight-clouds.webp');
+function addDaylightClouds(scene,map,variant,layered,sunset=false) {
   map.colorSpace=T.SRGBColorSpace;
   map.wrapS=T.RepeatWrapping;
   // Put the translucent layer behind the city and in front of the baked sky.
@@ -207,8 +206,10 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     ]);
     const {nightSources,nightCel}=info;
     const maps=new Map(), mats=new Map();
-    const tex=async name=>{
-      if (!maps.has(name)) maps.set(name,textures.loadAsync(directory+name).then(t=>{
+    const tex=(name,loader=bitmaps)=>{
+      if (!maps.has(name)) maps.set(name,loader.loadAsync(directory+name).then(image=>{
+        const t=new T.Texture(image);
+        t.needsUpdate=true;
         t.colorSpace=T.SRGBColorSpace;
         t.flipY=false;t.anisotropy=Math.min(8,maxAnisotropy);return t;
       }));
@@ -247,7 +248,8 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
     }));
     const effects=new T.Group();
     if(nightSources) effects.add(fixtureGlare(nightSources));
-    const clouds=await addDaylightClouds(effects,textures,directory,info.daylightClouds,true,info.sunsetWindow);
+    const sky=await tex('daylight-clouds.webp',cloudBitmaps);
+    const clouds=addDaylightClouds(effects,sky,info.daylightClouds,true,info.sunsetWindow);
     const keys=await tex('keyboard-bare.webp');
     const slots=new Map();
     const resources=new Set(await Promise.all(maps.values()));
@@ -258,12 +260,17 @@ export async function loadRoom(scene,gltf,textures,geometry,maxAnisotropy,shadow
       resources.add(mesh.material);
       if(mesh.material.map) resources.add(mesh.material.map);
     });
-    return {info,root:room.scene,slots,effects,keys,clouds,dispose(){
+    const texturesToUpload=[...resources].filter(resource=>resource.isTexture);
+    return {info,root:room.scene,slots,effects,keys,clouds,textures:texturesToUpload,dispose(){
       resources.forEach(resource=>resource.dispose());
       resources.clear();
+      for (const texture of texturesToUpload) texture.image.close?.();
+      texturesToUpload.length=0;
     }};
   }
   const layers=directory+'lighting/';
+  const bitmaps=new T.ImageBitmapLoader();
+  const cloudBitmaps=new T.ImageBitmapLoader().setOptions({premultiplyAlpha:'none',imageOrientation:'flipY'});
   const [first,model,phone,meta,radio,radioMap,keyMap,glassMap,notification,messages,clothMap]=await Promise.all([
     prepare(period),gltf.loadAsync(directory+'performer.glb'),
     gltf.loadAsync(directory+'phone.glb'),json(directory+'performance.json'),json(directory+'radio.json'),

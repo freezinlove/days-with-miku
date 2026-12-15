@@ -46,9 +46,9 @@ test('head touch stays local to stable loops and shares one cooldown after relea
   d.step({...base, now:900}, {...typing, touching:true});
   assert.equal(d.touch(stage, 1100),false);
   d.step({...base, now:1200},typing);
-  assert.equal(d.touch(stage, 11199),false);
-  assert.equal(d.canTouch(phone,11199),false);
-  assert.ok(d.touch({...stage, state:()=>phone},11200));
+  assert.equal(d.touch(stage, 6199),false);
+  assert.equal(d.canTouch(phone,6199),false);
+  assert.ok(d.touch({...stage, state:()=>phone},6200));
   assert.deepEqual(amounts,[.72,1]);
 });
 

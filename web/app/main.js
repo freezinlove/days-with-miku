@@ -341,11 +341,9 @@ async function start() {
       stage.setActive(false);
       void desktop.roomParked();
     } else if (mode === 'visible' && paused) {
-      let failure;
-      try { await stage.syncLighting(); } catch (error) { failure = error; }
+      await stage.syncLighting().catch(console.error);
       if (signal !== visibility) return;
       const restored = curtain.resume(() => {
-        if (failure) throw failure;
         director.elapse(stage, Date.now());
         director.returned(awayMs);
         direct();
@@ -372,6 +370,8 @@ async function start() {
     openCrt, leaveCrt, playGame: id => crt?.play(games.find(game => game.id === id)), playing: () => !!crt?.playing(),
     scene: () => stage?.state(), shot: () => shot, head: () => stage?.head(),
     frames: () => stage?.renderer.info.render.frame,
+    syncLighting: () => stage.syncLighting(),
+    textures: () => stage.renderer.info.memory.textures,
   };
 
   // ---- connection and first use ----

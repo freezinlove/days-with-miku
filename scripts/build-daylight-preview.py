@@ -10,6 +10,8 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import distance_transform_edt, maximum_filter
 
+from room_inputs import layout_digest, lighting_fingerprint
+
 ROOT=Path(__file__).resolve().parents[1]
 ART=ROOT/"animation"
 
@@ -25,16 +27,10 @@ def capture(blender, mode, directory, lighting):
                     "--",mode,str(directory),lighting],cwd=ROOT,check=True)
 
 
-def verify_layout(day, night):
-    groups={
-        "geometry.npz":("vertices","faces","objects","materials"),
-        "surface-uv.npz":("uv","pages","chair_uv"),
-        **{f"outside-{i}.npz":("v","f","uv") for i in range(6)},
-    }
-    for filename,fields in groups.items():
-        with np.load(day/filename) as a, np.load(night/filename) as b:
-            if any(not np.array_equal(a[key],b[key]) for key in fields):
-                raise ValueError(f"Preview UV or geometry does not match the approved room: {filename}")
+def verify_stamp(room, expected):
+    stamp = room / "lighting.sha256"
+    if not stamp.is_file() or stamp.read_text("ascii") != expected:
+        raise ValueError(f"Missing or stale capture in {room}. Prepare the reference and capture again.")
 
 
 def pack_daylight_exterior(room, output):
@@ -122,11 +118,21 @@ def main():
             if not (source/name).is_file():
                 parser.error(f"Missing daytime asset: {name}")
     lighting="night-cel" if night_cel else "sunset" if sunset else "daylight"
+    reference=opt.reference_room.resolve()
+    layout=layout_digest(reference)
+    fingerprint=lighting_fingerprint(layout)
+    verify_stamp(reference,fingerprint)
+    if relight and json.loads((source/"room.json").read_text("utf8")).get("lightingFingerprint")!=fingerprint:
+        raise ValueError("Daylight and reference inputs do not match")
     work=opt.work.resolve()
     room=work/"room-final"
     atlas=work/"assets"
     settings=work/(f"{lighting}-settings" if relight else "day-settings")
-    if not opt.reuse_captures:
+    if opt.reuse_captures:
+        verify_stamp(room,fingerprint)
+    else:
+        room.mkdir(parents=True,exist_ok=True)
+        (room/"lighting.sha256").write_text("", "ascii")
         base="daylight"
         capture(opt.blender,"room",room,base)
         capture(opt.blender,"exterior",room,base)
@@ -136,7 +142,9 @@ def main():
             capture(opt.blender,"clouds",room,lighting)
             capture(opt.blender,"exterior-layers",room,lighting)
         subprocess.run([sys.executable,str(ROOT/"scripts/bake-room-atlas.py"),str(room),str(atlas)],check=True)
-    verify_layout(room,opt.reference_room.resolve())
+    if layout_digest(room)!=layout:
+        raise ValueError("Room geometry or UV changed")
+    (room/"lighting.sha256").write_text(fingerprint,"ascii")
     if relight:
         # A relight can share the approved daylight capture directory.
         # Keep its materials and cube captures independently reproducible.
@@ -144,10 +152,13 @@ def main():
         room=work/f"{lighting}-room"
         room.mkdir(exist_ok=True)
         if opt.reuse_night_lighting:
-            verify_layout(base_room,room)
+            verify_stamp(room,fingerprint)
+            if layout_digest(room)!=layout:
+                raise ValueError("Night capture layout changed")
             for name in ("night-irradiance.npy","night-direct.npy","night-sources.json"):
                 if not (room/name).is_file():
                     parser.error(f"Missing cached {name}. Rerun without --reuse-night-lighting.")
+        (room/"lighting.sha256").write_text("", "ascii")
         for name in ("geometry.npz","objects.json","surface-uv.npz","keyboard-bare.png",
                      "exterior.json",*(f"outside-{i}.npz" for i in range(6))):
             shutil.copyfile(base_room/name,room/name)
@@ -160,7 +171,7 @@ def main():
         subprocess.run([opt.blender,"-b","--disable-autoexec",str(ART/"scene/dayswithmiku.blend"),
                         "--python-exit-code","19","-P",str(ART/"tools/night-irradiance.py"),
                         "--",str(room)],cwd=ROOT,check=True)
-    night=opt.reference_room.resolve().parent/"pack"
+    night=reference.parent/"pack"
     dst=opt.output.resolve()
     dst.mkdir(exist_ok=True,parents=True)
     original=json.loads((night/"room.json").read_text("utf8"))
@@ -197,6 +208,10 @@ def main():
             from daylight_props import finish_sunset
             finish_sunset(dst)
             original["sunsetWindow"]=True
+    if lighting_fingerprint(layout)!=fingerprint:
+        raise RuntimeError("Room sources changed while baking")
+    (room/"lighting.sha256").write_text(fingerprint,"ascii")
+    original["lightingFingerprint"]=fingerprint
     (dst/"room.json").write_text(json.dumps(original,ensure_ascii=False),"utf8")
     print(f"{lighting.capitalize()} layer ready: {dst}")
 

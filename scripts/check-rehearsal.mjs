@@ -89,6 +89,19 @@ const touches=await json(path+'touches.json');
 assert.deepEqual(Object.keys(touches).sort(),['handheld-play','phone-reading','seated-idle','typing']);
 {
   const layer=touchLayer(model,touches), mixer=new AnimationMixer(model.scene);
+  const sleeve=[...model.parser.associations].find(([object,ref])=>object.isSkinnedMesh && ref?.primitives===36)[0];
+  const vertices=Array.from({length:sleeve.geometry.attributes.position.count},()=>new Vector3());
+  const indices=sleeve.geometry.index.array;
+  function measureSleeve(lengths) {
+    model.scene.updateMatrixWorld(true);
+    vertices.forEach((vertex,index)=>sleeve.getVertexPosition(index,vertex).applyMatrix4(sleeve.matrixWorld));
+    for (let index=0;index<indices.length;index++) {
+      const next=index%3===2?index-2:index+1;
+      lengths[index]=vertices[indices[index]].distanceTo(vertices[indices[next]]);
+    }
+  }
+  const reference=new Float32Array(indices.length), deformed=new Float32Array(indices.length);
+  const roll=model.scene.getObjectByName('SleeveLRoll0');
   const head=model.scene.getObjectByName('頭');
   const tips=['左','右'].map(side=>model.scene.getObjectByName(side+'马尾_·_连续截面_37'));
   const bang=model.scene.getObjectByName('刘海_·_弯曲_04');
@@ -98,6 +111,8 @@ assert.deepEqual(Object.keys(touches).sort(),['handheld-play','phone-reading','s
     for(const phase of [1, 414, 710]){
       mixer.setTime(phase/30);
       const q=head.quaternion.clone();
+      const guide=roll.quaternion.clone();
+      measureSleeve(reference);
       const hands=(clip.release ? ['右'] : ['左','右']).map(s=>model.scene.getObjectByName(s+'手首2'));
       const saved=hands.map(h=>h.getWorldPosition(new Vector3()));
       assert(layer.play(loop));
@@ -108,9 +123,15 @@ assert.deepEqual(Object.keys(touches).sort(),['handheld-play','phone-reading','s
       });
       const fringe=bang.quaternion.clone();
       assert.equal(clip.frames-clip.bodyFrames,15);
-      let peak=0, sweep=0;
+      let peak=0, sweep=0, guideSwing=0;
       for(let i=0;i<clip.frames;i++){
         layer.sample();
+        guideSwing=Math.max(guideSwing,roll.quaternion.angleTo(guide));
+        if(i<clip.bodyFrames) {
+          measureSleeve(deformed);
+          assert(!deformed.some((length,edge)=>length>2*reference[edge] && length-reference[edge]>.010),
+            loop+' stretched sleeve at phase '+phase+' touch frame '+(i+1));
+        }
         const angle=head.quaternion.angleTo(q);
         peak=Math.max(peak,angle);
         if(i===0 || i>=clip.bodyFrames-1) assert(angle<.001,loop+' did not return to neutral');
@@ -125,9 +146,11 @@ assert.deepEqual(Object.keys(touches).sort(),['handheld-play','phone-reading','s
         }
         hands.forEach((h,j)=>assert(h.getWorldPosition(new Vector3()).distanceTo(saved[j])<.0001,loop+' wrist slid'));
         layer.restore();
+        assert(roll.quaternion.equals(guide),'touch did not restore the baked sleeve');
         assert(head.quaternion.equals(q),'base accumulated a touch');
         layer.advance(1);
       }
+      if(clip.release) assert(guideSwing>.2,'handheld wave must carry the sleeve');
       assert(sweep>.02 && fringe.equals(bang.quaternion),loop+' fringe response');
       for(const tail of tails){
         assert(tail.actual<tail.rigid && tail.settle>.001,loop+' tail too rigid or lost its follow-through');

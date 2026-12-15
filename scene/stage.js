@@ -108,11 +108,9 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
   key.shadow.normalBias = 0.0008;
   const fill = new T.HemisphereLight();
   scene.add(key,key.target,fill);
-  const edges = new Set();
-  function applyLighting(info) {
+  function prepareLights(info) {
     const sunset=!!info.sunsetWindow, dusk=sunset;
     const nightCel=!!info.nightCel, daylight=!nightCel;
-    const bakedNight=nightCel && !!info.nightSources;
     const areas = info.lights.filter(light => light.kind === 'AREA');
     const screen = areas.find(light => light.name.includes('屏幕'));
     const deskLamp = areas.find(light => light.name.includes('台灯'));
@@ -130,25 +128,19 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
     const keyColor = daylight ? color(windowLight.color).lerp(color([.96,.94,.89]),dusk ? .22 : .64).multiplyScalar(dusk ? .76 : .88)
       : color(deskLamp.color).lerp(color(screen.color), night.screenTint)
       .lerp(color(face.color), night.faceTint).multiplyScalar(night.keyIntensity);
-    key.color.copy(keyColor);
-    key.target.position.copy(center);
+
     // One shadow frustum serves both the chair and the fingers. Sample the
     // authored lamps between these receivers to avoid a grazing desk shadow.
     const {center:[kx,ky],surfaceHeight} = room.meta.keyboard;
     const shadowDirection = dusk ? keyDirection : keyDirectionAt(center.clone().lerp(new T.Vector3(kx,surfaceHeight,-ky),.55));
-    key.position.copy(center).addScaledVector(shadowDirection,3);
-    fill.visible=daylight;
-    fill.color.setHex(dusk ? 0xe8d9f4 : 0xe0edff);
-    fill.groundColor.setHex(dusk ? 0x989bbd : 0xb2b5bd);
-    fill.intensity=dusk ? .41 : .53;
-    surface.material.dispose();
-    surface.material=daylightFufuMaterial(keyDirection,sunset,nightCel,bakedNight);
     const deskAxis = vec(deskLamp.toward);
     const deskBouncePos = vec(deskLamp.pos);
     deskBouncePos.addScaledVector(deskAxis, (0.74 - deskBouncePos.y) / deskAxis.y);
     // The daytime lobe stands for reflected window light from the desk and the wall in front.
     const bouncePos = daylight ? new T.Vector3(kx, surfaceHeight + .24, -ky + .24) : deskBouncePos;
-    const lighting = {
+    const uniforms = {
+      isNight:{value:nightCel}, isSunset:{value:sunset},
+      windowFill:{value:keyDirection.clone().add(new T.Vector3(.15,.14,.77)).normalize()},
       shadowDepthRange:{value:shadowFar-shadowNear},
       keyDirection:{value:keyDirection}, keyColor:{value:keyColor}, bouncePos:{value:bouncePos},
       bounceColor:{value:daylight ? color(sunset ? [.33,.121,.061] : dusk ? [.155,.111,.101] : [.219,.184,.156]) : color(deskLamp.color).multiplyScalar(deskLamp.power * night.deskBounce)},
@@ -159,46 +151,64 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
       lampPositions:{value:areas.map(light=>vec(light.pos))}, lampAxes:{value:areas.map(light=>vec(light.toward))},
       lampColors:{value:areas.map(light=>color(light.color).multiplyScalar(light.power * (daylight ? .004 : night.areaFill)))},
     };
-    for (const mesh of meshes) {
-      const binding = model.parser.associations.get(mesh);
-      const spec = specs[mesh.material.name] || (mesh.isSkinnedMesh && specs[names[binding.primitives]]);
-      if (!spec) {
-        const letters = mesh.name.includes('移印') || mesh.parent?.name.includes('移印');
-        mesh.material = letters ? room.ink : room.caps;
-        mesh.receiveShadow = true; continue;
-      }
-      if (!spec.alpha) {mesh.visible=false; continue;}
-      const eyeWhite = spec === specs.face_z2 || spec === specs.face_z2b;
-      const isFace = spec === specs.face || spec === specs.face_z;
-      const crown = spec === specs.hair || spec === specs.hair_b;
-      const {material, depth} = characterMaterial(spec, maps, lighting, {
-        faceShadowFade: isFace ? faceShadowFade : null,
-        daylight, sunset, nightCel, bakedNight, crown,
-        sclera: eyeWhite,
-        shoulderPrint: spec === specs.bo_tr,
-        tie: spec === specs.n_tai,
-        softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
-        refineShoulderShadow: spec === specs.body,
-        alphaCutout: spec === specs.sode_tr,
-      });
-      const hasCloth=mesh.geometry.attributes._greeting?.array.some(value=>value>0);
-      if(hasCloth){ bindGreetingCloth(material,room.cloth);bindGreetingCloth(depth,room.cloth); }
-      mesh.material.dispose();
-      mesh.customDepthMaterial?.dispose();
-      mesh.material = material; mesh.customDepthMaterial = depth;
-      mesh.castShadow = spec.cast; mesh.receiveShadow = spec.receive; mesh.frustumCulled=false;
-      if (spec.edge && spec.alpha > 0.9 && !edges.has(mesh)) {
-        const edge = new T.SkinnedMesh(mesh.geometry, edgeMaterial(spec,crown));
-        edges.add(mesh);
-        if(hasCloth) bindGreetingCloth(edge.material,room.cloth);
-        edge.bind(mesh.skeleton, mesh.bindMatrix);
-        edge.position.copy(mesh.position); edge.quaternion.copy(mesh.quaternion); edge.scale.copy(mesh.scale);
-        edge.morphTargetInfluences = mesh.morphTargetInfluences;
-        edge.frustumCulled = false; mesh.parent.add(edge);
-      }
+    return {uniforms, keyColor, shadowDirection, daylight, dusk};
+  }
+  const lighting = {};
+  function applyLighting({uniforms, keyColor, shadowDirection, daylight, dusk}) {
+    key.color.copy(keyColor);
+    key.target.position.set(0,1,0);
+    key.position.copy(key.target.position).addScaledVector(shadowDirection,3);
+    fill.color.setHex(dusk ? 0xe8d9f4 : 0xe0edff);
+    fill.groundColor.setHex(dusk ? 0x989bbd : 0xb2b5bd);
+    fill.intensity=daylight ? (dusk ? .41 : .53) : 0;
+    for (const [name,uniform] of Object.entries(uniforms)) {
+      if (lighting[name]) lighting[name].value=uniform.value;
+      else lighting[name]=uniform;
     }
   }
-  applyLighting(info);
+  applyLighting(prepareLights(info));
+  surface.material.dispose();
+  surface.material=daylightFufuMaterial(lighting);
+  for (const mesh of meshes) {
+    const binding = model.parser.associations.get(mesh);
+    const spec = mesh.isSkinnedMesh && specs[names[binding.primitives]];
+    if (!spec) {
+      const letters = mesh.name.includes('移印') || mesh.parent?.name.includes('移印');
+      mesh.material = letters ? room.ink : room.caps;
+      mesh.receiveShadow = true; continue;
+    }
+    if (!spec.alpha) {mesh.visible=false; continue;}
+    const eyeWhite = spec === specs.face_z2 || spec === specs.face_z2b;
+    const isFace = spec === specs.face || spec === specs.face_z;
+    const crown = spec === specs.hair || spec === specs.hair_b;
+    const material = characterMaterial(spec, maps, lighting, {
+      faceShadowFade: isFace ? faceShadowFade : null,
+      crown,
+      sclera: eyeWhite,
+      shoulderPrint: spec === specs.bo_tr,
+      tie: spec === specs.n_tai,
+      softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
+      refineShoulderShadow: spec === specs.body,
+      alphaCutout: spec === specs.sode_tr,
+    });
+    const hasCloth=mesh.geometry.attributes._greeting?.array.some(value=>value>0);
+    mesh.material.dispose();
+    mesh.material=material;
+    if(hasCloth) bindGreetingCloth(material,room.cloth);
+    const depth=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking,
+      map:maps.get(spec.base),alphaTest:0.35,side:material.side});
+    if(hasCloth) bindGreetingCloth(depth,room.cloth);
+    mesh.customDepthMaterial=depth;
+    mesh.castShadow=spec.cast; mesh.receiveShadow=spec.receive; mesh.frustumCulled=false;
+    if (spec.edge && spec.alpha > 0.9) {
+      const edge = new T.SkinnedMesh(mesh.geometry, edgeMaterial(spec,crown));
+      if(hasCloth) bindGreetingCloth(edge.material,room.cloth);
+      edge.bind(mesh.skeleton, mesh.bindMatrix);
+      edge.position.copy(mesh.position); edge.quaternion.copy(mesh.quaternion); edge.scale.copy(mesh.scale);
+      edge.morphTargetInfluences = mesh.morphTargetInfluences;
+      edge.frustumCulled = false; mesh.parent.add(edge);
+    }
+  }
   scene.add(model.scene);
   if (!model.animations.length) throw new Error('人物包缺少动作');
 
@@ -279,42 +289,73 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
     last = now; draw(); dirty = false;
   }
   renderer.setAnimationLoop(renderFrame);
-  let generation=0, switching=null;
+  let pending, disposed=false;
+  function discardPending() {
+    const old=pending;
+    pending=null;
+    old?.ready.then(next=>next?.dispose(),()=>{});
+  }
+  async function warmLighting(period) {
+    const layer=await room.prepare(period);
+    const warmup=new T.Group();
+    warmup.add(layer.root,layer.effects);
+    try {
+      if (disposed || pending?.period!==period) return layer;
+      layer.lights=prepareLights(layer.info);
+      await renderer.compileAsync(warmup,camera,scene);
+      for (const texture of layer.textures) {
+        if (active && !document.hidden) await new Promise(resolve=>requestAnimationFrame(resolve));
+        if (disposed || pending?.period!==period) break;
+        renderer.initTexture(texture);
+      }
+      return layer;
+    } catch (error) {
+      layer.dispose();
+      throw error;
+    }
+  }
   async function syncLighting() {
-    const next=lightingAt(new Date().getHours());
-    if (switching?.next===next) return switching.promise;
-    const version=++generation;
-    switching=null;
-    if (next===period) return;
-    const promise=room.prepare(next).then(async layer=>{
-      if (version!==generation) { layer.dispose(); return; }
-      let previous;
-      if (active && !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        draw();
-        previous=document.createElement('canvas');
-        previous.width=canvas.width;
-        previous.height=canvas.height;
-        previous.setAttribute('aria-hidden','true');
-        const rect=canvas.getBoundingClientRect();
-        Object.assign(previous.style,{position:'fixed',pointerEvents:'none',left:rect.x+'px',top:rect.y+'px',
-          width:rect.width+'px',height:rect.height+'px'});
-        previous.getContext('2d').drawImage(canvas,0,0);
-      }
-      room.applyLayer(layer);
-      applyLighting(layer.info);
-      period=next;
+    if (disposed) return;
+    const now=new Date();
+    const current=lightingAt(now.getHours());
+    const next=current===period ? lightingAt(new Date(now.getTime()+60_000).getHours()) : current;
+    if (pending && pending.period!==next) discardPending();
+    if (next===period || (!active && current===period)) return;
+    if (!pending) pending={period:next,ready:warmLighting(next)};
+    const request=pending;
+    let prepared;
+    try {
+      prepared=await request.ready;
+    } catch (error) {
+      if (request===pending) pending=null;
+      throw error;
+    }
+    if (pending!==request || lightingAt(new Date().getHours())!==next) return;
+    pending=null;
+    let previous;
+    if (active && !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
       draw();
-      if (previous) {
-        canvas.after(previous);
-        try {
-          await previous.animate({opacity:[1,0]}, {duration:380,easing:'ease-out'}).finished;
-        } finally {
-          previous.remove();
-        }
+      previous=document.createElement('canvas');
+      previous.width=canvas.width;
+      previous.height=canvas.height;
+      previous.setAttribute('aria-hidden','true');
+      const rect=canvas.getBoundingClientRect();
+      Object.assign(previous.style,{position:'fixed',pointerEvents:'none',left:rect.x+'px',top:rect.y+'px',
+        width:rect.width+'px',height:rect.height+'px'});
+      previous.getContext('2d').drawImage(canvas,0,0);
+    }
+    room.applyLayer(prepared);
+    applyLighting(prepared.lights);
+    period=next;
+    if (active) draw();
+    if (previous) {
+      canvas.after(previous);
+      try {
+        await previous.animate({opacity:[1,0]}, {duration:380,easing:'ease-out'}).finished;
+      } finally {
+        previous.remove();
       }
-    }).finally(()=>{if(version===generation) switching=null;});
-    switching={next,promise};
-    return promise;
+    }
   }
 
   function sampleElapsed(){
@@ -326,7 +367,8 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
   return {
     syncLighting, greet:player.greet,
     dispose() {
-      generation++;
+      disposed=true;
+      discardPending();
       clearInterval(backgroundTimer);
       observer.disconnect();
       document.removeEventListener('visibilitychange', visibility);
