@@ -15,6 +15,8 @@ args = argparse.ArgumentParser(description=__doc__)
 args.add_argument("--blender", required=True, help="Goo Blender 5.2.1 executable")
 args.add_argument("--archive", required=True, type=Path, help="Original Miku_V4.zip")
 args.add_argument("--work", type=Path, help="Retain intermediate captures for inspection")
+args.add_argument("--include-lighting", action="store_true",
+                  help="Include the three reviewed lighting exports in the rehearsal page")
 SCRIPTS = ("export-performance.py", "export-test-phone.py", "capture-room-surfaces.py", "capture-exterior.py",
            "bake-room-atlas.py", "pack-performance.py", "export-message-bubble.py", "export-three-scene.py")
 sources = [art / "scene/dayswithmiku.blend", art / "scene/media/crt-glass.png", art / "props/phone.blend",
@@ -30,8 +32,46 @@ def digest(path):
     return hashlib.sha256(data.replace(b"\r\n", b"\n") if path.suffix in {".py", ".json"} else data).hexdigest()
 
 
-def inputs():
-    return {p.relative_to(root).as_posix(): digest(p) for p in sorted(set(sources))}
+def inputs(include_lighting=False):
+    files = set(sources)
+    if include_lighting:
+        files.update(art / "actions" / name for name in
+                     ("seated-greeting-02-smile-glint.blend", "seated-idle-smile-cuff.blend"))
+        files.update(art / "tools" / name for name in (
+            "daylight-balance.py", "daylight-city.py", "daylight-desk.py", "daylight-interior.py",
+            "daylight-pegboards.py", "daylight-preview.py", "night-irradiance.py", "window-cabinet.py"))
+        files.update(root / "scripts" / name for name in
+                     ("build-daylight-preview.py", "build-sleeve-preview.py", "daylight_props.py"))
+    return {p.relative_to(root).as_posix(): digest(p) for p in sorted(files)}
+
+
+def pack_lighting(destination):
+    """Store one shared performance and only the reviewed room layers."""
+    shared = ("performer.glb", "performance.json", "daylight-exterior.json")
+    layers = ("room.json", "desk-surfaces.glb", "chair-shadow.webp", "keyboard-bare.webp",
+              "daylight-clouds.webp", *(f"surface-{i}.webp" for i in range(4)),
+              *(f"outside-{i}.webp" for i in range(6)), *(f"daylight-sky-{i}.webp" for i in range(6)),
+              *(f"daylight-city-{i}.webp" for i in (0, 1, 2, 3, 5)))
+    inputs = {"daylight": "sleeve-roll/daylight", "dusk": "sleeve-roll/dusk", "night-cel": "night-desk-b"}
+    common = destination / "shared"
+    common.mkdir(parents=True)
+    for key, folder in inputs.items():
+        source = root / "scene-assets" / folder
+        info = json.loads((source / "room.json").read_text("utf8"))
+        if not (info.get("deskFinishes") and info.get("layeredDaylightExterior")):
+            raise ValueError(f"Missing room layers in {source}")
+        if bool(info.get("sunsetWindow")) != (key == "dusk") or bool(info.get("nightCel")) != (key == "night-cel"):
+            raise ValueError(f"Wrong lighting in {source}")
+        if key == "night-cel" and not info.get("nightSources", {}).get("deskShadowUv"):
+            raise ValueError("The night export must include the desk shadow bounds")
+        for name in shared:
+            if not (common / name).exists():
+                shutil.copyfile(source / name, common / name)
+            elif (common / name).read_bytes() != (source / name).read_bytes():
+                raise ValueError(f"Lighting exports disagree on {name} in {source}")
+        (destination / key).mkdir()
+        for name in layers:
+            shutil.copyfile(source / name, destination / key / name)
 
 
 def art_revision():
@@ -84,7 +124,7 @@ def board_deltas(out, payload):
 
 
 def build(work, opt):
-    ident = inputs()
+    ident = inputs(opt.include_lighting)
     work.mkdir(parents=True, exist_ok=True)
     out = work / "pack"; out.mkdir(exist_ok=True)
     scripts = root / "scripts"
@@ -100,7 +140,11 @@ def build(work, opt):
         subprocess.run([sys.executable, str(scripts / script), *map(str, arguments)], check=True)
     shutil.copyfile(art / "scene/media/crt-glass.png", out / "crt-glass.png")
     shutil.copyfile(art / "transitions.json", out / "transitions.json")
-    if ident != inputs():
+    publish(out, ident, opt.include_lighting)
+
+
+def publish(out, ident, include_lighting):
+    if ident != inputs(include_lighting):
         raise RuntimeError("Source files changed during export. Run again with the new sources.")
     destination_root = root / "scene-assets"
     destination_root.mkdir(exist_ok=True)
@@ -108,6 +152,8 @@ def build(work, opt):
         payload = Path(staging) / "bundle"
         shutil.copytree(out, payload, ignore=shutil.ignore_patterns("board-light-*"))
         board_deltas(out, payload)
+        if include_lighting:
+            pack_lighting(payload / "lighting")
         files = {p.relative_to(payload).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                  for p in sorted(payload.rglob("*")) if p.is_file()}
         bundle = hashlib.sha256(json.dumps(files, sort_keys=True, ensure_ascii=False,
@@ -118,7 +164,7 @@ def build(work, opt):
         lock = {"format": 2, "bundle": bundle, "artRevision": art_revision(), "sources": ident, "files": files}
         # Commit the pointer last. Readers already serving the previous bundle keep using it.
         pending = Path(staging) / "lock.json"
-        pending.write_text(json.dumps(lock, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+        pending.write_text(json.dumps(lock, ensure_ascii=False, indent=2) + "\n", encoding="utf8", newline="\n")
         pending.replace(root / "scene-assets.lock.json")
     print(f"Scene ready: {destination}")
 

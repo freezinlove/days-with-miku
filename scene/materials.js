@@ -459,7 +459,12 @@ const illustratedDaylight = `
         #ifdef NIGHT_CEL
           return palette(${swatch(0x8e6591)}, ${swatch(0xd49594)}, ${swatch(0xffce9e)}, weights);
         #elif defined(SUNSET_WINDOW)
-          return palette(${swatch(0xc88081)}, ${swatch(0xfcc398)}, ${swatch(0xffdd94)}, weights);
+          // The room fill sets the rosy shade, the desk warms the midtone,
+          // and direct window light is reserved for the lit band.
+          vec3 shade = mix(${swatch(0xc06c6a)}, ambientColor, .20);
+          vec3 peach = mix(${swatch(0xffc4a8)}, bounceColor, .10);
+          vec3 sun = mix(${swatch(0xffd68e)}, windowColor, .38);
+          return palette(shade, peach, sun, weights);
         #else
           return palette(${swatch(0xc397aa)}, ${swatch(0xeec5bf)}, ${swatch(0xffe1c5)}, weights);
         #endif
@@ -595,10 +600,20 @@ const illustratedDaylight = `
               // Preserve the authored nose/mouth fade without projecting the
               // hard PMX light threshold across the front of the face.
               weights.y=.68*smoothstep(.34,1.,band);
+            #elif defined(SUNSET_WINDOW)
+              // Keep a soft roll across the cheek as the head turns into the window.
+              float windowSide = smoothstep(-.64, .36, reflected) * smoothstep(.49, .90, visibility);
+              weights.y = .34 * windowSide + .35 * smoothstep(.42, .87, band);
             #endif
             vec3 color = skinPalette(weights);
             #ifdef NIGHT_CEL
               color+=vec3(.002,.033,.072)*screenSide*(1.-shade);
+            #elif defined(SUNSET_WINDOW)
+              // Keep the warm cheek below the eyelid as the head turns.
+              vec2 cheekUV = (vec2(side, bindPosition.y) - vec2(.044, 1.408)) / vec2(.025, .020);
+              float warmth = (1. - smoothstep(.04, 1., dot(cheekUV, cheekUV))) *
+                smoothstep(.038, .066, bindPosition.z);
+              color *= mix(vec3(1.), vec3(1., .93, .96), warmth);
             #endif
           #else
             vec2 weights = vec2(celStep(-0.43, 0.34, reflected), celStep(0.74, 0.18, band));
@@ -608,7 +623,10 @@ const illustratedDaylight = `
               #ifdef NIGHT_CEL
                 weights.y *= .64;
               #elif defined(SUNSET_WINDOW)
-                weights.x = mix(.54, 1., weights.x);
+                // Keep reflected warmth on the arms when they turn away from the window.
+                float reach = smoothstep(.47, .88, visibility);
+                weights.x = mix(.44, 1., weights.x) * mix(.88, 1., reach);
+                weights.y = max(weights.y, .50 * smoothstep(.03, .57, facing) * reach);
               #else
                 weights.x = mix(.61, 1., weights.x);
               #endif
@@ -628,7 +646,7 @@ const illustratedDaylight = `
             #ifdef NIGHT_CEL
               vec3 neck = palette(${swatch(0x855177)}, ${swatch(0xbd7d86)}, ${swatch(0xe89d82)}, vec2(sky, sun));
             #elif defined(SUNSET_WINDOW)
-              vec3 neck = palette(${swatch(0xad6670)}, ${swatch(0xe18f7f)}, ${swatch(0xffb77d)}, vec2(sky, sun));
+              vec3 neck = palette(${swatch(0xa66971)}, ${swatch(0xd88678)}, ${swatch(0xf6b686)}, vec2(sky, sun));
             #else
               vec3 neck = palette(${swatch(0xb894ab)}, ${swatch(0xd6afb5)}, ${swatch(0xecc5bd)}, vec2(sky, sun));
             #endif
@@ -645,7 +663,11 @@ const illustratedDaylight = `
         #endif
         // Preserve the authored expression, brows and the markings on the arm.
         float skin = smoothstep(0.36, 0.8, paint.r) * smoothstep(0.18, 0.65, paint.g);
-        color = mix(color, ${swatch(0xfff2da)}, 0.7 * rim);
+        #if defined(SUNSET_WINDOW) && (defined(CHARACTER_FACE) || defined(SHOULDER_SHADOW))
+          color = mix(color, ${swatch(0xffd692)}, .68 * rim);
+        #else
+          color = mix(color, ${swatch(0xfff2da)}, 0.7 * rim);
+        #endif
         vec3 pigment = min(vec3(1.), paint / ${swatch(0xf8ebdb)});
         #if defined(CHARACTER_VOLUME) && defined(SHOULDER_SHADOW)
           pigment = mix(pigment, vec3(1.), .52 * skin * (1. - neckMask(bindPosition)));
@@ -978,7 +1000,23 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
         float edgeLight=smoothstep(.68,.91,grazing)*smoothstep(.08,.58,windowFace);
         surface*=mix(vec3(.345,.43,.47),vec3(.66,.77,.84),edgeLight);
       #elif defined(CHARACTER_VOLUME) && (defined(CHARACTER_FACE) || defined(SHOULDER_SHADOW))
-        surface*=mix(vec3(.603,.641,.745),vec3(.545,.582,.708),neckMask(bindPosition));
+        // Restore warm skin without lifting the shadow under the jaw or the ink.
+        float skinLight = smoothstep(.36,.8,base.r)*smoothstep(.18,.65,base.g);
+        #ifdef SHOULDER_SHADOW
+          // Preserve the covered forearm under the translucent sleeve. Measure
+          // along the arm in bind space so the mask follows every gesture.
+          vec2 arm = vec2(abs(bindPosition.x),bindPosition.y) - vec2(.094,1.272);
+          float along = dot(arm,vec2(.81,-.59));
+          float covered = smoothstep(.08,.115,along)*(1. - smoothstep(.41,.443,along));
+          skinLight *= 1. - covered*smoothstep(.04,.075,arm.x);
+          const vec3 keySkin = vec3(.803,.928,1.034);
+        #else
+          const vec3 keySkin = vec3(.826,.890,.952);
+        #endif
+        vec3 warmSkin = mix(vec3(.603,.641,.745),keySkin,skinLight);
+        float neckLight = smoothstep(.47,.77,visibility)*smoothstep(-.14,.32,facingKey);
+        vec3 neckSkin = mix(vec3(.39,.494,.51),vec3(.82,.88,.96),neckLight);
+        surface*=mix(warmSkin,neckSkin,neckMask(bindPosition));
       #elif defined(CHARACTER_VOLUME) && defined(PMX_SKIN)
         surface*=vec3(.545,.582,.708);
       #elif defined(CHARACTER_FACE)
@@ -994,6 +1032,12 @@ const characterFragment = shadowHeader + directionalVisibility + softShadow + `
           float cotton=smoothstep(.11,.58,base.r)*(1.-smoothstep(.04,.14,abs(base.r-base.g)));
           float teal=smoothstep(.04,.19,min(base.g,base.b)-base.r);
           surface*=mix(1.11,1.43,cotton)+.11*teal;
+          #ifdef SHIRT_FRONT
+            // The warm front panel should still turn into blue-grey at the sides.
+            surface*=mix(vec3(1.),vec3(1.58,1.57,1.39),cotton*smoothstep(.32,.87,band));
+          #elif defined(NIGHT_TIE)
+            surface*=mix(vec3(1.),vec3(2.5,1.055,.812),teal*band);
+          #endif
         #endif
       #else
         surface*=vec3(.52,.58,.65);
@@ -1018,7 +1062,7 @@ const nightMaterialDefines = {
 
 export function characterMaterial(spec, maps, lighting, {
   faceShadowFade, daylight, daylightCharacter, sunset=false, nightCel=false, bakedNight=false,
-  characterVolume=false, characterLook, crown, sclera=false, shoulderPrint=false,
+  characterVolume=false, characterLook, crown, sclera=false, shoulderPrint=false, tie=false,
   softenShirtShadow, refineShoulderShadow, alphaCutout,
 }) {
   const transparent = shoulderPrint || (!alphaCutout && spec.alpha < 0.98);
@@ -1034,6 +1078,7 @@ export function characterMaterial(spec, maps, lighting, {
       ...(sunset && {SUNSET_WINDOW:1}),
       ...(nightCel && {NIGHT_CEL:1}),
       ...(bakedNight && {BAKED_NIGHT:1}),
+      ...(bakedNight && tie && {NIGHT_TIE:1}),
       ...(characterVolume && {CHARACTER_VOLUME:1}),
       ...(daylightCharacter && {DAYLIGHT_CHARACTER:1}),
       ...(illustrated && {DAYLIGHT_ILLUSTRATED:1}),

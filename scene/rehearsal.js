@@ -38,6 +38,15 @@ async function start() {
     status.hidden=true;
     return;
   }
+  const selector = field('lighting');
+  for (const [key, {label}] of presets) selector.add(new Option(label, key));
+  selector.value = preset ? lighting : '';
+  selector.onchange = () => {
+    const url = new URL(location.href);
+    if (selector.value) url.searchParams.set('lighting', selector.value);
+    else url.searchParams.delete('lighting');
+    location.assign(url.href);
+  };
   const options = field('actor-options'), library = field('clip-library');
   const timing = field('exit-timing'), timingByLoop = new Map();
   const phase = field('phase'), lastExit = field('last-exit'), reply = field('reply');

@@ -7,13 +7,15 @@ import { sceneAssets } from './scene-assets.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const approved = await sceneAssets();
-const overlays = [
-  ['/night-assets/',process.env.MIKU_NIGHT_ASSETS],
-  ['/day-assets/',process.env.MIKU_DAYLIGHT_ASSETS],
-  ['/dusk-assets/',process.env.MIKU_DUSK_ASSETS],
-].filter(([,directory]) => directory);
+// A local lighting export takes precedence and only falls back to the base bundle.
+function lighting(prefix, override, preset) {
+  return override ? [prefix, override, approved]
+    : [prefix, resolve(approved, 'lighting', preset), resolve(approved, 'lighting/shared'), approved];
+}
 const mounts = [
-  ...overlays,
+  lighting('/night-assets/', process.env.MIKU_NIGHT_ASSETS, 'night-cel'),
+  lighting('/day-assets/', process.env.MIKU_DAYLIGHT_ASSETS, 'daylight'),
+  lighting('/dusk-assets/', process.env.MIKU_DUSK_ASSETS, 'dusk'),
   ['/assets/', approved],
   ['/three/', 'node_modules/three/build'],
   ['/addons/', 'node_modules/three/examples/jsm'],
@@ -28,25 +30,23 @@ createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://127.0.0.1');
     const path = decodeURIComponent(url.pathname);
-    const [prefix, dir] = mounts.find(([start]) => path.startsWith(start));
-    const base = resolve(root, dir);
+    const [prefix, ...directories] = mounts.find(([start]) => path.startsWith(start));
     const relative = path.slice(prefix.length) || 'index.html';
-    let file = resolve(base, relative);
-    if (!file.startsWith(base + sep) || !['GET', 'HEAD'].includes(request.method)) {
-      response.writeHead(403).end(); return;
+    let file, info;
+    for (const dir of directories) {
+      const base = resolve(root, dir);
+      file = resolve(base, relative);
+      if (!file.startsWith(base + sep) || !['GET', 'HEAD'].includes(request.method)) {
+        response.writeHead(403).end(); return;
+      }
+      try {
+        info = await stat(file);
+        break;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
     }
-    let info;
-    try {
-      info = await stat(file);
-    } catch (error) {
-      // Lighting overrides share the approved geometry and action pack.
-      if (!overlays.some(([start])=>start===prefix) || error.code !== 'ENOENT') throw error;
-      const shared = resolve(approved);
-      file = resolve(shared, relative);
-      if (!file.startsWith(shared + sep)) { response.writeHead(403).end(); return; }
-      info = await stat(file);
-    }
-    if (!info.isFile() || !types[extname(file)]) { response.writeHead(404).end(); return; }
+    if (!info?.isFile() || !types[extname(file)]) { response.writeHead(404).end(); return; }
     const headers = { 'Content-Type': types[extname(file)], 'Content-Length': info.size,
       'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
     response.writeHead(200, headers);

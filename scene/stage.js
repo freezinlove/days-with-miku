@@ -181,6 +181,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, light
       crown, characterVolume,
       sclera: characterVolume && eyeWhite,
       shoulderPrint: characterVolume && spec === specs.bo_tr,
+      tie: spec === specs.n_tai,
       softenShirtShadow: spec === specs.clo1 || spec === specs.clo2,
       refineShoulderShadow: spec === specs.body,
       alphaCutout: spec === specs.sode_tr,
