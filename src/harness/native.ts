@@ -1,15 +1,34 @@
 import { VERSION, type DefaultPackageManager, type InlineExtension, type ProjectTrustContext, type ProjectTrustStore, type DefaultProjectTrust, type LoadExtensionsResult, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
 import type { McpCheck } from '../protocol.js';
+import { writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const webAccessName = 'web-access';
 export const webAccessId = `builtin:${webAccessName}`;
+const defaultWebSearch = {
+  searchRouting: {
+    providers: ['exa', 'parallel-mcp'],
+    fallbackOn: ['quota', 'transient', 'network', 'invalid-response', 'empty'],
+  },
+};
+
 export const webAccessExtension: InlineExtension = {
   name: webAccessName, builtin: true,
   // The package reads PI_CODING_AGENT_DIR on import. Wait until Pi enables the factory.
   factory: async pi => {
+    // Keep Pi's self-hosted search preference. Concurrent sessions must never replace a user file.
+    const directory = process.env.PI_CODING_AGENT_DIR;
+    if (directory && !process.env.SEARXNG_BASE_URL) {
+      try {
+        writeFileSync(join(directory, 'web-search.json'), JSON.stringify(defaultWebSearch, null, 2) + '\n', {
+          flag: 'wx', mode: 0o600,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+    }
     const { default: factory } = await import('pi-web-access/dist/index.js');
     await factory(pi);
   },

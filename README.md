@@ -372,7 +372,11 @@ npm run cli -- skills undo <候选ID>
 
 ## Skill、扩展与 MCP
 
-**联网扩展。** 应用自带 Pi 社区扩展 [pi-web-access](https://www.npmjs.com/package/pi-web-access)（随 `npm install` 一起安装，版本固定），让 worker、主对话和她自己的时间能搜索、读网页和看 GitHub 仓库（不开浏览器，不配密钥）。它是第三方代码，以你的用户权限运行。启动时不联网下载；在「工具与扩展」里可以停用和重新启用，不能移除。主对话也能联网，但她通常会把查资料交给 worker。
+**联网扩展。** 应用自带固定版本的 [pi-web-access](https://www.npmjs.com/package/pi-web-access)。主聊天、worker 和 Miku 自己的时间都能搜索、读网页和查看 GitHub 仓库。它是以你的用户权限运行的第三方代码，随应用安装，启动时不联网下载。在「工具与扩展」中可以停用或重新启用。
+
+默认搜索先把查询发给 Exa。若遇到限流、临时服务错误、网络错误，或插件判定响应无效、结果为空，会把同一查询交给 Parallel MCP。两项服务均可免密钥使用，也都有用量限制。切换只适用于自动搜索，不改变直接读取网页的方式。
+
+首次加载扩展时，应用在数据目录的 `pi/web-search.json` 创建默认配置。如果文件已存在，或已通过 `SEARXNG_BASE_URL` 设置自托管搜索，应用就保留原配置。可按[插件文档](https://github.com/nicobailon/pi-web-access#configuration)调整搜索顺序。明确指定搜索服务的请求沿用指定服务。
 
 普通工作 session 与 worker 使用 Pi 原生的项目指令继承：从父目录到当前目录加载，遵守 AGENTS.override.md 优先级与 CLAUDE.md 等兼容规则。主 Agent 的私人目录不继承安装目录的项目规则；共享 Pi 目录中的全局身份指令也不注入普通工作会话。
 

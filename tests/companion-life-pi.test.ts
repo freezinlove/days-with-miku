@@ -250,6 +250,7 @@ test('Pi studio tool hooks reject disallowed file targets and block bash only af
 test('bundled web tools are opt-in and can be disabled and re-enabled on reload without a model call', async t => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), pi = tmp.dir('state/pi'), cwd = tmp.dir('project');
   const id = 'builtin:web-access', settings = join(pi, 'settings.json');
+  const search = join(pi, 'web-search.json');
   const original = { cacheWarming: 'off', extensions: ['-builtin:codemode'] };
   writeFileSync(settings, JSON.stringify(original));
   writeFileSync(join(tmp.dir('state/pi/extensions'), 'probe.ts'), `export default pi => {
@@ -272,9 +273,12 @@ test('bundled web tools are opt-in and can be disabled and re-enabled on reload 
       if (target?.path || typeof target === 'string' && !Number.isFinite(Number(target))) return connect.apply(this, args);
       return block();
     };`);
+  const searxng = process.env.SEARXNG_BASE_URL;
   const previous = process.env.NODE_OPTIONS;
   process.env.NODE_OPTIONS = [previous, '--import=' + pathToFileURL(preload).href].filter(Boolean).join(' ');
   t.after(() => {
+    if (searxng === undefined) delete process.env.SEARXNG_BASE_URL;
+    else process.env.SEARXNG_BASE_URL = searxng;
     if (previous === undefined) delete process.env.NODE_OPTIONS;
     else process.env.NODE_OPTIONS = previous;
     tmp.cleanup();
@@ -297,7 +301,21 @@ test('bundled web tools are opt-in and can be disabled and re-enabled on reload 
     await defaultFactory.open({ ...options, id: 'default' });
     checkTools(false);
     assert.ok(!(await new PiResources(config).list()).items.some(item => item.id === id));
+    assert.equal(existsSync(search), false);
+    process.env.SEARXNG_BASE_URL = 'https://search.example.test';
+    await factory.open({ ...options, id: 'self-hosted' });
+    checkTools(true);
+    assert.equal(existsSync(search), false, 'keep the configured SearXNG route');
+    delete process.env.SEARXNG_BASE_URL;
     const main = await factory.open({ ...options, id: 'main-with-web' });
+    assert.deepEqual(JSON.parse(readFileSync(search, 'utf8')), {
+      searchRouting: {
+        providers: ['exa', 'parallel-mcp'],
+        fallbackOn: ['quota', 'transient', 'network', 'invalid-response', 'empty'],
+      },
+    });
+    const custom = '{ "provider": "exa", "fetchContent": { "domainPolicy": { "deny": ["example.org"] } } }\n';
+    writeFileSync(search, custom);
     assert.ok(toolList?.includes('read'));
     assert.ok(!toolList?.includes('bash'));
     checkTools(true);
@@ -323,6 +341,7 @@ test('bundled web tools are opt-in and can be disabled and re-enabled on reload 
     checkTools(true);
     await session.run('/reload');
     checkTools(true);
+    assert.equal(readFileSync(search, 'utf8'), custom, 'other sessions and reloads must preserve the entire file');
     await assert.rejects(resources.change('remove', id), /只能停用/);
     assert.deepEqual(await rows(), [{ ...item, status: 'ok' }]);
   } finally { await Promise.all([defaultFactory.close(), factory.close()]); }
