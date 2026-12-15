@@ -72,5 +72,11 @@ export function createCrtBody(scene, shell, glass, highlight) {
     if (time>=.26) confirm=false;
     pivot.scale.setScalar(scale);
   }
-  return {targets,bounds,set,tick};
+  function syncGeometry() {
+    shell.forEach((part,index)=>{
+      targets[index].geometry=rim.children[index].geometry=part.geometry;
+      targets[index].material=part.material;
+    });
+  }
+  return {targets,bounds,set,tick,syncGeometry};
 }

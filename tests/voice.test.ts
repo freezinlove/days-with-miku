@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Director, startupGreeting } from '../web/director/director.js';
 
-test('only the first two launches have fixed greetings, then each draw is independent', () => {
+test('only the first two standing greetings have fixed lines, then each draw is independent', () => {
   const noDraw = () => assert.fail('unexpected random draw');
   const first = startupGreeting(null, noDraw);
   assert.deepEqual(first, { startupVoice: 'startup', next: 'true' });

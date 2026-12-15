@@ -7,6 +7,7 @@ const field = id => document.getElementById(id);
 
 async function start() {
   const stage = await createStage(document.querySelector('canvas'));
+  setInterval(() => { if (!document.hidden) stage.syncLighting().catch(console.error); }, 10_000);
   const options = field('actor-options'), library = field('clip-library');
   const timing = field('exit-timing'), timingByLoop = new Map();
   const phase = field('phase'), lastExit = field('last-exit'), reply = field('reply');

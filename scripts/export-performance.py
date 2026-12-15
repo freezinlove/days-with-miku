@@ -288,7 +288,7 @@ for name, action in actions.items():
     for source, field in (("接入阅读帧","readingFrame"),("手机推镜帧","cameraFrame"),("目标循环交接相位","targetPhase")):
         if source in action:
             meta["clips"][name][field] = int(action[source])
-    if name == "startup-greeting" and "targetPhase" not in meta["clips"][name]:
+    if name in ("startup-greeting", "seated-greeting") and "targetPhase" not in meta["clips"][name]:
         raise ValueError("启动问候需要在 Action 上标明目标循环交接相位")
     if name in messages:
         plan=messages[name]
@@ -298,17 +298,14 @@ for name, action in actions.items():
         if name=="handheld-message":
             dock=next(r for r in plan["轨道"] if r["slot"]=="OB掌机演出 · 双屏机身")
             meta["clips"][name]["releasePlay"]=[1+dock["start"],1+plan["原循环身体续播至"]]
-    if (out / (name + ".glb")).is_file():
-        print("Reusing sampled clip", name, flush=True)
-    else:
-        performance.frame_start, performance.frame_end = 1, last
-        performance.frame_set(1)
-        print("SAMPLING", name, length, flush=True)
-        bpy.ops.export_scene.gltf(filepath=str(out / (name+".glb")), use_selection=True,
-            use_active_scene=True, export_animation_mode="SCENE", export_frame_range=True,
-            export_force_sampling=True, export_frame_step=1, export_def_bones=True,
-            export_morph_normal=False, export_try_sparse_sk=True, export_materials="PLACEHOLDER",export_attributes=True,
-            export_vertex_color="NONE", export_animations=True, export_lights=False)
+    performance.frame_start, performance.frame_end = 1, last
+    performance.frame_set(1)
+    print("SAMPLING", name, length, flush=True)
+    bpy.ops.export_scene.gltf(filepath=str(out / (name+".glb")), use_selection=True,
+        use_active_scene=True, export_animation_mode="SCENE", export_frame_range=True,
+        export_force_sampling=True, export_frame_step=1, export_def_bones=True,
+        export_morph_normal=False, export_try_sparse_sk=True, export_materials="PLACEHOLDER",export_attributes=True,
+        export_vertex_color="NONE", export_animations=True, export_lights=False)
     for obj in prop_owners.values():bpy.data.objects.remove(obj,do_unlink=True)
     for owner in owners.values():
         ad=owner.animation_data

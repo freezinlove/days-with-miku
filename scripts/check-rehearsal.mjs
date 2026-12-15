@@ -9,8 +9,11 @@ import {cameraPlayer, pose, trimRoute} from '../scene/camera.js';
 import {actionRoutes, performancePlayer} from '../scene/performance.js';
 import {createCrtBody} from '../scene/crt-body.js';
 import {touchLayer} from '../scene/touch.js';
+import {lightingAt} from '../scene/stage.js';
 import {Director} from '../web/director/director.js';
 
+assert.deepEqual([0,5,6,15,16,18,19,23].map(lightingAt),
+  ['night-cel','night-cel','daylight','daylight','dusk','dusk','night-cel','night-cel']);
 const root=new URL('../',import.meta.url);
 const json=async path=>JSON.parse(await readFile(new URL(path,root),'utf8'));
 const release=await json('scene-assets.lock.json');
@@ -86,6 +89,19 @@ const touches=await json(path+'touches.json');
 assert.deepEqual(Object.keys(touches).sort(),['handheld-play','phone-reading','seated-idle','typing']);
 {
   const layer=touchLayer(model,touches), mixer=new AnimationMixer(model.scene);
+  const sleeve=[...model.parser.associations].find(([object,ref])=>object.isSkinnedMesh && ref?.primitives===36)[0];
+  const vertices=Array.from({length:sleeve.geometry.attributes.position.count},()=>new Vector3());
+  const indices=sleeve.geometry.index.array;
+  function measureSleeve(lengths) {
+    model.scene.updateMatrixWorld(true);
+    vertices.forEach((vertex,index)=>sleeve.getVertexPosition(index,vertex).applyMatrix4(sleeve.matrixWorld));
+    for (let index=0;index<indices.length;index++) {
+      const next=index%3===2?index-2:index+1;
+      lengths[index]=vertices[indices[index]].distanceTo(vertices[indices[next]]);
+    }
+  }
+  const reference=new Float32Array(indices.length), deformed=new Float32Array(indices.length);
+  const roll=model.scene.getObjectByName('SleeveLRoll0');
   const head=model.scene.getObjectByName('頭');
   const tips=['左','右'].map(side=>model.scene.getObjectByName(side+'马尾_·_连续截面_37'));
   const bang=model.scene.getObjectByName('刘海_·_弯曲_04');
@@ -95,6 +111,8 @@ assert.deepEqual(Object.keys(touches).sort(),['handheld-play','phone-reading','s
     for(const phase of [1, 414, 710]){
       mixer.setTime(phase/30);
       const q=head.quaternion.clone();
+      const guide=roll.quaternion.clone();
+      measureSleeve(reference);
       const hands=(clip.release ? ['右'] : ['左','右']).map(s=>model.scene.getObjectByName(s+'手首2'));
       const saved=hands.map(h=>h.getWorldPosition(new Vector3()));
       assert(layer.play(loop));
@@ -105,9 +123,15 @@ assert.deepEqual(Object.keys(touches).sort(),['handheld-play','phone-reading','s
       });
       const fringe=bang.quaternion.clone();
       assert.equal(clip.frames-clip.bodyFrames,15);
-      let peak=0, sweep=0;
+      let peak=0, sweep=0, guideSwing=0;
       for(let i=0;i<clip.frames;i++){
         layer.sample();
+        guideSwing=Math.max(guideSwing,roll.quaternion.angleTo(guide));
+        if(i<clip.bodyFrames) {
+          measureSleeve(deformed);
+          assert(!deformed.some((length,edge)=>length>2*reference[edge] && length-reference[edge]>.010),
+            loop+' stretched sleeve at phase '+phase+' touch frame '+(i+1));
+        }
         const angle=head.quaternion.angleTo(q);
         peak=Math.max(peak,angle);
         if(i===0 || i>=clip.bodyFrames-1) assert(angle<.001,loop+' did not return to neutral');
@@ -122,9 +146,11 @@ assert.deepEqual(Object.keys(touches).sort(),['handheld-play','phone-reading','s
         }
         hands.forEach((h,j)=>assert(h.getWorldPosition(new Vector3()).distanceTo(saved[j])<.0001,loop+' wrist slid'));
         layer.restore();
+        assert(roll.quaternion.equals(guide),'touch did not restore the baked sleeve');
         assert(head.quaternion.equals(q),'base accumulated a touch');
         layer.advance(1);
       }
+      if(clip.release) assert(guideSwing>.2,'handheld wave must carry the sleeve');
       assert(sweep>.02 && fringe.equals(bang.quaternion),loop+' fringe response');
       for(const tail of tails){
         assert(tail.actual<tail.rigid && tail.settle>.001,loop+' tail too rigid or lost its follow-through');
@@ -152,12 +178,88 @@ for (const layer of ['body', 'accessories']) {
 const replyClip=model.animations.find(clip=>clip.name==='phone-reply');
 assert.deepEqual(replyClip.tracks.map(track=>track.name).sort(),
   meta.phone.clips['phone-reply'].mask.map(name=>name+'.quaternion').sort(),'Reply owns only the published thumb rotations');
-const opening=performancePlayer(model,meta,preset,props,()=>{},messages,()=>{},()=>{},{start:'startup-greeting'});
-assert.equal(opening.state().action,'startup-greeting');
-opening.tick(331/30);
-assert.equal(meta.clips['startup-greeting'].targetPhase,226);
+for (const period of ['daylight','dusk','night-cel']) {
+  const room=await glb('lighting/'+period+'/desk-surfaces');
+  const shell=room.scene.children.filter(mesh=>mesh.userData.part==='crt');
+  assert(shell.length>0,period+' needs a separate CRT shell');
+  const body=createCrtBody(room.scene,shell,new Mesh(new BoxGeometry()),{value:0});
+  assert(!body.bounds.isEmpty());
+}
+for (const clip of model.animations) {
+  const guides=clip.tracks.filter(track=>/^Sleeve[LR]/.test(track.name));
+  assert.equal(guides.length,clip.name==='phone-reply'?0:16,clip.name);
+}
+for (const joint of ['左手捩','左手首R']) {
+  const rotation=(clip,frame)=>{
+    const track=model.animations.find(item=>item.name===clip).tracks.find(item=>item.name===joint+'.quaternion');
+    return new Quaternion().fromArray(track.createInterpolant().evaluate(frame/30)).normalize();
+  };
+  for (const [clip,start,phase,count] of [['startup-greeting',332,226,7],['seated-greeting',139,226,16],['idle-message',1,45,1]]) {
+    for (let offset=0;offset<count;offset++) {
+      const angle=rotation(clip,start+offset).angleTo(rotation('seated-idle',phase+offset));
+      assert(angle<.001,clip+' handoff: '+joint+' at '+(start+offset));
+    }
+  }
+}
+let faceShadowFade, clothFrame;
+props.greeting=(frame,weight)=>{faceShadowFade=weight;clothFrame=frame;};
+const standingModel=await glb('performer');
+const stand=performancePlayer(standingModel,meta,preset,props,()=>{},messages,()=>{},()=>{},{start:'startup-greeting'});
+stand.tick(261/30);
+assert.equal(stand.state().action,'startup-greeting');
+assert.equal(clothFrame,262);
+stand.tick(70/30);
+assert.equal(stand.state().action,'seated-idle');
+assert.equal(stand.state().frame,226);
+stand.tick(16/30);
+assert.equal(clothFrame,0);
+const returningHand=standingModel.scene.getObjectByName('右手首');
+const startHeight=returningHand.getWorldPosition(new Vector3()).y;
+assert(stand.greet());
+assert(!stand.greet());
+stand.tick(72/30);
+assert.equal(stand.state().action,'seated-greeting');
+assert(returningHand.getWorldPosition(new Vector3()).y-startHeight>.20,'Return wave lifts the right hand');
+stand.skipGreeting();
+assert.equal(stand.state().action,'seated-idle');
+const seatedModel=await glb('performer');
+const opening=performancePlayer(seatedModel,meta,preset,props,()=>{},messages,()=>{},()=>{},
+  {start:'seated-greeting'});
+assert.equal(opening.state().action,'seated-greeting');
+assert.equal(clothFrame,0);
+assert.equal(faceShadowFade,1,'The face mask is fully on at the start of the greeting');
+const greeting=meta.clips['seated-greeting'];
+const handoff=greeting.frames-Math.round(preset.bodyAndAccessories.accessories.durationSeconds*30);
+assert.equal(greeting.frames,154);
+assert.equal(handoff,139);
+assert.equal(greeting.targetPhase,226);
+const seatBones=['下半身','左足首','右足首'].map(name=>seatedModel.scene.getObjectByName(name));
+const waveHand=seatedModel.scene.getObjectByName('右手首');
+const supportHand=seatedModel.scene.getObjectByName('左手首');
+const world=bone=>bone.getWorldPosition(new Vector3());
+opening.tick(0);
+const seated=seatBones.map(world), lap=world(waveHand), support=world(supportHand);
+let waveHeight=0;
+for(let f=1;f<handoff;f++){
+  opening.tick(1/30);
+  for(const [i,bone] of seatBones.entries())
+    assert(world(bone).distanceTo(seated[i])<.004,'The seated greeting must remain seated with planted feet');
+  waveHeight=Math.max(waveHeight,world(waveHand).y-lap.y);
+  assert(world(supportHand).y-support.y<.10,'The left hand stays near the lap during the right-hand wave');
+}
+assert(waveHeight>.22&&waveHeight<.38,'The seated greeting must contain a small raised wave');
 assert.equal(opening.state().action,'seated-idle');
-assert.equal(opening.state().frame,226);
+assert.equal(opening.state().frame,greeting.targetPhase);
+assert(world(waveHand).distanceTo(lap)<.012,'Return the waving hand to the lap before handing over');
+assert.equal(faceShadowFade,1,'The face mask stays on through the greeting');
+const faceFade=[faceShadowFade];
+for(let f=handoff;f<greeting.frames+1;f++){
+  opening.tick(1/30);
+  faceFade.push(faceShadowFade);
+}
+assert(faceFade.some(weight=>weight>0 && weight<1),'The face mask blends out on the handoff');
+assert(faceFade.every((weight,i)=>weight>=0 && (i===0 || weight<=faceFade[i-1])),'The face mask fade is monotonic');
+assert.equal(faceShadowFade,0,'The face mask clears once idle takes over');
 assert(!Object.values(actionRoutes).flat().some(edge=>edge.clip==='startup-greeting'),'The greeting only opens the scene');
 const player=performancePlayer(model,meta,preset,props,key=>cameras.push(key),
   messages,()=>bubbles++,()=>{},{touches});

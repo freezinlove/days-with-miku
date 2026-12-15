@@ -5,7 +5,7 @@
 const MIN = 60_000;
 /** @type {{touchCooldown:number, quietChat:number, afterOwn:number, afterFocusStart:number, afterDelegation:number, idleBeforeActivity:[number, number], handheld:[number, number], sleep:[number, number], gesture:[number, number]}} */
 export const timing = {
-  touchCooldown: 10_000,
+  touchCooldown: 5_000,
   // Phone: how long she holds it after her last bubble shows (a chat with the user, a turn she started, the focus start)
   quietChat: 18_000, afterOwn: 5_000, afterFocusStart: 2_000, afterDelegation: 2_000,
   // Idle life
@@ -37,6 +37,13 @@ export function sleepChance(hour) {
   return .15;
 }
 
+export function openingForDay(lastDay, date = new Date()) {
+  const local = new Date(date.getTime());
+  if (local.getHours() < 5) local.setDate(local.getDate() - 1);
+  const day = [local.getFullYear(), local.getMonth()+1, local.getDate()].join('-');
+  return {day, action: lastDay === day ? 'seated-greeting' : 'startup-greeting'};
+}
+
 // The existing 'true' marker means the introduction has already run.
 export function startupGreeting(stage, random = Math.random) {
   if (!stage) return { startupVoice: 'startup', next: 'true' };
@@ -50,6 +57,7 @@ export class Director {
     this.startupVoice = startupVoice;
     this.phone = null;            // {user, since, last, delegated, trigger?}
     this.nextTouch = 0;
+    this.returnGreeting = false;
     this.prev = {};               // previous facts, for edge detection
     this.idleSince = null; this.activity = null; this.nextGesture = null;
     this.playedThrough = false;   // the handheld ran its full time, uninterrupted
@@ -88,11 +96,17 @@ export class Director {
     }
   }
 
+  returned(awayMs) {
+    this.returnGreeting = awayMs >= 30 * MIN;
+    if (this.returnGreeting) this.activity = null;
+  }
+
   direct(stage, facts) {
     const out = this.step(facts, stage.state());
     stage.followPhone(out.follow);
     stage.reply(out.reply);
     if (out.shot) stage.shot(out.shot);
+    if (out.greet && stage.greet()) this.returnGreeting = false;
     if (out.perform) stage.perform(out.perform, false, !!out.quiet);
     return out;
   }
@@ -106,7 +120,7 @@ export class Director {
    *   focusing: a focus phase is counting, not paused; pomodoro: a focus set is on, rests included)
    * @param {{action:string, frame?:number, pending?:string|null, ready:boolean, touching?:boolean, phonePushInMs?:number, camera:{target:string}}} scene performer state
    * @returns {{perform?:string, quiet?:boolean, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt'|'portrait',
-   *   holdReply:boolean, herPlay?:boolean, voice?:'startup'|'welcome'}} quiet: she picks up the phone herself, without the message bubble
+   *   holdReply:boolean, greet?:boolean, herPlay?:boolean, voice?:'startup'|'welcome'}} quiet: she picks up the phone herself, without the message bubble
    */
   step(f, scene) {
     const p = this.prev, now = f.now;
@@ -145,8 +159,10 @@ export class Director {
       if (remaining <= 0) this.phone = null;
     }
     this.prev = f;
+    if (f.inputBusy || f.choosingMusic || f.panelOpen || this.phone) this.returnGreeting = false;
     let want;
-    if (this.phone) want = 'phone-reading';
+    if (this.returnGreeting) want = 'seated-idle';
+    else if (this.phone) want = 'phone-reading';
     else if (working) want = 'typing';
     else want = this.idleLife(now, f.hour, scene.action, !!(f.focusing || f.pomodoro));
     if (want !== 'seated-idle' && want !== 'handheld-play' && want !== 'sleep-breathing') { this.idleSince = null; this.activity = null; this.playedThrough = false; }
@@ -179,6 +195,7 @@ export class Director {
       this.startupVoice = undefined;
     }
     if (!scene.ready) return out;
+    if (this.returnGreeting && scene.action === 'seated-idle') return { ...out, greet: true };
     out.perform = this.exit(scene.action, want, now);
     // Only the user's message arrives as a bubble; when she reaches out or reports, she just picks it up.
     if (want === 'phone-reading' && out.perform && !this.phone.user) out.quiet = true;
@@ -210,7 +227,7 @@ export class Director {
   }
 
   exit(action, want, now) {
-    if (action === 'startup-greeting') return undefined;
+    if (action === 'startup-greeting' || action === 'seated-greeting') return undefined;
     // Already in the loop she should be in: stay until its own timer moves her on.
     if (action === want && want !== 'typing') return undefined;
     if (want === 'phone-reading') return toPhone[action];

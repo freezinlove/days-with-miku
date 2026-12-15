@@ -31,7 +31,7 @@ export function desktopPresence(report, delay = 5000) {
       lastMode = mode;
       clearInterval(frames);
       if (mode === 'background') frames = setInterval(present, 1000 / 60);
-      page.send('room:visibility', { mode, long: elapsed >= grace });
+      page.send('room:visibility', { mode, long: elapsed >= grace, awayMs: elapsed });
     }
     if (!hidden) hiddenAt = undefined;
     else if (!paused) sleepTimer = setTimeout(room, grace - elapsed);

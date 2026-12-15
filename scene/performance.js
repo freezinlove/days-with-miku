@@ -5,7 +5,7 @@ import {pose} from './camera.js';
 const fps = 30;
 const smooth = t => (t = T.MathUtils.clamp(t, 0, 1), t*t*(3-2*t));
 export const actionTitles = {
-  typing:'打字', 'seated-idle':'闲坐', 'startup-greeting':'启动问候', 'chin-rest':'托腮想词',
+  typing:'打字', 'seated-idle':'闲坐', 'startup-greeting':'起身问候', 'seated-greeting':'坐姿问候', 'chin-rest':'托腮想词',
   'headphone-listen':'扶耳静听', 'recline-and-yawn':'靠回看屏幕、打哈欠',
   'handheld-pickup':'拿起掌机', 'handheld-play':'掌机游玩', 'handheld-dock':'放回掌机',
   'fall-asleep':'犯困入睡', 'sleep-breathing':'睡眠呼吸', 'wake-up':'自然醒来',
@@ -77,7 +77,7 @@ function loopPhaseLayer(mixer, sourceTracks, targetTracks) {
   };
 }
 
-// The startup greeting opens the scene once; no loop leads back into it.
+const isGreeting=key=>key==='startup-greeting'||key==='seated-greeting';
 export function performancePlayer(model, meta, preset, props, onCamera, messages, popBubble, tickBubble, {start='typing', touches={}}={}) {
   const touch=touchLayer(model,touches);
   const mixer=new T.AnimationMixer(model.scene);
@@ -137,6 +137,8 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
   let handoff=null;
   function nextHandoff(key){
     const {frames:end,readingFrame,targetPhase}=meta.clips[key];
+    if(key==='seated-greeting')return {at:end-defaults.accessoryBlendFrames,key:'seated-idle',frame:targetPhase,
+      rule:{...defaults,bodyDelay:defaults.accessoryBlendFrames-defaults.bodyBlendFrames}};
     if(targetPhase)return {at:end-defaults.bodyBlendFrames,key:destination,frame:targetPhase};
     if(readingFrame)return {at:readingFrame,key:'phone-reading',rule:edges.pickupToReading,frame:1};
     if(key==='phone-pickup'||key==='phone-putdown'||key==='phone-to-typing'){
@@ -157,8 +159,6 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     if(key==='fall-asleep')return {at:end,key:'sleep-breathing'};
     // The wake Action ends on seated-idle 391. Start both clocks six frames earlier.
     if(key==='wake-up')return {at:end-defaults.bodyBlendFrames,key:'seated-idle',frame:391-defaults.bodyBlendFrames};
-    // Older local packs precede the explicit phase in the published greeting.
-    if(key==='startup-greeting')return {at:end-defaults.bodyBlendFrames,key:'seated-idle',frame:226};
     if(gestures.has(key)){
       // The last authored pose meets beat 4 of typing for the ear and chin
       // gestures, and beat 1 for the yawn. Hands and keycaps share this phase.
@@ -181,7 +181,9 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
           if(key==='sleep-message')return torso.filter(t=>/^(上半身2?|首|頭)\./.test(t.name));
           if(key!=='idle-message' && key!=='idle-to-phone')return torso;
           // The idle sway counter-rotates the arms to keep the hands on the lap.
-          const arms=parts.body.getClip().tracks.filter(t=>/^[左右](肩|腕|腕捩|ひじ|手捩|手首)\./.test(t.name));
+          // Sleeve guides share the same phase correction through the phone pickup.
+          const arms=parts.body.getClip().tracks.filter(t=>
+            /^(?:[左右](?:肩|腕|腕捩|ひじ|手捩|手首)|Sleeve[LR](?:Bend\d+|Roll\d+|Cuff))\./.test(t.name));
           return torso.concat(arms);
         };
         entryLayers.set(key,loopPhaseLayer(mixer,tracks(current.key),tracks(key)));
@@ -327,8 +329,9 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       props.yawn.position.copy(to.position).multiplyScalar(weight);
       props.yawn.quaternion.identity().slerp(to.quaternion,weight);
     } else {props.yawn.position.set(0,0,0);props.yawn.quaternion.identity();}
-    props.greeting?.(current.key==='startup-greeting'?local(current):previous?.key==='startup-greeting'?local(previous):0,
-      current.key==='startup-greeting'?w:1-w);
+    const currentGreeting=isGreeting(current.key), outgoing=previous && isGreeting(previous.key);
+    const standing=current.key==='startup-greeting'?current:previous?.key==='startup-greeting'?previous:null;
+    props.greeting?.(standing?local(standing):0,currentGreeting?w:outgoing?1-w:0);
   }
   const ready=()=>!!actionRoutes[current.key] && !previous && !pendingMessage;
   const sway={...defaults,torsoFrames:15};
@@ -378,7 +381,7 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     fire(edge,quiet);
     return true;
   }
-  if(start==='startup-greeting'){current={key:start,frame:1};destination='seated-idle';handoff=nextHandoff(start);}
+  if(isGreeting(start)){current={key:start,frame:1};destination='seated-idle';handoff=nextHandoff(start);}
   // While offscreen, split only at cues and handoffs. The camera gets the time
   // before a cue under its old target, and only the remainder under its new one.
   function advance(seconds,moveCamera){
@@ -397,8 +400,14 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
   return {
     tick:advance,
     sample:()=>step(0),
+    greet(){
+      if(current.key!=='seated-idle' || !ready() || scheduled || touch.active)return false;
+      destination='seated-idle';
+      goto('seated-greeting');
+      return true;
+    },
     skipGreeting(){
-      if(current.key!=='startup-greeting')return;
+      if(!isGreeting(current.key))return;
       current={key:handoff.key,frame:handoff.frame};
       handoff=null;previous=null;age=0;
       step(0);
