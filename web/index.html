@@ -25,7 +25,7 @@
   <div id="pomodoro"></div>
   <div class="rail low" id="rail-low"></div>
   <div class="chat closed" id="chat">
-    <button class="chat-open" id="chat-open" title="和 Miku 聊天" aria-label="和 Miku 聊天" aria-controls="stream" aria-expanded="false"><span class="portrait"></span><span class="badge" hidden></span></button>
+    <button class="chat-open" id="chat-open" aria-label="和 Miku 聊天" aria-controls="stream" aria-expanded="false"><span class="portrait"></span><span class="badge" hidden></span></button>
     <div class="peek" id="chat-peek" hidden></div>
     <div class="stream" id="stream" aria-live="polite"></div>
     <button id="chat-latest" hidden>回到最新 <svg class="i" aria-hidden="true"><use href="#send"/></svg></button>
@@ -33,10 +33,10 @@
       <button id="connect" hidden><span>我也想跟她打个招呼<small>先给 Miku 选个聊天模型</small></span><svg class="i" aria-hidden="true"><use href="#back"/></svg></button>
       <div class="ctx" id="ctx" hidden></div>
       <div class="row1">
-        <button class="ib0" id="attach-btn" title="添加文件或文件夹" aria-label="添加文件或文件夹" popovertarget="attach-menu"><svg class="i" aria-hidden="true"><use href="#plus"/></svg></button>
-        <button class="ib0" id="sticker-btn" title="表情" aria-label="表情" popovertarget="sticker-pick"><svg class="i" aria-hidden="true"><use href="#smile"/></svg></button>
+        <button class="ib0" id="attach-btn" aria-label="添加文件或文件夹" popovertarget="attach-menu"><svg class="i" aria-hidden="true"><use href="#plus"/></svg></button>
+        <button class="ib0" id="sticker-btn" aria-label="表情" popovertarget="sticker-pick"><svg class="i" aria-hidden="true"><use href="#smile"/></svg></button>
         <textarea id="input" aria-label="和 Miku 说话" rows="1" placeholder="和 Miku 说点什么"></textarea>
-        <button class="send" id="send-btn" aria-label="发送" title="发送"><svg class="i" aria-hidden="true"><use href="#send"/></svg></button>
+        <button class="send" id="send-btn" aria-label="发送"><svg class="i" aria-hidden="true"><use href="#send"/></svg></button>
       </div>
     </div>
     <div class="menu chat-menu" id="attach-menu" popover>

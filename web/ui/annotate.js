@@ -36,18 +36,28 @@ export function createAnnotator({ chat, desktop }) {
     const dock = document.createElement('div');
     dock.className = 'annotation-dock';
     canvas.insertAdjacentHTML('beforeend','<svg class="ink"></svg>');
-    dock.innerHTML = `<button class="ib" data-annotate aria-label="批注" title="批注" aria-expanded="false">${icon('edit')}</button><div class="tools" hidden>
-      ${frame ? `<button class="ib" data-tool="select" data-tip="选择元素">${icon('cursor')}</button>` : ''}
-      <button class="ib" data-tool="pen" data-tip="画笔">${icon('pen')}</button>
-      ${frame ? `<button class="ib" data-tool="type" data-tip="改文字">${icon('type')}</button>` : ''}
-      <span class="sep"></span><button class="ib" data-tool="undo" data-tip="撤销">${icon('undo')}</button></div>`;
+    dock.innerHTML = `<button class="ib" data-annotate aria-label="批注" data-tip="批注这个文件" aria-expanded="false">${icon('edit')}</button><div class="tools" hidden>
+      ${frame ? `<button class="ib" data-tool="select" aria-label="选择网页元素">${icon('cursor')}</button>` : ''}
+      <button class="ib" data-tool="pen" aria-label="圈出要修改的地方">${icon('pen')}</button>
+      ${frame ? `<button class="ib" data-tool="type" aria-label="标注文字修改">${icon('type')}</button>` : ''}
+      <span class="sep"></span><button class="ib" data-tool="undo" aria-label="撤销上一条批注">${icon('undo')}</button></div>`;
     viewport.append(dock);
     const toggle = dock.querySelector('[data-annotate]'), tools = dock.querySelector('.tools');
-    for (const button of tools.querySelectorAll('button')) button.setAttribute('aria-label',button.dataset.tip);
+    const hint = document.createElement('div');
+    hint.className = 'annotation-hint';
+    const clearHint = () => hint.remove();
     toggle.onclick = () => {
       tools.hidden = !tools.hidden;
       toggle.setAttribute('aria-expanded',String(!tools.hidden));
       setTool(tools.hidden ? 'browse' : frame ? 'select' : 'pen');
+      const seen = localStorage.getItem('annotation-hint');
+      if (!tools.hidden && !draft.editor && seen !== 'page' && (!seen || frame)) {
+        hint.textContent = frame
+          ? '点一下网页里的内容，或用画笔圈起来。\n用 T 标出想换的字，原文件不会变哦。'
+          : '用笔圈出想改的地方，再写几句话给我吧。';
+        dock.append(hint);
+        localStorage.setItem('annotation-hint',frame ? 'page' : 'image');
+      }
     };
     canvas.classList.add('mode-' + tool);
     const ink = canvas.querySelector('.ink');
@@ -63,7 +73,7 @@ export function createAnnotator({ chat, desktop }) {
       return pin.isConnected ? shot : null;
     }
     function sync(attach = true) {
-      toggle.title = draft.notes.length ? '批注（'+draft.notes.length+'）' : '批注';
+      toggle.dataset.tip = draft.notes.length ? '批注（'+draft.notes.length+'）' : '批注这个文件';
       if (attach) draft.shot = draft.notes.length ? capture() : null;
       drafts.set(key, draft);
       if (!canvas.isConnected || !attach) return;
@@ -84,6 +94,7 @@ export function createAnnotator({ chat, desktop }) {
       });
     }
     function openEditor(note, fresh) {
+      clearHint();
       editor?.el.remove();
       const el = document.createElement('div');
       el.className = 'cm open input-surface';
@@ -107,6 +118,7 @@ export function createAnnotator({ chat, desktop }) {
       draw();
     }
     function setTool(next) {
+      clearHint();
       if (next === 'undo') {
         draft.notes.pop(); restoreText();
         editor?.el.remove(); editor = null; draw(); void sync(); return;
@@ -142,6 +154,7 @@ export function createAnnotator({ chat, desktop }) {
       } else if (tool === 'select' && data.kind === 'select') {
         hl?.remove(); hl = null; openEditor({ sel: data.sel, r: rect, text: '' }, true);
       } else if (tool === 'type' && data.kind === 'edit' && typeof data.to === 'string' && typeof data.target === 'string' && typeof data.from === 'string') {
+        clearHint();
         draft.notes.push({ sel: data.sel, r: rect, text: '把「' + data.from + '」改成「' + data.to + '」', target: data.target, to: data.to });
         draw(); sync();
       }
@@ -155,6 +168,7 @@ export function createAnnotator({ chat, desktop }) {
     let pts = null, path = null;
     ink.addEventListener('pointerdown', e => {
       if (tool !== 'pen') return;
+      clearHint();
       ink.setPointerCapture(e.pointerId);
       const c = canvas.getBoundingClientRect();
       const scale = c.width / canvas.clientWidth;

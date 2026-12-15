@@ -5,6 +5,7 @@ import { turnPage } from './motion.js';
 import { header, icon } from './panel.js';
 import { connectionForm } from './connections.js';
 import { mountResources } from './resources.js';
+import { replayResultTour } from './result-tour.js';
 import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
 
 const pages = [['model', '模型'], ['ext', '工具与扩展'], ['miku', 'Miku'], ['me', '我'], ['general', '通用']];
@@ -69,7 +70,7 @@ export function settingsPanel({ api, desktop, music, models, store, showTour }) 
             ${hasAvatar() ? '<button class="b2" data-clear-avatar>恢复默认</button>' : ''}</div>
             <input type="file" accept="image/*" data-avatar-file hidden><p class="bad" data-note></p></div>
             <div class="fld"><div class="fld-head"><label>她记得的关于你</label>${aboutYou.trim() ? '<button class="b2" data-edit-about>编辑全部</button>' : ''}</div>
-              ${lines.length ? `<ul class="memory-list">${lines.map(line => `<li><span>${esc(line.text)}</span><button class="ib x" data-forget="${line.at}" aria-label="删掉这一条" title="删掉这一条"><svg class="i"><use href="#x"/></svg></button></li>`).join('')}</ul>`
+              ${lines.length ? `<ul class="memory-list">${lines.map(line => `<li><span>${esc(line.text)}</span><button class="ib x" data-forget="${line.at}" aria-label="删掉这一条"><svg class="i"><use href="#x"/></svg></button></li>`).join('')}</ul>`
                 : '<p class="from">她还没记下什么。聊得多了，她会记下关于你的事，这里都看得到。</p>'}</div>`;
         },
         async general() {
@@ -79,6 +80,8 @@ export function settingsPanel({ api, desktop, music, models, store, showTour }) 
             <div class="fld"><label>音乐文件夹</label><div class="row"><input readonly value="${esc(listing.folder)}"><button class="b2" data-folder>更换…</button></div><small>${listing.files.length} 首。CRT 上的歌单来自这里</small></div>
             <div class="fld"><label>数据位置</label><div class="row"><input readonly value="${esc(info.dataDir)}"><button class="b2" data-open-data>打开文件夹</button></div><small>对话、记忆、月笔记和任务记录都在这里</small></div>
             <button class="b2" data-tour>重新参观房间${icon('back')}</button>
+            <button class="b2" data-result-tour>重新查看成果引导${icon('back')}</button>
+            <small role="status" data-tour-status hidden>下次打开任务成果时，会再带你看一遍。</small>
             <div class="about"><b>Days with Miku</b><span>${esc(info.version)}</span>
               <div class="sw"><div><b>源代码</b><span>github.com/freezinlove/days-with-miku</span></div><button class="b2" data-url="https://github.com/freezinlove/days-with-miku">打开</button></div></div>`;
           pg.dataset.dir = info.dataDir;
@@ -87,6 +90,11 @@ export function settingsPanel({ api, desktop, music, models, store, showTour }) 
       el.onclick = async event => {
         const t = event.target.closest('button'); if (!t) return;
         if (t.hasAttribute('data-tour')) return showTour();
+        if (t.hasAttribute('data-result-tour')) {
+          replayResultTour();
+          pg.querySelector('[data-tour-status]').hidden = false;
+          return;
+        }
         if (t.dataset.page) return show(t.dataset.page);
         // A reply that arrives after the user moved to another page must not pull them back.
         const at = view, current = () => view === at && !at.signal.aborted;

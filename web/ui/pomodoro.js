@@ -22,10 +22,10 @@ export function createPomodoro({ desktop, onState }) {
     <form id="focus-clock">
       <div class="focus-strip">
         <button class="focus-dial" type="button" aria-controls="focus-panel" aria-expanded="false">25:00</button>
-        <button class="focus-start" type="submit" title="开始专注" aria-label="开始专注">${icon('play')}</button>
+        <button class="focus-start" type="submit" aria-label="开始专注">${icon('play')}</button>
         <button type="button" data-focus="pause" hidden>${icon('pause')}</button>
-        <button type="button" data-focus="end" title="结束" aria-label="结束" hidden>${icon('stop')}</button>
-        <button class="focus-more" type="button" aria-controls="focus-panel" aria-expanded="false" title="番茄钟设置" aria-label="番茄钟设置">${icon('sliders')}</button>
+        <button type="button" data-focus="end" aria-label="结束" hidden>${icon('stop')}</button>
+        <button class="focus-more" type="button" aria-controls="focus-panel" aria-expanded="false" aria-label="番茄钟设置">${icon('sliders')}</button>
       </div>
       <section class="focus-panel" id="focus-panel" aria-label="番茄钟设置" hidden>
         <div class="focus-setup">
@@ -38,7 +38,7 @@ export function createPomodoro({ desktop, onState }) {
           <button type="button" data-focus="skip">跳过本阶段</button>
         </div>
         <details>
-          <summary class="ib" title="长休息和提醒" aria-label="长休息和提醒">${icon('dots')}</summary>
+          <summary class="ib" aria-label="长休息和提醒">${icon('dots')}</summary>
           <div class="focus-long">${check('longEnabled','长休息')}${number('longEvery','每隔',24)}轮，${number('longRest','休息',99)}分</div>
           <div class="focus-reminders">${check('sound','阶段提示音')}${check('notifications','最小化时通知')}</div>
           <footer><span class="focus-total"></span><span class="focus-today"></span></footer>
@@ -112,8 +112,8 @@ export function createPomodoro({ desktop, onState }) {
     if (current) {
       $('.focus-stage').textContent = phaseNames[current.kind] + ' · 第 ' + current.round + ' / ' + state.settings.rounds + ' 轮' + (current.paused ? ' · 已暂停' : '');
       const label = current.paused ? '继续' : '暂停';
-      if (pause.title !== label) {
-        pause.title = label; pause.setAttribute('aria-label',label);
+      if (pause.getAttribute('aria-label') !== label) {
+        pause.setAttribute('aria-label',label);
         pause.dataset.focus = current.paused ? 'resume' : 'pause';
         pause.querySelector('use').setAttribute('href', current.paused ? '#play' : '#pause');
       }

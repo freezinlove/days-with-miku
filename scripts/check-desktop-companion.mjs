@@ -658,7 +658,7 @@ export async function checkCompanionFlow(window, shotsDir) {
         const source = readFileSync(join(root, 'web','app','main.js'), 'utf8').split('\n')[lineNumber];
         await page.debugger.sendCommand('Debugger.setBreakpointByUrl', { urlRegex:'/app/main\\.js$', lineNumber,
           columnNumber:source.indexOf('stage.speaker'), condition:'(globalThis.r2Obs.loud = loud, false)' });
-        const playing = 'document.querySelector("[data-m=pp]")?.title === "暂停"';
+        const playing = 'document.querySelector("[data-m=pp]")?.getAttribute("aria-label") === "暂停"';
         await pos('[data-m=pp]');
         if (!await read(playing)) await click('[data-m=pp]');
         await until('window.r2Obs.loud > 0', 'music.level() 支持实际播放');

@@ -81,13 +81,17 @@ svg.i{
 .ib:is(.stop,.danger){--control-color:var(--rose);--control-strong:var(--rose)}
 .ib:disabled{opacity:.4}
 .ib[aria-pressed=true]:not(:disabled){background:var(--control-selected);color:var(--control-strong)}
-.ib[data-tip]:is(:hover,:focus-visible)::after,.rb .tip{
-  position:absolute;z-index:3;white-space:nowrap;pointer-events:none;
+.control-tip{
+  position:fixed;z-index:10;pointer-events:none;max-width:calc(100vw - 2 * var(--space-4));
+  width:max-content;overflow-wrap:anywhere;
   font:var(--weight-regular) var(--text-meta)/var(--leading-ui) var(--f-ui);
-  background:var(--dark);color:var(--ink);padding:var(--space-1) var(--space-3);border-radius:var(--radius-sm);
+  background:var(--dark);color:var(--ink);padding:var(--space-2) var(--space-4);border-radius:var(--tip-radius);
+  margin:var(--tip-gap);
 }
-.ib[data-tip]:is(:hover,:focus-visible)::after{
-  content:attr(data-tip);bottom:calc(100% + var(--space-2));left:50%;translate:-50% 0;
+body:is(.away,.ui-hidden,:has(#tour[open])) .control-tip{display:none}
+@media(prefers-reduced-motion:no-preference){
+  .control-tip{animation:tip-in var(--duration-quick) var(--ease-out)}
+  @keyframes tip-in{from{opacity:0;translate:0 var(--space-1)}}
 }
 .wb{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;position:relative}
 .pad{padding:var(--space-6) var(--space-10)}

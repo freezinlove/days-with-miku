@@ -594,7 +594,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       '</b></span><button class="ib x" data-clear-files aria-label="移除附件">'+icon('x')+'</button></div>' : '';
     const groups = context?.annotations || [];
     const rows = groups.map((draft,i) => `<div class="annotation-item"><span><b>${esc(draft.file)}</b> · ${draft.notes.length} 条批注</span><button class="ib x" data-remove="${i}" aria-label="移除 ${esc(draft.file)} 的批注">${icon('x')}</button></div>`).join('');
-    const ordinary = label ? `<div class="annotation-item"><span class="tx">${label}</span><button class="ib x" data-clear aria-label="移除引用" title="移除引用">${icon('x')}</button></div>` : '';
+    const ordinary = label ? `<div class="annotation-item"><span class="tx">${label}</span><button class="ib x" data-clear aria-label="移除引用">${icon('x')}</button></div>` : '';
     const saved = unsent.map(({value,ctx,files,sticker},i) => {
       const name = value || ctx?.quote || ctx?.file || ctx?.annotations?.[0]?.file || (files.length ? baseName(files[0].path) : '任务引用');
       return `<div class="annotation-item"><button class="tx" data-restore-draft="${i}">${sticker ? '重发表情 '+stickerHtml(stickerTag(value)) : '取回草稿 · '+esc(name)}</button>
@@ -780,7 +780,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
 
   async function submit() {
     sendButton.setAttribute('aria-busy','true');
-    sendButton.title = '发送中';
+    sendButton.setAttribute('aria-label','发送中');
     while (sending.length) {
       const item = sending[0];
       try { await post(item); }
@@ -800,7 +800,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       ], 210);
     }
     sendButton.removeAttribute('aria-busy');
-    sendButton.title = '发送';
+    sendButton.setAttribute('aria-label','发送');
     syncDraft();
   }
 

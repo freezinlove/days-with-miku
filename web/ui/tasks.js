@@ -61,7 +61,7 @@ export function tasksPanel({ store }) {
   };
 }
 
-export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
+export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onPreview }) {
   return {
     child: true,
     render(el, params, nav) {
@@ -74,7 +74,13 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
       let active, deliveryRunId, initialized = false, changesVisible = Boolean(params.changes);
       let steps = { steps: [], changes: [] }, loaded = false, mode = null, closed = false, request = 0;
       let detachResult, displayedRun, stoppingRun, runningHeader, rows = [];
+      // A running task may finish on screen without the user opening its files.
+      let requested = true;
+      const tabSize = new ResizeObserver(() => {
+        surface.querySelector('.file-tab[data-current=true]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+      });
       const remember = () => {
+        tabSize.disconnect();
         if (active && detachResult) active.scrollTop = el.querySelector('[data-result]')?.scrollTop ?? active.scrollTop;
         detachResult?.(); detachResult = null;
       };
@@ -122,6 +128,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
         const status = task.run.status, running = live.has(status);
         if (running && mode === 'result' && el.querySelector('[data-result]') && active) return;
         if (running) {
+          requested = false;
           remember();
           const preview = store.preview(task.runId);
           const stopping = task.run.stopRequested || stoppingRun === task.runId;
@@ -183,6 +190,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
         if (active) {
           const tab = active;
           detachResult = showResult(holder,{task,runId:tab.runId,file:tab.file,desktop,annotate,onPlayback,previousHeight,
+            onPreview:requested ? onPreview : undefined,
             scrollTop:tab.scrollTop,pagePosition:tab.position,onMissing(missing) {
               tab.missing = missing;
               const tabEl = el.querySelector('.file-tab[data-current="true"]');
@@ -191,7 +199,8 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
               if (actions) actions.classList.toggle('missing',missing);
             }});
         }
-        el.querySelector('.file-tab[data-current="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+        requested = false;
+        if (active) tabSize.observe(surface.querySelector('.file-tabs'));
         syncReference();
         if (params.listFiles) {
           params.listFiles = false;
@@ -203,6 +212,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
           openTaskResult(nav,{id:tab.id,file:tab.file,runId:tab.runId});
           return;
         }
+        requested = true;
         remember(); active = tab; changesVisible = !tab; mode = null; draw();
       }
       params.openDelivery = ({file,runId}) => {
@@ -218,7 +228,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
         if (!target) return;
         if (target.hasAttribute('data-expand-write')) { expandWrittenFile(target,steps.changes[Number(target.dataset.expandWrite)]); return; }
         if (target.hasAttribute('data-back-to-tasks')) { nav.open('tasks',{}, { replace:true }); return; }
-        if (target.hasAttribute('data-retry-file')) { mode = null; draw(); return; }
+        if (target.hasAttribute('data-retry-file')) { requested = true; mode = null; draw(); return; }
         if (target.hasAttribute('data-view-changes')) { select(undefined); return; }
         if (target.hasAttribute('data-change-file')) {
           event.preventDefault();

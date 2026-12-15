@@ -104,7 +104,7 @@ app.once('browser-window-created', async (_event, window) => {
       await checkCompanionFlow(window, process.env.MIKU_CHECK_SHOTS || join(tmpdir(), 'miku-check-shots'));
     } else {
       stage = '选择模型、委托和继续修改文件';
-      await checkDesktopWrite(window, profile);
+      await checkDesktopWrite(window, profile, capture);
     }
     code = 0;
   } catch (error) { console.error(stage, error); console.error('检查目录保留在 ' + profile); }
