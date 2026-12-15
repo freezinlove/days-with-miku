@@ -17,7 +17,7 @@ export interface PomodoroTransition {
   node?: PomodoroNode;
 }
 type Phase = PomodoroPhase & { checkpoint?: number };
-interface Saved { settings: PomodoroSettings; phase?: Phase; group?: PomodoroState['group'] }
+interface Saved { settings: PomodoroSettings; phase?: Phase; group?: PomodoroState['group']; owner?: string }
 
 function settings(input: unknown, previous: PomodoroSettings, running: boolean): PomodoroSettings {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('请选择番茄钟参数');
@@ -71,7 +71,7 @@ function pause(current?: Phase) {
 }
 
 // Each work phase owns its records. Accrual and the checkpoint commit together.
-// A new backend or desktop owner only resumes the last committed state on user action.
+// The desktop ID survives backend restarts, but changes when the app is reopened.
 export class Pomodoro {
   private readonly db: DatabaseSync;
   private saved: Saved;
@@ -147,21 +147,26 @@ export class Pomodoro {
     }
 
     const saved = structuredClone(this.saved);
+    const newDesktop = action === 'attach' && owner !== saved.owner;
+    const reset = newDesktop || action === 'detach';
     let transitioned = false;
     this.db.exec('BEGIN');
     try {
       const from = saved.phase?.checkpoint;
-      if (action === 'attach' && owner !== this.owner || from !== undefined && (at < from || at - from > this.heartbeatGrace)) {
-        pause(saved.phase);
-      } else transitioned = this.advance(saved, at);
+      // Settle the closing window's last tick, never the gap after a crash.
+      if (newDesktop) saved.phase = undefined;
+      else if (from !== undefined && (at < from || at - from > this.heartbeatGrace)) pause(saved.phase);
+      else transitioned = this.advance(saved, at);
 
       const current = saved.phase;
       if (action === 'settings' || action === 'start' && !current) saved.settings = settings(input.settings, saved.settings, !!current);
       if (action === 'start' && !current) {
+        saved.owner = owner;
         saved.phase = phase('work', 1, at, saved.settings);
         saved.group = { startedAt: at, workedMs: 0 };
       }
-      if (action === 'suspend' || action === 'detach') pause(current);
+      if (action === 'suspend') pause(current);
+      if (action === 'detach') saved.phase = undefined;
       if (current && expected && current.id === input.phaseId) {
         if (action === 'pause') pause(current);
         if (action === 'resume' && current.paused) { current.paused = false; current.checkpoint = at; }
@@ -172,7 +177,7 @@ export class Pomodoro {
           transitioned = true;
         }
       }
-      if (!saved.phase) delete saved.group;
+      if (!saved.phase) { delete saved.group; delete saved.owner; }
       this.write(saved);
       this.db.exec('COMMIT');
     } catch (error) {
@@ -184,11 +189,11 @@ export class Pomodoro {
     const state = this.snapshot(now);
     const after = state.phase;
     let node: PomodoroNode | undefined;
-    if (initial?.id !== after?.id) {
+    if (!reset && initial?.id !== after?.id) {
       node = !after ? 'end' : after.kind !== 'work' ? 'rest' : !initial || after.round === 1 ? 'start' : 'work';
     }
     this.changed?.({ before, state, action, node });
-    return { attached: true, state, transitioned };
+    return { attached: true, state, transitioned: !reset && transitioned };
   }
 
   close() { this.db.close(); }

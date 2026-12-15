@@ -821,7 +821,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
   document.addEventListener('visibilitychange', () => render(store.state));
 
   return {
-    // Start the unread preview when it can actually be seen between games.
+    // Start the unread preview when the user leaves the CRT.
     setHidden(hidden) {
       if (chat.hidden === hidden) return;
       chat.hidden = hidden;

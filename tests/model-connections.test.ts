@@ -463,18 +463,19 @@ test('desktop slots are independent, retain thinking, clamp with Pi, and pin new
     const events: string[] = [];
     work.subscribe(e => { if (e.type === 'session' && e.sessionId === work.companionId) events.push(e.type); });
     const initial = await get();
-    // Slots report the level they will run with: her default is low, new work defaults to medium.
-    assert.deepEqual(initial.companion, { model: one, thinking: 'low' });
+    // Slots report the level they will run with: both default to medium unless explicitly set.
+    assert.deepEqual(initial.companion, { model: one, thinking: 'medium' });
     assert.deepEqual(initial.worker, { thinking: 'medium' });
     assert.deepEqual(await select({ role: 'companion', ...one }), { pending: false });
     assert.equal(events.length, 1);
-    assert.deepEqual((await get()).companion, { model: one, thinking: 'low' });
+    assert.deepEqual((await get()).companion, { model: one, thinking: 'medium' });
     assert.deepEqual((await get()).worker, { thinking: 'medium' });
     assert.deepEqual(await select({ role: 'worker', ...two }), { pending: false });
     assert.deepEqual((await get()).worker, { model: two, thinking: 'medium' });
     const running = work.delegate('running', 'first', cwd), queued = work.delegate('queued', 'second', cwd);
     await work.send(work.companionId, 'first turn');
     await until(() => factory.pending.has(work.companionId) && factory.pending.has(running.sessionId));
+    assert.equal(factory.opened.find(o => o.id === work.companionId)?.thinking, 'medium');
     assert.deepEqual(await select({ role: 'companion', ...two, thinking: 'max' }), { pending: true });
     assert.deepEqual((await get()).companion, { model: two, thinking: 'high' });
     assert.deepEqual((await get()).worker, { model: two, thinking: 'medium' });
@@ -500,6 +501,9 @@ test('desktop slots are independent, retain thinking, clamp with Pi, and pin new
     await app.close(); app = await startServer(config, factory);
     assert.deepEqual((await get()).companion, { model: two, thinking: 'high' });
     assert.deepEqual((await get()).worker, { thinking: 'medium' });
+    await select({ role: 'companion', ...one, thinking: 'low' });
+    await select({ role: 'companion', ...two });
+    assert.equal((await get()).companion.thinking, 'low');
     await app.work.send(running.sessionId, 'continue');
     await until(() => factory.pending.has(running.sessionId));
     assert.deepEqual(factory.opened.findLast(o => o.id === running.sessionId)?.model, two);

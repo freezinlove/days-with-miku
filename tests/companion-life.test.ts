@@ -1382,6 +1382,17 @@ test('a due activity can start while away for under 90 minutes, without earning 
   }
 });
 
+test('closing the desktop cancels pending focus lines without announcing completion', async () => {
+  const f = life();
+  const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
+  try {
+    await f.here();
+    for (const action of ['attach', 'start', 'detach']) timer.command({ action, owner:'desktop', settings:{} });
+    f.tick();
+    assert.deepEqual(f.work.snapshot().runs.map(r => r.trigger), ['greeting']);
+  } finally { timer.close(); await f.close(); }
+});
+
 test('a short focus keeps both reactions, repeated clicks do not repeat them or start own time', async () => {
   const f = life();
   const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));

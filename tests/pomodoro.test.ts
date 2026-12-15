@@ -99,7 +99,7 @@ test('focus time carries across groups and splits at midnight without XP', () =>
   } finally { f.close(); }
 });
 
-test('sleep, closing, a lost heartbeat and a backend restart preserve only confirmed time', () => {
+test('sleep, a lost heartbeat and a backend restart in the same window pause at confirmed time', () => {
   const f = fixture(undefined, 8_000);
   try {
     f.command('start', { settings: {} });
@@ -108,11 +108,11 @@ test('sleep, closing, a lost heartbeat and a backend restart preserve only confi
     f.tick(180_000);
     assert.equal(f.state().todayMs, 3_000);
     assert.equal(f.state().phase?.paused, true);
-    f.command('resume'); f.elapse(2_000); f.command('detach');
-    assert.equal(f.state().todayMs, 5_000);
-    f.elapse(60_000); f.command('attach'); f.command('resume');
+    f.command('resume'); f.tick(2_000);
+    f.command('attach');
+    assert.equal(f.state().phase?.paused, false);
     const saved = f.tick(2_000).state;
-    f.elapse(5_000); f.restart();
+    f.elapse(5_000); f.restart('desktop');
     assert.equal(f.state().phase?.paused, true);
     assert.equal(f.state().phase?.id, saved.phase?.id);
     assert.deepEqual(f.state().group, saved.group);
@@ -122,4 +122,44 @@ test('sleep, closing, a lost heartbeat and a backend restart preserve only confi
     assert.equal(f.state().phase?.paused, true);
     assert.equal(f.state().todayMs, 7_000);
   } finally { f.close(); }
+});
+
+test('closing during work, pause or rest clears only the current group and settles confirmed work once', () => {
+  for (const action of ['work', 'pause', 'skip']) {
+    const f = fixture();
+    try {
+      const { settings } = f.command('start', { settings: { work: 12, rounds: 3, rest: 4, sound: false } }).state;
+      f.elapse(2_000);
+      if (action !== 'work') f.command(action);
+      f.elapse(1_000);
+      const { state, transitioned } = f.command('detach');
+      assert.equal(transitioned, false);
+      assert.equal(state.phase, undefined);
+      assert.equal(state.group, undefined);
+      assert.equal(state.todayMs, action === 'work' ? 3_000 : 2_000);
+      f.elapse(30_000); f.restart();
+      assert.deepEqual(f.state(), state);
+      assert.deepEqual(f.state().settings, settings);
+      const next = f.command('start', { settings: {} }).state;
+      assert.equal(next.phase?.round, 1);
+      assert.equal(next.phase?.remainingMs, 12 * 60_000);
+      assert.equal(next.group?.workedMs, 0);
+    } finally { f.close(); }
+  }
+});
+
+test('a new desktop discards an interrupted group even after a backend restart', () => {
+  for (const restart of [false, true]) {
+    const f = fixture();
+    try {
+      f.command('start', { settings: {} });
+      f.tick(3_000);
+      f.elapse(1_000);
+      if (restart) f.restart();
+      else f.command('attach', { owner: 'replacement' });
+      assert.equal(f.state().phase, undefined);
+      assert.equal(f.state().group, undefined);
+      assert.equal(f.state().todayMs, 3_000);
+    } finally { f.close(); }
+  }
 });

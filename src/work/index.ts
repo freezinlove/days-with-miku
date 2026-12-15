@@ -61,6 +61,7 @@ interface WorkOptions {
   random?: () => number;
 }
 
+const defaultThinking = 'medium';
 const replyWaitMs = 2000;
 const pickerWaitMs = 5000;
 const minute = 60_000;
@@ -166,7 +167,7 @@ export class WorkService {
       diaryChanged:()=>this.emit({ type:'diary', sessionId:this.companionId }),
       openReview:(dir, aboutYou, tools) => {
         const main = this.getSession(this.companionId);
-        return this.options.factory.open({ id:randomUUID(), cwd:dir, model:main.model, thinking:main.thinking,
+        return this.options.factory.open({ id:randomUUID(), cwd:dir, model:main.model, thinking:main.thinking ?? defaultThinking,
           projectContext:false, memoryReview:true, tools, aboutYou:this.aboutYouWriter(aboutYou),
           appendPrompt:[options.persona,reflectionPrompt].filter(Boolean).join('\n\n'),
           onEvent:() => {} });
@@ -178,7 +179,7 @@ export class WorkService {
     this.ownTime = new OwnTime(options.dataDir, this.store, {
       now: () => this.now(), random,
       open: (session, onEvent) => options.factory.open({
-        id: session.id, cwd: session.cwd, model: session.model, thinking: session.thinking ?? 'low',
+        id: session.id, cwd: session.cwd, model: session.model, thinking: session.thinking ?? defaultThinking,
         ownTime: { studio: session.cwd }, projectContext: false,
         appendPrompt: [options.companionPrompt, ownTimeRole, this.ownTimeNotes()].filter(Boolean).join('\n\n'),
         onEvent,
@@ -294,7 +295,10 @@ export class WorkService {
     this.focusState = state;
     const phase = state.phase;
     if (phase && !phase.paused) this.greeting = undefined;
-    if (!node) return;
+    if (!node) {
+      if (!phase) this.focusNode = undefined;
+      return;
+    }
     const now = this.now();
     this.focusNode = node === 'work' || node === 'rest' && phase?.round !== 1 ||
       !this.presence.here || !this.companionModel() || now - (this.focusSpoken.get(node) ?? -Infinity) < minute
@@ -584,7 +588,7 @@ export class WorkService {
     return this.options.factory.open({ id: session.id, cwd: session.cwd, ref: session.ref, model: session.model,
       pinnedWorker: session.role === 'worker' && !review && !!session.model,
       skillRevision: this.skills.revision,
-      thinking: session.thinking ?? (role === 'companion' ? 'low' : undefined),
+      thinking: session.thinking ?? (role === 'companion' ? defaultThinking : undefined),
       ...(role === 'companion' ? {
         rolePrompt: companionRole,
         speakingFirst: this.isOutreach(active?.record), workUpdate: active?.record.source === 'notification',
@@ -708,8 +712,8 @@ export class WorkService {
       return levels?.length ? clampModelThinking(levels, wanted) : wanted;
     };
     const worker = main.newWorkerModel?.model;
-    return { companion: { model: companion, thinking: level(companion, main.thinking ?? 'low') },
-      worker: { model: worker, thinking: level(worker ?? companion, main.newWorkerModel?.thinking ?? 'medium') }, groups };
+    return { companion: { model: companion, thinking: level(companion, main.thinking ?? defaultThinking) },
+      worker: { model: worker, thinking: level(worker ?? companion, main.newWorkerModel?.thinking ?? defaultThinking) }, groups };
   }
 
   async selectDesktopModel({ role, provider, id, thinking }: DesktopModelRequest, providers: DesktopProviders): Promise<{ pending: boolean }> {
@@ -728,7 +732,7 @@ export class WorkService {
     const current = this.getSession(this.companionId);
     const companion = role === 'companion';
     const levels = find(model ?? desktop.companion.model)?.levels;
-    const level = thinking ?? (companion ? current.thinking ?? 'low' : current.newWorkerModel?.thinking ?? 'medium');
+    const level = thinking ?? (companion ? current.thinking : current.newWorkerModel?.thinking) ?? defaultThinking;
     const clamped = levels ? clampModelThinking(levels, level) : level;
     if (this.closing) throw Error('后台正在关闭');
     this.store.saveSession(companion ? { ...current, model, thinking: clamped } : { ...current, newWorkerModel: { model, thinking: clamped } });
@@ -767,7 +771,7 @@ export class WorkService {
     if (main) requireActiveModel(this.options.dataDir, model, '工作用的模型');
     return {
       ...(main && { model,
-        thinking: main.newWorkerModel?.thinking ?? 'medium' }),
+        thinking: main.newWorkerModel?.thinking ?? defaultThinking }),
       id: randomUUID(), role, title, cwd: workingDirectory(cwd, main?.cwd), createdAt: this.timestamp(),
     };
   }

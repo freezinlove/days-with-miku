@@ -251,7 +251,10 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
     const system = String(mainRequest.messages.find(m => m.role === 'system' || m.role === 'developer')?.content);
     const [workPrompt, personal] = system.split('## 陪伴');
     assert.match(workPrompt!, /## 工作[\s\S]*### 交出去[\s\S]*### 交出去以后[\s\S]*### 结果回来/);
-    assert.match(workPrompt!, /用户要追加、修改、返工，用 task_send 发给原来的任务/);
+    assert.match(workPrompt!, /\n简单的查询自己做.*主动上网查证/);
+    assert.match(workPrompt!, /用户要方案时.*plans\//);
+    assert.match(workPrompt!, /“任务”做的[\s\S]*大范围调研/);
+    assert.match(workPrompt!, /用户要追加、修改、返工，用 task_send 发给原来的“任务”/);
     assert.doesNotMatch(workPrompt!, /工作目录可能由其他会话共用/);
     assert.ok(personal?.includes('MAIN_ONLY_PERSONA_MARKER'));
     assert.match(personal!, /## 我的记忆[\s\S]*journal\//);

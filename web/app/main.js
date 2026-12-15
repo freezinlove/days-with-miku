@@ -207,7 +207,7 @@ async function start() {
     stage.setMaxFps(camera.target === 'portrait' && camera.arrived ? 30 : 60);
     const mode = camera.target === 'crt' && camera.arrived ? 'list' : 'now';
     if (mode !== crtMode) { crtMode = mode; crt.update({ mode }); }
-    chat.setHidden(camera.target === 'crt' && !crt.showingScores());
+    chat.setHidden(camera.target === 'crt');
     if (camera.target === shot) return;
     if (camera.target === 'crt' || shot === 'crt') sounds.play(camera.target === 'crt' ? 'open' : 'close');
     shot = camera.target;

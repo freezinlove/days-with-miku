@@ -286,6 +286,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       const list = await until('window.r2Obs.crt.find(e=>e.at >= ' + t + ' && e.mode==="list")', '进入后画列表');
       assert.equal(list.camera.arrived, true);
       assert.equal(list.camera.target, 'crt');
+      assert.equal(await read('document.querySelector("#chat").checkVisibility()'), false, '电台隐藏聊天');
       await shot('r2-17-arrived-list');
       const back = Date.now();
       await click('#back-scene');
@@ -343,11 +344,11 @@ export async function checkCompanionFlow(window, shotsDir) {
       const playing = 'window.mikuCheck.playing()';
       try {
         await read("window.mikuCheck.openCrt('games', 'tape-run')");
-        await until(scene + '.camera.target==="crt" && ' + scene + '.camera.arrived && ' + avatar, '排行榜显示聊天头像');
+        await until(scene + '.camera.target==="crt" && ' + scene + '.camera.arrived && !' + avatar, '排行榜隐藏聊天头像');
         await read("window.mikuCheck.playGame('tape-run')");
         await until(playing + ' && !' + avatar, '游玩时隐藏头像');
         await shot('arcade-play');
-        await until('!' + playing + ' && ' + avatar, '结算时显示头像');
+        await until('!' + playing + ' && !' + avatar, '结算时隐藏头像');
         await shot('arcade-score');
         const score = (await http('/arcade')).games.find(g => g.id === 'tape-run').you[0];
         assert.ok(score.score > 15);
@@ -368,12 +369,14 @@ export async function checkCompanionFlow(window, shotsDir) {
         const during = await read('({playing:' + playing + ',avatar:' + avatar + ',shot:' + scene + '.camera.target,panel:document.querySelector(".rb.on")?.dataset.open ?? null})');
         assert.deepEqual(during, {playing:true, avatar:false, shot:'crt', panel:null});
         key('Escape');
-        await until('!' + playing + ' && ' + avatar + ' && document.querySelector("#chat-peek").checkVisibility() && ' +
-          has('#chat-peek', '磁带跑纪录'), '回到排行榜后才开始显示预览');
+        await until('!' + playing + ' && !' + avatar + ' && !document.querySelector("#chat-peek").checkVisibility()', '回到排行榜仍隐藏头像和预览');
+        await click('#back-scene');
+        await until(avatar + ' && document.querySelector("#chat-peek").checkVisibility() && ' +
+          has('#chat-peek', '磁带跑纪录'), '退出 CRT 后才开始显示预览');
         await wait(250);
         await shot('arcade-peek');
         await click('#chat-open');
-        await until(expanded, '点击排行旁的头像展开对话');
+        await until(expanded, '点击回到房间后的头像展开对话');
         await pos('#input');
         awayFromChat();
         await until(async () => !await expanded(), '点击空白处收起对话');

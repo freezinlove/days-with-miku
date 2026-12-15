@@ -244,7 +244,6 @@ export function createCrtScreen(stage, { onScore } = {}) {
       play.frame = requestAnimationFrame(frameLoop);
     },
     playing: () => !!play,
-    showingScores: () => state.mode === 'list' && tab === 'games' && !play,
     pause(value) {
       paused = value;
       if (!play) { if (!paused) draw(); return; }

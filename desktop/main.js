@@ -244,12 +244,20 @@ function editMenu(window) {
 
 async function open() {
   if (mainWindow) return;
+  const icon = join(root, 'desktop', 'miku.ico');
   const window = mainWindow = new BrowserWindow({
     width: 1600, height: 900, minWidth: 960, minHeight: 540, backgroundColor: '#000000', title: 'Days with Miku',
-    icon: join(root, 'desktop', 'miku.ico'),
+    icon,
     autoHideMenuBar: true, show: false,
     webPreferences: { preload: join(root, 'desktop/preload.cjs'), contextIsolation: true, sandbox: true, autoplayPolicy: 'no-user-gesture-required' },
   });
+  // The taskbar otherwise pins the development host (electron.exe) without our entry point.
+  if (process.platform === 'win32' && !app.isPackaged) {
+    window.setAppDetails({
+      appId: 'freezinlove.DaysWithMiku', appIconPath: icon, relaunchDisplayName: app.getName(),
+      relaunchCommand: '"' + process.execPath + '" "' + fileURLToPath(import.meta.url) + '"',
+    });
+  }
   window.once('ready-to-show', () => window.show());
   pomodoro.bind(window);
   presence.bind(window);
@@ -287,6 +295,7 @@ async function open() {
 
 app.whenReady().then(async () => {
   serve();
+  // Keep Electron's development notification identity separate from the window's taskbar ID.
   if (process.platform === 'win32' && !app.isPackaged) app.setAppUserModelId(process.execPath);
   pomodoro = desktopPomodoro((path, body) => request(config.dataDir, path, body, 2500));
   presence = desktopPresence((state, restored) => request(config.dataDir, '/presence', { state, restored, desktop:true }, 2500));
