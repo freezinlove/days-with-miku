@@ -183,11 +183,18 @@ export function createCrtScreen(stage, { onScore } = {}) {
   }
 
   const ray = new T.Raycaster(), pointer = new T.Vector2();
-  function hit(clientX, clientY) {
+  function hit(clientX, clientY, body=false) {
     const r = stage.renderer.domElement.getBoundingClientRect();
     pointer.set((clientX - r.left) / r.width * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(pointer, stage.camera);
     const found = ray.intersectObject(stage.crt)[0];
+    if (body) {
+      if (found) return { glass:true };
+      if (!ray.ray.intersectsBox(stage.crtBody.bounds)) return null;
+      const shell = ray.intersectObjects(stage.crtBody.targets, false)[0];
+      if (!shell || ray.intersectObjects(stage.deskOccluders, false)[0]?.distance < shell.distance) return null;
+      return { glass:true };
+    }
     if (!found?.uv) return null;
     const x = found.uv.x * 384, y = (1 - found.uv.y) * 288;
     if (state.mode !== 'list' || play) return { glass: true };

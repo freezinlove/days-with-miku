@@ -1,3 +1,4 @@
+import {touchLayer} from './touch.js';
 import * as T from 'three';
 import {pose} from './camera.js';
 
@@ -77,7 +78,8 @@ function loopPhaseLayer(mixer, sourceTracks, targetTracks) {
 }
 
 // The startup greeting opens the scene once; no loop leads back into it.
-export function performancePlayer(model, meta, preset, props, onCamera, messages, popBubble, tickBubble, {start='typing'}={}) {
+export function performancePlayer(model, meta, preset, props, onCamera, messages, popBubble, tickBubble, {start='typing', touches={}}={}) {
+  const touch=touchLayer(model,touches);
   const mixer=new T.AnimationMixer(model.scene);
   const edges=meta.phone.sequence, enter=meta.phone.entry.typing;
   const push=meta.phone.camera.push.trigger;
@@ -219,6 +221,7 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     }
   }
   function step(dt,samplePose=true) {
+    touch.advance(dt);
     const old=current.frame;
     current.frame+=dt; age+=dt;
     if (previous) previous.frame+=dt;
@@ -295,7 +298,9 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       const a=actionsFor('phone-reply').thumbs;a.enabled=true;a.time=((replyFrame-1)%meta.clips['phone-reply'].period)/fps;
       a.setEffectiveWeight(replyWeight);
     }
+    touch.restore();
     mixer.update(0);
+    touch.sample();
     for (const [slot,obj,restPose] of targets) {
       const sample=(state,temp)=>{
         const rows=meta.clips[state.key].props[slot];
@@ -340,6 +345,7 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     'handheld-pickup':{...defaults,bodyBlendFrames:30},'handheld-dock':{...defaults,bodyBlendFrames:12}};
   // quiet: she reaches for the phone herself, so no message bubble and no reaction delay.
   function fire(edge, quiet=false) {
+    touch.fade();
     const source=current.key;
     scheduled=null;
     destination=edge.to;
@@ -397,13 +403,15 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       handoff=null;previous=null;age=0;
       step(0);
     },
+    touch: amount=>ready() && !scheduled && touch.play(current.key,amount),
+    fadeTouch:touch.fade,
     trigger, cancel(){scheduled=null;},
     toggleReply(){if(ready() && current.key==='phone-reading') reply=!reply;},
     setReply(value){reply=!!value;},
     setFollow(value){follow=value;},
     state:()=>({action:current.key,frame:local(current),period:meta.clips[current.key].period,destination,reply,follow,
       phonePushInMs:pushFrame(current.key)==null ? undefined : (pushFrame(current.key)-current.frame)*1000/fps,
-      ready:ready(),pending:pendingMessage?.key||null,lastExit,
+      ready:ready(),touchAvailable:!!touches[current.key],touching:touch.active,pending:pendingMessage?.key||null,lastExit,
       scheduled:scheduled?{edge:scheduled.edge.id,label:scheduled.edge.label,frame:scheduled.frame}:null}),
   };
 }

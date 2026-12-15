@@ -42,13 +42,41 @@ assert(bubble.animations.some(clip => clip.name === '消息提示 · 弹出控�
 assert(fufu.animations.some(clip => clip.name === 'Fufu · 待机'));
 const clips = new Map(model.animations.map(clip => [clip.name, clip]));
 assert.deepEqual([...clips.keys()].sort(), Object.keys(meta.clips).sort(), 'Performer and performance.json disagree');
-assert.deepEqual(source.names.sort(), [...clips.keys(), ...Object.keys(meta.cameras), 'fufu-idle', 'message-bubble'].sort());
+const touches = await json(join(pack, 'touches.json'));
+assert.deepEqual(source.names.sort(), [...Object.values(touches).map(t=>t.clip), ...clips.keys(), ...Object.keys(meta.cameras), 'fufu-idle', 'message-bubble'].sort());
+for (const [loop, {body, hair}] of Object.entries(source.touches)) {
+  const layer = touches[loop];
+  assert.equal(layer.bodyFrames, body.length);
+  for (const [name, frames] of Object.entries(hair)) {
+    assert.equal(layer.frames, frames.length);
+    // Compare Blender offsets against the bind axes of the actual glTF.
+    const bind = model.scene.getObjectByName(name.replaceAll(' ', '_')).quaternion;
+    frames.forEach((values, i) => {
+      if (values.length === 3) {
+        const expected = new Vector3().fromArray(values).applyQuaternion(bind);
+        const delta = new Vector3().fromArray(layer.positions[name][i]);
+        assert.ok(delta.distanceTo(expected) < .000002, loop + ' ' + name + ' F' + (i+1));
+      } else {
+        const [w, x, y, z] = values;
+        const actual = new Quaternion().fromArray(layer.rotations[name][i]).normalize();
+        assert.ok(actual.angleTo(new Quaternion(x, y, z, w).normalize()) < .00001, loop + ' fringe F' + (i+1));
+      }
+    });
+  }
+  body.forEach(([head, face], i) => {
+    const actual = new Quaternion().fromArray(layer.rotations['頭'][i]).normalize();
+    assert.ok(actual.angleTo(new Quaternion().fromArray(head).normalize()) < .0001, loop + ' head F' + (i+1));
+    for (const [key, weight] of Object.entries(face)) {
+      assert.ok(Math.abs(layer.shapes[key][i] - weight) < 1e-6, loop + ' ' + key + ' F' + (i+1));
+    }
+  });
+}
 const phone = await json(join(root, 'animation/phone-sequence.json'));
 for (const key of ['clips', 'prop', 'chair', 'typing', 'entry', 'camera', 'sequence']) {
   assert.deepEqual(meta.phone[key], phone[key], 'Phone table differs: ' + key);
 }
 console.log('Scene bundle', release.bundle);
-console.log('Action IDs:', source.names.length, '| Performer clips:', clips.size, '| Cameras:', Object.keys(meta.cameras).length);
+console.log('Action IDs:', source.names.length, '| Performer clips:', clips.size, '| Cameras:', Object.keys(meta.cameras).length, '| Touch layers:', Object.keys(touches).length);
 
 // Measure each clip in isolation. Runtime blending would conceal a difference in the source trajectory.
 const nodes = new Map();

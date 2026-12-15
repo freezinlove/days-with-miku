@@ -1,46 +1,40 @@
-// The line over her head while the pointer rests on it: what a running worker is doing (workers
-// first), else what she is doing in her own time. Nothing otherwise.
-const verbs = { write: '正在写', edit: '正在改', read: '正在看', web_search: '正在搜', fetch_content: '正在读',
-  get_search_content: '正在读', source_check: '正在查来源', bash: '正在跑命令' };
-
-export const stepLine = (tool, detail) =>
-  ((verbs[tool] || '正在用 ' + tool) + (detail && tool !== 'bash' ? ' ' + detail : '')).trim();
-
-/** steps: the latest step of each worker run, { runId, at, text }. */
-export function herNowLine(tasks, activity, steps) {
-  const running = tasks.filter(task => task.live);
-  if (running.length) {
-    const latest = running.map(task => steps.get(task.runId)).filter(Boolean).sort((a, b) => b.at - a.at)[0];
-    const task = latest ? running.find(item => item.runId === latest.runId) : running[0];
-    return task.title + '：' + (latest ? latest.text : '正在做');
+// Only use known activity categories here. Titles, searches and paths belong in the task panel.
+function activityLine(tool, file, own) {
+  switch (tool) {
+    case 'web_search': return own ? '在网上闲逛' : '在帮你找资料';
+    case 'source_check': return own ? '在翻资料' : '在帮你核对出处';
+    case 'get_search_content': case 'fetch_content': return own ? '在读一篇文章' : '在细看找到的资料';
+    case 'write': case 'edit':
+      if (/\.(md|txt)$/i.test(file ?? '')) return own ? '在记点东西' : '在帮你写文档';
+      if (own) return tool === 'edit' ? '在捣鼓之前做的东西' : '在做一个小东西';
+      if (/\.(?:[cm]?[jt]sx?|py|rs|go|css|html|cpp|java)$/i.test(file ?? '')) return '在帮你改代码';
+      break;
+    case 'read': case 'ls': case 'grep': case 'find': return own ? '在翻之前写的东西' : '在帮你翻资料';
   }
-  if (activity?.running) return activity.step ? stepLine(activity.step.tool, activity.step.detail) : '在做自己的事';
-  return '';
+  return own ? '在忙自己的事' : '在忙你交给她的事';
 }
 
-export function createHerNow({ store, parent }) {
-  const el = document.createElement('div');
-  el.className = 'her-now';
-  parent.append(el);
+export function createHerNow(store) {
   const steps = new Map();
-  let pointer = null;
-  store.subscribe((_state, events = []) => {
-    for (const event of events) if (event.type === 'tool-start' && event.runId)
-      steps.set(event.runId, { runId: event.runId, at: Date.now(), text: stepLine(event.name, event.detail) });
-  });
-  return {
-    pointer(at) { pointer = at; },
-    /** head: { x, y, r } on the page, or null when she is not in view. */
-    update(head) {
-      const over = pointer && head && Math.hypot(pointer.x - head.x, pointer.y - head.y) <= head.r;
-      const tasks = store.activeTasks();
-      for (const runId of steps.keys()) if (!tasks.some(task => task.runId === runId)) steps.delete(runId);
-      const text = over ? herNowLine(tasks.map(task => ({title:task.title, runId:task.runId, live:true})), store.state.activity, steps) : '';
-      if (text) {
-        el.textContent = text;
-        el.style.left = head.x + 'px'; el.style.top = head.y - head.r - 8 + 'px';
+  store.subscribe((_state, events) => {
+    for (const event of events) {
+      if (event.type === 'tool-start' && event.runId) {
+        steps.set(event.runId, { at: Date.now(), line: activityLine(event.name, event.detail, false) });
       }
-      el.classList.toggle('on', !!text);
-    },
+    }
+    for (const id of steps.keys()) if (!store.activeTasks().some(task => task.runId === id)) steps.delete(id);
+  });
+  return () => {
+    const active = store.activeTasks();
+    if (active.length) {
+      let latest;
+      for (const task of active) {
+        const step = steps.get(task.runId);
+        if (step && (!latest || step.at >= latest.at)) latest = step;
+      }
+      return latest?.line ?? '在忙你交给她的事';
+    }
+    const { running, step } = store.state.activity ?? {};
+    return running ? activityLine(step?.tool, step?.detail, true) : '';
   };
 }

@@ -15,7 +15,7 @@ args = argparse.ArgumentParser(description=__doc__)
 args.add_argument("--blender", required=True, help="Goo Blender 5.2.1 executable")
 args.add_argument("--archive", required=True, type=Path, help="Original Miku_V4.zip")
 args.add_argument("--work", type=Path, help="Retain intermediate captures for inspection")
-SCRIPTS = ("export-performance.py", "export-test-phone.py", "capture-room-surfaces.py", "capture-exterior.py",
+SCRIPTS = ("export-touches.py", "export-performance.py", "export-test-phone.py", "capture-room-surfaces.py", "capture-exterior.py",
            "bake-room-atlas.py", "pack-performance.py", "export-message-bubble.py", "export-three-scene.py")
 sources = [art / "scene/dayswithmiku.blend", art / "scene/media/crt-glass.png", art / "props/phone.blend",
            art / "characters/miku.blend", art / "characters/source.json", art / "transitions.json",
@@ -89,6 +89,7 @@ def build(work, opt):
     out = work / "pack"; out.mkdir(exist_ok=True)
     scripts = root / "scripts"
     blender(opt, "actions/typing.blend", scripts / "export-performance.py", art, work / "motion")
+    blender(opt, "actions/typing.blend", scripts / "export-touches.py", art, out / "touches.json")
     blender(opt, "scene/dayswithmiku.blend", scripts / "capture-room-surfaces.py", art, work / "room")
     blender(opt, "scene/dayswithmiku.blend", scripts / "capture-exterior.py", art, work / "room")
     blender(opt, None, scripts / "export-test-phone.py", art, out)

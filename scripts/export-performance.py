@@ -12,7 +12,7 @@ out.mkdir(parents=True, exist_ok=True)
 library = json.loads((art / "library.lock.json").read_text("utf8"))
 sequence = json.loads((art / "phone-sequence.json").read_text("utf8"))
 cameras = ["phone-camera-in", "phone-camera-out", "camera-crt", "camera-achievements"]
-clips = ["typing", *(Path(p).stem for p in library if p.startswith("actions/") and
+clips = ["typing", *(Path(p).stem for p in library if p.startswith("actions/") and not p.startswith("actions/touch-") and
          Path(p).stem not in {*cameras, "typing", "message-bubble", "fufu-idle"})]
 basis = Matrix.Rotation(-1.5707963267948966, 4, "X")
 
@@ -130,6 +130,7 @@ for name,plan in messages.items():
 paths = {fc.data_path for action in face_actions for bag in bags(action)
          if bag.slot.identifier == "KEKey.004" for fc in bag.fcurves
          if any(abs(p.co.y)>1e-6 for p in fc.keyframe_points)}
+paths.add(keys.key_blocks["はぅ"].path_from_id("value"))
 if keys.animation_data:
     paths.update(fc.data_path for fc in keys.animation_data.drivers)
 for k in list(keys.key_blocks)[1:][::-1]:

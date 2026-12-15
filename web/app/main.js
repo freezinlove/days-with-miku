@@ -15,6 +15,7 @@ import { createMusic } from '../ui/music.js';
 import { createSounds } from '../ui/sound.js';
 import { diaryPanel } from '../ui/diary.js';
 import { createPomodoro } from '../ui/pomodoro.js';
+import { roomPointer } from '../ui/room-pointer.js';
 import { createHerNow } from '../ui/her-now.js';
 import { games } from '../games/index.js';
 import { applyAvatar } from '../ui/avatar.js';
@@ -36,7 +37,7 @@ desktop.onRoomVisibility(next => {
 });
 
 async function start() {
-  let stage, crt, music, tour, paused = false, heard = false;
+  let stage, crt, music, tour, pointer, paused = false, heard = false;
   const firstSnapshot = new Promise(resolve => desktop.onEvent(event => {
     // An entire proactive turn can arrive between director ticks. Arm the
     // normal phone hold before the store's batched chat render, never on history.
@@ -208,39 +209,18 @@ async function start() {
     if (camera.target === 'crt' || shot === 'crt') sounds.play(camera.target === 'crt' ? 'open' : 'close');
     shot = camera.target;
     document.body.dataset.shot = shot;
-    hint.hidden = true;
+    pointer?.clear();
     $('back-scene').hidden = shot !== 'crt';
   }
 
   // ---- pointer on the room: the CRT opens radio and games; in the CRT shot tabs, songs and games ----
-  const canvas = $('stage'), hint = $('hint');
-  const actionable = target => target && !target.glass;
-  canvas.addEventListener('pointermove', event => {
-    if (document.body.dataset.intro) return;
-    herNow.pointer(shot === 'main' ? { x: event.clientX, y: event.clientY } : null);
-    const target = crt?.hit(event.clientX, event.clientY) ?? null;
-    canvas.style.cursor = shot === 'main' ? (target ? 'pointer' : 'default') : actionable(target) ? 'pointer' : 'default';
-    if (shot === 'crt') crt.hover(target);
-    hint.hidden = !(shot === 'main' && target);
-    if (!hint.hidden) { hint.textContent = '电台 · 游戏'; hint.style.left = event.clientX + 'px'; hint.style.top = event.clientY + 'px'; }
-  });
-  canvas.addEventListener('pointerleave', () => { hint.hidden = true; herNow.pointer(null); });
-  // A press that closes the first chat belongs to it even if the room
-  // controls become available before the user releases the button.
-  let introPress = false;
-  canvas.addEventListener('pointerdown', () => { introPress = !!document.body.dataset.intro; });
-  canvas.addEventListener('click', event => {
-    if (introPress || document.body.dataset.intro) return;
-    const target = crt?.hit(event.clientX, event.clientY) ?? null;
-    if (!target) return;
-    if (shot === 'main') return openCrt();
-    if (shot !== 'crt') return;
-    if (actionable(target)) sounds.play('click');
+  function select(target) {
+    sounds.play('click');
     if (target.tab) { crt.show(target.tab); if (target.tab === 'games') void refreshBoard(); }
     else if (target.track !== undefined) void music.play(target.track);
     else if (target.game !== undefined) crt.play(games[target.game]);
-  });
-  canvas.addEventListener('wheel', event => { if (shot === 'crt') crt.scroll(Math.sign(event.deltaY)); });
+  }
+  $('stage').addEventListener('wheel', event => { if (shot === 'crt') crt.scroll(Math.sign(event.deltaY)); });
   // A game on the CRT takes the keyboard while it runs; Escape ends it without a score.
   const typingTarget = event => event.target.closest?.('input, textarea, select, [contenteditable]');
   for (const type of ['keydown', 'keyup']) document.addEventListener(type, event => {
@@ -261,7 +241,7 @@ async function start() {
   });
 
   // ---- hide interface ----
-  function hideUi(on) { document.body.classList.toggle('ui-hidden', on); $('ui').inert = on; hint.hidden = true; }
+  function hideUi(on) { document.body.classList.toggle('ui-hidden', on); $('ui').inert = on; pointer?.clear(); }
   document.addEventListener('pointerdown', event => {
     if (document.body.classList.contains('ui-hidden')) { event.preventDefault(); hideUi(false); }
   }, true);
@@ -275,7 +255,7 @@ async function start() {
   });
 
   // ---- the line over her head: what is running, while the pointer rests on her head ----
-  const herNow = createHerNow({ store, parent: $('ui') });
+  const herNow = createHerNow(store);
 
   // ---- director: product facts → performer and camera ----
   const director = new Director({ startupVoice });
@@ -307,9 +287,9 @@ async function start() {
     reportAction(currentAction());
     if (out.voice && sounds.play(out.voice)) heard = out.voice === 'startup';
     chat.holdReply(out.holdReply);
-    herNow.update(shot === 'main' && !document.body.classList.contains('ui-hidden') ? stage.head() : null);
     if (out.herPlay) void api('/arcade', { herPlay: true }).then(result => receiveBoard(result.board), () => {});
     syncShot();
+    pointer?.update();
   }
   setInterval(() => { if (!paused) direct(); }, 100);
   function finishOpening(skipped) {
@@ -333,6 +313,7 @@ async function start() {
       void desktop.roomParked();
       return;
     }
+    if (mode !== 'visible') pointer?.clear();
     stage.setRunHidden(mode === 'background');
     if (mode === 'background' && !paused && !document.body.classList.contains('opening')) curtain.dismiss();
     if (long && mode === 'visible' && !paused) {
@@ -418,6 +399,7 @@ async function start() {
       void refreshBoard();
       direct();
       curtain.opening(stage, finishOpening);
+      pointer = roomPointer({ stage, crt, director, chat, herNow, openCrt, select });
       loading.hidden = true;
       roomChanged(visibility);
       if (nextGreeting) localStorage.setItem('miku-introduced', nextGreeting);

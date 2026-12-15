@@ -3,8 +3,9 @@
 // legal exit when the performer is ready. Single commands are never queued.
 
 const MIN = 60_000;
-/** @type {{quietChat:number, afterOwn:number, afterFocusStart:number, afterDelegation:number, idleBeforeActivity:[number, number], handheld:[number, number], sleep:[number, number], gesture:[number, number]}} */
+/** @type {{touchCooldown:number, quietChat:number, afterOwn:number, afterFocusStart:number, afterDelegation:number, idleBeforeActivity:[number, number], handheld:[number, number], sleep:[number, number], gesture:[number, number]}} */
 export const timing = {
+  touchCooldown: 10_000,
   // Phone: how long she holds it after her last bubble shows (a chat with the user, a turn she started, the focus start)
   quietChat: 18_000, afterOwn: 5_000, afterFocusStart: 2_000, afterDelegation: 2_000,
   // Idle life
@@ -12,6 +13,7 @@ export const timing = {
   // Typing gestures
   gesture: [40_000, 120_000],
 };
+const touchLoops = new Set(['typing', 'seated-idle', 'phone-reading', 'handheld-play']);
 const gestures = ['chin-rest/typing', 'headphone-listen/typing', 'recline-and-yawn/typing'];
 const toPhone = { typing: 'phone-pickup/phone-reading', 'seated-idle': 'idle-message/phone-reading',
   'handheld-play': 'handheld-message/phone-reading', 'sleep-breathing': 'sleep-message/phone-reading' };
@@ -47,11 +49,26 @@ export class Director {
     this.random = random;
     this.startupVoice = startupVoice;
     this.phone = null;            // {user, since, last, delegated, trigger?}
+    this.nextTouch = 0;
     this.prev = {};               // previous facts, for edge detection
     this.idleSince = null; this.activity = null; this.nextGesture = null;
     this.playedThrough = false;   // the handheld ran its full time, uninterrupted
   }
   between([a, b]) { return a + (b - a) * this.random(); }
+
+  canTouch(scene, now) {
+    return now >= this.nextTouch && scene.ready && !scene.pending && !scene.scheduled && !scene.touching &&
+      touchLoops.has(scene.action) && scene.camera.arrived && ['main', 'phone'].includes(scene.camera.target) &&
+      !this.prev.panelOpen && !this.prev.choosingMusic && !this.prev.returnToRoom;
+  }
+
+  touch(stage, now) {
+    const scene = stage.state();
+    if (!this.canTouch(scene, now)) return false;
+    if (!stage.touch(this.prev.focusing && scene.action === 'typing' ? .72 : 1)) return false;
+    this.nextTouch = Infinity;
+    return true;
+  }
 
   // Use the same decisions offscreen, advancing by deadlines in steady loops.
   // Re-evaluate brief transitions at the normal director cadence. No old
@@ -62,7 +79,7 @@ export class Director {
     let now = facts.now;
     while (now < until) {
       const scene = stage.state();
-      const deadline = !scene.ready || !scene.camera.arrived ? now + 100 :
+      const deadline = scene.touching || !scene.ready || !scene.camera.arrived ? now + 100 :
         this.phone ? this.phoneUntil : this.activity?.until ?? this.nextGesture ?? until;
       const next = Math.min(until, deadline > now ? deadline : now + 100);
       stage.elapse(next - now);
@@ -87,12 +104,13 @@ export class Director {
    *   ownTime?:boolean, focusing?:boolean, pomodoro?:boolean}} f product facts
    *   (revealing: her reply still has bubbles to show; ownTime: her own time is running;
    *   focusing: a focus phase is counting, not paused; pomodoro: a focus set is on, rests included)
-   * @param {{action:string, frame?:number, pending?:string|null, ready:boolean, phonePushInMs?:number, camera:{target:string}}} scene performer state
+   * @param {{action:string, frame?:number, pending?:string|null, ready:boolean, touching?:boolean, phonePushInMs?:number, camera:{target:string}}} scene performer state
    * @returns {{perform?:string, quiet?:boolean, reply:boolean, follow:boolean, shot?:'main'|'phone'|'crt'|'portrait',
    *   holdReply:boolean, herPlay?:boolean, voice?:'startup'|'welcome'}} quiet: she picks up the phone herself, without the message bubble
    */
   step(f, scene) {
     const p = this.prev, now = f.now;
+    if (this.nextTouch === Infinity && !scene.touching) this.nextTouch = now + timing.touchCooldown;
     const target = scene.camera.target;
     // She types while a worker or her own time runs, and through a focus phase.
     const working = f.workers > 0 || !!f.ownTime || !!f.focusing;

@@ -7,6 +7,31 @@ const base = { workers: 0, companionRunning: false, companionStreaming: false, i
 const ready = (action: string, camera = 'main') => ({ action, ready: true, camera: { target: camera } });
 const legal = (action: string, id?: string) => !id || (actionRoutes as Record<string, { id: string }[]>)[action]!.some(edge => edge.id === id);
 
+test('head touch stays local to stable loops and shares one cooldown after release', () => {
+  const d = new Director();
+  const typing = { ...ready('typing'), camera: {target:'main', arrived:true} };
+  const phone = { ...typing, action:'phone-reading', camera: {target:'phone', arrived:true} };
+  for (const action of ['seated-idle','handheld-play','typing']) assert.ok(d.canTouch({...typing, action}, 0));
+  for (const action of ['chin-rest','sleep-breathing','fall-asleep','startup-greeting','idle-message','phone-reply','future']) {
+    assert.equal(d.canTouch({...typing, action}, 0), false);
+  }
+  for (const change of [{ready:false}, {pending:'phone-pickup'}, {scheduled:{}}, {touching:true},
+    {camera:{target:'main',arrived:false}}, {camera:{target:'portrait',arrived:true}}]) {
+    assert.equal(d.canTouch({...typing,...change},0),false);
+  }
+  d.step({...base, now:0, focusing:true}, typing);
+  const amounts:number[] = [];
+  const stage = { state: () => typing, touch: (value:number) => !!amounts.push(value) };
+  assert.ok(d.touch(stage, 0));
+  d.step({...base, now:900}, {...typing, touching:true});
+  assert.equal(d.touch(stage, 1100),false);
+  d.step({...base, now:1200},typing);
+  assert.equal(d.touch(stage, 11199),false);
+  assert.equal(d.canTouch(phone,11199),false);
+  assert.ok(d.touch({...stage, state:()=>phone},11200));
+  assert.deepEqual(amounts,[.72,1]);
+});
+
 test('visible clips describe what she is doing, not the next camera or animation destination', () => {
   const groups = {
     idle:['seated-idle','idle-message'], busy:['typing','idle-to-typing'], handheld:['handheld-pickup','handheld-play','handheld-message'],

@@ -54,19 +54,21 @@ const receiverVisibility = `
 // Surface light is baked in object space. Shadow lookup uses the deformed
 // world position so the same receiver works on the swivel chair and key morphs.
 // speaker: {cone, push} uniforms from scene/speaker.js; the woofer cone swells with the beat.
-export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboard, printMask, inkColor, shadowDepthRange, speaker}) {
+export function surfaceMaterial({highlight, base, chairMap, boardDelta, boardPower, keyboard, printMask, inkColor, shadowDepthRange, speaker}) {
   const defines = {};
   if (chairMap) Object.assign(defines, {CHAIR_SHADOW:1, USE_UV1:1});
   if (boardDelta) defines.BOARD_LIGHT = 1;
   if (keyboard) defines.KEY_SURFACE = 1;
   if (printMask) defines.KEY_INK = 1;
   if (speaker) defines.SPEAKER_CONE = 1;
+  if (highlight) defines.CRT_SHELL = 1;
   return new T.ShaderMaterial({
     lights:true, side:T.DoubleSide, defines,
     transparent:!!printMask, depthWrite:!printMask, forceSinglePass:true,
     polygonOffset:!!printMask, polygonOffsetFactor:printMask ? -1 : 0,
     uniforms:{
       ...T.UniformsUtils.clone(T.UniformsLib.lights), base:{value:base},
+      ...(highlight && {highlight}),
       shadowDepthRange:{value:shadowDepthRange}, chairMap:{value:chairMap},
       boardDelta:{value:boardDelta}, boardPower, keyboard:{value:keyboard}, printMask:{value:printMask}, inkColor:{value:inkColor},
       speakerCone:speaker?.cone ?? {value:null}, speakerPush:speaker?.push ?? {value:null},
@@ -108,6 +110,9 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
     fragmentShader:shadowHeader + receiverVisibility + `
       uniform sampler2D base;
       varying vec2 surfaceUv;
+      #ifdef CRT_SHELL
+        uniform float highlight;
+      #endif
       #ifdef BOARD_LIGHT
         uniform sampler2D boardDelta;
         uniform float boardPower;
@@ -144,6 +149,9 @@ export function surfaceMaterial({base, chairMap, boardDelta, boardPower, keyboar
         #endif
         #ifdef SPEAKER_CONE
           shaded *= 1. + coneGlow * .35;
+        #endif
+        #ifdef CRT_SHELL
+          shaded *= 1. + highlight * .16;
         #endif
         gl_FragColor = vec4(shaded, alpha);` + colorOutput,
   });

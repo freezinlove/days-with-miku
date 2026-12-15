@@ -130,9 +130,16 @@
 
 音乐保留一行和细进度线。右侧纸面与上方入口从进度线下方开始。悬停提示从圆钮左边缘向外留 `--space-4`，通过按钮自身宽度定位，取代固定的 `right: 4.2rem`。定位规则在[房间样式](../../web/style.css)中。
 
+### 房间里的两处悬停提示
+
+鼠标停在 Miku 头部或桌上的小电视时，两处都用浅纸底 `--paper-2`、暖褐字 `--paper-ink`、聊天字号 `--text-chat` 和浮层阴影 `--shadow-popover`。2K 下文字 28px，常规上下留白 16px，左右留白 32px。停留约 300ms 出现，轻轻上浮并回弹一次。减少动态效果时直接显隐。
+
+- Miku 身旁用两个渐小的圆点指向发梢。近况变动时，靠近她的一端保持稳定。聊天展开后，长句在剩余宽度内均衡换行。
+- CRT 上方用面板圆角和短圆尾，`Tv01Icon` 取中号与 `--teal-ink`。浮层始终对齐机身，不跟着鼠标移动。机内电台和游戏沿用各自的画面。
+
 ### 功能图标统一用 Hugeicons Free · Stroke Rounded
 
-选用 [Hugeicons 免费圆角描边系列](https://github.com/hugeicons/hugeicons#license)，核对版本为 `@hugeicons/core-free-icons@4.5.0`。书页、文件夹、播放键本身都有柔和的转角，整套覆盖当前 40 个 SVG 标识。按需取用免费包中的图形，随分发保留该版本的[版权声明与 MIT 许可全文](../../web/design/Hugeicons-LICENSE.txt)。无需引入 Pro、整套字体、在线请求或运行时图标依赖。
+选用 [Hugeicons 免费圆角描边系列](https://github.com/hugeicons/hugeicons#license)，核对版本为 `@hugeicons/core-free-icons@4.5.0`。书页、文件夹、播放键本身都有柔和的转角，整套覆盖当前 41 个 SVG 标识。按需取用免费包中的图形，随分发保留该版本的[版权声明与 MIT 许可全文](../../web/design/Hugeicons-LICENSE.txt)。无需引入 Pro、整套字体、在线请求或运行时图标依赖。
 
 | 场景 | 图形 | 交互 |
 | --- | --- | --- |
@@ -198,6 +205,7 @@ svg.i {
 | `plug` | `PlugIcon` | `check` | `Tick02Icon` |
 | `folder` | `Folder01Icon` | `stop` | `StopIcon` |
 | `code` | `CodeSimpleIcon` | `image` | `Image01Icon` |
+| `tv` | `Tv01Icon` | | |
 
 ## 4. 颜色、材质与状态
 
