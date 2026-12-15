@@ -42,8 +42,8 @@ export function resultHeader({tabs, active, files, changes, viewingChanges, task
       ${button('data-close-tab="'+i+'"','关闭 '+esc(name),'x')}</div>`;
   }).join('');
   const picker = files.length ? button('popovertarget="result-picker"','打开任务成果','plus') +
-    '<div popover id="result-picker" class="result-menu">' + files.map(file =>
-      `<button data-pick-file="${esc(file)}">${icon('file')}${esc(file)}</button>`).join('') + '</div>' : '';
+    '<div popover id="result-picker" class="menu result-menu">' + files.map(file =>
+      `<button data-pick-file="${esc(file)}" aria-current="${file === active?.file}">${icon('file')}${esc(file)}</button>`).join('') + '</div>' : '';
   const changesTab = changes ? `<button class="changes-tab" data-view-changes aria-current="${!active && viewingChanges}">${icon('changes')}改动</button>` : '';
   const path = active && fileLocation(cwd,active.file);
   const parts = path?.split('/') || [];

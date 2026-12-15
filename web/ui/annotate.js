@@ -37,10 +37,10 @@ export function createAnnotator({ chat, desktop }) {
     dock.className = 'annotation-dock';
     canvas.insertAdjacentHTML('beforeend','<svg class="ink"></svg>');
     dock.innerHTML = `<button class="ib" data-annotate aria-label="批注" title="批注" aria-expanded="false">${icon('edit')}</button><div class="tools" hidden>
-      ${frame ? `<button class="t" data-tool="select" data-tip="选择元素">${icon('cursor')}</button>` : ''}
-      <button class="t" data-tool="pen" data-tip="画笔">${icon('pen')}</button>
-      ${frame ? `<button class="t" data-tool="type" data-tip="改文字">${icon('type')}</button>` : ''}
-      <span class="sep"></span><button class="t" data-tool="undo" data-tip="撤销">${icon('undo')}</button></div>`;
+      ${frame ? `<button class="ib" data-tool="select" data-tip="选择元素">${icon('cursor')}</button>` : ''}
+      <button class="ib" data-tool="pen" data-tip="画笔">${icon('pen')}</button>
+      ${frame ? `<button class="ib" data-tool="type" data-tip="改文字">${icon('type')}</button>` : ''}
+      <span class="sep"></span><button class="ib" data-tool="undo" data-tip="撤销">${icon('undo')}</button></div>`;
     viewport.append(dock);
     const toggle = dock.querySelector('[data-annotate]'), tools = dock.querySelector('.tools');
     for (const button of tools.querySelectorAll('button')) button.setAttribute('aria-label',button.dataset.tip);
@@ -86,7 +86,7 @@ export function createAnnotator({ chat, desktop }) {
     function openEditor(note, fresh) {
       editor?.el.remove();
       const el = document.createElement('div');
-      el.className = 'cm open';
+      el.className = 'cm open input-surface';
       const right = note.r.x + note.r.w + 2.4 * rem, fits = right + 18.5 * rem < canvas.clientWidth;
       el.style.left = Math.max(6, fits ? right : Math.min(note.r.x, canvas.clientWidth - 19 * rem)) + 'px';
       el.style.top = Math.max(6, Math.min(fits ? note.r.y : note.r.y + note.r.h + .8 * rem, canvas.clientHeight - 11 * rem)) + 'px';
@@ -113,7 +113,9 @@ export function createAnnotator({ chat, desktop }) {
       }
       canvas.classList.remove('mode-' + tool); tool = tool === next ? 'browse' : next; canvas.classList.add('mode-' + tool);
       restoreText();
-      tools.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool));
+      for (const button of tools.querySelectorAll('[data-tool]:not([data-tool=undo])')) {
+        button.setAttribute('aria-pressed', String(button.dataset.tool === tool));
+      }
       hl?.remove(); hl = null;
     }
     tools.addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool); });

@@ -8,7 +8,7 @@ import { escapeHtml as esc } from './markdown.js';
 export const icon = id => `<svg class="i" aria-hidden="true"><use href="#${id}"/></svg>`;
 
 export function header({ title, back, sub, right = '', spin }) {
-  return `<div class="wh">${back ? `<button class="bk" data-nav="back" title="返回" aria-label="返回">${icon('back')}</button>` : ''}
+  return `<div class="wh">${back ? `<button class="ib" data-nav="back" title="返回" aria-label="返回">${icon('back')}</button>` : ''}
     <div class="tb"><b>${esc(title)}${spin ? '<span class="spin"></span>' : ''}</b>${sub ? `<span>${sub}</span>` : ''}</div>
     <div class="ibs">${right}<button class="ib" data-nav="close" title="关闭" aria-label="关闭">${icon('x')}</button></div></div>`;
 }

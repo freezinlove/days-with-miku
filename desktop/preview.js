@@ -9,6 +9,7 @@ import { parse } from 'parse5';
 
 const openViews = new Map();
 const editor = new URL('./preview-annotation.js', import.meta.url);
+const scrollbarStyle = new URL('../web/design/scrollbars.css', import.meta.url);
 const assets = new Set('.css .js .mjs .png .jpg .jpeg .gif .webp .svg .ico .woff .woff2 .ttf .avif'.split(' '));
 const mediaTypes = { '.mp4':'video/mp4', '.webm':'video/webm', '.mov':'video/quicktime', '.ogv':'video/ogg', '.mp3':'audio/mpeg', '.wav':'audio/wav', '.m4a':'audio/mp4', '.flac':'audio/flac', '.ogg':'audio/ogg', '.opus':'audio/ogg', '.aac':'audio/aac', '.pdf':'application/pdf' };
 const policy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors miku://app";
@@ -164,7 +165,8 @@ export async function servePreview(request) {
       const head = html.match(/^(\s*<!doctype[^>]*>)/i)?.[0] ?? '';
       headers.set('Content-Type','text/html; charset=utf-8');
       if (url.searchParams.has('thumbnail')) return new Response(html,{headers});
-      return new Response(head + '<script src="/.miku-annotation.js"></script>' + html.slice(head.length),{headers});
+      const scrollbars = await readFile(scrollbarStyle, 'utf8');
+      return new Response(head + `<style>${scrollbars}</style><script src="/.miku-annotation.js"></script>` + html.slice(head.length),{headers});
     }
     if (ext === '.css') {
       const css = await readFile(file,'utf8'); cssResources(view,url,css); watchFiles(url.hostname,view);

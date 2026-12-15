@@ -1,10 +1,5 @@
 // Runs inside the result document. Only annotation data crosses to the desktop page.
 (() => {
-  // The preview shows the app's thin scrollbars; a page's own scrollbar styles still win.
-  const thin = document.createElement('style');
-  thin.textContent = '::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}'
-    + '::-webkit-scrollbar-button{display:none}::-webkit-scrollbar-thumb{background:rgba(128,128,128,.45);border-radius:10px;border:2px solid transparent;background-clip:padding-box}';
-  (document.head || document.documentElement).prepend(thin);
   const appOrigin = 'miku://app';
   const originals = new Map();
   let tool;
@@ -29,6 +24,16 @@
   addEventListener('scroll', () => parent.postMessage({kind:'result-scroll',x:scrollX,y:scrollY},appOrigin), {passive:true});
   addEventListener('DOMContentLoaded', () => {
     const root = document.documentElement;
+    // A transparent viewport scrollbar exposes the iframe's white backing.
+    // Tint only that track, leaving the preview's own canvas and contents untouched.
+    function syncTrack() {
+      const color = getComputedStyle(root).backgroundColor;
+      const surface = color === 'rgba(0, 0, 0, 0)' ? getComputedStyle(document.body).backgroundColor : color;
+      root.style.setProperty('--miku-scroll-track', surface === 'rgba(0, 0, 0, 0)' ? 'Canvas' : surface);
+    }
+    syncTrack();
+    addEventListener('load', syncTrack);
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncTrack);
     const reportSize = () => {
       // The root includes collapsed margins around the first and last blocks.
       const height = Math.ceil(root.getBoundingClientRect().height);

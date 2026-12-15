@@ -456,7 +456,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     chat.classList.toggle('closed', !expanded);
     document.body.classList.toggle('chat-full', expanded);
     opener.setAttribute('aria-expanded', String(expanded));
-    autosize();
+    syncComposerLayout();
     latest.hidden = true;
     pinned = true;
     stream.scrollTop = stream.scrollHeight;
@@ -594,14 +594,14 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (attachments.length && !context) mark = 'file';
     const attachmentRow = attachments.length ? '<div class="annotation-item"><span>附件 <b>' +
       esc(attachments.map(f => baseName(f.path)).join('、')) +
-      '</b></span><button class="x" data-clear-files aria-label="移除附件">'+icon('x')+'</button></div>' : '';
+      '</b></span><button class="ib x" data-clear-files aria-label="移除附件">'+icon('x')+'</button></div>' : '';
     const groups = context?.annotations || [];
-    const rows = groups.map((draft,i) => `<div class="annotation-item"><span><b>${esc(draft.file)}</b> · ${draft.notes.length} 条批注</span><button class="x" data-remove="${i}" aria-label="移除 ${esc(draft.file)} 的批注">${icon('x')}</button></div>`).join('');
-    const ordinary = label ? `<div class="annotation-item"><span class="tx">${label}</span><button class="x" data-clear title="移除引用">${icon('x')}</button></div>` : '';
+    const rows = groups.map((draft,i) => `<div class="annotation-item"><span><b>${esc(draft.file)}</b> · ${draft.notes.length} 条批注</span><button class="ib x" data-remove="${i}" aria-label="移除 ${esc(draft.file)} 的批注">${icon('x')}</button></div>`).join('');
+    const ordinary = label ? `<div class="annotation-item"><span class="tx">${label}</span><button class="ib x" data-clear aria-label="移除引用" title="移除引用">${icon('x')}</button></div>` : '';
     const saved = unsent.map(({value,ctx,files,sticker},i) => {
       const name = value || ctx?.quote || ctx?.file || ctx?.annotations?.[0]?.file || (files.length ? baseName(files[0].path) : '任务引用');
       return `<div class="annotation-item"><button class="tx" data-restore-draft="${i}">${sticker ? '重发表情 '+stickerHtml(stickerTag(value)) : '取回草稿 · '+esc(name)}</button>
-        <button class="x" data-dismiss-draft="${i}" aria-label="丢弃这条草稿">${icon('x')}</button></div>`;
+        <button class="ib x" data-dismiss-draft="${i}" aria-label="丢弃这条草稿">${icon('x')}</button></div>`;
     }).join('');
     ctxRow.innerHTML = icon(mark) + '<div class="annotation-list">'+saved+rows+ordinary+attachmentRow+'</div>';
     ctxRow.onclick = event => {
@@ -648,16 +648,15 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (next) setExpanded(true);
     for (const notify of contextListeners) notify();
   }
-  function autosize() {
+  function syncComposerLayout() {
     if (!expanded) return;
     const stick = pinned;
     layoutAt = Date.now();
-    input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, innerHeight * .2) + 'px';
-    latest.style.bottom = comp.offsetHeight + 16 + 'px';
+    latest.style.setProperty('--composer-height', comp.offsetHeight + 'px');
     if (stick) { pinned = true; stream.scrollTop = stream.scrollHeight; }
   }
   // Writing keeps the newest messages in view.
-  input.addEventListener('input', () => { pinned = true; latest.hidden = true; autosize(); syncDraft({ edited:true }); });
+  input.addEventListener('input', () => { pinned = true; latest.hidden = true; syncComposerLayout(); syncDraft({ edited:true }); });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send(); }
   });
@@ -669,7 +668,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     const before = input.value.slice(0, start), text = (before && !/\s$/.test(before) ? ' ' : '') + path + ' ';
     input.value = before + text + input.value.slice(end);
     input.selectionStart = input.selectionEnd = start + text.length;
-    autosize(); input.focus(); syncDraft();
+    syncComposerLayout(); input.focus(); syncDraft();
   }
   function addPaths(items) {
     let skipped = 0;
@@ -683,15 +682,15 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     if (skipped) system(`一次最多 ${maxAttachments} 个附件，多出的 ${skipped} 个没有加上。`);
   }
   const menu = $('attach-menu'), picker = $('sticker-pick');
-  const place = (pop, anchor, width) => pop.addEventListener('beforetoggle', event => {
+  const place = (pop, anchor) => pop.addEventListener('beforetoggle', event => {
     if (event.newState !== 'open') return;
-    const box = anchor().getBoundingClientRect();
-    pop.style.left = box.left + 'px';
-    pop.style.bottom = innerHeight - box.top + 8 + 'px';
-    if (width) pop.style.width = box.width + 'px';
+    const box = comp.getBoundingClientRect();
+    pop.style.left = anchor.getBoundingClientRect().left + 'px';
+    pop.style.setProperty('--anchor-bottom', innerHeight - box.top + 'px');
+    if (pop === picker) pop.style.width = box.width + 'px';
   });
-  place(menu, () => $('attach-btn'));
-  place(picker, () => comp, true);
+  place(menu, $('attach-btn'));
+  place(picker, comp);
   menu.onclick = async event => {
     const kind = event.target.closest('[data-pick]')?.dataset.pick;
     if (!kind) return;
@@ -739,7 +738,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     input.value = value;
     attachments = files;
     setContext(ctx);
-    autosize(); syncDraft();
+    syncComposerLayout(); syncDraft();
   }
   function send(sticker) {
     if (input.disabled) return;
@@ -753,7 +752,7 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
       input.value = '';
       attachments = [];
       setContext(null);
-      autosize();
+      syncComposerLayout();
     }
     if (sending.length === 1) void submit();
   }
@@ -849,12 +848,15 @@ export function createChat({ store, api, desktop, onOpenTask, onSent, onLink, on
     revealing: () => revealing,
     focus: () => { setExpanded(true); input.focus(); },
     setEnabled(on, placeholder, connect = false) {
+      const row = comp.querySelector('.row1');
+      const changed = row.hidden !== connect;
       $('connect').hidden = !connect;
-      comp.querySelector('.row1').hidden = connect;
+      row.hidden = connect;
       input.disabled = sendButton.disabled = $('sticker-btn').disabled = !on;
       comp.classList.toggle('disabled', !on && !connect);
       if (!on && picker.matches(':popover-open')) picker.hidePopover();
       input.placeholder = on ? hint() : placeholder;
+      if (changed) syncComposerLayout();
     },
   };
 }

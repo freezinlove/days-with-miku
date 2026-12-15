@@ -38,7 +38,7 @@ export function createPomodoro({ desktop, onState }) {
           <button type="button" data-focus="skip">跳过本阶段</button>
         </div>
         <details>
-          <summary title="长休息和提醒" aria-label="长休息和提醒">${icon('dots')}</summary>
+          <summary class="ib" title="长休息和提醒" aria-label="长休息和提醒">${icon('dots')}</summary>
           <div class="focus-long">${check('longEnabled','长休息')}${number('longEvery','每隔',24)}轮，${number('longRest','休息',99)}分</div>
           <div class="focus-reminders">${check('sound','阶段提示音')}${check('notifications','最小化时通知')}</div>
           <footer><span class="focus-total"></span><span class="focus-today"></span></footer>

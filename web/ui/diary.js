@@ -100,7 +100,7 @@ export function diaryPanel({ api, store }) {
               <span class="av ${c.author==='user'?'you':''}" role="img" aria-label="${c.author==='user'?'我':'Miku'}"></span><span>${esc(c.text)}</span>
             </div>`).join('')}
             <form class="diary-reply">
-              <label><textarea rows="1" aria-label="写留言" placeholder="写下留言…" autocomplete="off"></textarea></label>
+              <label class="input-surface"><textarea rows="1" aria-label="写留言" placeholder="写下留言…" autocomplete="off"></textarea></label>
               <button aria-label="发送留言">${icon('send')}</button>
             </form>
           </div>`

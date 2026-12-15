@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/fonts/400.css">
 <link rel="stylesheet" href="/fonts/500.css">
 <link rel="stylesheet" href="design/tokens.css">
+<link rel="stylesheet" href="design/scrollbars.css">
 <link rel="stylesheet" href="design/controls.css">
 <link rel="stylesheet" href="style.css">
 <script defer src="/csv/papaparse.min.js"></script>
@@ -28,7 +29,7 @@
     <div class="peek" id="chat-peek" hidden></div>
     <div class="stream" id="stream" aria-live="polite"></div>
     <button id="chat-latest" hidden>回到最新 <svg class="i" aria-hidden="true"><use href="#send"/></svg></button>
-    <div class="comp" id="comp">
+    <div class="comp input-surface" id="comp">
       <button id="connect" hidden><span>我也想跟她打个招呼<small>先给 Miku 选个聊天模型</small></span><svg class="i" aria-hidden="true"><use href="#back"/></svg></button>
       <div class="ctx" id="ctx" hidden></div>
       <div class="row1">
@@ -38,16 +39,16 @@
         <button class="send" id="send-btn" aria-label="发送" title="发送"><svg class="i" aria-hidden="true"><use href="#send"/></svg></button>
       </div>
     </div>
-    <div class="chat-menu" id="attach-menu" popover>
+    <div class="menu chat-menu" id="attach-menu" popover>
       <button data-pick="file"><svg class="i" aria-hidden="true"><use href="#file"/></svg>文件</button>
       <button data-pick="folder"><svg class="i" aria-hidden="true"><use href="#folder"/></svg>文件夹</button>
     </div>
     <div class="sticker-pick" id="sticker-pick" popover aria-label="表情">
       <div class="sticker-grid"></div>
       <div class="sticker-pages" role="group" aria-label="表情翻页">
-        <button aria-label="上一页"><svg class="i" aria-hidden="true"><use href="#back"/></svg></button>
+        <button class="ib" aria-label="上一页"><svg class="i" aria-hidden="true"><use href="#back"/></svg></button>
         <div class="sticker-dots"></div>
-        <button aria-label="下一页"><svg class="i" aria-hidden="true"><use href="#back"/></svg></button>
+        <button class="ib" aria-label="下一页"><svg class="i" aria-hidden="true"><use href="#back"/></svg></button>
       </div>
     </div>
   </div>
@@ -58,9 +59,9 @@
 <div id="loading" role="status"><span>正在进入房间…</span><button id="retry-room" hidden>重试</button></div>
 <dialog id="connection" aria-labelledby="connection-title">
   <header>
-    <button data-back aria-label="返回服务商列表" hidden><svg class="i" aria-hidden="true"><use href="#back"/></svg></button>
+    <button class="ib" data-back aria-label="返回服务商列表" hidden><svg class="i" aria-hidden="true"><use href="#back"/></svg></button>
     <h2 id="connection-title" tabindex="-1" autofocus>选择模型服务商</h2>
-    <button data-close aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#x"/></svg></button>
+    <button class="ib" data-close aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#x"/></svg></button>
   </header>
   <div class="pg"></div>
 </dialog>

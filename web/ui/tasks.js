@@ -113,7 +113,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback }) {
         const verb = verbs[step.tool] || step.tool;
         return `<div class="st ${now ? 'now' : ''}"><span class="k">${now ? '<span class="spin"></span>' : icon(stepIcon[step.tool] || 'term')}</span>
           <span class="lb"><b>${esc(verb)}</b> <span>${esc(step.detail)}</span>${step.isError ? ' · 出错' : ''}</span>
-          ${now ? '' : `<button class="q" data-quote="${i}">${icon('quote')}引用</button>`}
+          ${now ? '' : `<button class="ib txt q" data-quote="${i}">${icon('quote')}引用</button>`}
           ${step.output && (step.isError || step.tool === 'bash' || step.tool === 'powershell') ? `<div class="out">${esc(step.output.split('\n').slice(-6).join('\n'))}</div>` : ''}</div>`;
       }
       function draw() {
@@ -326,12 +326,13 @@ function quoteSelection(el,prepare) {
     const range = selection.getRangeAt(0).cloneRange();
     const r = range.getBoundingClientRect(), w = el.getBoundingClientRect();
     const pop = document.createElement('div');
-    pop.className = 'pop'; pop.style.left = Math.max(8, Math.min(w.width - 100, r.left - w.left)) + 'px';
-    pop.style.top = `clamp(8px, ${r.top - w.top - 40}px, 100% - 40px)`;
-    pop.innerHTML = '<button>问 Miku</button>';
+    pop.className = 'pop';
+    pop.innerHTML = '<button class="ib txt">问 Miku</button>';
+    el.append(pop);
+    pop.style.left = Math.max(8, Math.min(w.width - pop.offsetWidth - 8, r.left - w.left)) + 'px';
+    pop.style.top = Math.max(8, r.top - w.top - pop.offsetHeight - 8) + 'px';
     pop.onmousedown = e => e.preventDefault();
     pop.onclick = () => { pop.remove(); askAbout(el, range, onAdd); };
-    el.append(pop);
   };
 }
 
@@ -342,7 +343,7 @@ function askAbout(el, range, onAdd) {
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
   const r = range.getBoundingClientRect(), w = el.getBoundingClientRect();
   const box = document.createElement('div');
-  box.className = 'cm open quote';
+  box.className = 'cm open quote input-surface';
   box.style.left = Math.max(8, Math.min(r.left - w.left, w.width - 19 * rem)) + 'px';
   const below = r.bottom - w.top + 8;
   box.style.top = `clamp(8px, ${below + 8 * rem < w.height ? below : r.top - w.top - 8 * rem}px, 100% - 8rem)`;

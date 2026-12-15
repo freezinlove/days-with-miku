@@ -117,7 +117,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     const chosen = models.find(effective);
     const label = effective && !chosen ? '需重新选择 · ' + (follows ? '跟 Miku 一样' : effective.id)
       : follows ? '跟 Miku 一样' + (chosen ? ' · ' + chosen.id : '') : chosen?.id ?? '请选择模型';
-    row.innerHTML = `<details class="combo"><summary>${esc(label)}</summary><div class="combo-pop">
+    row.innerHTML = `<details class="combo"><summary>${esc(label)}</summary><div class="menu combo-pop">
       <input type="search" placeholder="搜索模型" aria-label="搜索模型"><div class="combo-list"></div></div></details>
       <div class="think" data-thinking hidden><span>思考</span><div class="seg" role="radiogroup" aria-label="思考强度"></div></div>`;
     const combo = row.querySelector('.combo'), search = row.querySelector('input'), list = row.querySelector('.combo-list');
@@ -352,7 +352,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
         chip.className = 'model-id';
         chip.textContent = id;
         const remove = document.createElement('button');
-        remove.type = 'button'; remove.innerHTML = icon('x'); remove.setAttribute('aria-label', '移除 ' + id);
+        remove.type = 'button'; remove.className = 'ib'; remove.innerHTML = icon('x'); remove.setAttribute('aria-label', '移除 ' + id);
         remove.onclick = () => { ids.splice(ids.indexOf(id), 1); drawIds(); };
         chip.append(remove);
         return chip;

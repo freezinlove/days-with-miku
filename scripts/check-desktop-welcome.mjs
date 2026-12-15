@@ -193,6 +193,7 @@ export async function checkWelcome(window, capture) {
   assert.ok(await read('document.querySelector("#connection [data-back]").hidden'));
   window.setContentSize(960,540);
   await wait(300); await capture('connection-small');
+  assert.ok(await read('parseFloat(getComputedStyle(' + chooser + '.querySelector("[data-native]")).borderRadius) > 0'), '服务商选项应保留圆角');
   assert.ok(await read(chooser + '.parentElement.scrollWidth <= ' + chooser + '.parentElement.clientWidth + 1'));
   assert.ok(await read(chooser + '.parentElement.scrollHeight <= ' + chooser + '.parentElement.clientHeight + 1'));
   await click('#connection [data-relay=openai-completions]');
@@ -225,6 +226,19 @@ export async function checkWelcome(window, capture) {
     await wait(1000);
     assert.equal(await read(roomControls), 0);
     assert.ok(await read('!document.querySelector("#tour").open && document.body.classList.contains("chat-full")'));
+    // The check window may be inactive. Exercise :focus without taking OS focus.
+    const inspector = window.webContents.debugger;
+    inspector.attach();
+    try {
+      await inspector.sendCommand('Emulation.setFocusEmulationEnabled', { enabled:true });
+      await read('document.querySelector("#input").focus()');
+      await wait(200);
+      await capture('chat-ready');
+      assert.ok(await read('document.querySelector("#input").scrollHeight <= document.querySelector("#input").clientHeight + 1'), '连接完成后应显示完整的一行输入提示');
+      assert.ok(await read(`matchMedia('(forced-colors: active)').matches ||
+        (getComputedStyle(document.querySelector('#input')).outlineStyle === 'none' &&
+         getComputedStyle(document.querySelector('#comp')).boxShadow !== 'none')`), '聊天焦点应标在整条输入栏上');
+    } finally { inspector.detach(); }
     await read('document.querySelector("#stage").dispatchEvent(new PointerEvent("pointerdown"))');
     await until(roomControls + ' === 4');
     assert.ok(await read('mikuCheck.scene().camera.arrived && mikuCheck.shot() === "main"'));
