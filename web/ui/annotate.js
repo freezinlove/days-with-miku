@@ -8,13 +8,23 @@ export function createAnnotator({ chat, desktop }) {
   function newDraft(key, file) {
     return {
       file, notes: [], shot: null, refresh: null,
-      consume(sent) {
-        this.notes = this.notes.filter(note => !sent.includes(note));
-        if (!this.notes.length) {
-          this.shot = null;
-          if (!this.editor && drafts.get(key) === this) drafts.delete(key);
-        }
-        this.refresh?.();
+      consume(sent, capture) {
+        const remaining = this.notes.filter(note => !sent.includes(note));
+        this.notes = remaining;
+        this.shot = null;
+        if (!this.notes.length && !this.editor && !this.refresh && drafts.get(key) === this) drafts.delete(key);
+        // Detach now, but keep the ink painted until the local screenshot has finished.
+        if (capture) capture.then(() => { if (this.notes === remaining && !remaining.length) this.refresh?.(); });
+        else this.refresh?.();
+      },
+      restore(notes, shot) {
+        // The result might have been reopened while the request was in flight.
+        const active = drafts.get(key) ?? this;
+        active.notes = [...notes];
+        active.shot = shot;
+        drafts.set(key, active);
+        active.refresh?.();
+        return active;
       },
     };
   }
@@ -27,10 +37,10 @@ export function createAnnotator({ chat, desktop }) {
     dock.className = 'annotation-dock';
     canvas.insertAdjacentHTML('beforeend','<svg class="ink"></svg>');
     dock.innerHTML = `<button class="ib" data-annotate aria-label="批注" title="批注" aria-expanded="false">${icon('edit')}</button><div class="tools" hidden>
-      ${frame ? `<button class="t" data-tool="select" data-tip="选择元素">${icon('cursor')}</button>` : ''}
-      <button class="t" data-tool="pen" data-tip="画笔">${icon('pen')}</button>
-      ${frame ? `<button class="t" data-tool="type" data-tip="改文字">${icon('type')}</button>` : ''}
-      <span class="sep"></span><button class="t" data-tool="undo" data-tip="撤销">${icon('undo')}</button></div>`;
+      ${frame ? `<button class="ib" data-tool="select" data-tip="选择元素">${icon('cursor')}</button>` : ''}
+      <button class="ib" data-tool="pen" data-tip="画笔">${icon('pen')}</button>
+      ${frame ? `<button class="ib" data-tool="type" data-tip="改文字">${icon('type')}</button>` : ''}
+      <span class="sep"></span><button class="ib" data-tool="undo" data-tip="撤销">${icon('undo')}</button></div>`;
     viewport.append(dock);
     const toggle = dock.querySelector('[data-annotate]'), tools = dock.querySelector('.tools');
     for (const button of tools.querySelectorAll('button')) button.setAttribute('aria-label',button.dataset.tip);
@@ -43,33 +53,40 @@ export function createAnnotator({ chat, desktop }) {
     const ink = canvas.querySelector('.ink');
     const offset = () => { const c = canvas.getBoundingClientRect(), f = frame?.getBoundingClientRect() ?? c; return { x: f.left - c.left, y: f.top - c.top }; };
 
-    function capture() {
+    async function capture() {
+      // capturePage reads the last painted frame. Let the saved marks reach it first.
+      const pin = canvas.querySelector('.pin');
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (!pin?.isConnected) return null;
       const r = (canvas.closest('.image-scroll') || canvas).getBoundingClientRect();
-      return desktop.files.capture({ x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }).catch(() => null);
+      const shot = await desktop.files.capture({ x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }).catch(() => null);
+      return pin.isConnected ? shot : null;
     }
     function sync(attach = true) {
       toggle.title = draft.notes.length ? '批注（'+draft.notes.length+'）' : '批注';
       if (attach) draft.shot = draft.notes.length ? capture() : null;
-      if (draft.notes.length || draft.editor) drafts.set(key, draft); else drafts.delete(key);
+      drafts.set(key, draft);
       if (!canvas.isConnected || !attach) return;
       chat.updateAnnotation(task.id,draft);
     }
-    draft.refresh = () => { restoreText(); draw(); if (draft.notes.length) draft.shot = capture(); sync(false); };
+    draft.refresh = () => { restoreText(); draw(); if (draft.notes.length && !draft.shot) draft.shot = capture(); sync(false); };
     function draw() {
       canvas.querySelectorAll('.mark,.pin,.cm.saved').forEach(e => e.remove());
       ink.innerHTML = '';
       [...draft.notes, ...(editor?.fresh ? [editor.note] : [])].forEach((n, i) => {
-        if (n.path) ink.insertAdjacentHTML('beforeend', `<path d="${n.path}" fill="none" stroke="#e0a14a" stroke-width="2.5" stroke-linecap="round"/>`);
+        if (n.path) ink.insertAdjacentHTML('beforeend', `<path d="${n.path}"/>`);
         else canvas.insertAdjacentHTML('beforeend', `<div class="mark" style="left:${n.r.x - 3}px;top:${n.r.y - 3}px;width:${n.r.w + 6}px;height:${n.r.h + 6}px"></div>`);
         const px = Math.min(n.r.x + n.r.w + 4, canvas.clientWidth - 26), py = Math.max(n.r.y - 10, 4);
-        canvas.insertAdjacentHTML('beforeend', `<span class="pin" style="left:${px}px;top:${py}px">${i + 1}</span>`);
-        if (n !== editor?.note) canvas.insertAdjacentHTML('beforeend', `<div class="cm saved" data-note="${i}" style="left:${Math.max(4, Math.min(px + 1.9 * rem, canvas.clientWidth - 20 * rem - 4))}px;top:${py - 2}px"><i>${i + 1}</i><span>${esc(n.text || '（没写说明）')}</span></div>`);
+        // A note left empty is just its number; the number itself opens it again.
+        const open = n !== editor?.note && !n.text ? ` data-note="${i}"` : '';
+        canvas.insertAdjacentHTML('beforeend', `<span class="pin${open ? ' open' : ''}"${open} style="left:${px}px;top:${py}px">${i + 1}</span>`);
+        if (n !== editor?.note && n.text) canvas.insertAdjacentHTML('beforeend', `<div class="cm saved" data-note="${i}" style="left:${Math.max(4, Math.min(px + 1.9 * rem, canvas.clientWidth - 20 * rem - 4))}px;top:${py - 2}px"><i>${i + 1}</i><span>${esc(n.text)}</span></div>`);
       });
     }
     function openEditor(note, fresh) {
       editor?.el.remove();
       const el = document.createElement('div');
-      el.className = 'cm open';
+      el.className = 'cm open input-surface';
       const right = note.r.x + note.r.w + 2.4 * rem, fits = right + 18.5 * rem < canvas.clientWidth;
       el.style.left = Math.max(6, fits ? right : Math.min(note.r.x, canvas.clientWidth - 19 * rem)) + 'px';
       el.style.top = Math.max(6, Math.min(fits ? note.r.y : note.r.y + note.r.h + .8 * rem, canvas.clientHeight - 11 * rem)) + 'px';
@@ -96,11 +113,17 @@ export function createAnnotator({ chat, desktop }) {
       }
       canvas.classList.remove('mode-' + tool); tool = tool === next ? 'browse' : next; canvas.classList.add('mode-' + tool);
       restoreText();
-      tools.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool));
+      for (const button of tools.querySelectorAll('[data-tool]:not([data-tool=undo])')) {
+        button.setAttribute('aria-pressed', String(button.dataset.tool === tool));
+      }
       hl?.remove(); hl = null;
     }
     tools.addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool); });
-    canvas.addEventListener('click', e => { const s = e.target.closest('.cm.saved'); if (s) openEditor(draft.notes[+s.dataset.note], false); });
+    canvas.addEventListener('click', e => {
+      const s = e.target.closest('.cm.saved, .pin[data-note]');
+      const note = s && draft.notes[+s.dataset.note];
+      if (note) openEditor(note, false);
+    });
 
     function restoreText() {
       if (!frame?.src) return;
@@ -137,7 +160,6 @@ export function createAnnotator({ chat, desktop }) {
       const scale = c.width / canvas.clientWidth;
       pts = [[(e.clientX - c.left) / scale, (e.clientY - c.top) / scale]];
       path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('fill', 'none'); path.setAttribute('stroke', '#e0a14a'); path.setAttribute('stroke-width', '2.5'); path.setAttribute('stroke-linecap', 'round');
       ink.append(path);
     });
     ink.addEventListener('pointermove', e => {

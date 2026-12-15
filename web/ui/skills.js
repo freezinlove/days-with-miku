@@ -1,6 +1,6 @@
 // Ways of working (Skill improvements): the list of her proposed changes, then one change with
 // her reason, where it came from and the whole file with the changed lines marked.
-import { escapeHtml as esc } from './markdown.js';
+import { escapeHtml as esc, markdown } from './markdown.js';
 import { header, icon, rerender } from './panel.js';
 import { linesOf, lineHtml } from './result-tabs.js';
 
@@ -28,16 +28,15 @@ export function skillsPanel({ api, store }) {
     render(el, _params, nav) {
       let closed = false, saving = false, loadId = 0, approval, archiveOpen = false;
       el.innerHTML = header({ title: '做法' }) + `<div class="wb"><div data-review></div>
-        <div class="skill-settings" hidden><label><input type="checkbox" aria-describedby="skill-approval-note">她整理的做法先给我确认</label>
-        <div id="skill-approval-note" class="from"></div><div class="bad" role="status"></div></div>
+        <div class="skill-settings" hidden><label><span>她整理的做法先给我确认</span><input type="checkbox" role="switch" class="toggle"></label>
+        <div class="bad" role="status"></div></div>
         <div data-skill-list><div class="empty">正在读取…</div></div><div data-archived></div></div>`;
       const archivedList = el.querySelector('[data-archived]');
       const review = el.querySelector('[data-review]'), list = el.querySelector('[data-skill-list]');
       const settings = el.querySelector('.skill-settings'), checkbox = settings.querySelector('input');
-      const note = settings.querySelector('.from'), errorLine = settings.querySelector('.bad');
+      const errorLine = settings.querySelector('.bad');
       function showApproval(value) {
         approval = checkbox.checked = value;
-        note.textContent = value ? '打开时，她整理的做法要你确认后才生效。' : '关闭时，她整理的做法会直接生效，随时可以恢复原来的。';
         settings.hidden = false;
       }
       async function load() {
@@ -149,7 +148,6 @@ function filesHtml(files) {
 
 const footFor = {
   pending: ['<button class="b1" data-do="approve">用这个</button><button class="b2" data-do="reject">先不用</button>', '先不用：不改文件，记在「先不用的」里。'],
-  applied: ['<button class="b2" data-do="undo">恢复原来的</button>', '恢复原来的：把文件改回这次修改之前。'],
   applying: ['<button class="b1" data-do="approve">继续启用</button>', '上次启用没有做完，继续会把剩下的文件改好。'],
   reverting: ['<button class="b1" data-do="undo">继续恢复</button>', '上次恢复没有做完，继续会把剩下的文件改回去。'],
 };
@@ -169,17 +167,28 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
           const pins = c.status === 'applied' ? namesOf(c).map(name => library.get(name)).filter(skill => skill?.managed && !skill.archivedAt) : [];
           const pinHtml = pins.map(skill => `<label class="skill-pin"><input type="checkbox" data-pin="${esc(skill.name)}" ${skill.pinned ? 'checked' : ''}>固定${pins.length > 1 ? `「${esc(skill.name)}」` : ''}，不自动归档</label>`).join('')
             + (pins.length ? '<p class="bad" data-pin-error role="status"></p>' : '');
-          const [buttons, explain] = footFor[c.status] || [];
           const files = parseDiff(c.diff || '');
+          // A new way of working reads as the document it is; only changes to existing ones show a diff.
+          const created = files.length > 0 && files.every(file => file.added);
+          const main = created ? files.find(file => /(^|[\\/])SKILL\.md$/i.test(file.name)) : undefined;
+          const doc = main && markdown(main.lines.map(line => line[1].slice(2)).join('\n').replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim());
+          const [buttons, explain] = footFor[c.status] || [];
+          // Undoing a new skill deletes it. For an edit, undo restores the previous files.
+          const label = created ? '删除这个做法' : '撤销这次改动';
+          const right = c.status === 'applied' ? `<button class="ib${created ? ' danger' : ''}" data-do="undo"
+            ${created ? `data-confirm="删除做法「${esc(c.title || c.name)}」？"` : ''} aria-label="${label}" title="${label}">${icon(created ? 'trash' : 'undo')}</button>` : '';
           const sources = (c.sources || []).map(s => `<button class="link" data-source-task="${esc(s.sessionId)}">「${esc(s.title || '一项任务')}」</button>`).join('、');
-          rerender(el, () => { el.innerHTML = header({ title: c.title || c.name, back: true, sub: c.title && c.title !== c.name ? esc(c.name) : '' }) + `<div class="wb"><div class="pad skill-detail">
+          rerender(el, () => { el.innerHTML = header({ title: c.title || c.name, back: true, right, sub: c.title && c.title !== c.name ? esc(c.name) : '' }) + `
+            ${right ? '<div class="pad bad" data-note role="alert" hidden></div>' : ''}
+            <div class="wb"><div class="pad skill-detail">
+            ${created ? `<p class="from">新建的做法${sources ? ' · 来自 ' + sources : ''}</p>` : ''}
             <div class="why"><small>她的理由</small><p class="note-her">${esc(c.rationale || c.reason)}</p></div>
-            ${sources ? `<p class="from">来自 ${sources}</p>` : ''}
+            ${sources && !created ? `<p class="from">来自 ${sources}</p>` : ''}
             ${pinHtml}
             ${files.length > 1 ? `<p class="from">改动 ${files.length} 个文件：${esc(files.map(fileLabel).join('、'))}</p>` : ''}
             ${c.checks?.length ? `<div class="checks"><small>检查</small>${c.checks.map(text => `<p class="from">${esc(shortPath(text))}</p>`).join('')}</div>` : ''}
             ${c.conflicts?.length ? `<p class="bad">文件在这之后被改过。下面先是当前内容与候选依据的差别，确认前请先看看。</p>${filesHtml(parseDiff(c.conflicts.join('\n')))}` : ''}
-            ${filesHtml(files)}
+            ${doc ? `<article class="doc md res-body">${doc}</article>${filesHtml(files.filter(file => file !== main))}` : filesHtml(files)}
             </div></div>${buttons ? `<div class="wf">${buttons}<small data-note role="status">${esc(explain)}</small></div>` : ''}`; });
         } catch (error) { if (!closed) el.querySelector('.wb').innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
       }
@@ -195,8 +204,10 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
       el.onclick = async event => {
         const source = event.target.closest('[data-source-task]');
         if (source) return onOpenTask(source.dataset.sourceTask);
-        const action = event.target.closest('[data-do]')?.dataset.do;
+        const button = event.target.closest('[data-do]');
+        const action = button?.dataset.do;
         if (!action || busy) return;
+        if (button.dataset.confirm && !window.confirm(button.dataset.confirm)) return;
         busy = true;
         el.querySelectorAll('[data-do]').forEach(button => { button.disabled = true; });
         try {
@@ -208,7 +219,7 @@ export function skillPanel({ api, store, onChanged, onOpenTask }) {
           busy = false;
           el.querySelectorAll('[data-do]').forEach(button => { button.disabled = false; });
           const note = el.querySelector('[data-note]');
-          note.textContent = error.message; note.classList.add('bad');
+          note.textContent = error.message; note.classList.add('bad'); note.hidden = false;
         }
       };
       const unsubscribe = store.subscribe((_state, events = []) => { if (events.some(live)) void load(); });

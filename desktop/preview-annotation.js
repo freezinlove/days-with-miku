@@ -24,6 +24,16 @@
   addEventListener('scroll', () => parent.postMessage({kind:'result-scroll',x:scrollX,y:scrollY},appOrigin), {passive:true});
   addEventListener('DOMContentLoaded', () => {
     const root = document.documentElement;
+    // A transparent viewport scrollbar exposes the iframe's white backing.
+    // Tint only that track, leaving the preview's own canvas and contents untouched.
+    function syncTrack() {
+      const color = getComputedStyle(root).backgroundColor;
+      const surface = color === 'rgba(0, 0, 0, 0)' ? getComputedStyle(document.body).backgroundColor : color;
+      root.style.setProperty('--miku-scroll-track', surface === 'rgba(0, 0, 0, 0)' ? 'Canvas' : surface);
+    }
+    syncTrack();
+    addEventListener('load', syncTrack);
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncTrack);
     const reportSize = () => {
       // The root includes collapsed margins around the first and last blocks.
       const height = Math.ceil(root.getBoundingClientRect().height);

@@ -7,18 +7,30 @@ const listen = (channel, callback) => {
   return () => ipcRenderer.removeListener(channel, handler);
 };
 
-if (process.isMainFrame && location.href === 'miku://app/web/index.html') contextBridge.exposeInMainWorld('miku', {
+const desktopPage = process.isMainFrame && location.href === 'miku://app/web/index.html';
+// Presence: the window counts as here while the page is visible; a fully covered or minimized
+// window turns hidden. Main combines this with window and system events.
+if (desktopPage) {
+  const report = () => void ipcRenderer.invoke('presence:visible', document.visibilityState === 'visible').catch(() => {});
+  document.addEventListener('visibilitychange', report);
+  window.addEventListener('DOMContentLoaded', report);
+}
+
+if (desktopPage) contextBridge.exposeInMainWorld('miku', {
   request: (path, body) => ipcRenderer.invoke('api:request', path, body).catch(error => {
     throw new Error(error.message.replace(/^Error invoking remote method 'api:request': Error:\s*/, ''));
   }),
   onEvent: callback => listen('api:event', callback),
   onConnection: callback => listen('api:connection', callback),
+  onRoomVisibility: callback => listen('room:visibility', callback),
+  roomParked: () => ipcRenderer.invoke('room:parked'),
   music: { list: () => ipcRenderer.invoke('music:list'), choose: () => ipcRenderer.invoke('music:choose') },
   files: { pick: () => ipcRenderer.invoke('files:pick'), pickFolder: () => ipcRenderer.invoke('files:pick-folder'),
     // Dropped files carry their path only through webUtils; main tells files from folders.
     dropped: files => ipcRenderer.invoke('files:kinds', [...files].map(file => webUtils.getPathForFile(file)).filter(Boolean)),
     capture: rect => ipcRenderer.invoke('files:capture', rect) },
-  preview: { open: (taskId, file, runId) => ipcRenderer.invoke('preview:open', taskId, file, runId), openPath: (taskId,file,runId,folder) => ipcRenderer.invoke('preview:open-path',taskId,file,runId,folder), close: url => ipcRenderer.invoke('preview:close', url) },
+  preview: { open: (taskId, file, runId) => ipcRenderer.invoke('preview:open', taskId, file, runId), openPath: (taskId,file,runId,folder) => ipcRenderer.invoke('preview:open-path',taskId,file,runId,folder), close: url => ipcRenderer.invoke('preview:close', url),
+    onChanged: callback => listen('preview:changed', callback) },
   chatLinkMenu: target => ipcRenderer.invoke('chat:link-menu', target).catch(error => {
     throw new Error(error.message.replace(/^Error invoking remote method 'chat:link-menu': Error:\s*/, ''));
   }),

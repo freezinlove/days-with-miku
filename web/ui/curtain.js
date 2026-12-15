@@ -1,0 +1,193 @@
+// Screen-space masks. The scene clock drives the eyelids; ribbons start
+// immediately on restore and never wait for a network round trip.
+const ease = v => v <= 0 ? 0 : v >= 1 ? 1 : v*v*(3-2*v);
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+export const ribbonMs = 1900;
+
+export function createCurtain(dialog) {
+  const canvas = dialog.querySelector('canvas');
+  const failure = dialog.querySelector('.resume-error'), retry = failure.querySelector('button');
+  const shade = canvas.getContext('2d');
+  const aperture=document.createElement("canvas");
+  aperture.width=800;aperture.height=450;
+  const ctx=aperture.getContext("2d");
+  const drawBlink=time=>{
+    const p=time<1.48 ? .34*ease((time-.12)/1.23) : time<2.05 ? .34*(1-ease((time-1.48)/.43)) : 1-Math.pow(1-ease((time-2.05)/2.15),1.42);
+    if(p>=1)return;
+    ctx.clearRect(0,0,800,450);
+    ctx.fillStyle="#03050a";ctx.fillRect(0,0,800,450);
+    if(p>.0001){
+      ctx.save();
+      ctx.globalCompositeOperation="destination-out";
+      ctx.globalAlpha=ease(p/.22)*(.89+.11*ease((p-.26)/.52));
+      ctx.filter="blur("+(56*(.53-.23*p))+"px)";
+      const y=177+p*32,top=211*p+111*Math.pow(p,3),bot=194*p+142*Math.pow(p,3);
+      const right=426+400*Math.sqrt(p)+213*p*p,left=404-401*Math.sqrt(p)-213*p*p;
+      ctx.beginPath();ctx.moveTo(left,y+7*p);
+      ctx.bezierCurveTo(left+55*p,y-top*1.32,right-55*p,y-top*1.42,right,y-7*p);
+      ctx.bezierCurveTo(right-45*p,y+bot*1.14,left+56*p,y+bot*1.42,left,y+7*p);
+      ctx.fill();ctx.restore();
+    }
+    shade.save();shade.globalAlpha=1-ease((p-.82)/.18);shade.drawImage(aperture,0,0,1920,1080);shade.restore();
+  };
+  const midnight="#0d172b";
+  const lanes=[
+    [1210,3650],[1232,3010],[1254,2490],[1276,2005],
+    [1298,1750],[1320,1600],[1342,1518]
+  ];
+  function progress(t){
+    const u=(1-Math.cos(Math.PI*t))*.5;
+    return u+.12*u*(1-u);
+  }
+  function glide([origin,distance],p){
+    return origin-distance*p;
+  }
+  function ribbonEdges(t){
+    const p=progress(t);
+    return lanes.map((lane,i)=>{
+      const depth=1-i/6,lag=.009+.014*depth;
+      const bend=12+30*depth-52*p;
+      const at=offset=>glide(lane,p+offset*p*(1-p)*4);
+      return [at(lag)-138-44*depth,at(.23*lag)+84+bend,
+        at(-.42*lag)-116-bend*.82,at(-lag)+165+37*depth];
+    });
+  }
+  function glint(x,y,r,angle,alpha){
+    shade.save();shade.translate(x,y);shade.rotate(angle);shade.globalAlpha=alpha;
+    shade.fillStyle="#fff6d8";shade.beginPath();shade.moveTo(0,-r);
+    for(let i=0;i<4;i++){
+      shade.quadraticCurveTo(0,0,r,0);shade.rotate(Math.PI/2);
+    }
+    shade.fill();shade.restore();
+  }
+  function drawBand(t){
+    shade.save();shade.scale(1.92,1.92);
+    const colors=[midnight,"#1c586c","#1db1a8","#85ecce","#fff0cb","#ed6885","#143249"];
+    const edges=ribbonEdges(t),p=progress(t);
+    const edge=(v,offset=0)=>{
+      shade.beginPath();shade.moveTo(v[0]+offset,-8);
+      shade.bezierCurveTo(v[1]+offset,138,v[2]+offset,367,v[3]+offset,571);
+    };
+    for(let i=6;i>=0;i--){
+      const v=edges[i];
+      if(v.every(x=>x<0))continue;
+      edge(v);shade.lineTo(-520,571);shade.lineTo(-520,-8);
+      shade.closePath();shade.fillStyle=colors[i];shade.fill();
+      if(i===3||i===2){
+        const front=i===2;
+        const lead=front?14+10*p:10+6*p;
+        edge(v,-lead);shade.strokeStyle=front?"#ceffed99":"#fcf4caaf";shade.lineWidth=front?2:1.5;shade.stroke();
+        shade.save();edge(v);shade.lineTo(-520,571);shade.lineTo(-520,-8);shade.closePath();shade.clip();
+        const x=glide(lanes[i],p)+(front?-40:26)*4*p*(1-p);
+        const k=(front?1.35:1)*Math.sin(Math.PI*ease((p-(front ? .01 : .05))/(front ? .54 : .64)));
+        const a=(front?-1:1)*p*.86-.31;
+        for(const [off,h,r] of (front?[[120,352,14],[97,334,5],[145,374,3],[203,105,8]]:[[212,107,14],[240,120,4],[195,86,4],[56,445,9]])){
+          glint(x-off,h+(front?1:-1)*(p-.3)*66,r*k,a,.95);
+        }
+        shade.restore();
+      }
+    }
+    shade.restore();
+  }
+
+  let frame, skip;
+  function paint() {
+    const w = Math.min(1920, Math.ceil(innerWidth * devicePixelRatio));
+    const h = Math.round(w * innerHeight / innerWidth);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    shade.setTransform(w/1920,0,0,h/1080,0,0);
+    shade.clearRect(0,0,1920,1080);
+  }
+  function cover(color) {
+    cancelAnimationFrame(frame);
+    skip = undefined;
+    failure.hidden = true;
+    retry.onclick = null;
+    dialog.removeAttribute('closedby');
+    dialog.setAttribute('aria-label', '点击或按 Esc 跳过');
+    dialog.style.background = color;
+    if (!dialog.open) dialog.showModal();
+    paint();
+  }
+  function finish() {
+    cancelAnimationFrame(frame);
+    skip = undefined;
+    canvas.width = 0;
+    dialog.close();
+  }
+  dialog.onclick = () => skip?.();
+  dialog.oncancel = event => { event.preventDefault(); skip?.(); };
+
+  return {
+    opening(stage, done) {
+      cover('transparent');
+      const end = skipped => {
+        if (skipped) stage.skipGreeting();
+        finish();
+        done(skipped);
+      };
+      skip = () => end(true);
+      function tick() {
+        const { action, frame: at } = stage.state();
+        if (action !== 'startup-greeting') return end(false);
+        const t = (at-1) / 30;
+        if (t < 4.2) {
+          paint();
+          if (reduced.matches) {
+            shade.fillStyle = 'rgba(0,0,0,' + (1-ease(t/.35)) + ')';
+            shade.fillRect(0,0,1920,1080);
+          } else drawBlink(t);
+        } else if (canvas.width) canvas.width = 0;
+        frame = requestAnimationFrame(tick);
+      }
+      tick();
+    },
+    park() { cover(midnight); },
+    failed: () => !failure.hidden,
+    dismiss() { if (dialog.open) finish(); },
+    resume(restore, long, onRetry) {
+      cover(midnight);
+      const start = performance.now();
+      let origin;
+      const duration = reduced.matches ? 300 : ribbonMs;
+      function tick(now) {
+        // The compositor can resume later than the renderer. Start the
+        // sweep at zero on its first frame, with the solid cover still up.
+        origin ??= now;
+        const t = Math.max(0, (now-origin)/duration);
+        if (t >= 1) return finish();
+        if (t > 0) dialog.style.background = 'transparent';
+        paint();
+        if (reduced.matches) {
+          shade.fillStyle = 'rgba(13,23,43,' + (1-t) + ')';
+          shade.fillRect(0,0,1920,1080);
+        } else drawBand(t);
+        frame = requestAnimationFrame(tick);
+      }
+      if (long) frame = requestAnimationFrame(tick);
+      // Keep the solid backing until the room has submitted a fresh draw.
+      try {
+        restore();
+        performance.clearMeasures('resume-room');
+        performance.measure('resume-room', {start});
+        skip = finish;
+        if (!long) finish();
+      } catch (error) {
+        cover(midnight);
+        dialog.setAttribute('closedby', 'none');
+        dialog.setAttribute('aria-label', '房间恢复失败');
+        failure.hidden = false;
+        retry.disabled = false;
+        retry.onclick = event => {
+          event.stopPropagation();
+          retry.disabled = true;
+          onRetry();
+        };
+        retry.focus();
+        console.error(error);
+        return false;
+      }
+      return true;
+    },
+  };
+}

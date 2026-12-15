@@ -3,6 +3,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.js';
+import { ownTimeRole } from '../src/companion/index.js';
 import { temporary } from './helpers.js';
 
 export type Packet = Record<string, any>;
@@ -17,13 +18,19 @@ export function answer(response: ServerResponse, content: string | ToolCall | To
   response.end('data: [DONE]\n\n');
 }
 
+const ownTimeHeading = ownTimeRole.split('\n')[0]!;
+
+/** `ownTime: true` passes her own-time turns to `respond` instead of ending them at once. */
 export async function fixture(settings: Packet = {}, respond: (input: Packet, response: ServerResponse) => void = (_input, response) => answer(response, 'FINAL_FIXTURE'),
-  contextWindow = 65536) {
+  contextWindow = 65536, { ownTime = false } = {}) {
   const tmp = temporary(), cwd = tmp.dir('project'), config = loadConfig(tmp.dir('state')), pi = tmp.dir('state/pi');
   const requests: Packet[] = [];
   const server = createServer((incoming, response) => { void (async () => {
     const chunks: Buffer[] = []; for await (const chunk of incoming) chunks.push(chunk);
-    const input = JSON.parse(Buffer.concat(chunks).toString()); requests.push(input); respond(input, response);
+    const input = JSON.parse(Buffer.concat(chunks).toString());
+    // A fresh backend may start her own time at once; these tests are about other turns, so it ends quietly.
+    if (!ownTime && JSON.stringify(input.messages?.[0] ?? '').includes(ownTimeHeading)) return answer(response, '没什么要说的。');
+    requests.push(input); respond(input, response);
   })().catch(error => { response.writeHead(500); response.end(String(error)); }); });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); assert.ok(address && typeof address !== 'string');

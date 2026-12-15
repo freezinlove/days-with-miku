@@ -1,6 +1,8 @@
+import { icon } from './panel.js';
+
 // Render one page at a time so a long local PDF does not allocate a canvas per page.
-export function showPdf(holder, url, onError) {
-  holder.innerHTML = '<div class="pdf-controls"><button data-prev aria-label="上一页">‹</button><span></span><button data-next aria-label="下一页">›</button></div><canvas class="pdf-page" aria-label="PDF 正文"></canvas>';
+export function showPdf(holder, url, onError, onReady) {
+  holder.innerHTML = `<div class="pdf-controls"><button class="ib" data-prev aria-label="上一页">${icon('back')}</button><span></span><button class="ib" data-next aria-label="下一页">${icon('back')}</button></div><canvas class="pdf-page" aria-label="PDF 正文"></canvas>`;
   const [previous,next] = holder.querySelectorAll('button');
   const label = holder.querySelector('.pdf-controls span'), canvas = holder.querySelector('canvas');
   let loading, document, rendering, number = 1, sequence = 0, closed = false;
@@ -18,6 +20,7 @@ export function showPdf(holder, url, onError) {
     rendering = page.render({canvas, viewport:scaled});
     try { await rendering.promise; }
     catch (error) { if (!closed && current === sequence) throw error; }
+    if (!closed && current === sequence) onReady();
   }
   async function open() {
     const pdf = await import('/pdfjs/build/pdf.min.mjs');

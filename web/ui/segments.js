@@ -1,5 +1,5 @@
 // Her reply is one text; the chat shows it as messages. A blank line starts the next bubble,
-// a `::: 标题` … `:::` block is a card, and a known `[表情:标签]` is a sticker, even inside a paragraph.
+// a `::: 标题` … `:::` block is a card, and a known `[表情:编号]` is a sticker, even inside a paragraph.
 // While the reply is still streaming, the unfinished tail is left out (the chat shows typing dots).
 import { stickerTag } from './stickers.js';
 

@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { plainLine, segments } from '../web/ui/segments.js';
 import { markdown } from '../web/ui/markdown.js';
-import { stickerTag, stickerText } from '../web/ui/stickers.js';
+import { stickerHtml, stickerTag, stickers, stickerText } from '../web/ui/stickers.js';
+import { companionRole } from '../src/companion/index.js';
 import { updateRunPreview } from '../src/preview.js';
 
 test('her reply splits into bubbles, cards and stickers', () => {
-  const text = '好了\n换成导航那个蓝了\n\n[表情:得意]\n\n::: 暗色模式方案\n- 颜色抽成变量\n\n- 跟随系统\n:::\n\n开关你定一下';
+  const text = '好了\n换成导航那个蓝了\n\n[表情:11]\n\n::: 暗色模式方案\n- 颜色抽成变量\n\n- 跟随系统\n:::\n\n开关你定一下';
   assert.deepEqual(segments(text, true), { pending: false, parts: [
     { kind: 'bubble', text: '好了\n换成导航那个蓝了' },
-    { kind: 'sticker', tag: '得意' },
+    { kind: 'sticker', tag: '11' },
     { kind: 'card', title: '暗色模式方案', text: '- 颜色抽成变量\n\n- 跟随系统' },
     { kind: 'bubble', text: '开关你定一下' },
   ] });
@@ -27,7 +28,27 @@ test('blank lines inside code fences do not split a bubble', () => {
   assert.equal(parts[0]?.kind, 'bubble');
 });
 
-test('only the ten known sticker tags become stickers', () => {
+test('the picker and companion share the numbered sticker vocabulary', () => {
+  assert.deepEqual(stickers.map(([id]) => id), Array.from({length:20}, (_, i) => String(i + 1).padStart(2, '0')));
+  for (const [id, meanings] of stickers) {
+    const marker = stickerText(id);
+    assert.equal(stickerTag(marker), id);
+    assert.ok(companionRole.includes(marker + ' ' + meanings));
+    assert.ok(stickerHtml(id).includes('/media/stickers/' + id + '.jpg'));
+  }
+  assert.doesNotMatch(companionRole, /\[表情:[^0-9]/);
+  assert.equal(stickerTag(' [表情：01] '), '01');
+  assert.deepEqual(segments('[表情:02]\n\n[表情:20]', false), {
+    parts: [{ kind:'sticker', tag:'02' }], pending:true,
+  });
+  for (const id of ['00','1','21','01.jpg','<img>']) {
+    assert.equal(stickerTag(stickerText(id)), undefined);
+    assert.equal(stickerHtml(id), '');
+  }
+});
+
+test('historical named stickers keep their appearance, unknown tags remain text', () => {
+  assert.match(stickerHtml('困'), /😪/);
   assert.equal(stickerTag(stickerText('困')), '困');
   assert.equal(stickerTag(' [表情：收到] '), '收到');
   assert.equal(stickerTag('[表情:跳舞]'), undefined);

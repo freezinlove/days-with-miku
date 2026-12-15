@@ -1,0 +1,121 @@
+/* Desktop interface, calibrated at 2560 × 1440 CSS px. */
+@font-face {
+  font-family: Xiaolai;
+  src: url("../fonts/xiaolai-tour.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  /* One design pixel at 2560 × 1440. Layout still uses the existing rem. */
+  --ui-unit: calc(1rem / 25.6);
+
+  /* Text roles. The clock is independent of the code editor. */
+  --f-ui: "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --f-clock: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --f-mono: "Cascadia Mono", Consolas, ui-monospace, "Noto Sans SC", monospace;
+  --f-hand: "Xiaolai", var(--f-ui);
+  --text-meta:  clamp(12px, 20 * var(--ui-unit), 22px);
+  --text-label: clamp(13px, 22 * var(--ui-unit), 24px);
+  --text-body:  clamp(14px, 24 * var(--ui-unit), 26px);
+  --text-chat:  clamp(16px, 28 * var(--ui-unit), 30px);
+  --text-title: clamp(18px, 32 * var(--ui-unit), 36px);
+  --text-clock: max(20px, 2.32rem);
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --leading-tight: 1.35;
+  --leading-ui: 1.55;
+  --leading-reading: 1.75;
+
+  /* A 4px step on the reference viewport, bounded independently of type. */
+  --space-1:  clamp(2.5px, 4 * var(--ui-unit), 4.5px);
+  --space-2:  calc(2 * var(--space-1));
+  --space-3:  calc(3 * var(--space-1));
+  --space-4:  calc(4 * var(--space-1));
+  --space-6:  calc(6 * var(--space-1));
+  --space-8:  calc(8 * var(--space-1));
+  --space-10: calc(10 * var(--space-1));
+
+  /* Sizes are minima for interactive elements, not fixed row heights. */
+  --control-min: clamp(36px, 64 * var(--ui-unit), 72px);
+  --choice-min:  clamp(44px, 88 * var(--ui-unit), 96px);
+  --hit-min:     clamp(32px, 52 * var(--ui-unit), 56px);
+  --icon-sm:     clamp(14px, 24 * var(--ui-unit), 28px);
+  --icon-md:     clamp(18px, 32 * var(--ui-unit), 36px);
+  --icon-lg:     clamp(20px, 40 * var(--ui-unit), 44px);
+  --icon-stroke: 1.8;
+  --icon-scale-narrow: 1.25;
+  --icon-scale-plus: 1.08;
+  --icon-scale-reply: 1.1;
+  --radius-sm:      clamp(5px, 8 * var(--ui-unit), 10px);
+  --radius-control: clamp(8px, 16 * var(--ui-unit), 18px);
+  --radius-popover: clamp(12px, 20 * var(--ui-unit), 24px);
+  --radius-panel:   clamp(14px, 28 * var(--ui-unit), 32px);
+  --radius-choice:  clamp(10px, 18 * var(--ui-unit), 20px);
+
+  /* Shared control geometry. Preserve the visual inset at the scale limits. */
+  --menu-padding: var(--space-2);
+  --menu-radius: calc(var(--radius-popover) - var(--menu-padding));
+  --menu-row: clamp(34px, 56 * var(--ui-unit), 60px);
+  --row-inset: var(--space-4);
+  --row-gap: var(--space-1);
+  --switch-width: var(--control-min);
+  --switch-height: clamp(21px, 36 * var(--ui-unit), 40.5px);
+  --switch-inset: calc(var(--switch-height) / 9);
+  --check-size: clamp(16px, 26 * var(--ui-unit), 30px);
+  --slider-thumb: clamp(16px, 28 * var(--ui-unit), 32px);
+  --slider-track: clamp(4px, 8 * var(--ui-unit), 9px);
+
+  /* Dark controls over the room. */
+  --night: #0d1220;
+  --ink: #ece5d6;
+  --muted: #a3a9bf;
+  --faint: #727a96;
+  --dark: rgba(24, 29, 49, .93);
+  --line: rgba(236, 229, 214, .10);
+  --line-2: rgba(236, 229, 214, .18);
+
+  /* Paper, editable surfaces and text. */
+  --paper: #ece2cc;
+  --paper-2: #f1e8d6;
+  --paper-ink: #3b3327;
+  --paper-mid: #5d5444;
+  --paper-faint: #6f6450;
+  --paper-soft: #8a7b62;
+  --paper-line: rgba(59, 51, 39, .10);
+  --paper-line-2: rgba(59, 51, 39, .16);
+  --paper-hover: rgba(59, 51, 39, .06);
+  --paper-selected: rgba(59, 51, 39, .10);
+  --field-bg: rgba(255, 255, 255, .45);
+  --field-focus: #fffcf4;
+  --action-bg: #514737;
+  --switch-off: var(--paper-soft);
+  --switch-on: #26796e;
+  --knob: #fff8e9;
+  --knob-shadow: 0 1px 2px rgb(59 51 39 / .19);
+  --dark-hover: rgb(236 229 214 / .10);
+  --dark-selected: rgb(236 229 214 / .16);
+  --composer-focus: #20263c;
+  --composer-edge: rgb(236 229 214 / .24);
+  --unread: #bf4654;
+
+  /* Accents and feedback. Light variants are for dark surfaces. */
+  --teal: #3aa597;
+  --teal-ink: #21685e;
+  --teal-light: #a8eae4;
+  --amber: #e0a14a;
+  --amber-selected: rgb(224 161 74 / .16);
+  --rose: #a33f42;
+  --rose-light: #f0a2a3;
+  --green: #276943;
+  --shadow-panel: 0 1.4rem 3rem -1rem rgb(0 0 0 / .40);
+  --shadow-popover: 0 .35rem 1.4rem rgb(0 0 0 / .32);
+  --focus-ring: 2px solid var(--teal-ink);
+
+  /* Standard UI motion only. The scene, opening and ribbons keep their clocks. */
+  --duration-quick: 120ms;
+  --duration-normal: 180ms;
+  --duration-reveal: 300ms;
+  --ease-out: cubic-bezier(.2, .8, .25, 1);
+  --ease-spring: cubic-bezier(.2, 1.4, .4, 1);
+}

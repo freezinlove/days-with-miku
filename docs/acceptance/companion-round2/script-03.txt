@@ -1,0 +1,16 @@
+(node:33600) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ outreach uses one 25–35 minute draw, 45–90 minute musing, and doubles unanswered intervals up to four hours (66.6898ms)
+✔ pending items survive restart until told or expired, and new arcade records replace only untold records for that game (18.1887ms)
+✔ outreach waits for presence, interactions and every focus phase; delayed reply stays private (173.888ms)
+✔ outreach is blocked by queued or active workers even with worker notifications disabled (122.9721ms)
+✔ outreach waits three minutes after a user message or a worker report but reports do not reset the item interval (114.0929ms)
+✔ round 2 #3: only outreach advances the pending-item interval across fixed speech and greetings (136.6604ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1752.5485

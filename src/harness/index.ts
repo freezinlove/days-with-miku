@@ -1,4 +1,6 @@
 import type { SessionSteps } from './steps.js';
+import type { ConnectionCandidate } from '../model-connections.js';
+import type { CompanionAttachmentInput } from './companion-context.js';
 export type { SessionSteps, ToolStep, FileChange } from './steps.js';
 
 export type SessionRole = 'companion' | 'worker' | 'user';
@@ -6,11 +8,6 @@ export type SessionRole = 'companion' | 'worker' | 'user';
 export interface ModelSelection { provider: string; id: string; }
 export interface ModelOption extends ModelSelection { name: string; levels?: string[]; defaultThinking?: string; }
 export interface ModelCatalog { models: ModelOption[]; defaultModel?: ModelSelection; }
-export interface RelayModelMatch extends ModelSelection {
-  match: 'mapped' | 'explicit' | 'configured' | 'automatic' | 'conflict' | 'unmatched';
-  candidates?: ModelSelection[];
-  limits?: { contextWindow: number; maxTokens: number };
-}
 export interface ModelPreset {
   id: string; name: string; methods: ('oauth' | 'api_key')[]; authenticated?: boolean;
   models: { id: string; name: string; contextWindow: number; maxTokens: number }[];
@@ -35,14 +32,15 @@ export interface AppTool {
 }
 
 export type HarnessEvent =
+  | { type: 'environment-saved' }
   | { type: 'review-usage'; iterations: number; inputTokens: number }
   | ({ type: 'skill-used' } & ({ path: string } | { name: string }))
   | { type: 'text'; text: string }
   | { type: 'next-reply'; text?: string }
   /** The model moved from text to a tool call, so the text written so far is complete. */
   | { type: 'text-end' }
-  | { type: 'tool-start'; name: string; detail?: string }
-  | { type: 'tool-update' | 'tool-end'; name: string; text?: string; isError?: boolean }
+  | { type: 'tool-start'; name: string; detail?: string; callId?: string }
+  | { type: 'tool-update' | 'tool-end'; name: string; text?: string; isError?: boolean; callId?: string }
   | { type: 'status'; text: string }
   | { type: 'interaction'; interaction: Interaction }
   | { type: 'interaction-end'; id: string }
@@ -64,7 +62,7 @@ export interface ExecutionSession {
   generateTitle?(firstMessage: string): Promise<string | undefined>;
   tidy?(): Promise<boolean>;
   cancelMaintenance?(): void;
-  run(text: string, attachments?: string[]): Promise<RunResult>;
+  run(text: string, attachments?: string[], environment?: string): Promise<RunResult>;
   /** False means execution has already ended; the caller can start a subsequent turn. */
   steer(text: string, attachments?: string[]): Promise<boolean>;
   abort(): Promise<void>;
@@ -75,16 +73,21 @@ export interface ExecutionSession {
   answer?(id: string, value: InteractionAnswer): void;
 }
 
+export interface ChatEntry { id: string; at: string; role: 'user' | 'assistant' | 'notification'; text: string }
+
+export interface CompanionInputBatch {
+  through?: string;
+  completed: CompanionAttachmentInput[];
+  active: CompanionAttachmentInput[];
+}
+
 export interface ExecutionFactory {
   /** Close all live sessions, including idle tool connections, on backend shutdown. */
   close(): void | Promise<void>;
   getModels?(currentThinking?: string): Promise<ModelCatalog>;
-  getRelayModelMatches?(draft?: { api: string; ids: string[] }): Promise<RelayModelMatch[]>;
-  testModel?(selection: ModelSelection): Promise<void>;
+  testModel?(selection: ModelSelection, candidate?: ConnectionCandidate): Promise<void>;
   getLoginProviders?(): Promise<LoginProvider[]>;
   getModelPresets?(): Promise<ModelPreset[]>;
-  setModelConnection?(model: import('../config.js').ModelConfig, key: string | undefined): void;
-  checkModel?(model: import('../config.js').ModelConfig): Promise<void>;
   login?(provider: string, method: 'api_key' | 'oauth', interaction: {
     ask(request: Omit<Interaction, 'id'>, signal?: AbortSignal): Promise<InteractionAnswer>;
     notify(text: string): void; signal: AbortSignal;
@@ -97,27 +100,38 @@ export interface ExecutionFactory {
     cwd: string;
     ref?: string;
     model?: ModelSelection;
+    pinnedWorker?: boolean;
     thinking?: string;
     projectContext?: boolean;
     memoryReview?: boolean;
+    ownTime?: { studio: string };
     speakingFirst?: boolean;
     workUpdate?: boolean;
     rolePrompt?: string;
     skillReview?: boolean;
+    /** User changes to Skill files outside Pi settings, applied at the next turn. */
+    skillRevision?: number;
     reviewSource?: { ref: string; end: string };
     reviewUsage?: { iterations: number; inputTokens: number };
     appendPrompt?: string;
-    personalContext?: string;
+    /** Resolve file-backed notes only at main-session snapshot boundaries. */
+    personalContext?: string | { dataDir: string };
+    /** Only the memory reviewer receives a conditional writer. */
+    aboutYou?: { text: string; save(text: string, expected: string): void | Promise<void> };
+    companionInputs?: (through?: string) => Promise<CompanionInputBatch>;
     tools?: AppTool[];
     onEvent(event: HarnessEvent): void;
   }): Promise<ExecutionSession>;
   readEvidence?(ref: string, turn: EvidenceRange): Promise<unknown[]>;
   readHistory(ref: string): Promise<string>;
+  readChat?(ref: string): Promise<ChatEntry[]>;
   readEntries?(ref: string, displayWorkUpdates?: boolean): Promise<SessionDetails['entries']>;
-  readSteps?(ref: string): Promise<SessionSteps>;
+  readSteps?(ref: string, options?: { range?: EvidenceRange }): Promise<SessionSteps>;
 }
 
 export { PiFactory } from './process.js';
+export { clampModelThinking, configuredModel } from './pi.js';
 export { PiResources } from './resources.js';
 export { PiAccounts, type LoginState } from './accounts.js';
 export { matchQuoteInput } from './native.js';
+export { companionInputIndex, companionUserLabel, type CompanionAttachmentInput } from './companion-context.js';

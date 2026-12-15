@@ -1,0 +1,17 @@
+(node:11540) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ own-time waits for a model, off/low settings, idle chats, running and queued work (297.1257ms)
+✔ normal cooldown, clock jumps, errors and interrupted own-time never replay; repeated errors warn once (322.3708ms)
+✔ startup own-time cooldown uses its tier and keeps a later persisted deadline (49.6673ms)
+✔ focus waits fifteen minutes after the last own-time end, then bypasses chat and cooldown (300.287ms)
+✔ only outreach carries pending items, never a greeting or any fixed focus line (253.096ms)
+✔ round 2 #6: both follow-up cooldown ranges are anchored to the actual end (339.2242ms)
+✔ round 2 #6: every work phase allows one start after 15 minutes; rest, pause and a worker block it (245.2116ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5349.6427

@@ -10,16 +10,27 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { loadConfig } from '../dist/config.js';
 import { closePreview, openPreview, resultOpenPath, servePreview } from './preview.js';
 import { desktopPomodoro } from './pomodoro.js';
-import { events, request } from '../dist/client.js';
+import { desktopPresence } from './presence.js';
+import { events, request, sendRoomAction, sendTyping } from '../dist/client.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Own name, so preferences live in their own user-data folder.
 app.setName('Days with Miku');
+// Keep the scene clock running during the one-minute grace period without
+// overriding the page's visibility (including full occlusion on Windows).
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (mainWindow.isVisible()) mainWindow.focus();
+  // A window still loading will show itself at ready-to-show.
+});
 const config = loadConfig();
 const prefsPath = () => join(app.getPath('userData'), 'desktop.json');
 const audio = new Set(['.mp3', '.ogg', '.flac', '.wav', '.m4a', '.aac', '.opus']);
 const desktopUrl = 'miku://app/web/index.html';
-let pomodoro, mainWindow;
+let pomodoro, presence, mainWindow, composerId;
 
 function prefs() {
   try { return JSON.parse(readFileSync(prefsPath(), 'utf8')); } catch { return {}; }
@@ -74,6 +85,7 @@ function serve() {
     if (url.hostname !== 'app') return servePreview(requestInfo);
     const [mount, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     const dir = ['/dist/preview.js', '/dist/model-limits.js'].includes(url.pathname) ? join(root, 'dist') :
+      url.pathname === '/shared/stickers.json' ? join(root, 'shared') :
       mount === 'music' ? musicFolder() : Object.hasOwn(base, mount) && base[mount];
     if (!dir) return new Response('not found', { status: 404 });
     const file = resolve(dir, rest.join('/') || 'index.html');
@@ -88,9 +100,18 @@ function serve() {
 }
 
 function relay(window, abort) {
-  void events(config.dataDir, event => { if (!window.isDestroyed()) window.webContents.send('api:event', event); },
-    abort.signal, connected => { if (!window.isDestroyed()) window.webContents.send('api:connection', connected); });
-
+  let initialized = false;
+  void events(config.dataDir, event => {
+    if (window.isDestroyed() || abort.signal.aborted) return;
+    if (event.type === 'snapshot') composerId = event.composerId;
+    window.webContents.send('api:event', event);
+  }, abort.signal, connected => {
+    if (window.isDestroyed() || abort.signal.aborted) return;
+    if (connected && initialized) presence.reconnect();
+    if (connected) initialized = true;
+    if (!connected) composerId = undefined;
+    window.webContents.send('api:connection', connected);
+  }, { desktop: true });
 }
 
 function handle(channel, action) {
@@ -102,6 +123,9 @@ function handle(channel, action) {
 
 handle('api:request', async (_event, path, body) => {
   if (typeof path !== 'string' || !path.startsWith('/')) throw new Error('无效的请求路径');
+  if (path === '/typing') return sendTyping(config.dataDir, body, composerId);
+  // Visibility can change while the window or backend is already closing.
+  if (path === '/room-action') return composerId ? sendRoomAction(config.dataDir, body?.action, composerId).catch(() => null) : null;
   return request(config.dataDir, path, body, 60000);
 });
 handle('music:list', async () => {
@@ -187,10 +211,14 @@ handle('shell:open', async (_event, target) => {
   throw new Error('找不到 ' + target);
 });
 handle('shell:show', async (_event, target) => { if (typeof target === 'string' && existsSync(target)) shell.showItemInFolder(target); });
-handle('app:info', async () => ({ dataDir: config.dataDir, version: app.getVersion() }));
+// The app's own version; started as `electron desktop/main.js`, app.getVersion() would report Electron's.
+const appVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+handle('app:info', async () => ({ dataDir: config.dataDir, version: appVersion }));
 handle('prefs:get', async () => prefs());
 handle('prefs:set', async (_event, value) => savePrefs(value && typeof value === 'object' ? value : {}));
 handle('pomodoro:command', (_event, action, values) => pomodoro.command(action, values));
+handle('presence:visible', (_event, visible) => presence.visible(visible));
+handle('room:parked', () => presence.parked());
 
 function editMenu(window) {
   const page = window.webContents;
@@ -217,19 +245,24 @@ function editMenu(window) {
 async function open() {
   if (mainWindow) return;
   const window = mainWindow = new BrowserWindow({
-    width: 1600, height: 900, minWidth: 960, minHeight: 540, backgroundColor: '#0d1220', title: 'Days with Miku',
+    width: 1600, height: 900, minWidth: 960, minHeight: 540, backgroundColor: '#000000', title: 'Days with Miku',
+    icon: join(root, 'desktop', 'miku.ico'),
     autoHideMenuBar: true, show: false,
-    webPreferences: { preload: join(root, 'desktop/preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: true, autoplayPolicy: 'no-user-gesture-required' },
+    webPreferences: { preload: join(root, 'desktop/preload.cjs'), contextIsolation: true, sandbox: true, autoplayPolicy: 'no-user-gesture-required' },
   });
   window.once('ready-to-show', () => window.show());
   pomodoro.bind(window);
+  presence.bind(window);
   let closing = false, detached = false;
   window.on('close', event => {
     if (detached) return;
     event.preventDefault();
     if (closing) return;
     closing = true;
-    void pomodoro.detach().catch(error => console.error('番茄钟关窗保存失败', error.message)).finally(() => {
+    void Promise.all([
+      pomodoro.detach().catch(error => console.error('番茄钟关窗保存失败', error.message)),
+      presence.close(),
+    ]).finally(() => {
       detached = true;
       if (!window.isDestroyed()) window.close();
     });
@@ -256,6 +289,7 @@ app.whenReady().then(async () => {
   serve();
   if (process.platform === 'win32' && !app.isPackaged) app.setAppUserModelId(process.execPath);
   pomodoro = desktopPomodoro((path, body) => request(config.dataDir, path, body, 2500));
+  presence = desktopPresence((state, restored) => request(config.dataDir, '/presence', { state, restored, desktop:true }, 2500));
   try { await ensureBackend(); }
   catch (error) { dialog.showErrorBox('Days with Miku', String(error.message ?? error)); }
   await open();

@@ -1,15 +1,45 @@
-import type { RunPreview, WorkEvent, WorkSnapshot } from './work/index.js';
-import type { ModelCatalog, ModelOption, ModelSelection, RelayModelMatch } from './harness/index.js';
+import type { RunPreview, RunRecord, WorkEvent, WorkSnapshot } from './work/index.js';
+import type { ModelCatalog, ModelOption, ModelSelection } from './harness/index.js';
 export type { ModelSelection, ModelOption } from './harness/index.js';
 export type { Interaction, InteractionAnswer, SessionDetails, LoginProvider, LoginState } from './harness/index.js';
 export type SessionModels = ModelCatalog & { selected?: ModelSelection };
-export interface DesktopModel extends ModelOption {
-  match: RelayModelMatch['match']; available: boolean; candidates?: ModelSelection[];
-}
+
+// Desktop model settings. Users give an address, a key and model IDs; capabilities fall back to defaults.
+export type ModelRole = 'companion' | 'worker';
+/** A missing worker model means new work follows her model. Thinking is clamped to the model's levels. */
+export interface ModelSlot { model?: ModelSelection; thinking?: string }
+export interface DesktopModel extends ModelOption { available: boolean }
 export interface DesktopModels {
-  selected?: ModelSelection;
-  groups: { provider: string; name: string; total: number; available: number; models: DesktopModel[] }[];
+  companion: ModelSlot;
+  worker: ModelSlot;
+  groups: { provider: string; name: string; models: DesktopModel[] }[];
 }
+/** POST /desktop-model. A worker request without provider and id follows her model again. */
+export interface DesktopModelRequest { role: ModelRole; provider?: string; id?: string; thinking?: string }
+/** Optional per-model corrections; any omitted field uses the catalog, the service's list, then the default. */
+export interface ModelOverride { id: string; contextWindow?: number; maxTokens?: number; input?: ('text' | 'image')[]; reasoning?: boolean }
+export type RelayApi = 'openai-completions' | 'openai-responses' | 'anthropic-messages';
+export interface DesktopProviders {
+  native: {
+    id: string; name: string; methods: ('oauth' | 'api_key')[];
+    hasKey: boolean; authenticated: boolean; configured: boolean; tested?: string;
+    models: { id: string; name: string }[]; overrides: ModelOverride[];
+  }[];
+  relays: {
+    id: string; name: string; api: RelayApi; baseUrl: string; hasKey: boolean; tested?: string;
+    models: string[]; overrides: ModelOverride[];
+  }[];
+}
+/** POST /connections, or /connections/test-and-save with testModel. An empty name uses the address host. */
+export interface RelaySaveRequest {
+  id?: string; name?: string; api: RelayApi; baseUrl: string; apiKey?: string;
+  models: string[]; overrides?: ModelOverride[]; testModel?: string;
+}
+/** POST /connections/preset, or /connections/test-and-save with testModel. */
+export interface PresetSaveRequest { provider: string; apiKey?: string; overrides?: ModelOverride[]; testModel?: string }
+/** POST /connections/discover: IDs for autocomplete only; nothing is saved. */
+export interface DiscoverRequest { id?: string; api: RelayApi; baseUrl: string; apiKey?: string }
+export interface DiscoverResult { ids: string[] }
 
 export interface PomodoroSettings {
   work: number; rounds: number; rest: number;
@@ -22,14 +52,65 @@ export interface PomodoroPhase {
 }
 export interface PomodoroState {
   settings: PomodoroSettings; phase?: PomodoroPhase;
-  totalMinutes: number; todayMs: number; level: number; xp: number;
+  totalMinutes: number; todayMs: number;
+  /** Only work actually elapsed in the current set, across rounds and pauses. */
+  group?: { startedAt: number; workedMs: number };
 }
+
+// ---- Companion life: presence, listening, her own time and the CRT arcade ----
+
+/** POST /presence from the desktop main process. here = the window is visible on screen. */
+export type PresenceState = 'here' | 'away';
+export interface PresenceRequest { state: PresenceState; restored?: boolean; desktop?: boolean }
+/** POST /introduction after the opening. Text is selected by the companion. */
+export interface IntroductionRequest { heard: boolean }
+export interface IntroductionResult { introduced: boolean }
+/** POST /listening from the page. Memory only; an empty file clears it. */
+export interface ListeningRequest { file: string; title: string; artist?: string; playing: boolean }
+/** Desktop-only action, also sampled as roomAction on POST /messages at send time. */
+export type RoomAction = 'idle' | 'busy' | 'handheld' | 'dozing' | 'waking' | 'phone' | 'thinking' | 'listening' | 'yawning';
+/** POST /room-action. Null clears the visible action for this desktop connection. */
+export interface RoomActionRequest { action: RoomAction | null; composerId: string }
+/** GET and POST /own-time. */
+export type OwnTimeLevel = 'off' | 'low' | 'normal';
+export interface OwnTimeSettings { level: OwnTimeLevel }
+/** Her own time for the room and the avatar line. Display only, never model input. */
+export interface ActivityState {
+  running: boolean;
+  /** Latest step while running, e.g. { tool: 'write', detail: 'walkman-case/v3.md' }. */
+  step?: { tool: string; detail?: string };
+  /** First sentence of the latest finished summary. */
+  latest?: string;
+}
+export type ArcadeGame = 'beat' | 'solder' | 'tape-run';
+export interface ArcadeScore { score: number; at: string }
+/** GET /arcade: the best five of each player, per game, highest first. */
+export interface ArcadeBoard { games: { id: ArcadeGame; you: ArcadeScore[]; her: ArcadeScore[] }[] }
+/** POST /arcade: the user's finished round, or the director's report of one complete handheld session. */
+export type ArcadeRequest = { game: ArcadeGame; score: number } | { herPlay: true };
+export interface ArcadeResult { board: ArcadeBoard; her?: { game: ArcadeGame; score: number } }
 // RunRecord.mergedDirectives counts the leading directives sent with input in the initial prompt.
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord } from './work/index.js';
-/** POST /typing takes an empty object and returns an acknowledgement only. */
+export type DiaryAuthor = 'miku' | 'user';
+export interface DiaryComment { author: DiaryAuthor; at: string; text: string }
+export interface DiaryPage { date: string; diary: DiaryAuthor; text: string; comments: DiaryComment[] }
+export interface DiaryEdit { date: string; text: string; expected: string }
+export interface DiaryReply { date: string; diary: DiaryAuthor; text: string }
+
+/** GET and POST /about-you: the whole of memory/about-you.md. */
+export interface AboutYou { text: string; }
+export interface AboutYouEdit extends AboutYou { expected: string; }
+/** Local event times make retries and reconnects idempotent. Never include draft text. */
+export interface TypingState {
+  draft: boolean;
+  /** The user erased the draft or dismissed the picker without sending. */
+  clearedAt?: number;
+  /** Open or last actual page change, omitted when the picker is closed. */
+  pickerAt?: number;
+}
+export interface TypingRequest extends TypingState { composerId: string; }
 export interface TypingReceipt { ok: true; }
 export type { ScheduleInput, ScheduleRecord } from './work/index.js';
-export type { WorkspaceState, WorkspaceRecord, RevisionInfo, RevisionDiff, OperationInfo } from './workspace/index.js';
 export interface ResourceItem {
   id: string;
   kind: 'skill' | 'package' | 'mcp';
@@ -38,9 +119,27 @@ export interface ResourceItem {
   status: 'ok' | 'disabled' | 'missing' | 'failed' | 'installing';
   error?: string;
   source: string;
+  builtin?: true;
   editable?: boolean;
   path?: string;
   contents?: { skills: string[]; prompts: string[]; extensions: string[] };
+  /** Another loaded item brings a Skill with the same name; Pi uses only one of them. */
+  duplicate?: true;
+}
+/** A GitHub link to a folder with several Skills: the user picks which to copy, from this commit. */
+export interface ResourceChoice {
+  source: string;
+  commit: string;
+  skills: { path: string; name: string; description?: string; exists: boolean }[];
+}
+export interface ResourceImportSources {
+  sources: { app: string; dir: string; skills: { name: string; description: string; path: string; exists: boolean }[] }[];
+}
+export interface ResourceAddResult {
+  message: string;
+  /** The list row that shows a background add until it finishes. */
+  id?: string;
+  choose?: ResourceChoice;
 }
 export interface ResourceInfo {
   directory: string;
@@ -64,12 +163,24 @@ export interface SkillsOverview extends SkillsSettings { candidates: import('./s
 // Local transport connection data. It never contains a model API key.
 export interface ConnectionInfo { port: number; token: string; pid: number; }
 
+/** GET /conversation?before=<runId>. Settled companion runs, oldest first. */
+export interface ConversationPage {
+  runs: RunRecord[];
+  /** Exclusive cursor for older history. Absent at the beginning of the conversation. */
+  before?: string;
+}
+
 export interface Snapshot extends WorkSnapshot {
+  /** Only the desktop event stream pages the companion's past turns. */
+  before?: string;
+  /** Only the desktop event stream owns the chat composer. */
+  composerId?: string;
   companionId: string;
   seq: number;
   previews: RunPreview[];
   interactions?: { sessionId: string; request: import('./harness/index.js').Interaction }[];
   storageError?: string;
+  activity?: ActivityState;
 }
 
 export type ServerEvent = ({ type: 'snapshot' } & Snapshot) | WorkEvent;

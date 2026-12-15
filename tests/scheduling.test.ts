@@ -5,13 +5,41 @@ import { WorkService } from '../src/work/index.js';
 import { prepareSchedule } from '../src/work/schedules.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
+test('task_schedule manages recurring work using brief and conditional fields', async () => {
+  const tmp = temporary(), factory = new ControlledFactory();
+  const work = new WorkService({ dataDir: tmp.dir('state'), factory, companionPrompt: '', now: () => epoch });
+  const tool = companionTools(work).find(tool => tool.name === 'task_schedule')!;
+  try {
+    assert.equal(await tool.execute({ action: 'list' }), '没有定时安排。');
+    const args = { title: '日报', cwd: tmp.dir('project'), brief: '更新', when: 'every 2h', timezone: 'Asia/Taipei' };
+    await assert.rejects(tool.execute({ action: 'create', ...args, brief: undefined }), /brief/);
+    await assert.rejects(tool.execute({ action: 'update', ...args }), /id/);
+    const missing = args.cwd + '-missing';
+    await assert.rejects(tool.execute({ ...args, action: 'create', cwd: missing }), { message: `目录不存在：${missing}` });
+    const created = await tool.execute({ action: 'create', ...args });
+    const [job] = work.listSchedules();
+    assert.ok(job);
+    assert.ok(String(created).includes(job.id));
+    assert.equal(job.goal, args.brief);
+    assert.equal(await tool.execute({ action: 'list' }), created);
+    await tool.execute({ action: 'update', id: job.id, ...args, brief: '新背景', when: 'every 3h' });
+    assert.deepEqual(work.listSchedules().map(({ id, goal, nextRunAt }) => ({ id, goal, nextRunAt })),
+      [{ id: job.id, goal: '新背景', nextRunAt: epoch + 3 * 60 * 60 * 1000 }]);
+    await tool.execute({ action: 'pause', id: job.id });
+    assert.equal(work.listSchedules()[0]?.enabled, false);
+    await tool.execute({ action: 'resume', id: job.id });
+    assert.equal(work.listSchedules()[0]?.enabled, true);
+    await tool.execute({ action: 'remove', id: job.id });
+    assert.deepEqual(work.listSchedules(), []);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
 const day = 86400000;
 const epoch = Date.parse('2026-11-17T00:00:00Z');
 
 test('ordinary history pages the latest three actual turns, preserving steering and keeping tool traces and partial replies opt-in', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
   const work = new WorkService({ dataDir: tmp.dir('state'), factory, companionPrompt: '' });
-  const tools = companionTools(work), history = tools.find(tool => tool.name === 'session_history')!;
   try {
     const session = work.createSession('user', '海报', tmp.dir('poster')), sessionId = session.id;
     for (const input of ['第一轮', '第二轮', '第三轮', '第四轮']) {
@@ -26,16 +54,16 @@ test('ordinary history pages the latest three actual turns, preserving steering 
         await work.stop(sessionId);
       } else { factory.finish(sessionId, input + '答复'); await work.wait(sessionId); }
     }
-    const page = await history.execute({ sessionId }) as ReturnType<WorkService['conversation']>;
+    const page = work.conversation(sessionId);
     assert.deepEqual(page.turns.map(t => t.input), ['第二轮', '第三轮', '第四轮']);
     assert.deepEqual(page.turns[1]!.interruptions, ['手机端先别动']);
     assert.equal(page.turns[1]!.reply, '第三轮答复');
     assert.equal(page.turns[2]!.status, 'stopped'); assert.equal(page.turns[2]!.reply, undefined);
     assert.doesNotMatch(JSON.stringify(page), /controlled history|未完成的过程文字/);
     await work.send(sessionId, '另一轮');
-    const earlier = await history.execute({ sessionId, before: page.nextBefore }) as typeof page;
+    const earlier = work.conversation(sessionId, page.nextBefore);
     assert.deepEqual(earlier.turns.map(t => t.input), ['第一轮']); assert.equal(earlier.nextBefore, undefined);
-    assert.match(JSON.stringify(await history.execute({ sessionId, view: 'trace' })), /controlled history/);
+    assert.match(await work.history(sessionId), /controlled history/);
   } finally { await work.close(); tmp.cleanup(); }
 });
 
@@ -146,7 +174,7 @@ test('each scheduled occurrence uses a fresh ordinary worker, queues normally, r
     assert.deepEqual(options.tools?.map(t => t.name), ['skills_list','skill_view','skill_manage','work_deliver']);
     assert.ok(!options.appendPrompt?.includes('main identity'));
     factory.finish(first.session.id, 'scheduled result'); await work.wait(first.session.id);
-    await until(() => factory.inputs.some(item => item.text.startsWith('工作有更新') && item.text.includes(first.task.sessionId)));
+    await until(() => factory.inputs.some(item => item.text.startsWith('任务结束：') && item.text.includes(first.task.id)));
     work.backgroundTick();
     const second = work.taskResult(work.listSchedules()[0]!.lastTaskId!);
     assert.notEqual(second.session.id, first.session.id);
@@ -156,6 +184,43 @@ test('each scheduled occurrence uses a fresh ordinary worker, queues normally, r
     await work.stop(second.session.id);
     now += day; work.backgroundTick(); assert.equal(work.snapshot().tasks.length, 3);
   } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('continuing an older occurrence holds only its own schedule while queued and running', async t => {
+  const tmp = temporary(), factory = new ControlledFactory(), cwd = tmp.dir('project');
+  let now = epoch;
+  const work = new WorkService({ dataDir: tmp.dir('state'), factory, companionPrompt: '', maxWorkers: 1,
+    now: () => now, notifyCompanion: false });
+  t.after(async () => { await work.close(); tmp.cleanup(); });
+  const input = { cwd, goal:'check', title:'report', when:'every 1h' };
+  const schedule = work.saveSchedule(input);
+  const latest = () => work.listSchedules().find(s => s.id === schedule.id)!.lastTaskId!;
+  async function finish(session: string) {
+    await until(() => factory.pending.has(session));
+    factory.finish(session); await work.wait(session);
+  }
+  now += 3600000; work.backgroundTick();
+  const first = work.taskResult(latest()).session.id;
+  await finish(first);
+  now += 3600000; work.backgroundTick();
+  const second = latest();
+  await finish(work.taskResult(second).session.id);
+  const busy = work.delegate('hold', 'busy', cwd);
+  assert.equal((await work.send(first, 'continue')).delivery, 'queued');
+  work.saveSchedule({ ...input, title:'other' });
+  now += day; work.backgroundTick();
+  assert.equal(latest(), second);
+  assert.ok(work.listSchedules().find(s => s.title === 'other')?.lastTaskId);
+  await finish(busy.sessionId);
+  await until(() => factory.pending.has(first));
+  work.backgroundTick();
+  assert.equal(latest(), second);
+  await finish(first);
+  work.backgroundTick();
+  assert.notEqual(latest(), second);
+  assert.equal(work.listTasks().length, 5);
+  work.backgroundTick();
+  assert.equal(work.listTasks().length, 5);
 });
 
 test('schedule cancellation, persisted timing and interrupted work remain explicit across backend restarts', async () => {
@@ -188,5 +253,41 @@ test('schedule cancellation, persisted timing and interrupted work remain explic
     assert.equal(work.listSchedules()[0]!.enabled, true);
     now = future; work.backgroundTick();
     assert.equal(work.snapshot().tasks.length, count + 1);
+  } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('schedule create and update preserve the current user words, including across restart', async () => {
+  const tmp = temporary();
+  let now = epoch;
+  const factory = new ControlledFactory(), cwd = tmp.dir('project'), dir = tmp.dir('state');
+  const options = { dataDir:dir, factory, companionPrompt:'', now:() => now, notifyCompanion:false };
+  let work = new WorkService(options);
+  const tool = () => companionTools(work).find(tool => tool.name === 'task_schedule')!;
+  const withUser = async (words: string, fn: () => Promise<unknown>) => {
+    await work.send(work.companionId, words);
+    now += 3000; work.backgroundTick();
+    await until(() => factory.pending.has(work.companionId));
+    await fn();
+    factory.finish(work.companionId);
+    await work.wait(work.companionId);
+  };
+  try {
+    assert.ok(!Object.keys(tool().parameters.properties as object).some(key => key === 'quotes' || key === 'attachments'));
+    const args = { title:'日报', cwd, brief:'检查并更新', when:'every 2h' };
+    await withUser('每天看一次', () => tool().execute({ ...args, action:'create' }));
+    const job = work.listSchedules()[0]!;
+    assert.equal(job.userWords, '每天看一次');
+    const update = { ...args, action:'update', id:job.id };
+    await withUser('改成两小时一次\n保留旧报告', () => tool().execute(update));
+    await tool().execute({ ...update, brief:'检查、更新并保留' });
+    assert.match(String(await tool().execute({ action:'list' })), /用户的原话（设定时说的）：\n改成两小时一次\n保留旧报告/);
+    const legacy = work.saveSchedule({ title:'旧安排', goal:'旧背景', cwd, when:'every 2h' });
+    const due = Math.max(work.listSchedules()[0]!.nextRunAt!, legacy.nextRunAt!);
+    await work.close();
+    work = new WorkService(options);
+    now = due; work.backgroundTick();
+    const [current, old] = work.listSchedules().map(job => work.taskResult(job.lastTaskId!).run.input);
+    assert.equal(current, '这是定时任务「日报」，every 2h。\n\n用户的原话（设定时说的）：\n改成两小时一次\n保留旧报告\n\nMiku 的交代：\n检查、更新并保留');
+    assert.equal(old, '这是定时任务「旧安排」，every 2h。\n\nMiku 的交代：\n旧背景');
   } finally { await work.close(); tmp.cleanup(); }
 });

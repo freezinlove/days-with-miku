@@ -1,7 +1,7 @@
 import { CombinedAutocompleteProvider, ProcessTerminal, matchesKey, type Terminal } from '@earendil-works/pi-tui';
 import { resolve } from 'node:path';
 import { events, installSource, request } from '../client.js';
-import type { MessageReceipt, ResourceInfo, RevisionDiff, SessionModels, SessionRecord, Snapshot, WorkspaceState } from '../protocol.js';
+import type { MessageReceipt, ResourceInfo, SessionModels, SessionRecord, Snapshot } from '../protocol.js';
 import { runLabel, TerminalState } from './state.js';
 import { TerminalView } from './view.js';
 import { showSkills } from './skills.js';
@@ -15,7 +15,6 @@ const commands = [
   { name: 'stop', description: '停止当前或指定 session' }, { name: 'steer', description: '立即引导或空闲时开始' }, { name: 'queue', description: '查看待发送消息；带文本时排到下一轮' },
   { name: 'resume', description: '核对记录后继续' }, { name: 'result', description: '查看 Worker 结果' },
   { name: 'help', description: '使用说明' }, { name: 'quit', description: '离开前台，后台继续' },
-  { name: 'deliveries', description: '查看历史副本资料' }, { name: 'checkpoint', description: '手动保存历史副本' },
   { name: 'skills', description: '查看、启用或撤回 Skill 改进' }, { name: 'refine', description: '复盘此项工作，可填写关注点' },
   { name: 'resources', description: '查看共享 Skill、Pi 包与 MCP' },
   { name: 'mcp', description: 'Pi 原生命令，查看 MCP 连接与登录' },
@@ -38,8 +37,7 @@ const help = `主对话里可以随时接着说。工作会话忙时默认排队
 - Enter 发送；Ctrl+J 换行（支持的终端也可用 Shift+Enter）；支持多行粘贴。
 - F2 或 /tasks 查看任务、结果，或停止正在执行的工作。
 - F4 或 /main：返回主 Agent；每个会话保留自己的未发送草稿。
-- F5：任务结果；/deliveries：旧版本留下的副本资料。新工作直接修改项目文件。
-- /checkpoint：仅用于手动保存已有历史副本；普通任务不生成文件快照。
+- F5 查看任务结果。
 - /stop [sessionId]：仅停止当前或指定会话；/resume [sessionId]：核对现状后继续。
 - F6 或 /queue：查看待发送消息，可将一条立即引导或取消。
 - /queue 要求：留到下一轮。/steer 要求：按 Pi 回合边界引导当前执行，空闲时立即开始。
@@ -61,7 +59,7 @@ const help = `主对话里可以随时接着说。工作会话忙时默认排队
 
 界面展示已登记的输入、追加要求与最终返回；执行中的文本为实时预览。完整工具记录仍保存在 Pi 会话文件，可用 CLI history 命令读取。
 
-“已返回”不等于已经验证成功。工作会话直接修改指定项目目录；多个会话可以共享文件，各自保留工作记录。F5 查看任务结果。/deliveries 仅访问旧版本留下的副本资料，历史文件撤回不撤销部署、网络操作或会话历史。`;
+“已返回”不等于已经验证成功。工作会话直接修改指定项目目录。多个会话可以共享文件，各自保留工作记录。`;
 
 interface TerminalOptions {
   dataDir: string;
@@ -142,7 +140,7 @@ export async function openTerminal(options: TerminalOptions) {
     const task = state.snapshot.tasks.find(task => task.id === taskId);
     if (!task) throw new Error('找不到任务');
     const run = state.latest(task.sessionId);
-    view.show(task.title, `${runLabel(run)}\n\n${run?.result ?? state.preview(run?.id ?? '')?.text ?? '暂无返回内容'}${run?.error ? `\n\n${run.error}` : ''}${run?.deliveryError ? `\n\n文件版本未保存：${run.deliveryError}` : ''}${run?.revisionId ? '\n\n文件版本已保存，可用 /deliveries 查看历史版本。' : ''}`);
+    view.show(task.title, `${runLabel(run)}\n\n${run?.result ?? state.preview(run?.id ?? '')?.text ?? '暂无返回内容'}${run?.error ? `\n\n${run.error}` : ''}`);
   }
 
   function taskActions(taskId: string) {
@@ -188,55 +186,6 @@ export async function openTerminal(options: TerminalOptions) {
       description: runLabel(state.latest(task.sessionId)) })), taskActions);
   }
 
-  async function fileAction(path: string, input: Record<string, unknown>, notice: string) {
-    connected(); message('正在处理文件，请等待后台确认。');
-    await request(options.dataDir, path, input);
-    message(notice);
-  }
-  function revisions(files: WorkspaceState, id: string) {
-    const workspace = files.workspaces.find(item => item.id === id)!;
-    view.pick(`${workspace.title} · 文件版本`, () => [
-      { value: 'info', label: '查看副本与原项目路径', description: `${workspace.status} · 可在副本目录体验成果` },
-      ...files.operations.filter(item => item.workspaceId === id && ['pending', 'needs-attention'].includes(item.status)).map(item => ({ value: `recover:${item.id}`, label: '核对中断的文件操作', description: item.error ?? item.status })),
-      ...(files.workspaces.find(item => item.id === id)?.lastOperationId ? [{ value: 'undo', label: '撤回最近一次文件操作', description: '保留后续修改；冲突时停止。撤回一次撤回即重做' }] : []),
-      ...files.revisions.filter(item => item.workspaceId === id).reverse().map(item => ({ value: item.id, label: `${item.createdAt.slice(0, 19).replace('T', ' ')} · ${item.changedFiles} 个文件`, description: item.id === files.workspaces.find(value => value.id === id)?.appliedRevisionId ? '当前已应用版本' : '候选版本 · 未验收' })),
-    ], value => invoke(async () => {
-      if (value === 'info') view.show(workspace.title, `原项目：${workspace.source}\n\n工作副本：${workspace.cwd}\n\n类型：${workspace.kind} · 状态：${workspace.status}\n\n${workspace.error ?? ''}\n\n副本不包含依赖缓存、构建产物与常见密钥文件；Git 项目也排除被忽略的未跟踪文件。文件版本不包含外部服务的操作。`);
-      else if (value === 'undo') {
-        const operation = files.workspaces.find(item => item.id === id)!.lastOperationId!;
-        await fileAction(`/operations/${operation}/undo`, {}, '文件操作已撤回，会话记录保留。');
-      } else if (value.startsWith('recover:')) {
-        const operation = value.slice(8);
-        view.pick('核对中断操作', () => [
-          { value: 'finish', label: '完成本次文件操作', description: '仅补齐仍为操作前状态的文件；外部修改冲突时停止' },
-          { value: 'rollback', label: '回退本次文件操作', description: '恢复操作前文件；不会重放 Agent 任务' },
-        ], action => invoke(() => fileAction(`/operations/${operation}/recover`, { action }, '文件操作已核对完成。')));
-      } else revisionActions(files, value);
-    }));
-  }
-  function revisionActions(files: WorkspaceState, id: string) {
-    const revision = files.revisions.find(item => item.id === id)!;
-    view.pick(`文件版本 · ${revision.changedFiles} 个文件`, () => [
-      { value: 'diff', label: '查看文件变化', description: '相对创建副本时的原项目；应用时另行核对当前状态' },
-      { value: 'apply', label: '应用到原项目', description: '检查冲突后写入；不表示已经验证或部署' },
-    ], action => invoke(async () => {
-      if (action === 'apply') await fileAction(`/revisions/${id}/apply`, {}, '文件版本已应用，可在 /deliveries 撤回本次历史操作。');
-      else {
-        const diff = await request<RevisionDiff>(options.dataDir, `/revisions/${id}/diff`);
-        const content = diff.files.map(file => `### ${file.path} · ${file.kind}\n\n${file.binary ? '二进制或大文本文件；请在副本目录检查。' : `原内容：\n\n~~~~\n${file.before ?? ''}\n~~~~\n\n候选内容：\n\n~~~~\n${file.after ?? ''}\n~~~~`}${file.truncated ? '\n\n显示已截断；保存的文件版本完整。' : ''}`).join('\n\n');
-        view.show('文件变化（非验收结果）', content || '没有受管文件变化。');
-      }
-    }));
-  }
-  async function deliveries() {
-    connected();
-    const files = await request<WorkspaceState>(options.dataDir, '/deliveries');
-    if (disposed) return;
-    view.pick('历史副本资料', () => files.workspaces.length ? [...files.workspaces].reverse().map(item => ({ value: item.id, label: item.title,
-      description: `${item.status} · ${files.revisions.filter(value => value.workspaceId === item.id).length} 个版本${item.appliedRevisionId ? ' · 有已应用版本' : ''}` }))
-      : [{ value: '', label: '暂无历史副本', description: '新任务直接修改项目文件，结果请按 F5 查看' }], id => { if (id) revisions(files, id); });
-  }
-
   async function submit(value: string) {
     if (!value.trim() || disposed) return;
     const id = state.selected;
@@ -272,8 +221,6 @@ export async function openTerminal(options: TerminalOptions) {
       if (command === '/quit') { void close(); return; }
       else if (command === '/help') view.show('使用说明', help);
       else if (command === '/tasks') tasks();
-      else if (command === '/deliveries') await deliveries();
-      else if (command === '/checkpoint') await fileAction(`/sessions/${id}/checkpoint`, {}, '历史副本已保存，可用 /deliveries 查看。');
       else if (command === '/main') select(state.snapshot.companionId);
       else if (command === '/use') select(arg);
       else if (command === '/rename') {

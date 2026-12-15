@@ -62,13 +62,13 @@ export class SkillReview {
     }
   }
   private resources() {
-    if (!this.allowed()) throw new Error('此工作记录已排除或复盘已停止');
+    if (!this.allowed()) throw new Error('当前工作已结束或来源会话不支持复盘');
     return this.currentSkills;
   }
   private owned(path: string, packaged = false) {
     const rel = relative(this.newSkillsDir, checkedFile(path));
     if (packaged || !rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel))
-      throw new Error('只能修改 Miku 共享 Skill 目录中的技能；此技能只读，请新建一个 Skill。');
+      throw new Error('用户的 Skill 只读，请新建一个 Skill。');
   }
   private list(category?: string) {
     const entries = new Map(this.resources().map(skill => [skill.name, skill]));
@@ -81,7 +81,7 @@ export class SkillReview {
     }
     const skills = [...entries.values()].map(({ name, description, filePath }) => {
       const parts = filePath.replaceAll('\\', '/').split('/');
-      const root = parts.lastIndexOf('skills');
+      const root = Math.max(parts.lastIndexOf('skills'), parts.lastIndexOf('miku-skills'));
       const group = root >= 0 && parts.length - root >= 4 ? parts[root + 1] : undefined;
       return { name, description, category: group };
     }).filter(skill => !category || skill.category === category)
@@ -129,7 +129,8 @@ export class SkillReview {
     let main: string;
     if (action === 'create') {
       if (!skillIdentifier.test(name) || !safeSegment(name)) throw new Error('无效技能名称');
-      if (this.drafts.has(name) || resources.some(item => item.name === name)) throw new Error('已有同名技能，请读取后修订');
+      if (this.drafts.has(name) || resources.some(item => item.name === name) || this.store.library.list().some(item => item.name === name && !item.archivedAt))
+        throw new Error('已有同名技能，请换一个名字。');
       const category = args.category === undefined ? '' : field(args, 'category');
       if (category && (!identifier.test(category) || !safeSegment(category))) throw new Error('无效分类名称');
       main = checkedFile(resolve(this.newSkillsDir, category.trim(), name, 'SKILL.md'));
@@ -270,8 +271,8 @@ export class SkillReview {
           if (!this.currentSkills.some(skill => skill.filePath === main && skill.packaged)) this.store.library.use({ path: main });
           return doc;
         } },
-      { name: 'skill_manage', description: '提交有序 operations，单项也用数组。只写 Miku 共享 Skill 目录，修改前先读取。可用 rationale 一句话说明为什么值得改。' + (this.writeApproval
-        ? '成功时整批暂存为一项候选，用户启用后写入正式文件。' : '成功时立即写入，用户可以在「做法」中恢复原来的。'),
+      { name: 'skill_manage', description: '提交有序 operations，单项也用数组。只写她自己的 Skill，用户的 Skill 只读，修改前先读取。可用 rationale 一句话说明为什么值得改。' + (this.writeApproval
+        ? '成功时整批暂存为一项候选，用户启用后写入正式文件。' : '成功时立即写入，用户可以在「做法」中撤销。'),
         parameters: schema({ operations, rationale: string }, ['operations']),
         execute: async args => this.batch(args) },
     ];
@@ -298,7 +299,7 @@ export class SkillReview {
     // Pi can dispatch parallel tools from the same assistant message. A batch sees only complete earlier batches.
     return tools.map(tool => ({ ...tool, execute: args => {
       const result = this.pending.then(async () => {
-        if (!this.allowed()) throw new Error('此工作记录已排除或复盘已停止');
+        if (!this.allowed()) throw new Error('当前工作已结束或来源会话不支持复盘');
         this.currentSkills = [...await this.catalog()];
         for (const filePath of this.store.autoCreatedFiles(this.source.sessionId)) {
           // The loader's index may be stale, but the document must always come from disk.
@@ -325,7 +326,7 @@ export class SkillReview {
     for (const change of changes) this.owned(change.path);
     await scanChanges(changes, this.store.keyNames);
     const checks = await checkScripts(changes);
-    const authorize = () => { if (!this.allowed()) throw new Error('复盘已停止或来源会话已排除'); };
+    const authorize = () => { if (!this.allowed()) throw new Error('当前工作已结束或来源会话不支持复盘'); };
     authorize();
     if (!this.writeApproval) {
       // This transient candidate must be distinct from any manually staged proposal.

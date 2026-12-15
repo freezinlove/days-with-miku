@@ -1,16 +1,15 @@
-import { isDeepStrictEqual } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describeModel, loadConfig, modelFromSettings, readApiKey, redactError, saveModelConfig, type AppConfig, type ModelSettings } from './config.js';
-import { companionTools, contextMessage, loadCompanionPrompt, type MessageContext } from './companion/index.js';
-import { PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
+import { loadConfig, readApiKey, redactError, type AppConfig } from './config.js';
+import { companionTools, contextMessage, loadCompanionPrompt, parseRoomAction, type MessageContext } from './companion/index.js';
+import { configuredModel, PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
 import { WorkService } from './work/index.js';
-import { deleteConnection, discoverDraft, readBook, recordModelTest, saveConnection, visibleConnections, savePresetKey, connectionKey } from './model-connections.js';
+import { deleteConnection, desktopProviders, discoverDraft, recordModelTest, requireActiveModel, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
 import { Pomodoro } from './pomodoro.js';
-import type { ConnectionInfo, DesktopModel, DesktopModels, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
+import type { AboutYou, ConnectionInfo, DesktopModelRequest, DiscoverRequest, IntroductionResult, PresetSaveRequest, RelaySaveRequest, SkillsOverview, SkillsSettings, TypingReceipt } from './protocol.js';
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -52,7 +51,7 @@ function acquireLock(path: string): void {
 }
 
 export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number) {
-  let activeKey = readApiKey(config);
+  const activeKey = readApiKey(config);
   const formatError = (error: unknown) => redactError(error, config, activeKey);
   const accounts = new PiAccounts(factory, formatError);
   const lockPath = resolve(config.dataDir, 'server.lock');
@@ -60,12 +59,13 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   acquireLock(lockPath);
   let work: WorkService;
   let pomodoro: Pomodoro;
-  const resources = new PiResources(config, () => work.resourcesChanged());
+  const resources = new PiResources(config, skillsChanged => work.resourcesChanged(skillsChanged), factory instanceof PiFactory && factory.webAccess);
   try {
     work = new WorkService({
       dataDir: config.dataDir,
       personalMemory:true, persona:readFileSync(config.personaPath, 'utf8'),
       companionPrompt: loadCompanionPrompt(config.personaPath), factory, maxWorkers: config.maxWorkers,
+      defaultModel: () => configuredModel(config),
       skillInterval: config.skills?.creation_nudge_interval,
       skillWriteApproval: config.skills?.write_approval,
       automaticSkillReviews: config.auxiliary?.background_review.enabled, skillKeyEnv: config.model.apiKeyEnv,
@@ -73,10 +73,12 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       formatError, now,
     });
     work.setCompanionTools(companionTools(work));
-    pomodoro = new Pomodoro(config.dataDir);
+    pomodoro = new Pomodoro(config.dataDir, now, undefined, ({ state, node }) => work.focusChanged(state, node));
+    work.focusChanged(pomodoro.snapshot());
   } catch (error) { unlinkSync(lockPath); throw error; }
   const token = randomBytes(32).toString('hex');
   const streams = new Set<ServerResponse>();
+  let composerId: string | undefined;
   let closed = false;
   let modelSave = Promise.resolve();
   const server = createServer((request, response) => {
@@ -91,7 +93,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     if (request.headers.origin) return json(response, 403, { error: '此阶段仅接受本机 CLI；Web 接入需显式配置来源' });
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-    if (parts[0] === 'sessions' && parts[1] && work.getSession(parts[1]).skillReview) throw new Error('请通过 Skill 列表查看复盘');
+    if (parts[0] === 'sessions' && parts[1]) {
+      const session = work.getSession(parts[1]);
+      if (session.skillReview) throw new Error('请通过 Skill 列表查看复盘');
+      if (session.ownTime) throw new Error('她自己的时间不在普通会话列表中');
+    }
     if (request.method === 'GET') {
       if (url.pathname === '/skills/sources') return json(response, 200, work.skills.sources());
       if (url.pathname === '/skills') return json(response, 200, { candidates: work.skills.list(), reviews: work.skills.status(),
@@ -99,8 +105,12 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId });
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
+      if (url.pathname === '/own-time') return json(response, 200, work.ownTimeSettings());
+      if (url.pathname === '/arcade') return json(response, 200, work.arcadeBoard());
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
+      if (url.pathname === '/conversation') return json(response, 200, work.conversationPage(url.searchParams.get('before') ?? undefined));
       if (url.pathname === '/resources') return json(response, 200, await resources.list());
+      if (url.pathname === '/resources/import-sources') return json(response, 200, await resources.importSources());
       if (parts[0] === 'resources' && parts.length === 2) return json(response, 200, await resources.detail(parts[1]!));
       if (url.pathname === '/schedules') return json(response, 200, work.listSchedules());
       if (url.pathname === '/auth/providers') return json(response, 200, await accounts.providers());
@@ -108,16 +118,21 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'details') return json(response, 200, await work.details(parts[1]));
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'entries') return json(response, 200, await work.entries(parts[1]));
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'models') return json(response, 200, await work.models(parts[1]));
-      if (url.pathname === '/deliveries') return json(response, 200, work.listWorkspaces());
-      if (parts[0] === 'revisions' && parts[1] && parts[2] === 'diff') return json(response, 200, await work.revisionDiff(parts[1]));
       if (parts[0] === 'runs' && parts[1]) return json(response, 200, work.getRun(parts[1]));
-      if (parts[0] === 'tasks' && parts[1] && parts[2] === 'steps') return json(response, 200, await work.taskSteps(parts[1]));
+      if (parts[0] === 'tasks' && parts[1] && parts[2] === 'steps') return json(response, 200, await work.taskSteps(parts[1], url.searchParams.get('runId') ?? undefined));
       if (parts[0] === 'tasks' && parts[1]) return json(response, 200, work.taskResult(parts[1]));
       if (url.pathname === '/persona') return json(response, 200, persona());
-      if (url.pathname === '/model-config') return json(response, 200, await modelSettings());
+      if (url.pathname === '/diary') {
+        const author = url.searchParams.get('diary');
+        if (author !== 'miku' && author !== 'user') throw new Error('日记作者无效。');
+        return json(response,200,work.diaryPage(url.searchParams.get('date') ?? '',author));
+      }
+      if (url.pathname === '/about-you') return json(response, 200, work.aboutYou() satisfies AboutYou);
       if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
-      if (url.pathname === '/desktop-providers') return json(response, 200, await desktopProviders());
-      if (url.pathname === '/desktop-models') return json(response, 200, await desktopModels());
+      if (url.pathname === '/desktop-providers' || url.pathname === '/desktop-models') {
+        const providers = await desktopProviders(config, factory);
+        return json(response, 200, url.pathname === '/desktop-providers' ? providers : await work.desktopModels(providers));
+      }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'history') {
         const offset = Number(url.searchParams.get('offset') ?? 0);
         const limit = Number(url.searchParams.get('limit') ?? 16000);
@@ -136,63 +151,113 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
           response.write(`data: ${JSON.stringify(value)}\n\n`);
         };
         // Snapshot and subscription are synchronous; no awaited gap can lose a transition.
-        write({ type: 'snapshot', ...work.snapshot() });
+        const owner = url.searchParams.get('client') === 'desktop' ? randomBytes(12).toString('hex') : undefined;
+        if (owner) {
+          composerId = owner;
+          work.reportRoomAction(undefined);
+        }
+        write({ type: 'snapshot', ...work.snapshot(owner !== undefined), composerId: owner });
         const unsubscribe = work.subscribe(write);
         const heartbeat = setInterval(() => { if (!response.write(': alive\n\n')) response.destroy(); }, 20000);
         heartbeat.unref();
-        response.on('close', () => { unsubscribe(); clearInterval(heartbeat); streams.delete(response); });
+        response.on('close', () => {
+          unsubscribe();
+          clearInterval(heartbeat);
+          streams.delete(response);
+          if (owner && owner === composerId) {
+            composerId = undefined;
+            work.reportRoomAction(undefined);
+            if (!closed) work.typing({ draft: false });
+          }
+        });
         return;
       }
     }
     if (request.method === 'POST') {
       const input = await body(request);
+      if (url.pathname === '/diary' || url.pathname === '/diary/comment') {
+        const { date, diary, text, expected } = input;
+        if (typeof date !== 'string' || typeof text !== 'string') throw new Error('需要日期和正文。');
+        if (url.pathname === '/diary/comment') {
+          if (diary !== 'miku' && diary !== 'user') throw new Error('日记作者无效。');
+          return json(response,200,work.commentDiary({date,diary,text}));
+        }
+        if (typeof expected !== 'string' || diary !== undefined) throw new Error('只能编辑自己的日记，需提供读取时的原文。');
+        const saved = work.saveDiary(date,text,expected);
+        if (!saved) return json(response,409,{error:'日记已有改动，请核对最新正文。'});
+        return json(response,200,saved);
+      }
+      if (url.pathname === '/about-you') {
+        if (typeof input.text !== 'string') throw new Error('text 必须为文本');
+        if (typeof input.expected !== 'string') throw new Error('expected 必须为读取时的原文');
+        const saved = work.saveAboutYou(input.text, input.expected);
+        if (!saved) return json(response, 409, { error: '手记已更新，请核对最新内容。' });
+        return json(response, 200, saved satisfies AboutYou);
+      }
+      if (url.pathname === '/room-action') {
+        if (!composerId || input.composerId !== composerId) throw new Error('输入窗口连接已失效');
+        work.reportRoomAction(parseRoomAction(input.action));
+        return json(response, 200, { ok: true });
+      }
       if (url.pathname === '/typing') {
-        if (Object.keys(input).length) throw new Error('请求必须是空 JSON 对象');
-        work.typing();
+        if (typeof input.draft !== 'boolean') throw new Error('draft 必须为布尔值');
+        if (!composerId || input.composerId !== composerId) throw new Error('输入窗口连接已失效');
+        const time = (value: unknown) => {
+          if (value === undefined) return;
+          if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('输入时间无效');
+          return value;
+        };
+        work.typing({ draft: input.draft, clearedAt: time(input.clearedAt), pickerAt: time(input.pickerAt) });
         return json(response, 200, { ok: true } satisfies TypingReceipt);
       }
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.command(input));
+      if (url.pathname === '/presence') { work.reportPresence(input.state, input.restored === true, input.desktop === true); return json(response, 200, { ok: true }); }
+      if (url.pathname === '/introduction') return json(response, 200, work.introduce(input.heard === true) satisfies IntroductionResult);
+      if (url.pathname === '/listening') { work.reportListening(input); return json(response, 200, { ok: true }); }
+      if (url.pathname === '/own-time') return json(response, 200, work.setOwnTimeLevel(input.level));
+      if (url.pathname === '/arcade') return json(response, 200, work.playArcade(input));
       if (url.pathname === '/connections/discover') {
-        const result = await discoverDraft(config, input);
-        return json(response, 200, { ...result, matches: await factory.getRelayModelMatches?.(result) ?? [] });
+        return json(response, 200, await discoverDraft(config, input as unknown as DiscoverRequest));
       }
       if (url.pathname === '/connections/delete') {
         const save = modelSave.then(() => deleteConnection(config, text(input, 'provider')));
         modelSave = save.catch(() => {});
         await save;
+        work.connectionsChanged();
         return json(response, 200, { ok: true });
       }
-      if (url.pathname === '/connections') {
-        const save = modelSave.then(() => saveConnection(config, input, async (api, ids) => {
-          const [presets, matches] = await Promise.all([factory.getModelPresets?.(), factory.getRelayModelMatches?.({ api, ids })]);
-          const defaults = new Map(matches?.map(m => [m.id, m.limits]));
-          return model => model.base ? presets?.find(p => p.id === model.base?.provider)?.models.find(m => m.id === model.base?.id) : defaults.get(model.id);
-        }));
+      // Older backends must reject a checked save, never treat it as an unconditional key rotation.
+      const checked = url.pathname === '/connections/test-and-save';
+      if (checked || url.pathname === '/connections' || url.pathname === '/connections/preset') {
+        if (checked) text(input, 'testModel');
+        const preset = checked ? 'provider' in input : url.pathname === '/connections/preset';
+        const save = modelSave.then(async () => {
+          if (!preset) return saveConnection(config, input as unknown as RelaySaveRequest, factory);
+          await savePresetKey(config, factory, input as unknown as PresetSaveRequest);
+          return { ok: true };
+        });
         modelSave = save.then(() => {}, () => {});
-        return json(response, 200, await save);
+        const saved = await save;
+        work.connectionsChanged();
+        return json(response, 200, saved);
       }
-      if (url.pathname === '/connections/preset') {
-        const provider = text(input, 'provider');
-        const presets = await factory.getModelPresets?.() ?? [];
-        const preset = presets.find(p => p.id === provider);
-        if (!preset) throw Error('未知的 Pi 提供商');
-        const save = modelSave.then(() => savePresetKey(config, provider, input, preset.models));
+      if (url.pathname === '/desktop-model') {
+        const select = modelSave.then(async () => work.selectDesktopModel(input as unknown as DesktopModelRequest, await desktopProviders(config, factory)));
+        modelSave = select.then(() => {}, () => {});
+        return json(response, 200, await select);
+      }
+      if (url.pathname === '/desktop-model/test') {
+        const model = { provider: text(input, 'provider'), id: text(input, 'id') };
+        if (!factory.testModel) throw Error('当前执行器不支持连接测试');
+        const test = factory.testModel.bind(factory);
+        const save = modelSave.then(async () => {
+          requireActiveModel(config.dataDir, model);
+          await test(model);
+          recordModelTest(config, model.provider, model.id);
+        });
         modelSave = save.catch(() => {});
         await save;
         return json(response, 200, { ok: true });
-      }
-      if (url.pathname === '/desktop-model' || url.pathname === '/desktop-model/test') {
-        const model = { provider: text(input, 'provider'), id: text(input, 'id') };
-        if (url.pathname.endsWith('/test')) {
-          if (!factory.testModel) throw Error('当前执行器不支持连接测试');
-          const test = factory.testModel.bind(factory);
-          const save = modelSave.then(async () => { await test(model); recordModelTest(config, model.provider, model.id); });
-          modelSave = save.catch(() => {});
-          await save;
-          return json(response, 200, { ok: true });
-        }
-        if (!(await desktopModels()).groups.some(g => g.provider === model.provider && g.models.some(m => m.id === model.id && m.available))) throw Error('模型不可用，请检查是否启用及其能力和凭据');
-        return json(response, 200, await work.selectDesktopModel(model, input.thinking === undefined ? undefined : text(input, 'thinking')));
       }
       if (url.pathname === '/skills/review') return json(response, 202, work.skills.request(text(input, 'sessionId'), true, input.focus === undefined ? '' : text(input, 'focus')));
       if (url.pathname === '/skills/settings') {
@@ -201,7 +266,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, { writeApproval: work.skills.writeApproval } satisfies SkillsSettings);
       }
       if (parts[0] === 'skills' && parts[1] === 'library' && parts.length === 4) {
-        if (parts[3] === 'restore') return json(response, 200, work.skills.library.restore(parts[2]!));
+        if (parts[3] === 'restore') return json(response, 200, work.skills.restore(parts[2]!));
         if (parts[3] === 'pin') {
           if (typeof input.pinned !== 'boolean') throw new Error('pinned 必须为布尔值');
           return json(response, 200, work.skills.library.pin(parts[2]!, input.pinned));
@@ -214,7 +279,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         if (input.method !== 'oauth' && input.method !== 'api_key') throw new Error('无效的登录方式');
         return json(response, 202, accounts.start(text(input, 'provider'), input.method));
       }
-      if (url.pathname === '/auth/cancel') return json(response, 200, accounts.cancel());
+      if (url.pathname === '/auth/cancel') return json(response, 200, accounts.cancel(text(input, 'flowId')));
       if (url.pathname === '/auth/logout') { await accounts.logout(text(input, 'provider')); return json(response, 200, { ok: true }); }
       if (url.pathname === '/auth/answer' || (parts[0] === 'sessions' && parts[2] === 'answer')) {
         if (input.value !== undefined && typeof input.value !== 'string' && typeof input.value !== 'boolean') throw new Error('交互答复必须为文字、布尔值或取消');
@@ -239,8 +304,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       }
       if (url.pathname === '/resources') {
         if (input.action === 'add' || input.action === 'install') {
-          const { status, message } = await resources.add(text(input, 'source'), input.action === 'add');
-          return json(response, status, input.action === 'install' ? { ...await resources.list(), message } : { message });
+          const { status, message, id, choose } = await resources.add(text(input, 'source'), input.action === 'add', undefined,
+            input.skills === undefined ? undefined : { commit: input.commit, skills: input.skills });
+          return json(response, status, input.action === 'install' ? { ...await resources.list(), message } : { message, ...(id ? { id } : {}), ...(choose ? { choose } : {}) });
         }
         if (input.action === 'check') return json(response, 200, await resources.check(text(input, 'id')));
         if (input.action === 'remove' || input.action === 'enable' || input.action === 'disable') {
@@ -250,16 +316,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         }
         throw new Error('未知资源操作。');
       }
-      const workspaceId = input.workspaceId === undefined ? undefined : text(input, 'workspaceId');
-      if (url.pathname === '/tasks') return json(response, 202, work.delegate(text(input, 'title'), text(input, 'goal'), workspaceId ? undefined : text(input, 'cwd'),
-        { workspaceId, attachments: input.attachments as string[] | undefined }));
-      if (parts[0] === 'sessions' && parts[1] && parts[2] === 'checkpoint') return json(response, 201, await work.checkpoint(parts[1]));
-      if (parts[0] === 'revisions' && parts[1] && parts[2] === 'apply') return json(response, 200, await work.applyRevision(parts[1]));
-      if (parts[0] === 'operations' && parts[1] && parts[2] === 'undo') return json(response, 200, await work.undoOperation(parts[1]));
-      if (parts[0] === 'operations' && parts[1] && parts[2] === 'recover') {
-        if (input.action !== 'finish' && input.action !== 'rollback') throw new Error('action 必须为 finish 或 rollback');
-        return json(response, 200, await work.recoverOperation(parts[1], input.action));
-      }
+      if (url.pathname === '/tasks') return json(response, 202, work.delegate(text(input, 'title'), text(input, 'goal'), text(input, 'cwd'),
+        { attachments: input.attachments as string[] | undefined }));
       if (url.pathname === '/messages') {
         const id = text(input, 'sessionId', work.companionId);
         if (input.mode !== undefined && input.mode !== 'steer' && input.mode !== 'followUp') throw new Error('mode 必须为 steer 或 followUp');
@@ -270,7 +328,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         const message = input.queuedRunId !== undefined ? { queuedRunId: text(input, 'queuedRunId') }
           : contextual?.prompt ?? text(input, 'text');
         if (input.attachments !== undefined && (!Array.isArray(input.attachments) || input.attachments.some((item: unknown) => typeof item !== 'string'))) throw new Error('attachments 必须为文件路径列表');
-        return json(response, 202, await work.send(id, message, input.mode, 'user', input.attachments, contextual && { ...contextual.message, attachments: input.attachments }));
+        const roomAction = id === work.companionId && typeof message === 'string' ? parseRoomAction(input.roomAction) : undefined;
+        return json(response, 202, await work.send(id, message, input.mode, 'user', input.attachments,
+          contextual && { ...contextual.message, attachments: input.attachments }, roomAction));
       }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'queue' && parts[3] && parts[4] === 'cancel') {
         work.cancelQueued(parts[1], parts[3]);
@@ -282,12 +342,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 202, { accepted: true, message: '已请求停止；最终状态以运行记录为准' });
       }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'resume') return json(response, 202, await work.resume(parts[1]));
-      if (url.pathname === '/model-config') {
-        const save = modelSave.then(() => updateModel(input as unknown as ModelSettings));
-        modelSave = save.catch(() => {});
-        await save;
-        return json(response, 200, await modelSettings());
-      }
       if (url.pathname === '/persona') {
         const custom = resolve(config.dataDir, 'persona.md');
         if (input.reset === true) { if (existsSync(custom)) unlinkSync(custom); }
@@ -301,101 +355,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       }
     }
     json(response, 404, { error: '接口不存在' });
-  }
-
-  async function updateModel(settings: ModelSettings) {
-    if (!['preset', 'openai-compatible', 'anthropic-compatible'].includes(settings.kind)) throw new Error('未知的服务商类型');
-    if (typeof settings.model !== 'string' || !settings.model.trim()) throw new Error('请填写模型名');
-    if (settings.apiKey !== undefined && typeof settings.apiKey !== 'string') throw new Error('API Key 必须为文本');
-    settings = { ...settings, apiKey: settings.apiKey?.trim() || undefined };
-    const saved = loadConfig(config.dataDir);
-    const savedKey = readApiKey(saved);
-    let next = modelFromSettings(saved.model, settings, config.dataDir);
-    const key = settings.apiKey ?? readApiKey({ ...saved, model: next });
-    const previous = describeModel(saved.model);
-    const sameConnection = previous.kind === settings.kind && previous.model === next.model && (settings.kind === 'preset'
-      ? previous.provider === next.provider : previous.baseUrl === settings.baseUrl?.trim() || previous.baseUrl === next.baseUrl);
-    if (sameConnection) {
-      if (key === savedKey) return;
-      // The desktop form exposes only a subset of a custom connection.
-      next = { ...saved.model, apiKeyFile: next.apiKeyFile };
-      delete next.apiKeyEnv;
-    }
-    await factory.checkModel?.(next);
-    saveModelConfig(config.dataDir, next, settings.apiKey);
-    if (isDeepStrictEqual(next, config.model) && key === activeKey) {
-      work.setModelWhenIdle(undefined);
-      return;
-    }
-    work.setModelWhenIdle(() => {
-      factory.setModelConnection?.(next, key);
-      config.model = next;
-      activeKey = key;
-    });
-  }
-
-  async function modelSettings() {
-    const saved = loadConfig(config.dataDir).model;
-    const key = Boolean(saved.apiKeyEnv && process.env[saved.apiKeyEnv]) || Boolean(saved.apiKeyFile && existsSync(resolve(config.dataDir, saved.apiKeyFile)));
-    return { pending: work.modelChangePending, current: { ...describeModel(saved), hasKey: key }, running: describeModel(config.model), presets: await factory.getModelPresets?.() ?? [] };
-  }
-
-  async function desktopModels(): Promise<DesktopModels> {
-    await modelSave;
-    const [catalog, matches, presets] = await Promise.all([
-      factory.getModels && work.models(work.companionId), factory.getRelayModelMatches?.(), factory.getModelPresets?.(),
-    ]);
-    const groups: DesktopModels['groups'] = [];
-    const book = readBook(config);
-    const connections = book.connections;
-    const remaining = new Map<string, Map<string, DesktopModel>>();
-    for (const model of catalog?.models ?? []) {
-      if (!remaining.has(model.provider)) remaining.set(model.provider, new Map());
-      remaining.get(model.provider)!.set(model.id, { ...model, match: 'configured', available: true });
-    }
-    const addGroup = (provider: string, name: string, models: DesktopModel[]) => {
-      groups.push({ provider, name, total: models.length, available: models.filter(m => m.available).length, models });
-    };
-    for (const connection of connections) {
-      const provider = connection.id, available = remaining.get(provider);
-      remaining.delete(provider);
-      if (connection.deleted) continue;
-      const metadata = new Map(matches?.filter(m => m.provider === provider).map(m => [m.id, m]));
-      const ids = new Set(connection.enabled ?? [...connection.discovered, ...connection.manual.map(m => m.id), ...metadata.keys(), ...available?.keys() ?? []]);
-      const models = [...ids].map(id => {
-        const model = available?.get(id), match = metadata.get(id);
-        return { provider, id, name: id, available: false, match: 'unmatched' as const, ...model, ...match };
-      });
-      addGroup(provider, connection.name, models);
-    }
-    for (const [provider, models] of remaining) {
-      const enabled = book.presets?.[provider]?.enabled;
-      addGroup(provider, presets?.find(p => p.id === provider)?.name ?? provider, [...models.values()].filter(m => !enabled || enabled.includes(m.id)));
-    }
-    const selected = catalog?.selected ?? groups.flatMap(g => g.models).find(m => m.available);
-    return { selected: selected && { provider: selected.provider, id: selected.id }, groups };
-  }
-
-  async function desktopProviders() {
-    await modelSave;
-    const book = readBook(config);
-    const [presets, available, matches] = await Promise.all([
-      factory.getModelPresets?.() ?? [], factory.getModels?.(), factory.getRelayModelMatches?.() ?? [],
-    ]);
-    const native = presets.map(p => {
-      const saved = Object.hasOwn(book.presets ?? {}, p.id) ? book.presets?.[p.id] : undefined;
-      const models = available?.models.filter(m => m.provider === p.id).map(m => m.id) ?? [];
-      const hasKey = Boolean(connectionKey(config, book, p.id));
-      const authenticated = p.authenticated || models.length > 0;
-      return { ...p, configured: !!saved || hasKey || authenticated, hasKey, authenticated,
-        enabled: saved?.enabled ?? models, manual: saved?.manual ?? [], tested: saved?.tested };
-    });
-    const relays = visibleConnections(config).map(c => ({
-      ...c,
-      enabled: c.enabled ?? [...new Set([...c.discovered, ...c.manual.map(m => m.id), ...(available?.models.filter(m => m.provider === c.id).map(m => m.id) ?? [])])],
-      matches: matches.filter(m => m.provider === c.id),
-    }));
-    return { native, relays };
   }
 
   // The running companion keeps the persona it started with; an edit applies from the next backend start.
@@ -416,7 +375,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   }
 
   async function withContext(context: MessageContext, said: string) {
-    const { task } = work.taskResult(context.taskId);
+    const { task } = work.companionTask(context.taskId);
     const step = context.step === undefined ? undefined : (await work.taskSteps(task.id)).steps[context.step];
     if (context.step !== undefined && !step) throw new Error('引用的步骤不存在');
     if (!said.trim() && context.step === undefined && !context.notes?.length) throw new Error('输入不能为空');
@@ -450,7 +409,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
   try {
-    const app = await startServer(config);
+    const app = await startServer(config, new PiFactory(config, { webAccess: true }));
     console.log(`Days with Miku 后台已启动（PID ${process.pid}，仅本机）。`);
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void app.close(); });
   } catch (error) {

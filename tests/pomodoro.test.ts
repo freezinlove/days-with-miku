@@ -25,14 +25,16 @@ test('default length, final work with no rest, multiple rounds and long rest at 
   try {
     assert.deepEqual(f.state().settings, { work: 25, rounds: 4, rest: 5,
       longEnabled: false, longEvery: 4, longRest: 15, sound: true, notifications: true });
-    assert.deepEqual([f.state().level, f.state().xp], [1, 0]);
+    assert.ok(!('level' in f.state()) && !('xp' in f.state()));
     assert.equal(f.state().totalMinutes, 115);
     f.command('start', { settings: { work: 1, rounds: 1 } });
     assert.equal(f.tick(60_000).transitioned, true);
     assert.equal(f.state().phase, undefined);
     assert.equal(f.state().todayMs, 60_000);
+    assert.equal(f.state().group, undefined);
     f.command('start', { settings: { rounds: 4, rest: 1, longEnabled: true, longEvery: 2, longRest: 2 } });
     assert.equal(f.state().totalMinutes, 8);
+    assert.equal(f.state().group?.workedMs, 0);
     for (const [ms, kind, round] of [
       [60_000, 'rest', 1], [60_000, 'work', 2], [60_000, 'longRest', 2],
       [120_000, 'work', 3], [60_000, 'rest', 3], [60_000, 'work', 4],
@@ -41,6 +43,7 @@ test('default length, final work with no rest, multiple rounds and long rest at 
       assert.equal(result.transitioned, true);
       assert.equal(result.state.phase?.kind, kind);
       assert.equal(result.state.phase?.round, round);
+      assert.equal(result.state.group?.workedMs, result.state.todayMs - 60_000);
     }
     assert.equal(f.tick(60_000).state.phase, undefined);
     assert.equal(f.state().todayMs, 300_000);
@@ -61,7 +64,6 @@ test('pause, resume, skip and end settle the same phase without crediting rest o
     f.command('resume');
     f.elapse(18_000);
     f.command('skip');
-    assert.equal(f.state().xp, 1);
     assert.equal(f.state().todayMs, 36_000);
     assert.equal(f.command('skip', { phaseId }).state.phase?.kind, 'rest');
     f.tick(20_000);
@@ -81,19 +83,19 @@ test('pause, resume, skip and end settle the same phase without crediting rest o
   } finally { f.close(); }
 });
 
-test('remainders cross groups and midnight, and one hour reaches Lv.2', () => {
+test('focus time carries across groups and splits at midnight without XP', () => {
   const f = fixture(new Date(2026, 11, 2, 23, 59, 33).getTime());
   try {
     for (let i = 0; i < 2; i++) {
       f.command('start', { settings: { work: 60, rounds: 1 } });
       f.elapse(18_000); f.command('end');
-      assert.equal(f.state().xp, i);
+      assert.equal(f.state().todayMs, i === 0 ? 18_000 : 9_000);
     }
     assert.equal(f.state().todayMs, 9_000);
     f.command('start', { settings: {} });
     f.elapse(3_564_000); f.command('end');
-    const { todayMs, level, xp } = f.state();
-    assert.deepEqual({ todayMs, level, xp }, { todayMs: 3_573_000, level: 2, xp: 0 });
+    assert.equal(f.state().todayMs, 3_573_000);
+    assert.ok(!('level' in f.state()) && !('xp' in f.state()));
   } finally { f.close(); }
 });
 
@@ -113,6 +115,8 @@ test('sleep, closing, a lost heartbeat and a backend restart preserve only confi
     f.elapse(5_000); f.restart();
     assert.equal(f.state().phase?.paused, true);
     assert.equal(f.state().phase?.id, saved.phase?.id);
+    assert.deepEqual(f.state().group, saved.group);
+    assert.equal(f.state().group?.workedMs, 7_000);
     assert.equal(f.state().phase?.remainingMs, saved.phase?.remainingMs);
     f.command('resume'); f.tick(20_000);
     assert.equal(f.state().phase?.paused, true);

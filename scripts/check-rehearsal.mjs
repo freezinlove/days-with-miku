@@ -5,7 +5,9 @@ import {sceneAssets} from './scene-assets.mjs';
 import {mock} from 'node:test';
 import {Object3D, Quaternion, Vector3} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {cameraPlayer, pose, trimRoute} from '../scene/camera.js';
 import {actionRoutes, performancePlayer} from '../scene/performance.js';
+import {Director} from '../web/director/director.js';
 
 const root=new URL('../',import.meta.url);
 const json=async path=>JSON.parse(await readFile(new URL(path,root),'utf8'));
@@ -13,6 +15,47 @@ const release=await json('scene-assets.lock.json');
 await sceneAssets();
 const path='scene-assets/'+release.bundle+'/';
 const meta=await json(path+'performance.json');
+// A panel may interrupt both a phone close-up and its return, without visiting main.
+{
+  const camera=new Object3D(), light={value:0};
+  const phone=trimRoute(meta.cameras['phone-camera-in']).poses;
+  pose(phone,1,camera);
+  const cam=cameraPlayer(camera,meta.cameras,light);
+  cam.set('phone');cam.update(12);
+  for(const [shot,frames] of [['portrait',6],['main',3],['portrait',30],['phone',24],['portrait',24],['main',30]]) {
+    const before=camera.position.clone(), rotation=camera.quaternion.clone();
+    cam.set(shot);cam.update(0);
+    assert.ok(camera.position.distanceTo(before)<1e-6 && camera.quaternion.angleTo(rotation)<.001);
+    cam.update(frames);
+    assert.equal(cam.state().arrived,frames>=24);
+    if(shot==='phone') assert.ok(camera.position.distanceTo(new Vector3(...phone.at(-1)))<1e-6);
+  }
+  assert.ok(camera.position.distanceTo(new Vector3(...phone[0]))<1e-6);
+  for (const source of ['main','phone']) {
+    cam.set(source); cam.update(90);
+    const start=camera.position.clone();
+    cam.set('portrait');
+    let elapsed=0, peak=0;
+    const points=[];
+    while (!cam.state().arrived && elapsed<36) {
+      const before=camera.quaternion.clone();
+      cam.update(.5); elapsed+=.5;
+      peak=Math.max(peak,before.angleTo(camera.quaternion)*60*180/Math.PI);
+      points.push(camera.position.clone());
+    }
+    const axis=camera.position.clone().sub(start).normalize();
+    const bow=Math.max(...points.map(p=>p.sub(start).cross(axis).length()));
+    assert.ok(bow>.02 && peak<85,source+' to portrait should arc without a whip pan');
+    assert.ok(source==='main' ? elapsed>=26 && elapsed<=31 : elapsed>=20 && elapsed<=24);
+    cam.set(source); cam.update(9);
+    const before=camera.position.clone();
+    cam.update(.5);
+    const at=camera.position.clone(), incoming=at.clone().sub(before);
+    cam.set('portrait'); cam.update(.05);
+    assert.ok(camera.position.clone().sub(at).dot(incoming)>0,'a reversal starts with the incoming velocity');
+    cam.update(35);
+  }
+}
 async function glb(name){
   const bytes=await readFile(new URL(path+name+'.glb',root));
   return new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'');
@@ -218,7 +261,12 @@ assert.equal(player.state().action,'seated-idle');
 frame(.25);
 assert.equal(player.state().action,'idle-to-phone');
 const beforePush=cameras.length;
-frame(meta.clips['idle-to-phone'].readingFrame-1);
+const pickup=meta.clips['idle-to-phone'];
+frame(pickup.cameraFrame-2);
+assert.ok(player.state().phonePushInMs>0 && cameras.length===beforePush);
+frame(2);
+assert.ok(player.state().phonePushInMs<0);
+frame(pickup.readingFrame-pickup.cameraFrame-1);
 assert.equal(player.state().action,'phone-reading');
 assert.deepEqual(cameras.slice(beforePush),['phone']);
 until('phone-reading');
@@ -349,3 +397,48 @@ const tipTravel=tips.map((tip,i)=>1000*tip.getWorldPosition(new Vector3()).dista
 assert(tipTravel.every(mm=>mm<0.05),'Ponytail jumped at the phone-to-keyboard handoff (mm): '+tipTravel.join(' / '));
 console.log('Ponytail displacement across the last 0.001 frame of the phone handoff (world mm, left/right):',
   tipTravel.map(mm=>mm.toFixed(4)).join(' / '));
+
+// Exercise the same clocks as the minimized desktop with the shipped rig.
+{
+  const live=await glb('performer'), camera=new Object3D();
+  const cam=cameraPlayer(camera,meta.cameras,{value:0});
+  const actor=performancePlayer(live,meta,preset,props,cam.set,messages,()=>{},()=>{},{start:'startup-greeting'});
+  actor.skipGreeting();
+  const stage={
+    state:()=>({...actor.state(),camera:cam.state()}), perform:actor.trigger,
+    reply:actor.setReply,followPhone:actor.setFollow,shot:cam.set,
+    elapse:ms=>actor.tick(ms/1000,cam.elapse),
+  };
+  const d=new Director({random:()=>.5});
+  const start=new Date(2026,11,14,12).getTime();
+  const facts={hour:12,workers:0,userSendAt:start,chatOpen:true,companionRunning:true};
+  d.direct(stage,{...facts,now:start});
+  d.elapse(stage,start+3500);
+  assert.equal(actor.state().action,'idle-to-phone');
+  assert.equal(cam.state().target,'phone');
+  assert.equal(cam.state().frame,Math.round(1+actor.state().frame-meta.clips['idle-to-phone'].cameraFrame),
+    'the push only advances after its cue');
+  d.direct(stage,{...facts,now:start+3500,companionRunning:false,workers:1});
+  d.elapse(stage,start+63500);
+  actor.sample();
+  assert.equal(actor.state().action,'typing');
+  assert.equal(cam.state().target,'main');
+  assert.ok(cam.state().arrived);
+  d.direct(stage,{...facts,now:start+63500,companionRunning:false});
+  d.elapse(stage,start+120000);
+  assert.equal(actor.state().action,'seated-idle');
+  const prior=live.scene.getObjectByName('頭').quaternion.clone();
+  d.elapse(stage,start+600000);
+  assert.equal(actor.state().action,'handheld-play');
+  assert.ok(live.scene.getObjectByName('頭').quaternion.equals(prior),'offscreen time must not sample poses');
+  actor.sample();
+  assert.ok(!live.scene.getObjectByName('頭').quaternion.equals(prior));
+  d.elapse(stage,start+1320000);
+  assert.equal(actor.state().action,'seated-idle');
+  d.elapse(stage,start+1800000);
+  assert.equal(actor.state().action,'handheld-play');
+  d.direct(stage,{...facts,now:start+1800000,userSendAt:start+1800000});
+  d.elapse(stage,start+1801000);
+  assert.equal(actor.state().action,'handheld-message','a recent incoming message survives a long absence');
+  console.log('Verified offscreen phone cue, delegation, idle life and a new arrival after 30 minutes.');
+}

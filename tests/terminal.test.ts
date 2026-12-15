@@ -10,8 +10,7 @@ import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
 import type { Snapshot } from '../src/protocol.js';
 import { openTerminal } from '../src/terminal/index.js';
-import { ControlledFactory, legacyWorkspace, temporary, until } from './helpers.js';
-import { WorkspaceManager } from '../src/workspace/index.js';
+import { ControlledFactory, temporary, until } from './helpers.js';
 import type { ExecutionFactory, InteractionAnswer } from '../src/harness/index.js';
 
 // Real Pi rendering/input components on a virtual terminal. No real model or OS IME.
@@ -150,11 +149,11 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     const lastUser = JSON.stringify(input.messages.findLast((m: Packet) => m.role === 'user'));
     if (lastUser.includes('PRIVATE_GOAL')) { worker = response; return; }
     if (lastUser.includes('补充一句')) { answer(response, '记下了蓝色。'); return; }
-    if (lastUser.includes('工作有更新') && userFirst) { answer(response, '检查完成。'); return; }
-    if (input.messages.at(-1).role === 'user' && !lastUser.includes('工作有更新')) {
-      answer(response, { name: 'work_delegate', args: { title: '检查配色', goal: 'PRIVATE_GOAL', cwd } }); return;
+    if (lastUser.includes('任务结束：') && userFirst) { answer(response, '检查完成。'); return; }
+    if (input.messages.at(-1).role === 'user' && !lastUser.includes('任务结束：')) {
+      answer(response, { name: 'task_start', args: { title: '检查配色', brief: 'PRIVATE_GOAL', cwd } }); return;
     }
-    if (!userFirst && !lastUser.includes('工作有更新')) { answer(response, '我来看看。'); return; }
+    if (!userFirst && !lastUser.includes('任务结束：')) { answer(response, '我来看看。'); return; }
     main = response;
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     response.write('data: ' + JSON.stringify({ id: 'stub', choices: [{ index: 0, delta: { role: 'assistant', content: '先前的答复。' }, finish_reason: null }] }) + '\n\n');
@@ -170,7 +169,7 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     await until(() => !!worker, 20000);
     if (!userFirst) answer(worker!, 'PRIVATE_RESULT');
     await until(() => !!main && screen(app!).includes('先前的答复。'), 10000);
-    terminal.send('补充一句，用蓝色');
+    terminal.send('/steer 补充一句，用蓝色');
     await until(() => app!.state.latest()?.directives.includes('补充一句，用蓝色') === true);
     if (userFirst) {
       answer(worker!, 'PRIVATE_RESULT');
@@ -187,7 +186,7 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
         assert.equal(text.split(message).length - 1, 1, text);
         assert.ok(text.indexOf(message) > previous, text); previous = text.indexOf(message);
       }
-      assert.doesNotMatch(text, /PRIVATE_GOAL|PRIVATE_RESULT|work_delegate|结果已送达|排队|待发送|后台更新/);
+      assert.doesNotMatch(text, /PRIVATE_GOAL|PRIVATE_RESULT|task_start|结果已送达|排队|待发送|后台更新/);
     };
     check(screen(app));
     const runs = backend.work.snapshot().runs;
@@ -202,7 +201,7 @@ for (const userFirst of [true, false]) test(`TUI + Pi: ${userFirst ? 'user steer
     check(screen(app));
     await until(() => app!.state.connected);
     reopened.send('/history');
-    await until(() => screen(app!).includes('会话历史') && screen(app!).includes('工作有更新：'));
+    await until(() => screen(app!).includes('会话历史') && screen(app!).includes('任务结束：'));
   } finally { main?.destroy(); worker?.destroy(); await app?.close(); await backend.close(); await f.close(); }
 });
 
@@ -219,7 +218,7 @@ test('worker reports reach main in full while TUI shows its reply and keeps the 
     await until(() => screen(app!).includes('收到更新'));
     assert.doesNotMatch(screen(app), /Worker 结果已送达主 Agent|后台更新/);
     assert.doesNotMatch(screen(app), /WORKER_ORIGINAL_REPORT/);
-    assert.match(factory.inputs.find(item => item.text.startsWith('工作有更新：'))!.text, /WORKER_ORIGINAL_REPORT/);
+    assert.match(factory.inputs.find(item => item.text.startsWith('任务结束：'))!.text, /WORKER_ORIGINAL_REPORT/);
     terminal.key('\x1b[15~'); terminal.key('\r');
     assert.match(screen(app), /WORKER_ORIGINAL_REPORT/);
   } finally { await app?.close(); await backend.close(); tmp.cleanup(); }
@@ -467,51 +466,13 @@ test('TUI queues next-turn input, continues a returned worker and shows direct r
     assert.match(screen(app), /已经修改 note.md/);
     assert.equal(readFileSync(join(config.workspace, 'note.md'), 'utf8'), '直接生效');
     assert.ok(!('files' in app.state.snapshot));
-    terminal.key('\x1b');
-    terminal.send('/deliveries');
-    await until(() => screen(app!).includes('暂无历史副本'));
-    assert.match(screen(app), /新任务直接修改项目文件/);
-  } finally { await app?.close(); await backend.close(); tmp.cleanup(); }
-});
-
-test('TUI loads legacy records separately and preserves apply/undo without putting files into conversation snapshots', async () => {
-  const tmp = temporary(), factory = new ControlledFactory();
-  const config = { ...loadConfig(tmp.dir('state')), workspace: tmp.dir('project') };
-  writeFileSync(join(config.workspace, 'note.txt'), 'original');
-  const copy = await legacyWorkspace(config.dataDir, config.workspace, '历史改动');
-  writeFileSync(join(copy.cwd, 'note.txt'), 'old candidate');
-  const legacy = new WorkspaceManager(config.dataDir);
-  try { await legacy.checkpoint(copy.id); } finally { await legacy.close(); }
-  const backend = await startServer(config, factory), terminal = new TestTerminal();
-  let app: App | undefined;
-  try {
-    app = await openTerminal({ dataDir: config.dataDir, terminal });
-    await until(() => app!.state.connected);
-    assert.ok(!('files' in app.state.snapshot));
-    terminal.send('/deliveries');
-    await until(() => screen(app!).includes('历史改动'));
-    terminal.key('\r');
-    terminal.key('\x1b[B'); // info, revision
-    terminal.key('\r');
-    await until(() => screen(app!).includes('应用到原项目'));
-    terminal.key('\x1b[B'); terminal.key('\r');
-    await until(() => app!.state.notice.includes('文件版本已应用'));
-    assert.equal(readFileSync(join(config.workspace, 'note.txt'), 'utf8'), 'old candidate');
-    terminal.send('/deliveries');
-    await until(() => screen(app!).includes('有已应用版本'));
-    terminal.key('\r');
-    terminal.key('\x1b[B'); // info, undo
-    terminal.key('\r');
-    await until(() => app!.state.notice.includes('文件操作已撤回'));
-    assert.equal(readFileSync(join(config.workspace, 'note.txt'), 'utf8'), 'original');
-    assert.ok(!('files' in app.state.snapshot));
   } finally { await app?.close(); await backend.close(); tmp.cleanup(); }
 });
 
 test('user can request review, inspect the actual skill diff, return to approve, and undo from the TUI', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), terminal = new TestTerminal();
   config.skills!.write_approval = true;
-  const path = join(tmp.dir('state/pi/skills/delivery'), 'SKILL.md');
+  const path = join(tmp.dir('state/pi/miku-skills/delivery'), 'SKILL.md');
   const original = '---\nname: delivery\ndescription: Verify deliverables.\n---\nReopen the file.\n';
   writeFileSync(path, original);
   const factory = new ControlledFactory();

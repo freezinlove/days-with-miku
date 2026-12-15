@@ -56,8 +56,8 @@ function within(root: string, path: string) {
 export class Curator {
   private readonly root: string;
   private readonly archive: string;
-  constructor(private db: DatabaseSync, dataDir: string, private changed: () => void, private now: () => number) {
-    this.root = resolve(dataDir, 'pi', 'skills');
+  constructor(private db: DatabaseSync, root: string, private changed: () => void, private now: () => number) {
+    this.root = root;
     this.archive = join(this.root, '.archive');
     db.exec(`
       CREATE TABLE IF NOT EXISTS skill_activity (
@@ -137,6 +137,7 @@ export class Curator {
     const entries = this.active().map(skill => this.activeEntry(skill));
     const archived = this.db.prepare('SELECT * FROM skill_activity WHERE archivedAt IS NOT NULL').all() as unknown as Activity[];
     for (const row of archived) {
+      if (!within(this.root, row.path)) continue;
       let skill: Manifest = { name: row.name, path: row.archivePath ?? row.path };
       try { skill = this.archivedManifest(row); } catch { /* Keep the record visible if its files are unavailable. */ }
       entries.push(this.entry(skill, row));

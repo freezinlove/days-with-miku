@@ -1,0 +1,13 @@
+(node:26916) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ 连续四轮专注，中间乱点跳过和暂停 (31570.8257ms)
+ℹ 05-four-focus-rounds: user=0, reply=0, musing=0, items=2, greeting=1, focus-start=1, focus-rest=1, focus-end=1, worker-report=0, own-start=5, own-end=5, here=1, away=0, pomodoro=10; shortest gap=664s
+ℹ <temp>
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 34736.8015

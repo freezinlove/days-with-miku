@@ -80,6 +80,8 @@ function loopPhaseLayer(mixer, sourceTracks, targetTracks) {
 export function performancePlayer(model, meta, preset, props, onCamera, messages, popBubble, tickBubble, {start='typing'}={}) {
   const mixer=new T.AnimationMixer(model.scene);
   const edges=meta.phone.sequence, enter=meta.phone.entry.typing;
+  const push=meta.phone.camera.push.trigger;
+  const pushFrame=key=>key===push.clip ? push.localFrame : meta.clips[key].cameraFrame;
   const defaults={bodyBlendFrames:preset.bodyAndAccessories.body.durationSeconds*fps,
     accessoryBlendFrames:preset.bodyAndAccessories.accessories.durationSeconds*fps};
   const masks=new Set(meta.phone.clips['phone-reply'].mask);
@@ -216,7 +218,7 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       a.setEffectiveWeight(type==='torso'?torso:type==='hair'?hair:type==='thumbs'?body*(1-replyWeight):body);
     }
   }
-  function step(dt) {
+  function step(dt,samplePose=true) {
     const old=current.frame;
     current.frame+=dt; age+=dt;
     if (previous) previous.frame+=dt;
@@ -230,9 +232,8 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
         pendingMessage=null;
       }
     } else {
-      const push=meta.phone.camera.push.trigger;
-      const pushFrame=key===push.clip?push.localFrame:meta.clips[key].cameraFrame;
-      if(old<pushFrame && f>=pushFrame && follow)onCamera('phone');
+      const cue=pushFrame(key);
+      if(old<cue && f>=cue && follow)onCamera('phone');
       if(handoff && f>=handoff.at-1e-7)goto(handoff.key,handoff.rule,handoff.frame);
     }
     const w=previous?smooth((age-(blend.bodyDelay||0))/blend.bodyBlendFrames):1;
@@ -250,11 +251,18 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       else if (a?.length) h=Math.min(h,sample(a,local(current,true)));
       else if(b?.length) h=1-sample(b,local(previous,true));
     }
-    for (const actions of parts.values()) for (const a of Object.values(actions)) a.enabled=false;
     const replying=reply && current.key==='phone-reading';
     const release=isPutdown(current.key)?edges.readingToPutdown.activeReplyFadeOutFrames:edges.reply.exitFrames;
     replyWeight=T.MathUtils.clamp(replyWeight+(replying?dt/edges.reply.enterFrames:-dt/release),0,1);
     if (replyWeight>0) replyFrame+=dt; else replyFrame=1;
+    if(samplePose)sample(w,h,torso);
+    if (previous && w>=.999999 && h>=.999999 && torso>=.999999) {
+      if(entryLayer)entryLayer(0,0,0);
+      entryLayer=null;previous=null;
+    }
+  }
+  function sample(w,h,torso){
+    for (const actions of parts.values()) for (const a of Object.values(actions)) a.enabled=false;
     const coreWeight=entryLayer?w:torso;
     if (previous) apply(previous,1-w,1-h,1-coreWeight);
     apply(current,w,h,coreWeight);
@@ -316,10 +324,6 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     } else {props.yawn.position.set(0,0,0);props.yawn.quaternion.identity();}
     props.greeting?.(current.key==='startup-greeting'?local(current):previous?.key==='startup-greeting'?local(previous):0,
       current.key==='startup-greeting'?w:1-w);
-    if (previous && w>=.999999 && h>=.999999 && torso>=.999999) {
-      if(entryLayer)entryLayer(0,0,0);
-      entryLayer=null;previous=null;
-    }
   }
   const ready=()=>!!actionRoutes[current.key] && !previous && !pendingMessage;
   const sway={...defaults,torsoFrames:15};
@@ -334,22 +338,28 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
     // Carry the first second of breathing, then release it by the authored glance at frame 82.
     'sleep-message':{...defaults,bodyBlendFrames:18,referencePhase:1,torsoHold:30,torsoFrames:51},
     'handheld-pickup':{...defaults,bodyBlendFrames:30},'handheld-dock':{...defaults,bodyBlendFrames:12}};
-  function fire(edge) {
+  // quiet: she reaches for the phone herself, so no message bubble and no reaction delay.
+  function fire(edge, quiet=false) {
     const source=current.key;
     scheduled=null;
     destination=edge.to;
     lastExit={source,edge:edge.id,label:edge.label,frame:local(current),period:meta.clips[source].period};
     reply=false;
     if(bases[source]===edge.clip) {
-      popBubble();
       const key=source==='seated-idle' && destination==='phone-reading'?meta.phone.entry.idle.reaction:edge.clip;
-      pendingMessage={key,left:messages.bubbleExpandedFrame-1+messages.reactionDelaySeconds*fps};
+      if(quiet) {
+        if(source==='handheld-play')playPhase=local(current);
+        goto(key,entryRules[key]||defaults);
+      } else {
+        popBubble();
+        pendingMessage={key,left:messages.bubbleExpandedFrame-1+messages.reactionDelaySeconds*fps};
+      }
     } else {
       const key=edge.clip==='phone-putdown' && destination==='seated-idle'?edges.putdownToIdle.clip||edge.clip:edge.clip;
       goto(key,entryRules[edge.clip]||defaults);
     }
   }
-  function trigger(id,random=false) {
+  function trigger(id,random=false,quiet=false) {
     if(!ready())return false;
     const edge=actionRoutes[current.key].find(option=>option.id===id);
     if(!edge)return false;
@@ -359,26 +369,40 @@ export function performancePlayer(model, meta, preset, props, onCamera, messages
       const wait=(frame-local(current)+period)%period;
       if(wait>1e-7){scheduled={edge,frame,due:current.frame+wait};return true;}
     }
-    fire(edge);
+    fire(edge,quiet);
     return true;
   }
   if(start==='startup-greeting'){current={key:start,frame:1};destination='seated-idle';handoff=nextHandoff(start);}
+  // While offscreen, split only at cues and handoffs. The camera gets the time
+  // before a cue under its old target, and only the remainder under its new one.
+  function advance(seconds,moveCamera){
+    let frames=seconds*fps;
+    while(frames>1e-7){
+      const cue=pushFrame(current.key);
+      const n=Math.min(frames,moveCamera?Infinity:1,scheduled?scheduled.due-current.frame:Infinity,
+        pendingMessage?.left??Infinity,handoff?handoff.at-current.frame:Infinity,
+        moveCamera && cue>current.frame ? cue-current.frame : Infinity);
+      moveCamera?.(n);
+      tickBubble(n/fps);step(n,!moveCamera);frames-=n;
+      if(scheduled && current.frame>=scheduled.due-1e-7)fire(scheduled.edge);
+    }
+  }
   step(0);
   return {
-    tick(seconds){
-      let frames=seconds*fps;
-      while(frames>1e-7){
-        const n=Math.min(frames,1,scheduled?scheduled.due-current.frame:Infinity,
-          pendingMessage?.left??Infinity,handoff?handoff.at-current.frame:Infinity);
-        tickBubble(n/fps);step(n);frames-=n;
-        if(scheduled && current.frame>=scheduled.due-1e-7)fire(scheduled.edge);
-      }
+    tick:advance,
+    sample:()=>step(0),
+    skipGreeting(){
+      if(current.key!=='startup-greeting')return;
+      current={key:handoff.key,frame:handoff.frame};
+      handoff=null;previous=null;age=0;
+      step(0);
     },
     trigger, cancel(){scheduled=null;},
     toggleReply(){if(ready() && current.key==='phone-reading') reply=!reply;},
     setReply(value){reply=!!value;},
     setFollow(value){follow=value;},
     state:()=>({action:current.key,frame:local(current),period:meta.clips[current.key].period,destination,reply,follow,
+      phonePushInMs:pushFrame(current.key)==null ? undefined : (pushFrame(current.key)-current.frame)*1000/fps,
       ready:ready(),pending:pendingMessage?.key||null,lastExit,
       scheduled:scheduled?{edge:scheduled.edge.id,label:scheduled.edge.label,frame:scheduled.frame}:null}),
   };

@@ -10,9 +10,12 @@ import { PiSessionFactory } from './pi.js';
 
 type OpenOptions = Parameters<ExecutionFactory['open']>[0];
 export type ProcessRequest = { id: number; method: 'open' | 'run' | 'steer' | 'abort' | 'dispose' | 'inspect' | 'compact' | 'fork' | 'answer' | 'title' | 'tidy' | 'cancelMaintenance' | 'reviewSkills'; args: unknown[] };
+export type WorkCall = { type: 'about-you'; text: string; expected: string }
+  | { type: 'companion-inputs'; through?: string }
+  | { type: 'tool'; name: string; args: Record<string, unknown> };
 export type ProcessMessage = { type: 'response'; id: number; value?: unknown; error?: string }
   | { type: 'event'; event: HarnessEvent }
-  | { type: 'tool'; id: number; name: string; args: Record<string, unknown> };
+  | (WorkCall & { id: number });
 
 // One process per live session. Product queues and state remain entirely in work.
 class SessionProcess {
@@ -57,10 +60,21 @@ class SessionProcess {
       const pending = this.pending.get(message.id); this.pending.delete(message.id);
       if (message.error) pending?.reject(new Error(message.error)); else pending?.resolve(message.value);
     } else if (message.type === 'event') this.options.onEvent(message.event);
-    else if (message.type === 'tool') {
-      const tool = this.options.tools?.find(tool => tool.name === message.name);
+    else {
       let value: unknown, error: string | undefined;
-      try { if (!tool) throw new Error('当前会话没有此产品工具'); value = await tool.execute(message.args); }
+      try {
+        if (message.type === 'companion-inputs') {
+          if (!this.options.companionInputs) throw new Error('当前会话不能读取主聊原话');
+          value = await this.options.companionInputs(message.through);
+        } else if (message.type === 'about-you') {
+          if (!this.options.memoryReview || !this.options.aboutYou) throw new Error('当前会话不能修改关于你的手记');
+          await this.options.aboutYou.save(message.text, message.expected);
+        } else {
+          const tool = this.options.tools?.find(tool => tool.name === message.name);
+          if (!tool) throw new Error('当前会话没有此产品工具');
+          value = await tool.execute(message.args);
+        }
+      }
       catch (e) { error = redactError(e, this.config, this.apiKey); }
       if (this.child.connected) this.child.send({ type: 'tool-result', id: message.id, value, error }, () => {});
     }
@@ -77,16 +91,18 @@ class SessionProcess {
     });
   }
 
-  async open(options: OpenOptions, config: AppConfig, key?: string): Promise<ExecutionSession> {
+  async open(options: OpenOptions, config: AppConfig, key: string | undefined, webAccess: boolean): Promise<ExecutionSession> {
     this.config = config;
     this.apiKey = key;
     this.options = options;
-    const { onEvent: _onEvent, tools, ...rest } = options;
+    const { onEvent: _onEvent, tools, aboutYou, companionInputs, ...rest } = options;
     const { ref } = await this.request<Pick<ExecutionSession, 'ref'>>('open', config, { ...rest,
-      tools: tools?.map(({ execute: _execute, ...tool }) => tool) }, key);
+      aboutYou: aboutYou && { text: aboutYou.text },
+      hasCompanionInputs: !!companionInputs,
+      tools: tools?.map(({ execute: _execute, ...tool }) => tool) }, key, webAccess);
     this.opened = true;
     return {
-      ref, reviewSkills: () => this.request<SkillResource[]>('reviewSkills'), run: (text, attachments) => this.execute('run', text, attachments),
+      ref, reviewSkills: () => this.request<SkillResource[]>('reviewSkills'), run: (text, attachments, environment) => this.execute('run', text, attachments, environment),
       generateTitle: text => this.request<string | undefined>('title', text),
       tidy: () => this.request<boolean>('tidy'),
       cancelMaintenance: () => { void this.request('cancelMaintenance').catch(() => {}); },
@@ -117,7 +133,14 @@ class SessionProcess {
     if (!pid) { this.child.kill(); return; }
     if (process.platform === 'win32') {
       await promisify(execFile)(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
-        .catch(error => { if (this.child.exitCode === null && this.child.signalCode === null) throw error; });
+        .catch(error => {
+          // Windows can deny process-tree enumeration even for an owned child.
+          // Still stop the known Pi process so a blocked extension cannot hang shutdown.
+          if (this.child.exitCode !== null || this.child.signalCode !== null || this.child.kill('SIGKILL')) return;
+          // Both can fail when Pi has already exited and Node has not delivered its exit event yet.
+          try { process.kill(pid, 0); } catch { return; }
+          throw error;
+        });
     } else { try { process.kill(-pid, 'SIGKILL'); } catch { this.child.kill('SIGKILL'); } }
     await this.exited;
   }
@@ -135,19 +158,15 @@ class SessionProcess {
 export class PiFactory implements ExecutionFactory {
   private readonly sessions = new Map<string, SessionProcess>();
   private readonly catalog: PiSessionFactory;
-  private apiKey: string | undefined;
-  constructor(private config: AppConfig) {
+  private readonly apiKey: string | undefined;
+  readonly webAccess: boolean;
+  constructor(private readonly config: AppConfig, { webAccess = false } = {}) {
+    this.webAccess = webAccess;
     this.apiKey = readApiKey(config);
     this.catalog = new PiSessionFactory(config, this.apiKey);
   }
-  setModelConnection(model: AppConfig['model'], key: string | undefined) {
-    this.catalog.setModelConnection(model, key);
-    this.config = { ...this.config, model };
-    this.apiKey = key;
-  }
   getModels(currentThinking?: string) { return this.catalog.getModels(currentThinking); }
-  getRelayModelMatches(draft?: { api: string; ids: string[] }) { return this.catalog.getRelayModelMatches(draft); }
-  testModel(selection: Parameters<PiSessionFactory['testModel']>[0]) { return this.catalog.testModel(selection); }
+  testModel(...args: Parameters<PiSessionFactory['testModel']>) { return this.catalog.testModel(...args); }
   getLoginProviders() { return this.catalog.getLoginProviders(); }
   login(...args: Parameters<PiSessionFactory['login']>) { return this.catalog.login(...args); }
   logout(provider: string) { return this.catalog.logout(provider); }
@@ -158,7 +177,7 @@ export class PiFactory implements ExecutionFactory {
       const created = child;
       void child.exited.then(() => { if (this.sessions.get(options.id) === created) this.sessions.delete(options.id); });
     }
-    try { return await child.open(options, this.config, this.apiKey); }
+    try { return await child.open(options, this.config, this.apiKey, this.webAccess); }
     catch (error) { await child.close(); this.sessions.delete(options.id); throw error; }
   }
   async stop(id: string) { await this.sessions.get(id)?.abort(); }
@@ -172,8 +191,8 @@ export class PiFactory implements ExecutionFactory {
   }
   readHistory(ref: string) { return readFile(ref, 'utf8'); }
   readEvidence(...args: Parameters<PiSessionFactory['readEvidence']>) { return this.catalog.readEvidence(...args); }
+  readChat(ref: string) { return this.catalog.readChat(ref); }
   readEntries(ref: string, displayWorkUpdates?: boolean) { return this.catalog.readEntries(ref, displayWorkUpdates); }
-  readSteps(ref: string) { return this.catalog.readSteps(ref); }
+  readSteps(...args: Parameters<NonNullable<ExecutionFactory['readSteps']>>) { return this.catalog.readSteps(...args); }
   getModelPresets() { return this.catalog.getModelPresets(); }
-  checkModel(model: AppConfig['model']) { return this.catalog.checkModel(model); }
 }

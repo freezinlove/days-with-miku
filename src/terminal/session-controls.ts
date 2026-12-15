@@ -14,15 +14,17 @@ export async function login(dataDir: string, view: TerminalView, disposed: () =>
     if (!method || disposed()) return;
     state = await request<LoginState>(dataDir, '/auth/login', { provider, method });
   }
+  const flowId = state.flowId;
   let waiting: ReturnType<TerminalView['show']> | undefined, shown = '';
   while (!disposed()) {
+    if (state.flowId !== flowId) return;
     if (state.status !== 'running') { view.show(state.status === 'done' ? '登录完成' : '登录未完成', state.error ?? '凭据已保存到共享 Pi 目录。使用 /model 选择模型。'); return; }
-    if (waiting && !waiting.isOpen()) { await request(dataDir, '/auth/cancel', {}); return; }
+    if (waiting && !waiting.isOpen()) { await request(dataDir, '/auth/cancel', { flowId }); return; }
     if (state.request) {
       waiting = undefined;
       const value = await view.interact({ ...state.request, message: [...state.messages, state.request.message].filter(Boolean).join('\n') });
       if (disposed()) return;
-      state = await request<LoginState>(dataDir, value === undefined ? '/auth/cancel' : '/auth/answer', value === undefined ? {} : { id: state.request.id, value });
+      state = await request<LoginState>(dataDir, value === undefined ? '/auth/cancel' : '/auth/answer', value === undefined ? { flowId } : { id: state.request.id, value });
     } else {
       const content = state.messages.join('\n\n') || '正在等待服务商响应。';
       if (!waiting || content !== shown) { waiting = view.show('全局登录 · Esc 取消', content); shown = content; }

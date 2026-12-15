@@ -10,8 +10,146 @@ import { PiFactory, PiResources } from '../src/harness/index.js';
 import { WorkService } from '../src/work/index.js';
 import { request } from '../src/client.js';
 import { startServer } from '../src/server.js';
-import type { McpCheck, ResourceInfo } from '../src/protocol.js';
-import { ControlledFactory, temporary, until } from './helpers.js';
+import type { McpCheck, ResourceImportSources, ResourceInfo } from '../src/protocol.js';
+import { ControlledFactory, temporary, until, workClock } from './helpers.js';
+import { answer, fixture } from './model-fixture.js';
+
+test('manual Skill changes reach the next turn only, coalesce and leave other turns and automatic reviews alone', { timeout: 45000 }, async () => {
+  const clock = workClock();
+  let held: ServerResponse | undefined;
+  const f = await fixture({}, (packet, res) => {
+    if (JSON.stringify(packet.messages.at(-1)).includes('HOLD_THIS_TURN')) held = res;
+    else answer(res, 'ok');
+  });
+  const data = f.config.dataDir, starts = join(f.tmp.root, 'starts.log');
+  writeFileSync(join(f.tmp.dir('state/pi/extensions'), 'count.js'), `import {appendFileSync} from 'node:fs';
+    export default pi => { pi.on('session_start', () => { appendFileSync(${JSON.stringify(starts)}, '1'); }); };`);
+  const app = await startServer(f.config, new PiFactory(f.config), clock.now);
+  const work = app.work, main = work.companionId;
+  work.setOwnTimeLevel('off');
+  const chat = async (input: string) => {
+    const index = f.requests.length;
+    const receipt = await work.send(main, input);
+    clock.tick(work); await work.wait(main);
+    assert.equal(work.getRun(receipt.runId).status, 'returned', work.getRun(receipt.runId).error);
+    assert.equal(f.requests.length, index + 1);
+    return JSON.stringify(f.requests[index]!.messages[0]);
+  };
+  const manifest = (name: string) => `---\nname: ${name}\ndescription: METHOD_${name}\n---\nPRIVATE_BODY\n`;
+  const add = async (name: string) => {
+    const source = f.tmp.dir('local/' + name);
+    writeFileSync(join(source, 'SKILL.md'), manifest(name));
+    await request(data, '/resources', { action: 'add', source });
+  };
+  try {
+    const first = await work.send(main, 'HOLD_THIS_TURN');
+    clock.tick(work);
+    await until(() => !!held, 15000);
+    const ref = work.getSession(main).ref;
+    await add('one'); await add('two');
+    assert.equal(readFileSync(starts, 'utf8'), '1');
+    answer(held!, 'ok');
+    await work.wait(main);
+    assert.equal(work.getRun(first.runId).status, 'returned');
+    assert.doesNotMatch(JSON.stringify(f.requests[0]!.messages[0]), /METHOD_/);
+    const updated = await chat('after import');
+    assert.match(updated, /METHOD_one/); assert.match(updated, /METHOD_two/);
+    assert.doesNotMatch(updated, /PRIVATE_BODY/);
+    assert.equal(await chat('unchanged'), updated);
+    assert.equal(readFileSync(starts, 'utf8'), '11');
+    const id = (await request<ResourceInfo>(data, '/resources')).items.find(i => i.name === 'one')!.id;
+    for (const action of ['disable', 'enable', 'remove']) {
+      await request(data, '/resources', { action, id });
+      const prompt = await chat(action);
+      assert.equal(prompt.includes('METHOD_one'), action === 'enable');
+      assert.match(prompt, /METHOD_two/);
+    }
+    const source = work.createSession('user', 'source', f.cwd), candidates = work.skills.candidates;
+    const make = (name: string) => candidates.stage(name, 'test', { sessionId: source.id, title: source.title, runIds: [] },
+      [{path: join(f.pi,'miku-skills',name,'SKILL.md'), before:null, after:manifest(name)}], [], undefined, true, true)!;
+    const before = await chat('before automatic change');
+    await candidates.decide(make('auto-skill'), 'approve', undefined, true);
+    assert.equal(await chat('automatic change'), before);
+    const manual = make('manual-skill');
+    await request(data, '/skills/' + manual + '/approve', {});
+    const approved = await chat('approved');
+    assert.match(approved, /METHOD_manual-skill/); assert.match(approved, /METHOD_auto-skill/);
+    await request(data, '/skills/' + manual + '/undo', {});
+    assert.doesNotMatch(await chat('undo'), /METHOD_manual-skill/);
+    assert.equal(work.getSession(main).ref, ref);
+    assert.match(await work.history(main), /HOLD_THIS_TURN/);
+  } finally { held?.destroy(); await app.close(); await f.close(); }
+});
+
+test('resources hide Miku Skills and details but flag their duplicates on the user side', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const manifest = (folder: string, name: string) => {
+    const path = join(tmp.dir('state/pi/' + folder), 'SKILL.md');
+    writeFileSync(path, '---\nname: ' + name + '\ndescription: Fixture.\n---\nBody.\n');
+    return path;
+  };
+  const user = manifest('skills/shared-name', 'shared-name');
+  const privateSkill = manifest('miku-skills/checks/private-name', 'private-name');
+  manifest('miku-skills/checks/shared-name', 'shared-name');
+  // Even if an explicit user setting exposes this path to Pi discovery, it is not a settings resource.
+  writeFileSync(join(config.dataDir, 'pi', 'settings.json'), JSON.stringify({ skills: [privateSkill] }));
+  const app = await startServer(config, new ControlledFactory());
+  try {
+    const { items } = await request<ResourceInfo>(config.dataDir, '/resources');
+    assert.ok(!items.some(item => item.name === 'private-name'));
+    assert.deepEqual(items.filter(item => item.name === 'shared-name').map(item => [item.path, item.duplicate]), [[user, true]]);
+    await assert.rejects(request(config.dataDir, '/resources/' + encodeURIComponent('skill:' + privateSkill)), /找不到此资源/);
+    assert.match(JSON.stringify(await request(config.dataDir, '/resources/' + encodeURIComponent('skill:' + user))), /Fixture/);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('import-sources lists valid nested Codex and Claude skills, marks loaded names, and can be used with add', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state')), home = tmp.dir('home');
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  const app = await startServer(config, new ControlledFactory());
+  const get = () => request<ResourceImportSources>(config.dataDir, '/resources/import-sources');
+  const manifest = (folder: string, name: string, description = 'A fixture.') => {
+    const path = tmp.dir(folder);
+    writeFileSync(join(path, 'SKILL.md'), '---\nname: ' + name + '\ndescription: ' + description + '\n---\nBody.\n');
+    return path;
+  };
+  try {
+    assert.deepEqual(await get(), { sources: [] });
+    manifest('state/pi/skills/user-known', 'user-known');
+    manifest('state/pi/miku-skills/category/miku-known', 'miku-known');
+    manifest('home/.agents/skills/agents-known', 'agents-known');
+    const packageDir = tmp.dir('extensions-package');
+    manifest('extensions-package/skills/package-known', 'package-known');
+    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: 'source-fixture', pi: { skills: ['skills'] } }));
+    writeFileSync(join(config.dataDir, 'pi', 'settings.json'), JSON.stringify({ packages: [packageDir] }));
+    const fresh = manifest('home/.codex/skills/web/category/fresh', 'fresh', 'Ready to copy.');
+    const user = manifest('home/.codex/skills/user-known', 'user-known');
+    const nested = manifest('home/.codex/skills/user-known/more/another', 'another');
+    const miku = manifest('home/.claude/skills/miku-known', 'miku-known');
+    const packageSkill = manifest('home/.claude/skills/package-known', 'package-known');
+    const agents = manifest('home/.codex/skills/agents-known', 'agents-known');
+    manifest('home/.codex/skills/missing-description', 'missing-description', '');
+    writeFileSync(join(tmp.dir('home/.claude/skills/bad-yaml'), 'SKILL.md'), '---\nname: [\n---\n');
+    const skill = (name: string, path: string, exists: boolean, description = 'A fixture.') => ({ name, description, path, exists });
+    assert.deepEqual(await get(), { sources: [
+      { app: 'Codex', dir: join(home, '.codex', 'skills'), skills: [skill('agents-known', agents, true), skill('another', nested, false), skill('fresh', fresh, false, 'Ready to copy.'), skill('user-known', user, true)] },
+      { app: 'Claude Code', dir: join(home, '.claude', 'skills'), skills: [skill('miku-known', miku, true), skill('package-known', packageSkill, true)] },
+    ] });
+    const copied = join(config.dataDir, 'pi', 'skills', 'fresh', 'SKILL.md');
+    assert.equal(existsSync(copied), false);
+    await request(config.dataDir, '/resources', { action: 'add', source: fresh });
+    assert.equal(readFileSync(copied, 'utf8'), readFileSync(join(fresh, 'SKILL.md'), 'utf8'));
+    assert.equal((await get()).sources[0]!.skills.find(item => item.name === 'fresh')?.exists, true);
+  } finally {
+    await app.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    tmp.cleanup();
+  }
+});
 
 test('resource installation uses the backend and persists one shared Pi package registration', async () => {
   const tmp = temporary();
@@ -95,7 +233,7 @@ test('GitHub tree links import only the pinned skill directory from a sparse loc
     try {
       const resources = new PiResources(config);
       for (const name of ['pdf', 'xlsx', 'brand-guidelines']) {
-        assert.deepEqual(await resources.add('https://github.com/anthropics/skills/tree/' + ref + '/skills/' + name, true),
+        assert.deepEqual(await resources.add('https://github.com/anthropics/skills/tree/' + ref + '/skills/' + name, false),
           { status: 200, message: '已添加 Skill「' + name + '」' });
       }
       const info = await resources.list();
@@ -135,7 +273,7 @@ test('background install persists fresh settings, exposes one row, and protects 
     method: 'POST', body: JSON.stringify({ action: 'add', source: 'slow-fixture' }) });
   try {
     const first = await add();
-    assert.equal(first.status, 202); assert.deepEqual(await first.json(), { message: '正在安装…' });
+    assert.equal(first.status, 202); assert.deepEqual(await first.json(), { message: '正在安装…', id: 'package:npm:slow-fixture' });
     await until(() => existsSync(started));
     assert.equal((await get()).items[0]?.status, 'installing');
     assert.equal((await get()).items[0]?.id, 'package:npm:slow-fixture');
@@ -324,7 +462,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       assert.doesNotMatch(await work.history(task.sessionId), /EXTENSION_CALL_2|MAIN_ONLY/);
       assert.match(await work.history(task.sessionId), /MCP_TOOL_OK/);
     }
-    assert.ok(requests.every(item => !item.tools?.some(tool => tool.function.name === 'work_delegate')));
+    assert.ok(requests.every(item => !item.tools?.some(tool => tool.function.name === 'task_start')));
     assert.match(JSON.stringify(requests[0]), /Test shared resource loading/);
     assert.equal(JSON.stringify(requests[0]!.messages[0]).match(/Test shared resource loading/g)?.length, 1, 'shared resource is discovered once by Pi');
     assert.doesNotMatch(JSON.stringify(requests[0]), /SKILL_BODY_MARKER/);
@@ -338,8 +476,18 @@ createInterface({ input: process.stdin }).on('line', line => {
     assert.match(JSON.stringify(requests.at(-1)), /SKILL_BODY_MARKER/);
     const command = await work.send(tasks[0]!.sessionId, '/fixture-status'); await work.wait(tasks[0]!.sessionId);
     assert.match(work.getRun(command.runId).result!, /EXTENSION_COMMAND_OK/);
-    const freshSkill = tmp.dir('state/pi/skills/fresh');
+    const freshSkill = tmp.dir('local/fresh');
     writeFileSync(join(freshSkill, 'SKILL.md'), '---\nname: fresh\ndescription: Newly added skill\n---\nFRESH_SKILL_BODY\n');
+    const updated = new PiResources(config, changed => work.resourcesChanged(changed));
+    const ref = work.getSession(tasks[0]!.sessionId).ref;
+    await updated.add(freshSkill, false);
+    await work.send(tasks[0]!.sessionId, 'USE_RESOURCES_AFTER_IMPORT'); await work.wait(tasks[0]!.sessionId);
+    assert.match(JSON.stringify(requests.at(-1)!.messages[0]), /Newly added skill/);
+    assert.match(JSON.stringify(requests.at(-1)!.messages.at(-1)), /MCP_TOOL_OK/);
+    assert.equal(work.getSession(tasks[0]!.sessionId).ref, ref);
+    const pids = readFileSync(pidLog, 'utf8');
+    await work.send(tasks[0]!.sessionId, 'USE_RESOURCES_AFTER_REFRESH'); await work.wait(tasks[0]!.sessionId);
+    assert.equal(readFileSync(pidLog, 'utf8'), pids, 'ordinary turns after the Skill refresh keep the MCP connection');
     const reloaded = await work.send(tasks[0]!.sessionId, '/reload'); await work.wait(tasks[0]!.sessionId);
     assert.equal(work.getRun(reloaded.runId).status, 'returned', work.getRun(reloaded.runId).error);
     await work.send(tasks[0]!.sessionId, '/skill:fresh'); await work.wait(tasks[0]!.sessionId);
@@ -352,11 +500,170 @@ createInterface({ input: process.stdin }).on('line', line => {
     assert.ok(!requests.at(-1)!.tools?.some(tool => tool.function.name === 'fixture_extension'));
     assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages[0]), /Test shared resource loading/);
     await work.close();
-    assert.equal(readFileSync(shutdownLog, 'utf8').trim().split('\n').length, 3);
+    assert.equal(readFileSync(shutdownLog, 'utf8').trim().split('\n').length, 4);
     for (const pid of readFileSync(pidLog, 'utf8').trim().split('\n').map(Number)) {
       assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `MCP child ${pid} should close with its session`);
     }
   } finally {
     await work.close(); model.closeAllConnections(); await new Promise<void>(resolve => model.close(() => resolve())); tmp.cleanup();
   }
+});
+
+test('skills and packages switch off and on through Pi settings filters without touching files', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const resources = new PiResources(config);
+  const skill = tmp.dir('toggle skill');
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: toggled\ndescription: Toggle fixture.\n---\nBody.\n');
+  const pkg = tmp.dir('toggle package');
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'toggle-package', version: '1.0.0', pi: { skills: ['./skills'] } }));
+  mkdirSync(join(pkg, 'skills', 'inner'), { recursive: true });
+  writeFileSync(join(pkg, 'skills', 'inner', 'SKILL.md'), '---\nname: inner\ndescription: Package skill.\n---\nBody.\n');
+  try {
+    await resources.add(skill, false);
+    await resources.add(pkg, false);
+    const find = async () => {
+      const { items } = await resources.list();
+      return { skill: items.find(item => item.kind === 'skill' && item.name === 'toggled')!, pkg: items.find(item => item.kind === 'package')! };
+    };
+    const before = await find();
+    assert.equal(before.skill.status, 'ok');
+    assert.equal(before.pkg.status, 'ok');
+    assert.equal(await resources.change('disable', before.skill.id), '已停用。');
+    assert.equal(await resources.change('disable', before.pkg.id), '已停用。');
+    const off = await find();
+    assert.equal(off.skill.status, 'disabled');
+    assert.equal(off.pkg.status, 'disabled');
+    assert.equal(existsSync(before.skill.path!), true, 'disabling keeps the skill folder');
+    const settingsPath = join(config.dataDir, 'pi', 'settings.json');
+    const disabled = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    assert.deepEqual(disabled.packages[0].skills, []);
+    assert.equal(await resources.change('enable', before.skill.id), '已启用。');
+    assert.equal(await resources.change('enable', before.pkg.id), '已启用。');
+    const on = await find();
+    assert.equal(on.skill.status, 'ok');
+    assert.equal(on.pkg.status, 'ok');
+    const enabled = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    assert.equal(typeof enabled.packages[0], 'string', 'enabling restores the plain package entry');
+    assert.equal((enabled.skills ?? []).some((entry: string) => entry.startsWith('-')), false);
+    await assert.rejects(resources.change('disable', 'package:not-there'), /找不到此扩展包/);
+  } finally { tmp.cleanup(); }
+});
+
+test('GitHub repository links list their Skills to pick, blob links import the folder, and real Pi packages install as packages', { timeout: 30000 }, async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const repo = (name: string, files: Record<string, string>) => {
+    const cwd = tmp.dir('repos/' + name);
+    for (const [file, text] of Object.entries(files)) { mkdirSync(join(cwd, file, '..'), { recursive: true }); writeFileSync(join(cwd, file), text); }
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('init', '--quiet', '-b', 'main'); git('add', '.');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+    return cwd;
+  };
+  const skill = (name: string) => '---\nname: ' + name + '\ndescription: ' + name + ' fixture.\n---\nBody\n';
+  const many = repo('many', { 'README.md': 'skills', 'skills/alpha/SKILL.md': skill('alpha'), 'skills/alpha/scripts/run.py': 'print(1)',
+    'skills/alpha/nested/SKILL.md': skill('nested'), 'skills/beta/SKILL.md': skill('beta'), 'skills/gamma/SKILL.md': skill('gamma') });
+  const one = repo('one', { 'README.md': 'one', 'tools/x.py': '', 'skills/solo/SKILL.md': skill('solo') });
+  const none = repo('none', { 'README.md': 'nothing here' });
+  const pkg = repo('pkg', { 'package.json': JSON.stringify({ name: 'pi-fixture', version: '1.0.0', pi: { skills: ['./skills'] } }), 'skills/packed/SKILL.md': skill('packed') });
+  // Redirect only the child Git processes; nothing contacts GitHub or changes Git config.
+  const names = ['many', 'one', 'none', 'pkg'];
+  // Pi clones the package without the `.git` suffix; Git uses the longest matching prefix.
+  const urls = [...names.map(name => [name, 'https://github.com/fixture/' + name + '.git']), ['pkg', 'https://github.com/fixture/pkg']];
+  const override: Record<string, string> = { GIT_CONFIG_COUNT: String(urls.length), GIT_ALLOW_PROTOCOL: 'file' };
+  urls.forEach(([name, url], i) => {
+    override['GIT_CONFIG_KEY_' + i] = 'url.' + pathToFileURL(join(tmp.root, 'repos', name!)).href + '.insteadOf';
+    override['GIT_CONFIG_VALUE_' + i] = url!;
+  });
+  const previous = Object.fromEntries(Object.keys(override).map(key => [key, process.env[key]]));
+  Object.assign(process.env, override);
+  try {
+    const resources = new PiResources(config);
+    // A repository with several Skills: nothing is copied until the user picks.
+    const listed = await resources.add('https://github.com/fixture/many', true);
+    assert.equal(listed.status, 200);
+    assert.deepEqual(listed.choose?.skills.map(skill => [skill.path, skill.name, skill.exists]),
+      [['skills/alpha', 'alpha', false], ['skills/beta', 'beta', false], ['skills/gamma', 'gamma', false]]);
+    assert.match(listed.choose!.commit, /^[0-9a-f]{40}$/);
+    assert.deepEqual((await resources.list()).items.filter(item => item.kind === 'skill'), []);
+    await assert.rejects(resources.add('https://github.com/fixture/many', false), /3 个 Skill：alpha、beta、gamma/);
+    const picked = await resources.add('https://github.com/fixture/many', true, undefined, { commit: listed.choose!.commit, skills: ['skills/alpha', 'skills/gamma'] });
+    assert.equal(picked.status, 202);
+    assert.match(picked.id!, /^import:github:fixture\/many@/);
+    assert.equal((await resources.list()).items.find(item => item.id === picked.id)?.status, 'installing');
+    for (const deadline = Date.now() + 15000; (await resources.list()).items.some(item => item.id === picked.id);) {
+      assert.ok(Date.now() < deadline, 'the background copy finishes');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const skills = (await resources.list()).items.filter(item => item.kind === 'skill').map(item => item.name).sort();
+    assert.deepEqual(skills, ['alpha', 'gamma']);
+    assert.equal(existsSync(join(config.dataDir, 'pi', 'skills', 'alpha', 'scripts', 'run.py')), true);
+    // Picking again marks names that are already there, and a clash is reported, not overwritten.
+    const again = await resources.add('https://github.com/fixture/many/tree/main/skills', true);
+    assert.deepEqual(again.choose?.skills.map(skill => skill.exists), [true, false, true]);
+    assert.match((await resources.add('https://github.com/fixture/many', false, undefined, { commit: again.choose!.commit, skills: ['skills/alpha', 'skills/beta'] })).message,
+      /^已添加 Skill「beta」；没有添加 「alpha」已有同名 Skill/);
+    // One Skill in the whole repository, or a SKILL.md file link: imported directly.
+    assert.deepEqual(await resources.add('https://github.com/fixture/one', false), { status: 200, message: '已添加 Skill「solo」' });
+    await resources.change('remove', (await resources.list()).items.find(item => item.name === 'solo')!.id);
+    assert.deepEqual(await resources.add('https://github.com/fixture/one/blob/main/skills/solo/SKILL.md', false), { status: 200, message: '已添加 Skill「solo」' });
+    await assert.rejects(resources.add('https://github.com/fixture/one/blob/main/README.md', false), /SKILL\.md 或 Skill 目录/);
+    await assert.rejects(resources.add('https://github.com/fixture/one/issues/1', false), /仓库、Skill 目录或 SKILL\.md/);
+    await assert.rejects(resources.add('https://github.com/fixture/one/tree/main/missing', false), /没有这个路径/);
+    await assert.rejects(resources.add('https://github.com/fixture/none', false), /没有找到 Skill，也不是 Pi 包/);
+    // A repository with a Pi manifest stays a registered package.
+    const installed = await resources.add('https://github.com/fixture/pkg', false);
+    assert.match(installed.message, /^已安装「pkg」/);
+    const pkgItem = (await resources.list()).items.find(item => item.kind === 'package')!;
+    assert.equal(pkgItem.source, 'git:https://github.com/fixture/pkg');
+    assert.deepEqual(pkgItem.contents?.skills, ['packed']);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    tmp.cleanup();
+  }
+});
+
+test('removing a switched-off Skill clears its exclusion, zips are refused, package filters return, and duplicates are marked', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const resources = new PiResources(config);
+  const skill = tmp.dir('again');
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: again\ndescription: Again.\n---\nBody\n');
+  const pkg = tmp.dir('filtered');
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'filtered', version: '1.0.0', pi: { skills: ['./skills'] } }));
+  for (const name of ['again', 'other']) {
+    mkdirSync(join(pkg, 'skills', name), { recursive: true });
+    writeFileSync(join(pkg, 'skills', name, 'SKILL.md'), '---\nname: ' + name + '\ndescription: Packed.\n---\nBody\n');
+  }
+  try {
+    await resources.add(skill, false);
+    const id = (await resources.list()).items.find(item => item.name === 'again')!.id;
+    await resources.change('disable', id);
+    await resources.change('remove', id);
+    await resources.add(skill, false);
+    assert.equal((await resources.list()).items.find(item => item.name === 'again')?.status, 'ok', 'added again, it is switched on');
+    const zip = join(tmp.root, 'skill.zip');
+    writeFileSync(zip, 'PK');
+    await assert.rejects(resources.add(zip, false), /先解压 zip/);
+    // The package brings a Skill with the same name as the standalone one.
+    await resources.add(pkg, false);
+    const settingsPath = join(config.dataDir, 'pi', 'settings.json');
+    const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    const source = settings.packages[0];
+    settings.packages[0] = { source, skills: ['skills/other'] };
+    writeFileSync(settingsPath, JSON.stringify(settings));
+    let items = (await resources.list()).items;
+    assert.equal(items.find(item => item.kind === 'skill')?.duplicate, undefined, 'the filter leaves only "other" in the package');
+    settings.packages[0] = source;
+    writeFileSync(settingsPath, JSON.stringify(settings));
+    items = (await resources.list()).items;
+    assert.equal(items.find(item => item.kind === 'skill')?.duplicate, true);
+    assert.equal(items.find(item => item.kind === 'package')?.duplicate, true);
+    // A hand-written filter survives switching the package off and on.
+    settings.packages[0] = { source, skills: ['skills/other'] };
+    writeFileSync(settingsPath, JSON.stringify(settings));
+    const pkgId = (await resources.list()).items.find(item => item.kind === 'package')!.id;
+    await resources.change('disable', pkgId);
+    assert.deepEqual(JSON.parse(readFileSync(settingsPath, 'utf8')).packages[0].skills, []);
+    await resources.change('enable', pkgId);
+    assert.deepEqual(JSON.parse(readFileSync(settingsPath, 'utf8')).packages[0], { source, skills: ['skills/other'] });
+  } finally { tmp.cleanup(); }
 });

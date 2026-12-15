@@ -36,13 +36,14 @@ for (const file of files) {
     if (path.startsWith('@earendil-works/pi-tui')) {
       if (moduleOf(file) !== 'terminal' || path !== '@earendil-works/pi-tui') errors.push(`${relative(root, file)} imports Pi TUI outside the terminal presentation module or bypasses its public entry`);
     } else if (/^@earendil-works\/pi-/.test(path) && moduleOf(file) !== 'harness') errors.push(`${relative(root, file)} directly imports Pi execution SDK`);
+    if (/^pi-web-access(?:\/|$)/.test(path) && moduleOf(file) !== 'harness') errors.push(`${relative(root, file)} imports pi-web-access outside the harness`);
     if (moduleOf(file) === 'terminal' && /^node:(fs|sqlite|child_process)/.test(path)) errors.push(`${relative(root, file)} bypasses the client transport`);
     if (path.startsWith('.')) {
       const target = resolve(dirname(file), path.replace(/\.js$/, '.ts'));
       const from = moduleOf(file), to = moduleOf(target);
-      if (['work', 'harness', 'companion', 'workspace', 'skills', 'terminal'].includes(to) && from !== to && !target.endsWith(`${sep}index.ts`)) errors.push(`${relative(root, file)} bypasses ${to}'s public entry`);
+      if (['work', 'harness', 'companion', 'skills', 'terminal'].includes(to) && from !== to && !target.endsWith(`${sep}index.ts`)) errors.push(`${relative(root, file)} bypasses ${to}'s public entry`);
       const frontend = ['client.ts', 'cli.ts', 'terminal'];
-      const backend = ['work', 'harness', 'companion', 'workspace', 'skills', 'server.ts'];
+      const backend = ['work', 'harness', 'companion', 'skills', 'server.ts'];
       if (frontend.includes(from) && backend.includes(to)) errors.push(`${from} imports backend ${to}; use protocol types and client transport`);
       if (backend.includes(from) && frontend.includes(to)) errors.push(`${from} imports frontend ${to}`);
       if (['protocol.ts', 'preview.ts'].includes(from) && !typeOnly) errors.push(`${from} must not import runtime implementation`);
@@ -66,7 +67,7 @@ else console.log(`Module boundaries checked (${files.length} source files).`);
 if (!process.argv[2]) {
   const project = resolve(root, '..');
   const rules = {
-    web: target => target.startsWith('web/') || ['scene/stage.js', 'scene/crt-screen.js', 'dist/preview.js', 'dist/model-limits.js'].includes(target),
+    web: target => target.startsWith('web/') || ['scene/stage.js', 'scene/crt-screen.js', 'dist/preview.js', 'dist/model-limits.js', 'shared/stickers.json'].includes(target),
     scene: target => target.startsWith('scene/'),
     desktop: target => target.startsWith('desktop/') || ['dist/client.js', 'dist/config.js'].includes(target),
   };

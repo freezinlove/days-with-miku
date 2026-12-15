@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ExecutionFactory, Interaction, InteractionAnswer } from './index.js';
 
 export interface LoginState {
-  status: 'idle' | 'running' | 'done' | 'failed'; provider?: string;
+  status: 'idle' | 'running' | 'done' | 'failed'; provider?: string; flowId?: string;
   request?: Interaction; messages: string[]; error?: string;
 }
 
@@ -18,7 +18,7 @@ export class PiAccounts {
   start(provider: string, method: 'api_key' | 'oauth') {
     if (this.state.status === 'running') throw new Error('已有全局登录正在进行');
     if (!this.factory.login) throw new Error('当前执行器不支持登录');
-    this.abort = new AbortController(); this.state = { status: 'running', provider, messages: [] };
+    this.abort = new AbortController(); this.state = { status: 'running', provider, flowId: randomUUID(), messages: [] };
     this.pending = this.factory.login(provider, method, { signal: this.abort.signal,
       notify: text => { this.state.messages = [...this.state.messages, text]; },
       ask: (request, signal) => new Promise(resolve => {
@@ -41,11 +41,14 @@ export class PiAccounts {
     if (this.state.request?.id !== id) throw new Error('登录交互已经结束，请刷新');
     this.reply?.(value); return this.snapshot();
   }
-  cancel() { this.abort?.abort(); return this.snapshot(); }
+  cancel(flowId: string) {
+    if (this.state.flowId === flowId && this.state.status === 'running') this.abort?.abort();
+    return this.snapshot();
+  }
   async logout(provider: string) {
     if (this.state.status === 'running') throw new Error('请先完成或取消正在进行的登录');
     if (!this.factory.logout) throw new Error('当前执行器不支持登出');
     await this.factory.logout(provider);
   }
-  async close() { this.cancel(); await this.pending; }
+  async close() { this.abort?.abort(); await this.pending; }
 }

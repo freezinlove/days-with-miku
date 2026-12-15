@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import type { ConnectionInfo, ServerEvent, TypingReceipt } from './protocol.js';
+import type { ConnectionInfo, RoomAction, RoomActionRequest, ServerEvent, TypingReceipt, TypingRequest, TypingState } from './protocol.js';
 
 export function connection(dataDir: string): ConnectionInfo {
   try { return JSON.parse(readFileSync(resolve(dataDir, 'server.json'), 'utf8')); }
@@ -19,27 +19,42 @@ export function installSource(source: string): string {
 
 export async function request<T = unknown>(dataDir: string, path: string, body?: unknown, timeoutMs = 15000): Promise<T> {
   const info = connection(dataDir);
-  const response = await fetch(`http://127.0.0.1:${info.port}${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const result = await response.json() as T & { error?: string };
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  let response: Response, result: T & { error?: string };
+  try {
+    response = await fetch(`http://127.0.0.1:${info.port}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+      body: payload,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    result = await response.json() as T & { error?: string };
+  } catch (error) {
+    if (path === '/messages' && payload !== undefined)
+      throw new Error('发送结果待确认，请重连后核对聊天记录，再决定是否重发。', { cause: error });
+    if ((path === '/diary' || path === '/diary/comment') && payload !== undefined)
+      throw new Error('未收到保存回执，请先核对日记，避免重复提交。', { cause: error });
+    throw error;
+  }
   if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
   return result;
 }
 
-export function sendTyping(dataDir: string): Promise<TypingReceipt> {
-  return request<TypingReceipt>(dataDir, '/typing', {});
+export function sendTyping(dataDir: string, state: TypingState, composerId: string): Promise<TypingReceipt> {
+  const { draft, clearedAt, pickerAt } = state;
+  return request<TypingReceipt>(dataDir, '/typing', { draft, clearedAt, pickerAt, composerId } satisfies TypingRequest);
+}
+
+export function sendRoomAction(dataDir: string, action: RoomAction | null, composerId: string) {
+  return request(dataDir, '/room-action', { action, composerId } satisfies RoomActionRequest, 2500);
 }
 
 export async function events(dataDir: string, receive: (event: ServerEvent) => void, signal: AbortSignal,
-  onConnection?: (connected: boolean) => void): Promise<void> {
+  onConnection?: (connected: boolean) => void, options?: { desktop: boolean }): Promise<void> {
   while (!signal.aborted) {
     try {
       const info = connection(dataDir);
-      const response = await fetch(`http://127.0.0.1:${info.port}/events`, { headers: { Authorization: `Bearer ${info.token}` }, signal });
+      const response = await fetch(`http://127.0.0.1:${info.port}/events${options?.desktop ? '?client=desktop' : ''}`, { headers: { Authorization: `Bearer ${info.token}` }, signal });
       if (!response.ok || !response.body) throw new Error('事件连接不可用');
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = '';

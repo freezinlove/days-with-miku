@@ -140,16 +140,16 @@ test('same-scene CLI parity: tools, thinking, text/image attachments and explici
   } finally { await factory.close(); await cli.close(); await f.close(); }
 });
 
-test('companion forwards selected images on delegation and on a message to the same worker', { timeout: 30000 }, async () => {
-  let workerId: string;
+test('companion forwards current and selected images on delegation and follows up with the same worker', { timeout: 30000 }, async () => {
+  let taskId: string;
   const f = await fixture({}, (input, response) => {
     const last = input.messages.at(-1);
-    const isCompanion = input.tools?.some((tool: Packet) => tool.function.name === 'work_delegate');
+    const isCompanion = input.tools?.some((tool: Packet) => tool.function.name === 'task_start');
     if (!isCompanion || last.role !== 'user') return answer(response, 'DONE');
     if (JSON.stringify(last.content).includes('DELEGATE_SECOND')) {
-      return answer(response, { name: 'work_delegate', args: { title: 'Images', cwd: f.cwd, goal: 'FIRST_IMAGE_TASK', attachments: [second] } });
+      return answer(response, { name: 'task_start', args: { title: 'Images', cwd: f.cwd, brief: 'Compare both images', attachments: [second] } });
     }
-    answer(response, { name: 'work_message', args: { sessionId: workerId, message: 'NEXT_IMAGE_TASK', attachments: [first] } });
+    answer(response, { name: 'task_send', args: { taskId, message: 'NEXT_IMAGE_TASK', attachments: [first] } });
   });
   const first = join(f.cwd, 'first.png'), second = join(f.cwd, 'second.png');
   const firstPng = 'iVBORw0KGgoAAAANSUhEUgAAABcAAAAQAQAAAADVVNm1AAAAKElEQVR42mN8+Ogww+F2PoZ2PhlGPj4ZJj4ZCyYZiwImi8JHjETIAQBSNRLgGTZntgAAAABJRU5ErkJggg==';
@@ -160,24 +160,24 @@ test('companion forwards selected images on delegation and on a message to the s
   work.setCompanionTools(companionTools(work));
   try {
     assert.throws(() => work.delegate('bad', 'bad', f.cwd, { attachments: ['relative.png'] }), /绝对/);
-    await work.send(work.companionId, 'DELEGATE_SECOND', undefined, 'user', [first, second]);
+    await work.send(work.companionId, 'DELEGATE_SECOND', undefined, 'user', [first]);
     clock.tick(work);
     await work.wait(work.companionId);
     const [task] = work.listTasks(); assert.ok(task);
-    workerId = task.sessionId;
+    taskId = task.id;
     await work.wait(task.sessionId);
-    assert.deepEqual(work.taskResult(task.id).run.attachments, [second]);
-    assert.match(work.taskResult(task.id).run.input, /DELEGATE_SECOND/);
+    assert.deepEqual(work.taskResult(task.id).run.attachments, [second, first]);
+    assert.equal(work.taskResult(task.id).run.input, '用户的原话：\nDELEGATE_SECOND\n\nMiku 的交代：\nCompare both images');
     await work.send(work.companionId, 'NOW_USE_FIRST');
     clock.tick(work);
     await work.wait(work.companionId); await work.wait(task.sessionId);
     assert.equal(work.listTasks().length, 1);
     assert.deepEqual(work.taskResult(task.id).run.attachments, [first]);
     assert.match(work.taskResult(task.id).run.input, /NOW_USE_FIRST/);
-    const workerInputs = f.requests.filter(input => !input.tools?.some((tool: Packet) => tool.function.name === 'work_delegate'))
+    const workerInputs = f.requests.filter(input => !input.tools?.some((tool: Packet) => tool.function.name === 'task_start'))
       .map(input => input.messages.at(-1).content);
     assert.deepEqual(workerInputs.map(content => content.filter((part: Packet) => part.type === 'image_url').map((part: Packet) => part.image_url.url)),
-      [[`data:image/png;base64,${secondPng}`], [`data:image/png;base64,${firstPng}`]]);
+      [[`data:image/png;base64,${secondPng}`, `data:image/png;base64,${firstPng}`], [`data:image/png;base64,${firstPng}`]]);
   } finally { await work.close(); await f.close(); }
 });
 
@@ -186,14 +186,14 @@ test('companion delegates with stable references to original user messages alrea
   const first = firstLines.join('\n\n'), second = 'DATE_FILTER_ONLY', final = 'START_WORK', notice = 'AUTO_WORK_NOTICE';
   const seen: string[][] = [];
   const f = await fixture({}, (input, response) => {
-    if (!input.tools?.some((tool: Packet) => tool.function.name === 'work_delegate')) return answer(response, 'DONE');
+    if (!input.tools?.some((tool: Packet) => tool.function.name === 'task_start')) return answer(response, 'DONE');
     const userMessages = input.messages.filter((message: Packet) => message.role === 'user');
     const references = userMessages.flatMap((message: Packet) =>
       Array.from(JSON.stringify(message.content).matchAll(/\[(u[0-9a-f]{8})\] (?:CSV_EXPORT_COLUMNS|DATE_FILTER_ONLY)/g), match => match[1]!));
     seen.push(references);
     assert.doesNotMatch(JSON.stringify(userMessages), /\[u[0-9a-f]{8}\] AUTO_WORK_NOTICE/);
     if (input.messages.at(-1).role === 'user' && JSON.stringify(userMessages.at(-1)).includes(final)) {
-      return answer(response, { name: 'work_delegate', args: { title: 'CSV', cwd: f.cwd, goal: 'FIX_DATES', references: [...references, references[0]] } });
+      return answer(response, { name: 'task_start', args: { title: 'CSV', cwd: f.cwd, brief: 'Export CSV', quotes: [...references, references[0]] } });
     }
     answer(response, 'OK');
   });
@@ -217,31 +217,86 @@ test('companion delegates with stable references to original user messages alrea
     assert.equal(seen[2]?.[0], seen[3]?.[0]);
     const [task] = work.listTasks(); assert.ok(task);
     await work.wait(task.sessionId);
-    assert.equal(work.taskResult(task.id).run.input, `FIX_DATES\n\n用户原始输入：\n${final}\n\n引用的用户原话：\n${first}\n\n${second}`);
-    const delegateResult = f.requests.findLast(input => input.messages.at(-1)?.role === 'tool')?.messages.at(-1);
-    const delegated = JSON.parse(delegateResult?.content ?? 'null');
-    assert.deepEqual(Object.keys(delegated).sort(), ['sessionId', 'status']);
-    assert.equal(delegated.sessionId, task.sessionId);
-    const resultTool = tools.find(tool => tool.name === 'work_result')!;
-    assert.deepEqual(await resultTool.execute({ sessionId: task.id }), await resultTool.execute({ sessionId: task.sessionId }));
+    assert.equal(work.taskResult(task.id).run.input, `用户的原话：\n${final}\n\nMiku 的交代：\nExport CSV\n\n用户之前说的原话：\n${first}\n\n${second}`);
     assert.match(await work.history(task.sessionId), /CSV_EXPORT_COLUMNS/);
     assert.doesNotMatch(await work.history(work.companionId), /\[u[0-9a-f]{8}\]/);
     const notifyEntry = (await work.entries(work.companionId)).find(entry => entry.text === notice);
     assert.ok(notifyEntry);
-    const delegate = tools.find(tool => tool.name === 'work_delegate')!;
-    await assert.rejects(delegate.execute({ title: 'CSV', cwd: f.cwd, goal: 'FIX_DATES', references: [`u${notifyEntry.id}`] }), /找不到可引用/);
+    const delegate = tools.find(tool => tool.name === 'task_start')!;
+    await assert.rejects(delegate.execute({ title: 'CSV', cwd: f.cwd, brief: 'FIX_DATES', quotes: [`u${notifyEntry.id}`] }), /找不到可引用/);
     assert.equal(work.listTasks().length, 1);
   } finally { await work.close(); await f.close(); }
 });
 
-test('work_message forwards earlier user words and the selected panel screenshot only to its original worker', { timeout: 30000 }, async () => {
+test('task_start and task_send forward an earlier ordinary quote with its image and file', { timeout: 30000 }, async () => {
+  const earlier = 'Use this reference.\nKeep its original colors.', start = 'START_REFERENCE_TASK', followUp = 'CONTINUE_REFERENCE_TASK';
+  let taskId: string;
+  const f = await fixture({}, (input, response) => {
+    const last = input.messages.at(-1);
+    if (!input.tools?.some((tool: Packet) => tool.function.name === 'task_start') || last.role !== 'user')
+      return answer(response, 'DONE');
+    const content = JSON.stringify(last.content);
+    if (!content.includes(start) && !content.includes(followUp)) return answer(response, 'OK');
+    const history = JSON.stringify(input.messages.filter((message: Packet) => message.role === 'user'));
+    const label = history.match(/\[(u[0-9a-f]{8}) · 附件：reference\.png, details\.txt\]/);
+    assert.ok(label);
+    if (content.includes(start)) {
+      return answer(response, { name: 'task_start', args: { title: 'Reference', brief: 'Follow the reference', cwd: f.cwd, quotes: [label[0]] } });
+    }
+    return answer(response, { name: 'task_send', args: { taskId, message: 'Check the reference again',
+      when: 'after', quotes: [label[1]], attachments: [current.replaceAll('\\', '/')] } });
+  });
+  const image = join(f.cwd, 'reference.png'), file = join(f.cwd, 'details.txt'), current = join(f.cwd, 'current.txt');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAABcAAAAQAQAAAADVVNm1AAAAKElEQVR42mN8+Ogww+F2PoZ2PhlGPj4ZJj4ZCyYZiwImi8JHjETIAQBSNRLgGTZntgAAAABJRU5ErkJggg==';
+  writeFileSync(image, Buffer.from(png, 'base64'));
+  writeFileSync(file, 'REFERENCE_FILE_CONTENT');
+  writeFileSync(current, 'CURRENT_FILE_CONTENT');
+  const clock = workClock();
+  const work = new WorkService({ dataDir: f.config.dataDir, companionPrompt: 'Delegate', factory: new PiFactory(f.config), notifyCompanion: false, now: clock.now });
+  work.setCompanionTools(companionTools(work));
+  try {
+    const say = async (text: string, attachments?: string[]) => {
+      await work.send(work.companionId, text, undefined, 'user', attachments);
+      clock.tick(work);
+      await work.wait(work.companionId);
+    };
+    await say(earlier, [image, file]);
+    await say(earlier); // The same words without attachments must not shadow the quoted entry.
+    const assertForwarded = (runId: string, currentWords: string, handoff: string, attachments: string[]) => {
+      const run = work.getRun(runId);
+      assert.deepEqual(run.attachments, attachments);
+      assert.equal(run.input, '用户的原话：\n' + currentWords + '\n\nMiku 的交代：\n' + handoff
+        + '\n\n用户之前说的原话：\n' + earlier);
+      const request = f.requests.find(input => !input.tools?.some((tool: Packet) => tool.function.name === 'task_start')
+        && JSON.stringify(input.messages.at(-1).content).includes(currentWords));
+      assert.ok(request);
+      const content: Packet[] = request.messages.at(-1).content;
+      const text = content.filter(part => part.type === 'text').map(part => part.text).join('\n');
+      assert.ok(text.includes(run.input));
+      assert.match(text, /REFERENCE_FILE_CONTENT/);
+      assert.deepEqual(content.filter(part => part.type === 'image_url').map(part => part.image_url.url), [`data:image/png;base64,${png}`]);
+    };
+    await say(start);
+    const [task] = work.listTasks(); assert.ok(task);
+    taskId = task.id;
+    await work.wait(task.sessionId);
+    assertForwarded(work.taskResult(task.id).run.id, start, 'Follow the reference', [image, file]);
+
+    await say(followUp, [current]);
+    await work.wait(task.sessionId);
+    assert.equal(work.listTasks().length, 1);
+    assertForwarded(work.taskResult(task.id).run.id, followUp, 'Check the reference again', [current, image, file]);
+  } finally { await work.close(); await f.close(); }
+});
+
+test('task_send forwards earlier user words and the selected panel screenshot only to its original worker', { timeout: 30000 }, async () => {
   const earlier = 'USE_TWO_DIGIT_MONTHS', latest = 'REVISE_REPORT';
   const notes = ['保留标题留白', '这里改蓝色'];
-  let workerId: string, panelRef: string;
+  let workerId: string, taskId!: string, panelRef: string;
   let release: (() => void) | undefined;
   const f = await fixture({}, (packet, response) => {
     const last = packet.messages.at(-1);
-    if (!packet.tools?.some((tool: Packet) => tool.function.name === 'work_message') || last.role !== 'user') return answer(response, 'DONE');
+    if (!packet.tools?.some((tool: Packet) => tool.function.name === 'task_send') || last.role !== 'user') return answer(response, 'DONE');
     const content = JSON.stringify(last.content);
     if (content.includes('WAIT_FOR_ANNOTATION')) {
       release = () => answer(response, '收到');
@@ -250,14 +305,14 @@ test('work_message forwards earlier user words and the selected panel screenshot
     if (!content.includes(latest)) return answer(response, 'DONE');
     const marked = (needle: string) => (packet.messages as Packet[]).filter(message => message.role === 'user')
       .flatMap(message => Array.from(JSON.stringify(message.content)
-        .matchAll(/\[(u[0-9a-f]{8})\] /g), match => ({ id: match[1]!, text: JSON.stringify(message.content) })))
+        .matchAll(/\[(u[0-9a-f]{8})(?: · 附件：[^\]]+)?\] /g), match => ({ id: match[1]!, text: JSON.stringify(message.content) })))
       .filter(({ text }) => text.includes(needle)).map(({ id }) => id);
     const panels = marked(notes[0]!);
     assert.equal(panels.length, 2);
     assert.notEqual(panels[0], panels[1]);
     panelRef = panels[0]!;
-    return answer(response, { name: 'work_message', args: { sessionId: workerId, message: '更新报表',
-      references: [...marked(earlier), panelRef, panelRef, ...marked(latest)], attachments: [extra, first.replaceAll('\\', '/')] } });
+    return answer(response, { name: 'task_send', args: { taskId, message: '更新报表',
+      quotes: [...marked(earlier), panelRef, panelRef, ...marked(latest)], attachments: [extra, first.replaceAll('\\', '/')] } });
   });
   const first = join(f.cwd, 'first.png'), second = join(f.cwd, 'second.png'), extra = join(f.cwd, 'extra.txt');
   const png = 'iVBORw0KGgoAAAANSUhEUgAAABcAAAAQAQAAAADVVNm1AAAAKElEQVR42mN8+Ogww+F2PoZ2PhlGPj4ZJj4ZCyYZiwImi8JHjETIAQBSNRLgGTZntgAAAABJRU5ErkJggg==';
@@ -271,6 +326,7 @@ test('work_message forwards earlier user words and the selected panel screenshot
   try {
     const task = work.delegate('报表', 'CREATE_REPORT', f.cwd);
     const unrelated = work.delegate('其他任务', 'OTHER', f.cwd);
+    taskId = task.id;
     workerId = task.sessionId;
     await Promise.all([work.wait(workerId), work.wait(unrelated.sessionId)]);
     const say = async (text: string) => { await work.send(work.companionId, text); clock.tick(work); await work.wait(work.companionId); };
@@ -289,21 +345,22 @@ test('work_message forwards earlier user words and the selected panel screenshot
     release!(); release = undefined;
     await work.wait(work.companionId);
     const steered = f.requests.find(packet => JSON.stringify(packet.messages.at(-1)?.content)?.includes('second.png'));
-    assert.match(JSON.stringify(steered?.messages.at(-1)?.content) ?? '', /\[u[0-9a-f]{8}\] /);
+    assert.match(JSON.stringify(steered?.messages.at(-1)?.content) ?? '', /\[u[0-9a-f]{8} · 附件：second\.png\] /);
     await say(latest);
     await work.wait(workerId);
     const run = work.taskResult(task.id).run;
-    assert.equal(run.input, `更新报表\n\n用户原始输入：\n${latest}\n\n引用的用户原话：\n${earlier}\n\n${original}`);
+    assert.equal(run.input, `用户的原话：\n${latest}\n\nMiku 的交代：\n更新报表\n\n${original.split('\n用户原话：')[0]}\n\n用户之前说的原话：\n${earlier}\n\n先查清楚，不要改`);
     assert.deepEqual(run.attachments, [extra, first]);
     const transferred = f.requests.find(packet => JSON.stringify(packet.messages.at(-1)?.content).includes('更新报表')
-      && !packet.tools?.some((tool: Packet) => tool.function.name === 'work_message'))!;
+      && !packet.tools?.some((tool: Packet) => tool.function.name === 'task_send'))!;
     assert.deepEqual(transferred.messages.at(-1).content.filter((part: Packet) => part.type === 'image_url')
       .map((part: Packet) => part.image_url.url), [`data:image/png;base64,${png}`]);
-    assert.doesNotMatch(await work.history(work.companionId), /\[u[0-9a-f]{8}\]/);
-    const forward = tools.find(tool => tool.name === 'work_message')!;
-    const delegate = tools.find(tool => tool.name === 'work_delegate')!;
-    await assert.rejects(forward.execute({ sessionId: unrelated.sessionId, message: '检查', references: [panelRef!] }), /其他任务的面板消息.*原 worker/);
-    await assert.rejects(delegate.execute({ title: '新任务', goal: '检查', cwd: f.cwd, references: [panelRef!] }), /不能在 work_delegate 中引用任务面板消息/);
+    assert.doesNotMatch(await work.history(work.companionId), /\[u[0-9a-f]{8}(?: · 附件：[^\]]+)?\]/);
+    assert.deepEqual((await work.companionQuotes([`[${panelRef!} · 附件：first.png]`], taskId))[0]?.attachments, [first]);
+    const forward = tools.find(tool => tool.name === 'task_send')!;
+    const delegate = tools.find(tool => tool.name === 'task_start')!;
+    await assert.rejects(forward.execute({ taskId: unrelated.id, message: '检查', quotes: [panelRef!] }), /其他任务的面板消息.*原任务/);
+    await assert.rejects(delegate.execute({ title: '新任务', brief: '检查', cwd: f.cwd, quotes: [panelRef!] }), /不能在 task_start 中引用任务面板消息/);
     assert.equal(work.taskResult(unrelated.id).run.input, 'OTHER');
     assert.equal(work.listTasks().length, 2);
   } finally { release?.(); await work.close(); await f.close(); }
@@ -425,7 +482,8 @@ test('process isolation: runtime survives turns, crash and blocking extension st
     const blocked = await work.send(one.id, '/block'); await until(() => existsSync(pidFile));
     await work.send(two.id, 'OTHER_SESSION'); await work.wait(two.id);
     const stopped = work.stop(one.id).catch(() => {});
-    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(work.getRun(blocked.runId).stopRequested, true);
+    assert.equal(work.getRun(blocked.runId).status, 'running');
     await work.stop(one.id); await stopped;
     assert.equal(work.getRun(blocked.runId).status, 'stopped');
     assert.throws(() => process.kill(Number(readFileSync(pidFile, 'utf8').trim()), 0));
@@ -434,7 +492,8 @@ test('process isolation: runtime survives turns, crash and blocking extension st
     const held = await work.send(one.id, '/hold');
     await until(() => Boolean(work.getRun(held.runId).notices?.some(item => item.text === 'HOLDING')));
     const soft = work.stop(one.id).catch(() => {});
-    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(work.getRun(held.runId).stopRequested, true);
+    assert.equal(work.getRun(held.runId).status, 'running');
     await work.stop(one.id); await soft;
     assert.equal(work.getRun(held.runId).status, 'stopped');
     const crash = await work.send(one.id, '/crash'); await work.wait(one.id);

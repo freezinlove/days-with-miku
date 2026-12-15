@@ -4,11 +4,28 @@ import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+export const webAccessName = 'web-access';
+export const webAccessId = `builtin:${webAccessName}`;
+export const webAccessExtension: InlineExtension = {
+  name: webAccessName, builtin: true,
+  // The package reads PI_CODING_AGENT_DIR on import. Wait until Pi enables the factory.
+  factory: async pi => {
+    const { default: factory } = await import('pi-web-access/dist/index.js');
+    await factory(pi);
+  },
+};
+
 // Pi 1.5.2's CLI bootstrap and file preprocessing are not public SDK exports.
 // Keep this version-bound compatibility seam here; never fork those implementations.
 function piBase() {
   if (VERSION !== '1.5.2') throw new Error(`Pi ${VERSION} 尚未通过 CLI 对照验收；请更新 harness/native.ts 的兼容检查。`);
   return import.meta.resolve('@earendil-works/pi-coding-agent');
+}
+
+export async function loadPhoton(): Promise<typeof import('@silvia-odwyer/photon-node') | null> {
+  // Share Pi's lazy loader and its packaged WASM lookup.
+  const photon = await import(new URL('./utils/photon.js', piBase()).href);
+  return photon.loadPhoton();
 }
 
 /** Match the original prompt behind Pi's native @file prefix without reading the files again. */
@@ -49,8 +66,17 @@ export async function piResourceHelpers() {
 // runner for these HTTP actions so raw process output never reaches logs.
 export function capturePiPackageOutput(manager: DefaultPackageManager) {
   piBase();
-  const commands = manager as unknown as { runCommand: (...args: unknown[]) => Promise<unknown>; runCommandCapture: (...args: unknown[]) => Promise<string> };
-  commands.runCommand = (...args) => commands.runCommandCapture(...args);
+  type Runner = (command: string, ...args: unknown[]) => Promise<string>;
+  const commands = manager as unknown as { runCommand: Runner; runCommandCapture: Runner };
+  commands.runCommand = async (command, ...args) => {
+    try { return await commands.runCommandCapture(command, ...args); }
+    catch (error) {
+      // On Windows cross-spawn may report the missing cmd.exe wrapper instead of the requested executable.
+      if (command === 'git' && (error as NodeJS.ErrnoException).code === 'ENOENT')
+        throw new Error('spawn git ENOENT', { cause: error });
+      throw error;
+    }
+  };
 }
 
 export async function checkPiMcp(directory: string, name: string): Promise<McpCheck> {
@@ -83,19 +109,17 @@ export async function checkPiMcp(directory: string, name: string): Promise<McpCh
 
 export async function piNative() {
   const base = piBase();
-  const [http, files, shell, trust, extensions, compaction, settings, toolPaths] = await Promise.all([
+  const [http, files, shell, trust, extensions, compaction, toolPaths] = await Promise.all([
     import(new URL('./core/http-dispatcher.js', base).href),
     import(new URL('./cli/file-processor.js', base).href),
     import(new URL('./utils/shell.js', base).href),
     import(new URL('./core/project-trust.js', base).href),
     import(new URL('./extensions/index.js', base).href),
     import(new URL('./core/compaction/compaction.js', base).href),
-    import(new URL('./core/settings-manager.js', base).href),
     import(new URL('./core/tools/path-utils.js', base).href),
   ]);
   return { prepareCompaction: compaction.prepareCompaction as (entries: import('@earendil-works/pi-coding-agent').SessionEntry[],
       settings: ReturnType<import('@earendil-works/pi-coding-agent').SettingsManager['getCompactionSettings']>) => SessionBeforeCompactEvent['preparation'] | undefined,
-    defaultTools: settings.DEFAULT_TOOL_NAMES as readonly string[],
     http: http as { applyHttpProxySettings(proxy?: string): void; configureHttpDispatcher(timeout?: number): void },
     files: files as { processFileArguments(paths: string[], options?: { autoResizeImages?: boolean }): Promise<{
       text: string; images: { type: 'image'; data: string; mimeType: string }[];

@@ -1,6 +1,5 @@
 import { Cron } from 'croner';
-import { isAbsolute } from 'node:path';
-import { workspacePath } from '../workspace/index.js';
+import { workingDirectory } from './directory.js';
 import type { ScheduleInput } from './types.js';
 
 const duration = (value: string) => {
@@ -27,8 +26,7 @@ export function prepareSchedule(input: ScheduleInput, now: number) {
   for (const key of ['title', 'goal', 'cwd', 'when'] as const) {
     if (typeof input[key] !== 'string' || !input[key].trim()) throw new Error(`${key} 必须为非空文本`);
   }
-  if (!isAbsolute(input.cwd)) throw new Error('请明确指定工作目录的绝对路径');
-  const cwd = workspacePath(input.cwd), timezone = input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const cwd = workingDirectory(input.cwd), timezone = input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   new Intl.DateTimeFormat('en', { timeZone: timezone }).format();
   let when = input.when.trim();
   if (when.startsWith('in ')) when = new Date(now + duration(when.slice(3))).toISOString();

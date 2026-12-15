@@ -5,12 +5,13 @@ export const escapeHtml = text => String(text).replace(/[&<>"']/g, c => ({ '&': 
 
 function inlineMarkup(text, renderFile) {
   const tokens = [];
-  const source = text.replaceAll('\u0000','').replace(/`([^`]+)`|(!?)\[([^\]]*)\]\((?:<([^<>]*?)>|([^\s()]*(?:\([^()]*\)[^\s()]*)*))\)/g,
-    (_, code, embed, label, spaced, plain) => {
+  // An absolute file path may contain spaces (X:\Days with Miku\…); it runs to the closing parenthesis.
+  const source = text.replaceAll('\u0000','').replace(/`([^`]+)`|(!?)\[([^\]]*)\]\((?:<([^<>]*?)>|((?:[a-z]:[\\/]|\\\\|\/)(?:[^()\n]|\([^()\n]*\))*)|([^\s()]*(?:\([^()]*\)[^\s()]*)*))\)/gi,
+    (_, code, embed, label, spaced, local, plain) => {
       let html;
       if (code !== undefined) html = renderFile?.('',code) ?? '<code>'+escapeHtml(code)+'</code>';
       else {
-        const path = spaced ?? plain;
+        const path = spaced ?? local?.trim() ?? plain;
         html = renderFile?.(label,path,Boolean(embed)) ??
           (embed || '')+'<a'+(/^miku:(?:skill\/|settings\/resources$)/.test(path) ? ' href="#"' : '')+' data-href="'+escapeHtml(path)+'">'+escapeHtml(label)+'</a>';
       }

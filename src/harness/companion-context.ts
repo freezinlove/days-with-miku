@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { companionToolGuide, contextSources, contextSummaryFallback, contextSummaryInput, contextSummaryLimit,
+import { contextSources, contextSummaryFallback, contextSummaryInput, contextSummaryLimit,
   contextSummaryNote, contextSummaryPrompt, contextSummaryShorten } from '../companion/index.js';
-import type { AppTool } from './index.js';
-import type { piNative } from './native.js';
+import { matchQuoteInput, type piNative } from './native.js';
 import type { AgentSession, ExtensionContext, ExtensionFactory, ModelRuntime,
   SessionBeforeCompactEvent, SettingsManager } from '@earendil-works/pi-coding-agent';
 
@@ -17,8 +16,9 @@ type Summarize = (event: SessionBeforeCompactEvent, model: Model | undefined) =>
   summary: string; firstKeptEntryId: string; tokensBefore: number;
 }>;
 
-export function companionContext(companionPrompt: string | undefined, tools: AppTool[] | undefined, notes: () => string | undefined,
-  isOutreach: () => boolean, summarize: Summarize, settings: SettingsManager): ExtensionFactory {
+export function companionContext(companionPrompt: string | undefined, notes: () => string | undefined,
+  isOutreach: () => boolean, summarize: Summarize, settings: SettingsManager,
+  inputs: ReturnType<typeof companionInputIndex>): ExtensionFactory {
   const companion = ['## 陪伴', companionPrompt].filter(Boolean).join('\n\n');
   return pi => {
     pi.on('session_before_compact', async (event, ctx) => ({ compaction: await summarize(event, ctx.model) }));
@@ -28,21 +28,25 @@ export function companionContext(companionPrompt: string | undefined, tools: App
       systemPromptOptions.sections.companion = companion;
     });
     pi.on('tool_call', ({toolName}) => {
-      if (isOutreach() && toolName !== 'read') return { block: true, reason: '这次只主动说一句，可以读取资料。' };
+      if (isOutreach() && !['read', 'ls', 'chat_search'].includes(toolName)) return { block: true, reason: '这次只主动说一句，可以读取资料。' };
     });
     pi.on('context_with_system', (event, ctx) => {
-      const active = new Set(pi.getActiveTools());
-      for (const tool of pi.getAllTools()) if (tool.exposure === 'hidden') active.delete(tool.name);
       // Pi can update a named section later in a resumed conversation. Enrich the
       // current section only, keeping the notebook snapshot out of the transcript.
       const messages = event.messages.slice();
-      labelUserMessages(messages, ctx.sessionManager);
+      labelUserMessages(messages, ctx.sessionManager, inputs);
+      for (const [i, message] of messages.entries()) {
+        if (message.role !== 'toolResult' || message.toolName !== 'chat_search') continue;
+        messages[i] = { ...message, content: message.content.map(part => part.type !== 'text' ? part : {
+          ...part, text: labelChatSearchResults(part.text, id => {
+            const entry = ctx.sessionManager.getEntry(id);
+            if (entry?.type === 'message' && entry.message.role === 'user')
+              return inputs.match(contentText(entry.message.content))?.input?.attachments;
+          }),
+        }) };
+      }
       const index = messages.findLastIndex(m => m.role === 'system' && !!m.sections?.companion);
-      const first = messages[0];
-      if (first?.role !== 'system' || index < 0) return { messages };
-      const { preamble, ...rest } = first.sections ?? {};
-      const guide = companionToolGuide(active, tools ?? []);
-      messages[0] = { ...first, sections: { ...(preamble !== undefined && { preamble }), worktools: guide, ...rest } };
+      if (index < 0) return { messages };
       const body = [companion, notes()].filter(Boolean).join('\n\n');
       const last = messages[index];
       if (last?.role === 'system') messages[index] = { ...last, sections: { ...last.sections, companion: '<companion>\n' + body + '\n</companion>' } };
@@ -51,34 +55,7 @@ export function companionContext(companionPrompt: string | undefined, tools: App
   };
 }
 
-export function restoreLegacyOutreachTools(session: AgentSession, defaults: readonly string[]) {
-  const branch = session.sessionManager.getBranch();
-  const configured = session.settingsManager.getDefaultTools();
-  const missing = new Set<string>();
-  let firstSystem = true;
-  for (const [i, entry] of branch.entries()) {
-    if (entry.type !== 'message' || entry.message.role !== 'system') continue;
-    const { toolsAdded = [], toolsRemoved = [] } = entry.message;
-    const next = branch[i + 1];
-    // Before request-only filtering, Pi saved the narrowed loadout just before this marker.
-    const legacyOutreach = next?.type === 'custom_message' && next.customType === 'miku-outreach' &&
-      toolsAdded.every(tool => tool.name === 'read') && toolsRemoved.every(tool => tool.name !== 'read');
-    if (legacyOutreach && firstSystem) for (const name of configured ?? defaults) missing.add(name);
-    for (const { name } of toolsRemoved) {
-      if (legacyOutreach) missing.add(name);
-      else missing.delete(name);
-    }
-    for (const { name } of toolsAdded) missing.delete(name);
-    firstSystem = false;
-  }
-  if (!missing.size) return;
-  const active = session.getActiveToolNames();
-  const restored = session.getAllTools().filter(tool => missing.has(tool.name) && !active.includes(tool.name) &&
-    (tool.sourceInfo.source !== 'builtin' || configured === undefined || configured.includes(tool.name)));
-  if (restored.length) session.setActiveToolsByName([...active, ...restored.map(tool => tool.name)]);
-}
-
-export async function promptReview(session: AgentSession, conversation: string) {
+export async function promptReview(session: AgentSession, conversation: string, signal: AbortSignal) {
   const model = session.model;
   if (!model) throw new Error('回顾会话还没有模型');
   const reserve = Math.min(session.settingsManager.getCompactionSettings(model).reserveTokens, model.maxTokens);
@@ -90,7 +67,8 @@ export async function promptReview(session: AgentSession, conversation: string) 
     const path = join(tmpdir(),'miku-review-' + randomUUID() + '.txt');
     await writeFile(path,conversation,{flag:'wx',mode:0o600});
     try {
-      await session.prompt('这段聊天太长，放在这里了。分段读到最后，再写手记。\n' + path,{expandPromptTemplates:false});
+      signal.throwIfAborted();
+      await session.prompt('这次回顾的材料太长，放在这里了。分段读到最后，再写手记。\n' + path,{expandPromptTemplates:false});
     } finally { await rm(path,{force:true}); }
   }
   const last = session.messages.at(-1);
@@ -137,31 +115,71 @@ function toolTarget(args: Record<string, unknown>) {
   return targets.length ? clip(targets.join(' ').replace(/\s+/g, ' ').trim(), 320) : undefined;
 }
 
+export const environmentType = 'miku-environment';
 export const workUpdateType = 'miku-work-update';
 export const outreachType = 'miku-outreach-message';
-
-function legacyWorkUpdate(text: string) {
-  return text.startsWith('工作有更新：') || text.startsWith('后台工作有更新：');
-}
 
 function panelMessage(text: string) {
   // Pi's CLI attachment handling prepends <file> blocks to the user text.
   const prompt = text.replace(/^(?:<file name="[^"]+">[\s\S]*?<\/file>\n)+/, '');
-  // Older releases named the task ID; current panel messages name only the sessionId.
-  return /^（用户在看任务「[\s\S]*?」，(?:任务 ID|sessionId)：[^\r\n]+。）(?:\r?\n|$)/.test(prompt);
+  return /^（用户在看任务「[\s\S]*?」，taskId：[^\r\n]+。）(?:\r?\n|$)/.test(prompt);
 }
 
-function labelUserMessages(messages: Message[], manager: ExtensionContext['sessionManager']) {
+export interface CompanionAttachmentInput { prompt: string; attachments?: string[]; }
+
+export function companionInputIndex<T extends CompanionAttachmentInput>(inputs: T[], active: T[] = []) {
+  const byPrompt = new Map<string, T[]>();
+  function append(batch: T[]) {
+    for (const input of batch) {
+      const matches = byPrompt.get(input.prompt);
+      if (matches) matches.push(input);
+      else byPrompt.set(input.prompt, [input]);
+    }
+  }
+  append(inputs);
+  const prompts = { has: (prompt: string) => byPrompt.has(prompt) || active.some(input => input.prompt === prompt) };
+  return {
+    append,
+    match(text: string) {
+      const match = matchQuoteInput(text, prompts);
+      if (!match) return;
+      const saved = byPrompt.get(match.prompt) ?? [];
+      const candidates = active.length ? saved.concat(active.filter(input => input.prompt === match.prompt)) : saved;
+      const paths = [...match.paths].map(path => resolve(path));
+      // Identical words can be sent with different files. Use Pi's file blocks
+      // to identify the input, but always display names from the saved paths.
+      const matching = candidates.filter(input => {
+        const attached = new Set(input.attachments?.map(path => resolve(path)));
+        return attached.size === paths.length && paths.every(path => attached.has(path));
+      });
+      return { ...match, input: matching[0] ?? (candidates.length === 1 ? candidates[0] : undefined), latest: candidates.at(-1)! };
+    },
+  };
+}
+
+export function companionUserLabel(id: string, attachments?: string[]) {
+  const files = attachments?.map(path => basename(path).replace(/[\r\n]+/g, ' ').trim() || '图片');
+  return '[u' + id + (files?.length ? ' · 附件：' + files.join(', ') : '') + '] ';
+}
+
+// Keep chat_search's attachment labels out of Pi history and tool feedback.
+// Restore them only in the companion's model context, including for older hits.
+export function labelChatSearchResults(text: string, attachments?: (id: string) => string[] | undefined) {
+  return text.replace(/^\[u([^\s\]]+)(?: · 附件：[^\r\n]*?)?\] (?=\d{2}-\d{2} \d{2}:\d{2} 用户：)/gm,
+    (_label, id: string) => companionUserLabel(id, attachments?.(id)));
+}
+
+function labelUserMessages(messages: Message[], manager: ExtensionContext['sessionManager'], inputs: ReturnType<typeof companionInputIndex>) {
   // Pi clones the projection before the hook. Match projected users back to their own Pi entry IDs.
   const sources = manager.buildSessionProjection().entries.flatMap(({ sourceEntry, messages }) =>
-    messages.flatMap(message => message.role === 'user' && !legacyWorkUpdate(contentText(message.content))
+    messages.flatMap(message => message.role === 'user'
       ? [{ id: sourceEntry.id, message }] : []));
   for (const [i, message] of messages.entries()) {
     if (message.role !== 'user') continue;
     const position = sources.findIndex(source => isDeepStrictEqual(source.message, message));
     if (position < 0) continue;
     const [source] = sources.splice(position, 1);
-    const label = '[u' + source!.id + '] ';
+    const label = companionUserLabel(source!.id, inputs.match(contentText(source!.message.content))?.input?.attachments);
     if (typeof message.content === 'string') messages[i] = { ...message, content: label + message.content };
     else {
       const content = message.content.slice();
@@ -183,15 +201,17 @@ function summaryMaterial(messages: Message[]) {
     };
     if (message.role === 'user') {
       const text = contentText(message.content);
-      const source = legacyWorkUpdate(text) ? 'notification' : panelMessage(text) ? 'panel' : 'user';
+      const source = panelMessage(text) ? 'panel' : 'user';
       line(source, text);
       if (source === 'user' && text.trim()) userLines.push(clip(text, 100));
     } else if (message.role === 'custom') {
+      if (message.customType === environmentType) continue;
       const source = message.customType === workUpdateType ? 'notification'
-        : message.customType === outreachType || message.customType === 'miku-outreach' ? 'outreach' : 'tool';
+        : message.customType === outreachType ? 'outreach' : 'tool';
       const text = contentText(message.content);
+      const lead = source === 'outreach' ? text.replace(/^（现在 [^\r\n]*）\r?\n+/, '') : text;
       // Keep the trigger, but leave its attached Skill suggestions out of the summary material.
-      line(source, source === 'outreach' ? text.split(/\r?\n/, 1)[0]! : text);
+      line(source, source === 'outreach' ? lead.split(/\r?\n/, 1)[0]! : lead);
     } else if (message.role === 'assistant') {
       const start = lines.length;
       for (const part of message.content) {

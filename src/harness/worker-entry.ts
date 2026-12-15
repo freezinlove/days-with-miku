@@ -1,9 +1,9 @@
 import { PiSessionFactory } from './pi.js';
 import { piNative } from './native.js';
-import type { ExecutionFactory, ExecutionSession } from './index.js';
+import type { CompanionInputBatch, ExecutionFactory, ExecutionSession } from './index.js';
 import type { AppConfig } from '../config.js';
 import { redactError } from '../config.js';
-import type { ProcessMessage, ProcessRequest } from './process.js';
+import type { ProcessMessage, ProcessRequest, WorkCall } from './process.js';
 
 let factory: PiSessionFactory | undefined, session: ExecutionSession | undefined, config: AppConfig | undefined;
 let toolId = 0;
@@ -11,6 +11,14 @@ let activeKey: string | undefined;
 let opening = Promise.resolve();
 const toolCalls = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 const send = (message: ProcessMessage) => { if (process.connected) process.send?.(message, () => {}); };
+
+function callWork(message: WorkCall) {
+  return new Promise<unknown>((resolve, reject) => {
+    const id = ++toolId;
+    toolCalls.set(id, { resolve, reject });
+    send({ ...message, id });
+  });
+}
 
 process.on('message', message => {
   const input = message as ProcessRequest & { type?: string; value?: unknown; error?: string };
@@ -26,18 +34,19 @@ process.on('message', message => {
 });
 
 async function dispatch(input: ProcessRequest): Promise<unknown> {
-  const [first, second] = input.args;
+  const [first, second, third, webAccess] = input.args;
   if (input.method === 'open') {
     config = first as AppConfig;
-    activeKey = typeof input.args[2] === 'string' ? input.args[2] : undefined;
-    factory ??= new PiSessionFactory(config, activeKey);
-    factory.setModelConnection(config.model, activeKey);
-    const options = second as Parameters<ExecutionFactory['open']>[0];
+    activeKey = typeof third === 'string' ? third : undefined;
+    factory ??= new PiSessionFactory(config, activeKey, webAccess === true);
+    const options = second as Parameters<ExecutionFactory['open']>[0] & { hasCompanionInputs?: boolean };
     session = await factory.open({ ...options,
+      companionInputs: options.hasCompanionInputs
+        ? through => callWork({ type: 'companion-inputs', through }) as Promise<CompanionInputBatch> : undefined,
       onEvent: event => send({ type: 'event', event }),
-      tools: options.tools?.map(tool => ({ ...tool, execute: args => new Promise((resolve, reject) => {
-        const id = ++toolId; toolCalls.set(id, { resolve, reject }); send({ type: 'tool', id, name: tool.name, args });
-      }) })),
+      aboutYou: options.aboutYou && { text: options.aboutYou.text,
+        save: async (text, expected) => { await callWork({ type: 'about-you', text, expected }); } },
+      tools: options.tools?.map(tool => ({ ...tool, execute: args => callWork({ type: 'tool', name: tool.name, args }) })),
     });
     return { ref: session.ref };
   }
@@ -50,7 +59,7 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
     case 'tidy': return session.tidy?.();
     case 'cancelMaintenance': return session.cancelMaintenance?.();
     case 'title': return session.generateTitle?.(first as string);
-    case 'run': return session.run(first as string, second as string[] | undefined);
+    case 'run': return session.run(first as string, second as string[] | undefined, third as string | undefined);
     case 'steer': return session.steer(first as string, second as string[] | undefined);
     case 'inspect': return session.inspect?.();
     case 'compact': return session.compact?.(first as string | undefined);

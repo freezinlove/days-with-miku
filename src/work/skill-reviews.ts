@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { saveSkillWriteApproval } from '../config.js';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, sep } from 'node:path';
 import type { ExecutionFactory, SkillResource } from '../harness/index.js';
 import { Candidates, SkillReview, skillReviewDelegationNote, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import type { WorkStore } from './store.js';
@@ -35,11 +35,16 @@ function reviewBatch(session: SessionRecord, sessions: SessionRecord[], runs: Ru
 }
 
 export class WorkSkillReviews {
+  // Manual changes refresh live sessions. Automatic reviews are picked up on normal resource loads.
+  revision = 0;
   readonly candidates: Candidates;
   private approvalRequired: boolean;
   constructor(private options: { dataDir: string; factory: ExecutionFactory; automaticSkillReviews?: boolean; skillInterval?: number; skillKeyEnv?: string; skillWriteApproval?: boolean; now?: () => number },
     private store: WorkStore, private queue: { ready(): boolean; busy(id: string): RunRecord | undefined; pump(): void; changed(): void }) {
-    this.candidates = new Candidates(options.dataDir, [options.skillKeyEnv ?? 'MIKU_API_KEY'], queue.changed, options.now);
+    this.candidates = new Candidates(options.dataDir, [options.skillKeyEnv ?? 'MIKU_API_KEY'], manualChange => {
+      if (manualChange) this.revision++;
+      queue.changed();
+    }, options.now);
     this.approvalRequired = options.skillWriteApproval ?? false;
   }
 
@@ -57,7 +62,7 @@ export class WorkSkillReviews {
     if (source) return this.toolsFor(source.sourceId, source.runIds, catalog, active, session.id);
   }
   toolsFor(id: string, runIds: string[], catalog: () => SkillResource[] | Promise<SkillResource[]>, active: () => boolean, reviewId?: string) {
-    return new SkillReview(resolve(this.options.dataDir, 'pi', 'skills'), catalog,
+    return new SkillReview(this.candidates.directory, catalog,
       () => active() && this.allowed(id), this.candidates, {sessionId: id, title: this.store.session(id).title, runIds}, reviewId, this.store.session(id).cwd, this.writeApproval);
   }
   list(forCompanion = false) {
@@ -65,8 +70,13 @@ export class WorkSkillReviews {
   }
   diff(id: string, forCompanion = false) {
     const details = this.candidates.details(id);
-    if (forCompanion && !details.sources.every(s => this.allowed(s.sessionId))) throw new Error('候选的来源会话已排除');
+    if (forCompanion && !details.sources.every(s => this.allowed(s.sessionId))) throw new Error('这项候选的来源不支持复盘');
     return details;
+  }
+  restore(name: string) {
+    const skill = this.library.restore(name);
+    this.revision++;
+    return skill;
   }
   decide(id: string, action: 'approve' | 'reject' | 'undo', forCompanion = false) {
     return this.candidates.decide(id, action, () => {
@@ -74,28 +84,26 @@ export class WorkSkillReviews {
       if (action !== 'approve') return;
       const item = this.list().find(candidate => candidate.id === id);
       if (item && (item.status === 'pending' || item.status === 'applying') && item.files.some(path => {
-        const rel = relative(resolve(this.options.dataDir, 'pi', 'skills'), path);
+        const rel = relative(this.candidates.directory, path);
         return !rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel);
-      })) throw new Error('这个旧候选涉及外部 Skill，不能启用，请在共享 Skill 目录重新提出改动。');
+      })) throw new Error('这个旧候选涉及用户的 Skill，不能启用，请新建一个 Skill。');
     });
   }
 
   allowed(id: string) {
     const session = this.store.session(id);
-    return !session.skillReview && (session.role === 'worker' || (session.role === 'user'
-      && session.companionVisible !== false && this.store.legacyReviewsEnabled));
+    return !session.skillReview && !session.ownTime && (session.role === 'worker' || session.role === 'user');
   }
 
   sources() {
-    const recorded = new Set(this.store.runs().filter(r => deliveredWork(r) || r.status === 'queued').map(run => run.sessionId));
-    return this.store.sessions().filter(s => this.allowed(s.id) && (recorded.has(s.id) || this.queue.busy(s.id)))
+    return this.store.sessions().filter(s => this.allowed(s.id) &&
+      (this.queue.busy(s.id) || this.store.runs(s.id).some(r => deliveredWork(r) || r.status === 'queued')))
       .map(({id, title, cwd}) => ({id, title, cwd}));
   }
 
   status() {
-    const runs = this.store.runs();
     return this.store.sessions().filter(s => s.skillReview && this.allowed(s.skillReview.sourceId)).reverse().map(s => {
-      const run = runs.find(item => item.sessionId === s.id);
+      const run = this.store.runs(s.id)[0];
       return { id: s.id, sourceId: s.skillReview!.sourceId, title: this.store.session(s.skillReview!.sourceId).title,
         status: run?.status, result: run?.result, error: run?.error, notices: run?.notices, usage: run?.reviewUsage };
     });
@@ -177,15 +185,15 @@ export class WorkSkillReviews {
     const { sourceId, runIds } = session.skillReview!;
     const { ref, role } = this.store.session(sourceId);
     const end = this.store.run(runIds.at(-1)!).evidence?.end;
-    if (!ref || !end) return { text: () => this.legacyInput(session) };
+    if (!ref || !end) return { text: () => this.reviewFromRuns(session) };
     return { reviewSource: { ref, end }, text: () => [skillReviewPrompt, skillReviewToolNotice,
       role === 'worker' && skillReviewDelegationNote,
       focus && skillReviewFocus + '\n' + focus].filter(Boolean).join('\n\n') };
   }
 
-  private async legacyInput(session: SessionRecord) {
+  // A manual review can include turns without a Pi branch point.
+  private async reviewFromRuns(session: SessionRecord) {
     const { sourceId, runIds } = session.skillReview!;
-    if (!this.allowed(sourceId)) throw new Error('来源会话已排除');
     const source = this.store.session(sourceId);
     const materials = [];
     for (const id of runIds) {
@@ -195,7 +203,6 @@ export class WorkSkillReviews {
         ? await this.options.factory.readEvidence(source.ref, range) : undefined;
       materials.push(trace?.length ? { trace } : { input: run.input, corrections: run.directives, finalReply: run.result });
     }
-    if (!this.allowed(sourceId)) throw new Error('来源会话已排除');
     return JSON.stringify({ work: materials });
   }
 

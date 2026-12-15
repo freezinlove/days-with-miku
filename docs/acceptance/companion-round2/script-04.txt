@@ -1,0 +1,15 @@
+(node:33280) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ own-time detects new and changed folders even without write-tool records and skips reading and logs (179.066ms)
+✔ the told flag is computed at handoff, and expiry and rollback do not mark projects as told (35.2691ms)
+✔ startup backfills mentioned project names only from told legacy own-time items, once (68.6023ms)
+工作状态无法保存，已暂停接收新执行。请修复存储后重启并核对 Pi 历史。Error: round2 test fault
+✔ round 2 #4: the real outreach completion rolls back the item mark when saving project mentions fails (137.1372ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3259.7327

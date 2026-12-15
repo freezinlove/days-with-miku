@@ -1,0 +1,534 @@
+{
+  "migration": {
+    "before": {
+      "old": false,
+      "moved": true,
+      "resourcesListed": false,
+      "settingsListed": false,
+      "candidate": "applied"
+    },
+    "beforeUi": {
+      "undo": "删掉这个做法",
+      "doc": true,
+      "source": "新建的做法 · 来自 「做一个介绍 Miku 的网页」",
+      "reason": "playwright-cli 技能只读，而 file:// 被拦、脚本路径受限这些坑会反复遇到，单独记一份可复用的验收流程。"
+    },
+    "after": {
+      "status": "reverted",
+      "fileExists": false
+    },
+    "checked": [
+      "skill-candidates.sqlite",
+      "skill-candidates.sqlite-wal",
+      "skill-candidates.sqlite-shm",
+      "pi/skills/verify/local-page-verify/SKILL.md"
+    ],
+    "sourceUnchanged": true,
+    "copyPreparation": {
+      "cases": [
+        "real",
+        "migration"
+      ],
+      "copyConsistent": true,
+      "originalStableAtPreparation": true,
+      "rebased": {
+        "candidates": 1,
+        "activity": 1
+      },
+      "manifestHashesMatch": true
+    }
+  },
+  "quote": {
+    "selectedLength": 87,
+    "noteLength": 168,
+    "width": 368,
+    "scrollWidth": 916,
+    "whiteSpace": "nowrap",
+    "overflow": "ellipsis",
+    "buttonVisible": true,
+    "chosen": "关于 tuna-vegetable-pairings.md · 引用 质紧、容易煎干，通常煎到半熟；适合配烤软且带… · 这里我想再多问一句，想知道为什么这个顺序更适合第一次做，以及…",
+    "removed": true
+  },
+  "link": {
+    "entries": [
+      {
+        "label": "金枪鱼配菜",
+        "tag": "BUTTON",
+        "box": "m her"
+      }
+    ],
+    "duplicates": [],
+    "result": {
+      "tab": "tuna-vegetable-pairings.md",
+      "head": "金枪鱼配什么蔬菜：三处可靠参考整理的搭配清单\n这份清单是给「照着买、照着做」用的。三篇来源分别覆盖：罐装金枪鱼沙拉、尼斯风格的金枪鱼蔬菜沙拉、煎烤金枪鱼排。 文中标注说明：【来源】＝原文明确写到或配方"
+    }
+  },
+  "dots": {
+    "samples": [
+      {
+        "t": 127,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 622,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 835,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 1055,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 1270,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 1496,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 1712,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 1930,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 2145,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 2365,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 2579,
+        "dots": false,
+        "status": "queued",
+        "startedAt": "",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      },
+      {
+        "t": 2804,
+        "dots": true,
+        "status": "running",
+        "startedAt": "2026-12-11T15:49:07.681Z",
+        "queuedAt": "2026-12-11T15:49:05.051Z"
+      }
+    ],
+    "mutations": [
+      [
+        0,
+        false
+      ],
+      [
+        2677,
+        true
+      ],
+      [
+        13135,
+        false
+      ],
+      [
+        13137,
+        true
+      ]
+    ]
+  },
+  "settings": {
+    "nav": [
+      "模型",
+      "工具与扩展",
+      "Miku",
+      "我",
+      "通用"
+    ],
+    "profile": {
+      "box": {
+        "editorHeight": 583.28125,
+        "footerGap": 26.671875
+      },
+      "cancel": true,
+      "saved": "# 验收档案\n\n仅用于第三轮验收。",
+      "reset": true
+    },
+    "memory": {
+      "before": "# 关于你\n\n- 验收用：偏爱锡兰红茶\n- 验收用：早上看天气\n",
+      "after": "# 关于你\n\n- 验收用：早上看天气\n"
+    },
+    "version": [
+      "0.1.0"
+    ],
+    "before": [
+      {
+        "name": "round3-bell-layout\nRound 3 bell layout fixture",
+        "checked": true
+      },
+      {
+        "name": "round3-tea-layout\nRound 3 tea layout fixture",
+        "checked": true
+      }
+    ],
+    "resources": [
+      [
+        "round3-bell-layout",
+        "ok"
+      ],
+      [
+        "round3-personal-checklist",
+        "ok"
+      ],
+      [
+        "round3-tea-layout",
+        "ok"
+      ]
+    ],
+    "detail": {
+      "body": "round3-tea-layout\n\nValidation marker: TEA-QR-481",
+      "head": "round3-tea-layout\nRound 3 tea layout fixture",
+      "locate": [
+        "在文件夹中显示"
+      ]
+    }
+  },
+  "thinking": {
+    "saved": "high",
+    "restored": "low",
+    "available": [
+      [
+        "off",
+        "关"
+      ],
+      [
+        "low",
+        "低"
+      ],
+      [
+        "high",
+        "高"
+      ],
+      [
+        "max",
+        "最高"
+      ]
+    ],
+    "sessionTurns": [
+      {
+        "text": "验收问候：今天也辛苦了，你回我一句就好。",
+        "level": "low",
+        "response": {
+          "model": "deepseek-flash",
+          "provider": "deepseek",
+          "hadThinking": true,
+          "level": "low"
+        }
+      },
+      {
+        "text": "在吗？跟我打个招呼就好。",
+        "level": "high",
+        "response": {
+          "model": "deepseek-flash",
+          "provider": "deepseek",
+          "hadThinking": false,
+          "level": "high"
+        }
+      },
+      {
+        "text": "刚忙完，跟我说声辛苦了就好。",
+        "level": "low",
+        "response": {
+          "model": "deepseek-flash",
+          "provider": "deepseek",
+          "hadThinking": false,
+          "level": "low"
+        }
+      }
+    ],
+    "wire": []
+  },
+  "avatar": {
+    "picker": true,
+    "replaced": true,
+    "reset": true
+  },
+  "scrollbars": {
+    "settings": {
+      "client": 672,
+      "height": 2358,
+      "width": "8.004px",
+      "button": "none",
+      "track": "rgba(0, 0, 0, 0)",
+      "thumb": "13.34px"
+    },
+    "page": {
+      "button": "none",
+      "thumb": "10px",
+      "track": "rgba(0, 0, 0, 0)",
+      "width": "10px"
+    }
+  },
+  "writeAndPaths": {
+    "write": {
+      "file": "index.html",
+      "kind": "write",
+      "lines": 402,
+      "addedHeader": "+402",
+      "shownGreen": 400,
+      "shownRemoved": 0
+    },
+    "normalizedLinks": [
+      {
+        "href": "research/pairings.md",
+        "matched": true,
+        "fallback": false
+      },
+      {
+        "href": "Research/PAIRINGS.MD",
+        "matched": true,
+        "fallback": false
+      },
+      {
+        "href": "research/notes/../pairings.md",
+        "matched": true,
+        "fallback": false
+      },
+      {
+        "href": "./research/./pairings.md",
+        "matched": true,
+        "fallback": false
+      }
+    ]
+  },
+  "annotation": {
+    "before": {
+      "pins": [
+        "1"
+      ],
+      "paths": 1,
+      "emptyLabel": false,
+      "saved": 0,
+      "chip": true
+    },
+    "after": {
+      "pins": [],
+      "paths": 0,
+      "emptyLabel": false,
+      "saved": 0,
+      "chip": false
+    },
+    "send": {
+      "notes": [
+        "index.html：见截图"
+      ],
+      "attachments": 1
+    }
+  },
+  "reload": {
+    "scrollMethod": "CDP mouseWheel in preview",
+    "base": {
+      "h": 1270,
+      "loaded": 1797004273655.9,
+      "title": "每周喝水记录\nWEEKLY WATER TRACKER",
+      "view": 645,
+      "x": 0,
+      "y": 0
+    },
+    "before": {
+      "h": 1270,
+      "loaded": 1797004273655.9,
+      "title": "每周喝水记录\nWEEKLY WATER TRACKER",
+      "view": 645,
+      "x": 0,
+      "y": 365
+    },
+    "preUpdate": {
+      "h": 1270,
+      "loaded": 1797004273655.9,
+      "title": "每周喝水记录\nWEEKLY WATER TRACKER",
+      "view": 645,
+      "x": 0,
+      "y": 365
+    },
+    "after": {
+      "h": 1270,
+      "loaded": 1797004292306.4,
+      "title": "每周喝水记录\nWEEKLY WATER TRACKER",
+      "view": 645,
+      "x": 0,
+      "y": 365
+    },
+    "worker": {
+      "sameSession": true,
+      "status": "running"
+    },
+    "delta": 0
+  },
+  "skills": {
+    "realPanel": {
+      "created": {
+        "title": "weekly-csv-reconciliation-checklist",
+        "top": "新建的做法 · 来自 「CSV 对账检查清单」",
+        "source": "「CSV 对账检查清单」",
+        "reason": "把这套可复用的对账清单结构、生成参数和三个验证坑固化下来，下周直接照着做。",
+        "article": "每周 CSV 对账检查清单\n什么时候用\n\n用户要「每周做一次」的 CSV 对账（明细流水 vs 汇总数），重点三类坑：BOM/编码乱码、重复编号、金额舍入差几分钱。交付一个可复用的 CSV 模板 + 一次自查。\n\n表格结构（固定 6 列）\n\n序号 | 检查项 | 怎么查 | 通过标准 | 不合格时怎么处理 | 本周结果\n\n关键取舍：\n\n整张表只放 6 列的行，不要插空",
+        "compare": 9,
+        "undo": "删掉这个做法",
+        "extra": ""
+      },
+      "modified": {
+        "title": "weekly-csv-reconciliation-checklist",
+        "top": "来自 「CSV 对账检查清单」",
+        "source": "「CSV 对账检查清单」",
+        "reason": "补上三类重点「怎么查才不假通过」的可复用判据（字节读 BOM、归一化后查重、Decimal/整数分比对），并把自检脚本固化成可直接跑的 scripts/。",
+        "compare": 9,
+        "undo": "撤销这次改动",
+        "extra": ""
+      },
+      "names": [
+        "round3-bell-layout",
+        "round3-personal-checklist",
+        "round3-tea-layout",
+        "pi-web-access内置"
+      ],
+      "off": "disabled",
+      "on": "ok",
+      "removed": true,
+      "userStillListed": true,
+      "managedNotListed": true
+    },
+    "userEdit": {
+      "fileIsExact": true,
+      "change": [
+        {
+          "file": "SKILL.md",
+          "kind": "edit",
+          "edits": [
+            {
+              "from": "Review color: teal",
+              "to": "Review color: amber"
+            }
+          ]
+        }
+      ],
+      "candidateCount": 0
+    },
+    "visibleDiff": {
+      "old": "8- Review color: teal",
+      "new": "8+ Review color: amber",
+      "file": "SKILL.md"
+    },
+    "workerReadback": "round3-tea-layout: Validation marker: TEA-QR-481\nround3-bell-layout: Validation marker: BELL-QR-925"
+  },
+  "audio": {
+    "panel-open": [
+      [
+        660,
+        660
+      ],
+      [
+        990,
+        990
+      ]
+    ],
+    "click": [
+      [
+        1100,
+        900
+      ]
+    ],
+    "panel-close": [
+      [
+        990,
+        990
+      ],
+      [
+        660,
+        660
+      ]
+    ],
+    "switch-on": [
+      [
+        700,
+        1250
+      ]
+    ],
+    "switch-off": [
+      [
+        1100,
+        650
+      ]
+    ],
+    "crtEnter": [
+      [
+        660,
+        660
+      ],
+      [
+        990,
+        990
+      ]
+    ],
+    "crtExit": [
+      [
+        990,
+        990
+      ],
+      [
+        660,
+        660
+      ]
+    ],
+    "sendAndReceive": [
+      [
+        500,
+        1400
+      ],
+      [
+        1760,
+        1760
+      ],
+      [
+        880,
+        880
+      ],
+      [
+        1320,
+        1320
+      ]
+    ]
+  }
+}
