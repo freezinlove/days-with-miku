@@ -21,8 +21,8 @@ test('round 2 #10: relative links resolve under her cwd, all explicit targets st
 });
 
 test('round 2 #17: real baked routes trim the CRT and achievements holds without shifting light', t => {
-  // Fixed production bundle from scene-assets.lock.json, not a fabricated set of poses.
-  const file = new URL('../scene-assets/4f0a69dca4011b9609daf17f45e7ff7c903758f0f2a368652afa1dac41851f36/performance.json', import.meta.url);
+  const { bundle } = JSON.parse(readFileSync(new URL('../scene-assets.lock.json', import.meta.url), 'utf8'));
+  const file = new URL(`../scene-assets/${bundle}/performance.json`, import.meta.url);
   const { cameras } = JSON.parse(readFileSync(file, 'utf8'));
   for (const name of ['camera-crt', 'camera-achievements', 'phone-camera-in', 'phone-camera-out']) {
     const route = cameras[name];
