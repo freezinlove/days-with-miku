@@ -288,7 +288,7 @@ for name, action in actions.items():
     for source, field in (("接入阅读帧","readingFrame"),("手机推镜帧","cameraFrame"),("目标循环交接相位","targetPhase")):
         if source in action:
             meta["clips"][name][field] = int(action[source])
-    if name == "startup-greeting" and "targetPhase" not in meta["clips"][name]:
+    if name in ("startup-greeting", "seated-greeting") and "targetPhase" not in meta["clips"][name]:
         raise ValueError("启动问候需要在 Action 上标明目标循环交接相位")
     if name in messages:
         plan=messages[name]

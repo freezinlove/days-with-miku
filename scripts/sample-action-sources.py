@@ -30,7 +30,7 @@ for obj in (rig.parent, rig, gaze):
     scene.collection.objects.link(obj)
 rest = {obj: obj.matrix_basis.copy() for obj in (rig, gaze)}
 camera_basis = Quaternion((1, 0, 0), -pi / 2)
-for key in ("typing", "seated-idle", "headphone-listen", "chin-rest", "recline-and-yawn",
+for key in ("typing", "seated-idle", "startup-greeting", "seated-greeting", "headphone-listen", "chin-rest", "recline-and-yawn",
             "handheld-pickup", "handheld-play", "handheld-dock", "sleep-breathing"):
     if key == "typing":
         action = typing
@@ -50,12 +50,16 @@ for key in ("typing", "seated-idle", "headphone-listen", "chin-rest", "recline-a
             ad.action, ad.action_slot = action, slot
     end = int(action.frame_range.y)
     frames = range(1, end + 1) if key.startswith("handheld-") else sorted({1, 2, 7, 16, (end + 1) // 2, end - 1, end})
+    samples = probes
+    if key in ("startup-greeting", "seated-greeting"):
+        frames = range(1, end + 1)
+        samples = (*probes, "頭", "左目D", "右目D")
     rows = result["bones"][key] = {}
     for f in frames:
         scene.frame_set(f)
         bones = rig.evaluated_get(bpy.context.evaluated_depsgraph_get()).pose.bones
         rows[f] = {}
-        for name in probes:
+        for name in samples:
             bone = bones[name]
             relative = bone.parent.matrix.inverted() @ bone.matrix
             p, q, _ = relative.decompose()

@@ -1,11 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Director, roomAction, sleepChance, timing } from '../web/director/director.js';
+import { Director, openingForDay, roomAction, sleepChance, timing } from '../web/director/director.js';
 import { actionRoutes } from '../scene/performance.js';
 
 const base = { workers: 0, companionRunning: false, companionStreaming: false, inputBusy: false, panelOpen: false, hour: 14 };
 const ready = (action: string, camera = 'main') => ({ action, ready: true, camera: { target: camera } });
 const legal = (action: string, id?: string) => !id || (actionRoutes as Record<string, { id: string }[]>)[action]!.some(edge => edge.id === id);
+
+test('daily greeting is local, changes at five and does not repeat across midnight', () => {
+  const start = openingForDay(null, new Date(2026, 11, 31, 16));
+  assert.equal(start.action, 'startup-greeting');
+  assert.equal(openingForDay(start.day, new Date(2027, 0, 1, 4, 59)).action, 'seated-greeting');
+  assert.equal(openingForDay(start.day, new Date(2027, 0, 1, 5)).action, 'startup-greeting');
+});
+
+test('a long return uses a silent seated greeting once, following legal exits', () => {
+  const director = new Director();
+  const halfHour = 30 * 60_000;
+  director.returned(halfHour - 1);
+  assert.equal(director.step({...base,now:1},ready('seated-idle')).greet, undefined);
+  director.returned(halfHour);
+  assert.equal(director.step({...base,now:2},ready('handheld-play')).perform, 'handheld-dock/seated-idle');
+  const stage = {state:()=>ready('seated-idle'),greet:()=>true,reply:()=>{},followPhone:()=>{}};
+  assert.equal(director.direct(stage,{...base,now:3}).greet,true);
+  assert.equal(director.step({...base,now:4},{...ready('seated-greeting'), frame:234}).voice,undefined);
+  assert.equal(director.step({...base,now:5},ready('seated-idle')).greet,undefined);
+});
 
 test('head touch stays local to stable loops and shares one cooldown after release', () => {
   const d = new Director();

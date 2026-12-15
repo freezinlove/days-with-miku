@@ -104,13 +104,18 @@ def render_sample(file):
         s.render.filepath=str(file)
         bpy.ops.render.render(write_still=True)
 
-def capture(label, matrix, moving=False, warm=False):
+def capture(label, matrix, moving=False, warm=False, object_prefix=None, excluded_prefixes=()):
     c.matrix_world = matrix
     bpy.context.view_layer.update()
     s.render.resolution_percentage = 100
     s.render.resolution_x,s.render.resolution_y = 1600,900
     proj = c.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=1600, y=900)
-    shots.append(dict(name=label, matrix=np.array(proj @ c.matrix_world.inverted()).tolist(), moving=moving, warm=warm))
+    shot = dict(name=label, matrix=np.array(proj @ c.matrix_world.inverted()).tolist(), moving=moving, warm=warm)
+    if object_prefix:
+        shot["object_prefix"] = object_prefix
+    if excluded_prefixes:
+        shot["excluded_prefixes"] = excluded_prefixes
+    shots.append(shot)
     render_sample(work/(label+".png"))
     print("Surface sample", label, flush=True)
 
@@ -133,8 +138,119 @@ views={"main":scene_camera, **routes, "desk-top":aimed((.10,-.58,1.9),(-.20,-.20
        "desk-left":aimed((-.24,-1.05,1.30),(-.48,.12,.82)),
        "room-wide":aimed((.83,-1.54,1.5),(-.25,.12,.95))}
 moving = [o for o in s.objects if kind(o) != "static" and not o.hide_render]
+translucent = [o for o in s.objects if o.get("unlit_translucent") and not o.hide_render]
+# The clear parts are composited by Three. Sample the colour behind them.
+for o in translucent: o.hide_render = True
 for o in moving: o.hide_render=True
 for label,mat in views.items(): capture(label,mat)
+wall_props_prefixes = (
+    "备用键盘 · ", "壁挂 · 石墨功能区键盘 · ",
+    "壁挂 · 雾青六十配列键盘 · ", "壁挂 · 莓紫备用手柄", "壁挂 · 雾蓝双摇杆手柄",
+    "壁挂 · 灰紫十六位手柄 · ", "壁挂 · 海盐十六位手柄 · ",
+    "挂架 · 冲孔钢钩", "挂架 · 端部护套", "壁挂耳机",
+    "洞洞板A · 灯牌", "洞洞板A · 卡带", "洞洞板A · 演出",
+)
+# Capture both boards and the wall behind them under the same room lighting.
+pegboards = s.objects.get("审片 · 洞洞板 A 与 B")
+if pegboards:
+    main_data = c.data
+    c.data = pegboards.data
+    try:
+        capture("pegboards", pegboards.matrix_world.copy(),
+                object_prefix=("室内 · 转角闭合墙", "洞洞板 · ", "洞洞板B · ", *wall_props_prefixes))
+    finally:
+        c.data = main_data
+collection_camera = s.objects.get("审片 · 洞洞板 B 收藏")
+if collection_camera:
+    main_data = c.data
+    sample_lens = collection_camera.data.copy()
+    c.data = sample_lens
+    try:
+        capture("pegboard-b-collection", collection_camera.matrix_world.copy(), object_prefix="洞洞板B · 收藏")
+        capture("pegboard-b-collection-side", aimed((.86, 1.02, 1.58), (.115, 2.18, 1.285)),
+                object_prefix="洞洞板B · 收藏")
+        sample_lens.lens = 38
+        capture("pegboard-b-figurine", aimed((-.073, 1.53, 1.626), (-.077, 2.14, 1.595)),
+                object_prefix="洞洞板B · 收藏手办")
+        capture("pegboard-b-figurine-side", aimed((-.389, 1.57, 1.66), (-.077, 2.14, 1.595)),
+                object_prefix="洞洞板B · 收藏手办")
+        capture("pegboard-b-fufu", aimed((.112, 1.17, 1.15), (.112, 2.15, .976)),
+                object_prefix="洞洞板B · 收藏Fufu")
+        capture("pegboard-b-fufu-side", aimed((.53, 1.21, 1.16), (.12, 2.14, .975)),
+                object_prefix="洞洞板B · 收藏Fufu")
+    finally:
+        c.data = main_data
+        bpy.data.cameras.remove(sample_lens)
+strip_review = s.objects.get("审片 · A 与 B 暖光灯带")
+if strip_review:
+    main_data = c.data
+    c.data = strip_review.data
+    try:
+        capture("cabinet-warm-strip", strip_review.matrix_world.copy(), object_prefix=(
+            "窗柜 · 背面嵌入灯带", "窗柜 · 灯槽遮光翻边", "窗柜 · 暖带墙面安装轨",
+            "室内 · 转角闭合墙", "洞洞板 · ", "洞洞板B · ",
+            "洞洞板A · 卡带",
+        ))
+    finally:
+        c.data = main_data
+wall_props = s.objects.get("审片 · 洞洞板 A 挂件")
+if wall_props:
+    main_data = c.data
+    sample_lens = wall_props.data.copy()
+    c.data = sample_lens
+    try:
+        capture("pegboard-a", wall_props.matrix_world.copy(), object_prefix=wall_props_prefixes)
+        # Sample the finish behind the hanging props with matching visibility
+        # in the render and the baker's depth buffer.
+        hidden = [o for o in s.objects if o.name.startswith(wall_props_prefixes) and not o.hide_render]
+        for o in hidden:
+            o.hide_render = True
+        try:
+            capture("pegboard-a-clean", wall_props.matrix_world.copy(),
+                    object_prefix="洞洞板 · ", excluded_prefixes=wall_props_prefixes)
+        finally:
+            for o in hidden:
+                o.hide_render = False
+        sample_lens.lens = 42
+        capture("headsets-front", aimed((-.627, 1.28, 1.69), (-.551, 2.18, 1.615)),
+                object_prefix="壁挂耳机")
+        capture("headsets-side", aimed((-.095, 1.42, 1.77), (-.545, 2.18, 1.626)),
+                object_prefix="壁挂耳机")
+    finally:
+        c.data = main_data
+        bpy.data.cameras.remove(sample_lens)
+wall_display = s.objects.get("洞洞板A · 灯牌与卡带")
+if wall_display:
+    main_data = c.data
+    sample_lens = main_data.copy()
+    c.data = sample_lens
+    display_prefixes = ("洞洞板A · 灯牌", "洞洞板A · 卡带", "洞洞板A · 演出")
+    try:
+        sample_lens.lens = 35
+        capture("pegboard-display-front", aimed((-.587, 1.13, 1.20), (-.623, 2.19, 1.158)),
+                object_prefix=display_prefixes)
+        capture("pegboard-display-side", aimed((-.08, 1.34, 1.43), (-.59, 2.18, 1.19)),
+                object_prefix=display_prefixes)
+        capture("pegboard-sign-close", aimed((-.465, 1.69, 1.36), (-.482, 2.183, 1.328)),
+                object_prefix="洞洞板A · 灯牌")
+        if s.objects.get("洞洞板A · 演出纸品"):
+            paper_close = aimed((-.535, 1.64, 1.13), (-.531, 2.204, 1.105))
+            sample_lens.lens = 46
+            capture("pegboard-mementos", paper_close, object_prefix="洞洞板A · 演出")
+            # The overlapping ticket and clips must stay out of the card's print.
+            overlay_prefixes = ("洞洞板A · 演出票根", "洞洞板A · 演出固定夹")
+            overlays = [o for o in s.objects if o.name.startswith(overlay_prefixes) and not o.hide_render]
+            for o in overlays:
+                o.hide_render = True
+            try:
+                capture("pegboard-memento-card", paper_close, object_prefix="洞洞板A · 演出纪念卡",
+                        excluded_prefixes=overlay_prefixes)
+            finally:
+                for o in overlays:
+                    o.hide_render = False
+    finally:
+        c.data = main_data
+        bpy.data.cameras.remove(sample_lens)
 # A light-state sheet provides the authored board colour change independently of the camera.
 lamp = s.objects.get("展板灯 · 宽幅暖光")
 if lamp:
@@ -193,6 +309,7 @@ for name in ("联名椅 · 成型肩翼与石墨靠背","联名椅 · 独立绗�
     mod.node_group=mod.node_group.copy()
     node=next(n for n in mod.node_group.nodes if n.bl_idname=="GeometryNodeSubdivideMesh")
     node.inputs["Level"].default_value=0
+for o in translucent: o.hide_render = False
 for o in s.objects:
     if o.type=="MESH" and o.name.startswith(("窗柜 ·","矮柜 ·","收纳格 ·")):
         mod=o.modifiers.new("Coplanar boards","DECIMATE")
@@ -227,7 +344,10 @@ for item in bpy.context.evaluated_depsgraph_get().object_instances:
             slots.append(palettes[key])
         if not slots: slots=[0]
         col=[c.name for c in o.original.users_collection]
-        objects.append(dict(name=o.original.name,group=kind(o.original),collections=col))
+        record = dict(name=o.original.name, group=kind(o.original), collections=col)
+        if o.original.get("unlit_translucent"):
+            record["translucent"] = list(m.materials[0].diffuse_color)
+        objects.append(record)
         verts.append(v);faces.append(f+offset);offset+=len(v)
         ids.append(np.full(len(f),len(objects)-1,np.int32));materials.append(np.take(slots,mi))
     finally: o.to_mesh_clear()

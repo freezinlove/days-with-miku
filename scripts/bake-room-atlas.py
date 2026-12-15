@@ -20,9 +20,11 @@ matrices = np.array([v["matrix"] for v in views])
 group = np.array([int(o["group"]!="static") for o in objs])
 moving = np.array([v["moving"] for v in views])
 warm = np.array([v["warm"] for v in views])
+detail = np.array([bool(v.get("object_prefix")) for v in views])
 height,width = samples.shape[1:3]
 page_size = 2048
 outside=np.array([any(c.startswith(("城区 ·","天空 ·")) for c in o["collections"]) for o in objs])
+translucent = np.array(["translucent" in o for o in objs])
 
 @njit
 def depth_buffer(v, f, ids, active, matrix, w, h):
@@ -59,7 +61,17 @@ def depth_buffer(v, f, ids, active, matrix, w, h):
 
 depths=[];vis=[]
 for k,m in enumerate(matrices):
-    d,i=depth_buffer(verts,faces,owners,(group==0)|moving[k],m,width,height)
+    active = ((group == 0) | moving[k]) & ~translucent
+    excluded = tuple(views[k].get("excluded_prefixes", ()))
+    if excluded:
+        active &= np.array([not o["name"].startswith(excluded) for o in objs])
+    d,i=depth_buffer(verts,faces,owners,active,m,width,height)
+    prefix = views[k].get("object_prefix")
+    if prefix:
+        prefixes = (prefix,) if isinstance(prefix, str) else tuple(prefix)
+        eligible = np.array([o["name"].startswith(prefixes) for o in objs])
+        visible = i >= 0
+        i[visible & ~eligible[i]] = -1
     depths.append(d);vis.append(i)
 depths=np.array(depths);vis=np.array(vis)
 del d,i
@@ -75,7 +87,7 @@ axis=np.argmax(np.abs(normal),axis=1)
 axis_sign=axis*2+(normal[np.arange(len(axis)),axis]<0)
 charts=[]
 for oid in range(len(objs)):
-    if outside[oid]:continue
+    if outside[oid] or translucent[oid]:continue
     fi=np.flatnonzero(owners==oid)
     if not len(fi):continue
     for side in np.unique(axis_sign[fi]):
@@ -100,7 +112,7 @@ for oid,ix,uv,wh in charts:
 print("UV sheets",page+1,"density scale",scale,flush=True)
 
 @njit
-def paint(f,positions,normals,plane,owner,object_moving,matrices,origins,images,depth,visibility,ismoving,iswarm,off_index,w,h):
+def paint(f,positions,normals,plane,owner,object_moving,matrices,origins,images,depth,visibility,ismoving,iswarm,isdetail,off_index,w,h):
     rgb=np.zeros((h,w,3),np.uint8);lit=np.zeros_like(rgb);valid=np.zeros((h,w),np.bool_)
     for j in range(len(f)):
         a,b,c=plane[j,0],plane[j,1],plane[j,2]
@@ -141,6 +153,14 @@ def paint(f,positions,normals,plane,owner,object_moving,matrices,origins,images,
                         warm_x=bx;warm_y=by;wk=k
                     elif score>best:
                         best=score;rgb[y,x]=images[k,by,bx]
+                        if isdetail[k]:
+                            ix,iy=int(np.floor(sx)),int(np.floor(sy))
+                            if (0<=ix<images.shape[2]-1 and 0<=iy<images.shape[1]-1 and
+                                np.all(visibility[k,iy:iy+2,ix:ix+2]==owner)):
+                                dx,dy=sx-ix,sy-iy
+                                top=(1-dx)*images[k,iy,ix]+dx*images[k,iy,ix+1]
+                                row=(1-dx)*images[k,iy+1,ix]+dx*images[k,iy+1,ix+1]
+                                rgb[y,x]=np.rint((1-dy)*top+dy*row)
                 if best>0:
                     valid[y,x]=True
                     lit[y,x]=rgb[y,x]
@@ -157,7 +177,7 @@ for m in matrices:
     # camera centre is the homogeneous nullspace of rows x,y,w
     p=np.linalg.svd(m[[0,1,3]])[2][-1];origins.append(p[:3]/p[3])
 origins=np.array(origins)
-chair_views = (matrices[moving], origins[moving], chair_samples, depths[moving], vis[moving], moving[moving], warm[moving])
+chair_views = (matrices[moving], origins[moving], chair_samples, depths[moving], vis[moving], moving[moving], warm[moving],detail[moving])
 chair_charts = []
 atlases=np.zeros((page+1,page_size,page_size,3),np.uint8);warm_atlas=atlases.copy()
 faceuv=np.zeros((len(faces),3,2),np.float32);pages=np.zeros(len(faces),np.int32)
@@ -173,7 +193,7 @@ for k in range(len(views)):
 for (oid,ix,uv,_),(pg,x,y,w,h) in zip(charts,layouts):
     pixels=uv*np.array([w-7,h-7])+3
     rgb,lit,mask=paint(ix,tri[ix].astype(np.float64),normal[ix].astype(np.float64),pixels.astype(np.float64),oid,group[oid],
-        matrices,origins,samples,depths,vis,moving,warm,off_index,w,h)
+        matrices,origins,samples,depths,vis,moving,warm,detail,off_index,w,h)
     if mask.any():
         indices=distance_transform_edt(~mask,return_distances=False,return_indices=True)
         rgb=rgb[tuple(indices)];lit=lit[tuple(indices)]

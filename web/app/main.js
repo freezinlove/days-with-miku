@@ -1,6 +1,6 @@
 // Desktop entry: wires the live room, backend facts, the director and the interface together.
 import { updateRunPreview } from '../../dist/preview.js';
-import { Director, roomAction, startupGreeting } from '../director/director.js';
+import { Director, roomAction, openingForDay, startupGreeting } from '../director/director.js';
 import { createStore } from './store.js';
 import { chatFilePath, createChat } from '../ui/chat.js';
 import { modelSettings } from '../ui/models.js';
@@ -55,7 +55,9 @@ async function start() {
 
   const curtain = createCurtain($('curtain'));
   const currentAction = (scene = stage?.state()) => visibility.mode !== 'visible' || document.hidden ? null : roomAction(scene?.action);
-  const { startupVoice, next: nextGreeting } = startupGreeting(localStorage.getItem('miku-introduced'));
+  const opening = openingForDay(localStorage.getItem('miku-opening-day'));
+  const { startupVoice, next: nextGreeting } = opening.action === 'startup-greeting'
+    ? startupGreeting(localStorage.getItem('miku-introduced')) : { startupVoice: null, next: null };
   const sounds = createSounds({ startupVoice, volume: () => music?.volume() ?? 0 });
   const chat = createChat({
     store, api, desktop, currentAction,
@@ -295,6 +297,9 @@ async function start() {
     pointer?.update();
   }
   setInterval(() => { if (!paused) direct(); }, 100);
+  setInterval(() => {
+    if (stage && !paused && visibility.mode === 'visible') stage.syncLighting().catch(console.error);
+  }, 10_000);
   function finishOpening(skipped) {
     const empty = !store.companionRuns().length;
     if (empty) document.body.dataset.intro = 'waiting';
@@ -308,7 +313,8 @@ async function start() {
       chat.system(error.message);
     });
   }
-  roomChanged = ({mode,long}) => {
+  roomChanged = async signal => {
+    const {mode, long, awayMs} = signal;
     sounds.syncVolume();
     if (!stage) return;
     if (mode !== 'visible' && curtain.failed()) {
@@ -316,7 +322,10 @@ async function start() {
       void desktop.roomParked();
       return;
     }
-    if (mode !== 'visible') pointer?.clear();
+    if (mode !== 'visible') {
+      pointer?.clear();
+      director.returned(0);
+    }
     stage.setRunHidden(mode === 'background');
     if (mode === 'background' && !paused && !document.body.classList.contains('opening')) curtain.dismiss();
     if (long && mode === 'visible' && !paused) {
@@ -331,8 +340,14 @@ async function start() {
       crt.pause(true);
       stage.setActive(false);
       void desktop.roomParked();
-    } else if (mode !== 'paused' && paused) {
+    } else if (mode === 'visible' && paused) {
+      let failure;
+      try { await stage.syncLighting(); } catch (error) { failure = error; }
+      if (signal !== visibility) return;
       const restored = curtain.resume(() => {
+        if (failure) throw failure;
+        director.elapse(stage, Date.now());
+        director.returned(awayMs);
         direct();
         syncShot();
         crt.pause(false);
@@ -345,7 +360,7 @@ async function start() {
       }
       paused = false;
       if (document.body.classList.contains('opening')) {
-        if (stage.state().action === 'startup-greeting') curtain.opening(stage, finishOpening);
+        if (stage.state().action === opening.action) curtain.opening(stage, finishOpening);
         else finishOpening(true);
       }
     }
@@ -390,7 +405,7 @@ async function start() {
       const canvas = document.querySelector('#stage canvas').cloneNode(false);
       $('stage').replaceChildren(canvas);
       stage = await createStage(canvas, {
-        assets: '/assets/', fit: 'cover',
+        assets: '/assets/', fit: 'cover', start: opening.action,
         // During catch-up the director is already stepping through the past.
         // Apply its enabled cue at that instant without re-entering it at now.
         onCameraCue: shot => paused ? stage.shot(shot) : direct(),
@@ -405,6 +420,7 @@ async function start() {
       pointer = roomPointer({ stage, crt, director, chat, herNow, openCrt, select });
       loading.hidden = true;
       roomChanged(visibility);
+      localStorage.setItem('miku-opening-day', opening.day);
       if (nextGreeting) localStorage.setItem('miku-introduced', nextGreeting);
     } catch (error) {
       stage?.dispose(); stage = crt = undefined;

@@ -120,6 +120,7 @@ export function createCurtain(dialog) {
 
   return {
     opening(stage, done) {
+      const seated = stage.state().action === 'seated-greeting';
       cover('transparent');
       const end = skipped => {
         if (skipped) stage.skipGreeting();
@@ -129,14 +130,15 @@ export function createCurtain(dialog) {
       skip = () => end(true);
       function tick() {
         const { action, frame: at } = stage.state();
-        if (action !== 'startup-greeting') return end(false);
+        if (action !== (seated ? 'seated-greeting' : 'startup-greeting')) return end(false);
         const t = (at-1) / 30;
-        if (t < 4.2) {
+        if (t < (seated ? ribbonMs/1000 : 4.2)) {
           paint();
           if (reduced.matches) {
             shade.fillStyle = 'rgba(0,0,0,' + (1-ease(t/.35)) + ')';
             shade.fillRect(0,0,1920,1080);
-          } else drawBlink(t);
+          } else if (seated) drawBand(t*1000/ribbonMs);
+          else drawBlink(t);
         } else if (canvas.width) canvas.width = 0;
         frame = requestAnimationFrame(tick);
       }

@@ -13,7 +13,9 @@ export async function sceneAssets({ checkSources = false } = {}) {
   if (createHash('sha256').update(JSON.stringify(sorted)).digest('hex') !== lock.bundle) {
     throw Error('场景包编号与文件清单不符');
   }
-  for (const required of ['room.json', 'materials.json', 'transitions.json', 'surfaces.glb', 'performer.glb',
+  for (const required of ['lighting/daylight-exterior.json', 'materials.json', 'transitions.json', 'performer.glb',
+    'greeting-cloth.png', ...['daylight','dusk','night-cel'].flatMap(period =>
+      ['room.json','desk-surfaces.glb','keyboard-bare.webp'].map(name => 'lighting/' + period + '/' + name)),
     'phone.glb', 'performance.json', 'touches.json', 'radio.json', 'fufu-idle.glb', 'message-bubble.glb']) {
     if (!Object.hasOwn(lock.files, required)) throw Error('Missing scene asset in lock: ' + required);
   }

@@ -87,7 +87,12 @@ for key in meta["clips"]:
                     off=view.get("byteOffset",0)+output.get("byteOffset",0)
                     old=np.frombuffer(buffer,dtype="<f4",offset=off,count=output["count"]).copy().reshape(-1,len(source_names))
                     weights=np.zeros((len(old),len(target_names)),"<f4")
-                    weights[:,[target_names.index(n) for n in source_names]]=old
+                    destination={name:i for i,name in enumerate(target_names)}
+                    for index,name in enumerate(source_names):
+                        if name in destination:
+                            weights[:,destination[name]]=old[:,index]
+                        elif np.any(np.abs(old[:,index])>1e-6):
+                            raise ValueError(f"{key}: cached motion animates missing morph {name}; re-export this clip")
                     buffer.extend(b"\0"*(-len(buffer)%4))
                     output.update(bufferView=len(actor["bufferViews"]),byteOffset=0,count=weights.size)
                     output.pop("min",None);output.pop("max",None)
@@ -133,7 +138,8 @@ def add(array,kind,component,bounds=False):
 zones=[]
 for o in objs:
     name=o["name"];collections=o["collections"]
-    if "玻璃 · 整面窗" in name:zone="glass"
+    if "translucent" in o:zone="translucent"
+    elif "玻璃 · 整面窗" in name:zone="glass"
     elif name.startswith("CRT · ") and not name.startswith("CRT · 后线"):zone="crt"
     elif o["group"]!="static":zone=o["group"]
     elif collections[0].startswith("城区"):zone=collections[0]
@@ -144,7 +150,7 @@ for o in objs:
 zone=np.array(zones)[owners]
 zone[(zone=="seat") & (v[f,1].mean(axis=1)<.39)]="base"
 for name in sorted(set(zone)):
-    if name in ("keys","sky","glass") or name.startswith("城区"):continue
+    if name in ("keys","sky","glass","translucent") or name.startswith("城区"):continue
     mask=zone==name
     for pg in np.unique(pages[mask]):
         for lit in (False,True):
@@ -164,6 +170,24 @@ for name in sorted(set(zone)):
             g["scenes"][0]["nodes"].append(idx)
             g["nodes"].append(dict(name=f"{name}_{pg}_{int(lit)}",mesh=idx,extras=dict(part=name,page=int(pg),board=bool(lit))))
             g["meshes"].append(dict(primitives=[dict(attributes=attributes,indices=ind)]))
+clear_colors = sorted({tuple(o["translucent"]) for o in objs if "translucent" in o})
+if clear_colors:
+    g["extensionsUsed"] = ["KHR_materials_unlit"]
+    g["materials"] = []
+    for color in clear_colors:
+        selected = np.array([tuple(o.get("translucent", ())) == color for o in objs])
+        positions, indices = np.unique(v[f[selected[owners]]].reshape(-1, 3), axis=0, return_inverse=True)
+        material = len(g["materials"])
+        g["materials"].append(dict(alphaMode="BLEND", doubleSided=True,
+                                  pbrMetallicRoughness=dict(baseColorFactor=list(color)),
+                                  extensions={"KHR_materials_unlit": {}}))
+        p = add(positions.astype("<f4"), "VEC3", 5126, True)
+        small = len(positions) <= 65536
+        ind = add(indices.astype("<u2" if small else "<u4"), "SCALAR", 5123 if small else 5125)
+        idx = len(g["nodes"])
+        g["scenes"][0]["nodes"].append(idx)
+        g["nodes"].append(dict(name="Clear display", mesh=idx, extras=dict(part="translucent")))
+        g["meshes"].append(dict(primitives=[dict(attributes={"POSITION": p}, indices=ind, material=material)]))
 for k in range(6):
     data=np.load(room/f"outside-{k}.npz")
     points=data["v"][:,[0,2,1]].astype("<f4"); points[:,2]*=-1

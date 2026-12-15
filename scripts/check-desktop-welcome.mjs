@@ -32,7 +32,10 @@ export async function checkResume(window, capture) {
   assert.ok(last > short + 100);
   assert.equal(await covered(),false);
   await wait(2200);
-  assert.ok(await covered());
+  assert.ok(await covered(), '长时间隐藏时应停绘并覆盖房间：'+ JSON.stringify({
+    minimized: window.isMinimized(), visible: window.isVisible(), frames: await frames(),
+    away: await read("document.body.classList.contains('away')"),
+  }));
   const parked = await frames();
   await wait(2000);
   assert.equal(await frames(),parked);
@@ -84,6 +87,44 @@ export async function checkResume(window, capture) {
   assert.equal(await covered(),false);
   assert.ok(await frames() > stopped);
   await capture('resume-retried');
+  const roomPixels = async () => (await window.webContents.capturePage()).resize({width:160}).toBitmap();
+  const resting = await roomPixels();
+
+  const waitFor = async (expression, label) => {
+    const deadline = Date.now() + 30000;
+    while (!await read(expression)) {
+      if (Date.now() > deadline) throw Error(label);
+      await wait(80);
+    }
+  };
+  const visibility = (mode, awayMs) => window.webContents.send('room:visibility', { mode, long: true, awayMs });
+  const wave = "mikuCheck.scene()?.action === 'seated-greeting'";
+  visibility('paused', 60000);
+  await waitFor('document.getElementById("curtain").open', '模拟离开前未停绘');
+  visibility('visible', 30 * 60000);
+  await waitFor(wave, '长时间离开后未通过现有出口进入坐姿问候');
+  await waitFor(wave+" && mikuCheck.scene().frame >= 69", '坐姿问候未实际播放到挥手');
+  console.log('后台回来挥手', await read('mikuCheck.scene().frame'));
+  await capture('return-wave');
+  const waving = await roomPixels();
+  let changed = 0;
+  for (let offset = 0; offset < waving.length; offset += 4) {
+    if (Math.abs(waving[offset+1] - resting[offset+1]) > 24) changed++;
+  }
+  assert.ok(changed > waving.length / 400, '恢复后的画布必须真的画出新姿势，不能只推进动作时钟');
+  await waitFor("mikuCheck.scene()?.action === 'seated-idle'", '坐姿问候未接回闲坐');
+  const voice = await read("localStorage.getItem('miku-introduced')");
+  const loaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+  window.reload();
+  await loaded;
+  await waitFor('!!window.mikuCheck && '+wave, '同日重开未出现坐姿问候');
+  assert.equal(await read("localStorage.getItem('miku-introduced')"),voice);
+  assert.ok(await covered());
+  await wait(900);
+  await capture('repeat-ribbons');
+  await waitFor("!document.body.classList.contains('opening')", '重开问候未交给桌面');
+  assert.equal(await covered(),false);
+  console.log('30 分钟隐藏事件及同日重开：坐姿问候、色带与配音记录通过');
 }
 
 export async function checkWelcome(window, capture) {
