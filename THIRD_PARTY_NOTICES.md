@@ -1,6 +1,34 @@
 # 第三方使用声明
 
-Days with Miku 是非官方同人项目。项目的 [MIT 许可证](LICENSE) 适用于原创程序代码。下列作品和软件保留各自的版权与使用条件。
+Days with Miku 是非官方同人项目。除下述已有授权及另有声明的内容外，本项目的原创代码、文档和提示词采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)。下列作品和软件保留各自的版权与使用条件。
+
+## 历史贡献
+
+v0.1.0 中按 MIT 许可证发布的内容仍可依照原条款使用。下方保留原许可全文，适用于本版本沿用的这些内容，不涵盖此后新增的 MITNC-1.0 内容。
+
+```text
+MIT License
+
+Copyright (c) 2026 Days with Miku Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## 角色与美术
 

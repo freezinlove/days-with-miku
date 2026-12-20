@@ -2,7 +2,9 @@
   <img src="docs/images/cover.webp" width="100%" alt="Days with Miku · 清晨，Miku 在窗边回头看向你">
 </p>
 
-<p align="center"><b>和初音未来一起生活、一起工作的开源 AI 桌面伙伴</b></p>
+<p align="center"><b>和初音未来一起生活、一起工作的 AI 桌面伙伴</b></p>
+
+<p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="MIT + NO CLAUDE License (MITNC-1.0)"></a></p>
 
 <p align="center">
   <a href="#快速开始">快速开始</a>　·　<a href="docs/usage.md">使用手册</a>　·　<a href="#致谢">致谢</a>
@@ -66,6 +68,12 @@ npm run desktop
 - **桌面布偶 Fufu**　[revsworks · Hatsune Miku Plushie](https://sketchfab.com/3d-models/hatsune-miku-plushie-22e25b5fbd444102a175c088e14eb541)
 - **背景音乐**　[39ch · STUDY WITH MIKU](https://karent.jp/artist/pp000964)
 
-Days with Miku 是非官方同人项目。原创程序代码采用 [MIT 许可证](LICENSE)。角色、模型、音乐等素材的授权和其他依赖的许可见[第三方使用声明](THIRD_PARTY_NOTICES.md)。
+## 许可证
+
+Days with Miku 是非官方同人项目。除另有声明的内容外，本项目的原创代码、文档和提示词采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)。
+
+该许可证不向 Anthropic, PBC 及第 2 条列明的其他主体授予任何权利。其他用户可在遵守许可条款的前提下使用、修改、分发和商用上述内容。再分发时须保留版权声明、许可声明和第 2 条的限制。
+
+v0.1.0 已按 MIT 许可证发布，原有授权继续有效。历史贡献、角色、模型、音乐及第三方依赖的许可范围见[第三方使用声明](THIRD_PARTY_NOTICES.md)。
 
 ![夜晚的窗边，耳机搁在合起的笔记本上](docs/images/goodnight.webp)
