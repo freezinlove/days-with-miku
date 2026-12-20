@@ -4,7 +4,7 @@ Days with Miku 是非官方同人项目。除下述已有授权及另有声明�
 
 ## 历史贡献
 
-v0.1.0 中按 MIT 许可证发布的内容仍可依照原条款使用。下方保留原许可全文，适用于本版本沿用的这些内容，不涵盖此后新增的 MITNC-1.0 内容。
+此前按 MIT 许可证发布的内容仍可依照原条款使用。以下保留[原许可全文](https://github.com/freezinlove/days-with-miku/blob/bd1152ef40199bce86115c9cf310ac520aa93020/LICENSE)，仅适用于沿用的相应内容。
 
 ```text
 MIT License
