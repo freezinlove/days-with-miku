@@ -115,6 +115,8 @@ export interface OwnTimeSettings {
 /** Her own time for the room and the avatar line. Display only, never model input. */
 export interface ActivityState {
   running: boolean;
+  /** Optional room caption, separate from the step used for model context. */
+  progress?: string;
   /** Latest step while running, e.g. { tool: 'write', detail: 'walkman-case/v3.md' }. */
   step?: { tool: string; detail?: string };
   /** First sentence of the latest finished summary. */

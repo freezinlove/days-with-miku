@@ -127,6 +127,7 @@ export interface WorkEvent {
   text?: string;
   after?: number;
   name?: string;
+  progress?: string;
   /** Tool argument summary for display (path, command…). */
   detail?: string;
   isError?: boolean;

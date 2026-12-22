@@ -16,7 +16,7 @@ import { configurePiDirectory } from './resources.js';
 import { cloudCredentials, configureModel, presetDirectory, registerConnections } from './models.js';
 import { cloudEnvironment, bookPath, connectionKey, modelRemoved, readBook, requireActiveModel, type ConnectionCandidate } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type AssistantMessage, type ModelThinkingLevel, type Usage } from '@earendil-works/pi-ai';
-import { stepsFromMessages, toolDetail } from './steps.js';
+import { progressLine, stepsFromMessages, toolDetail } from './steps.js';
 import { readSession } from './history.js';
 import { knownTokens } from './usage.js';
 import { compressImages, media } from './media.js';
@@ -794,7 +794,12 @@ export class PiSessionFactory implements ExecutionFactory {
           }
           const ownPath = options.ownTime && ['read', 'write', 'edit'].includes(event.toolName) && typeof event.args?.path === 'string'
             ? native.resolveToolPath(event.args.path, options.cwd) : undefined;
-          emit({ type: 'tool-start', name: event.toolName,
+          // Use only visible text in the same assistant message as this tool call.
+          const parts = lastAssistant?.content;
+          const progress = (options.ownTime || options.tools?.some(tool => tool.name === 'work_deliver')) &&
+            parts?.some(part => part.type === 'toolCall' && part.id === event.toolCallId)
+            ? progressLine(parts.filter(part => part.type === 'text').map(part => part.text).join('\n')) : undefined;
+          emit({ type: 'tool-start', name: event.toolName, ...(progress && { progress }),
             detail: ownPath ?? toolDetail(event.args), ...(options.ownTime && { callId: event.toolCallId }) });
         }
         else {

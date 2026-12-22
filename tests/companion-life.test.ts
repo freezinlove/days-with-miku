@@ -207,11 +207,15 @@ test('own-time is detached, emits real steps, keeps working while chat and worke
     const project = f.tmp.dir('state/companion-workspace/studio/walkman');
     const file = join(project, 'notes.md');
     writeFileSync(file, 'artifact');
-    own.onEvent({ type: 'tool-start', name: 'write', detail: file });
+    own.onEvent({ type: 'tool-start', name: 'write', detail: file, progress:'在写随身听的笔记' });
+    assert.equal(f.work.snapshot().activity.progress, '在写随身听的笔记');
     own.onEvent({ type: 'tool-end', name: 'write', isError: false });
     own.onEvent({ type: 'tool-start', name: 'web_search', detail: '磁带' });
     own.onEvent({ type: 'skill-used', name: 'not-recorded' });
     assert.deepEqual(f.work.snapshot().activity.step, { tool: 'web_search', detail: '磁带' });
+    assert.equal(f.work.snapshot().activity.progress, '在写随身听的笔记');
+    own.onEvent({ type: 'tool-start', name: 'web_search', detail: '磁带', progress: '在找磁带的资料' });
+    assert.equal(f.work.snapshot().activity.progress, '在找磁带的资料');
     assert.ok(!f.work.snapshot().sessions.some(s => s.id === own.id));
     assert.ok(!f.work.snapshot().runs.some(r => r.sessionId === own.id));
     assert.ok(!f.work.skills.sources().some(s => s.id === own.id));
@@ -241,6 +245,7 @@ test('own-time is detached, emits real steps, keeps working while chat and worke
     const summary = `最新小结。写了 ${file}。想给你看看我的随身听。`;
     await f.finishOwn(summary);
     assert.equal(f.work.snapshot().activity.latest, '最新小结。');
+    assert.equal(f.work.snapshot().activity.progress, undefined);
     const log = join(own.cwd, 'log', readdirSync(join(own.cwd, 'log'))[0]!);
     assert.equal(readFileSync(log, 'utf8'), summary);
     const store = new WorkStore(join(f.dataDir, 'work.sqlite'));

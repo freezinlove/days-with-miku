@@ -36,7 +36,7 @@ function onEntry(action, facts, out) {
   if (action === 'handheld-pickup') return 'life-play';
   if (action === 'handheld-dock' && out.herPlay) return 'life-dock';
   if (action === 'wake-up' && out.naturalWake) return 'life-wake';
-  return gestures[action];
+  if (!facts.focusing) return gestures[action];
 }
 
 // A live event can coincide with either side of its normal transition.

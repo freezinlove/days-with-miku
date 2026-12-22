@@ -371,7 +371,8 @@ async function start() {
   });
 
   // ---- the line over her head: what is running, while the pointer rests on her head ----
-  const herNow = createHerNow(store);
+  const describe = createHerNow(store);
+  let caption;
 
   // ---- director: product facts → performer and camera ----
   const director = new Director({ startupVoice, onTouch(action, now) {
@@ -440,6 +441,7 @@ async function start() {
       musicPlaying: music.state().playing }, stage.state(), out);
     chat.holdReply(out.holdReply);
     syncShot();
+    caption = describe(stage.state());
     pointer?.update();
   }
   setInterval(() => {
@@ -601,7 +603,7 @@ async function start() {
       void refreshBoard();
       direct();
       curtain.opening(stage, finishOpening);
-      pointer = roomPointer({ stage, crt, director, chat, herNow, openCrt, blocksCrt: tour.blocksCrt, select, focusing: activityFocus.active });
+      pointer = roomPointer({ stage, crt, director, chat, herNow: () => caption, openCrt, blocksCrt: tour.blocksCrt, select, focusing: activityFocus.active });
       loading.hidden = true;
       roomChanged(visibility);
       localStorage.setItem('miku-opening-day', opening.day);
