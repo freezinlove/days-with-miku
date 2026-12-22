@@ -38,7 +38,9 @@ await build({
     directories: { output: 'release' },
     electronDist: resolve('node_modules/electron/dist'),
     asar: false, npmRebuild: false,
-    files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/miku.ico', ...compiled, ...inputs,
+    files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/pet-input.py',
+      'desktop/miku.ico', ...compiled, ...inputs,
+      'web/app/attention.js', 'web/director/pet.js', 'web/pet/*.js', 'web/pet/index.html', 'web/pet/pet.css', 'web/pet/keys.json',
       'personas/miku.md', 'shared/stickers.json', 'scripts/shell-job.py',
       'LICENSE', 'THIRD_PARTY_NOTICES.md', 'scene-assets.lock.json', ...Object.keys(assets).map(name => 'scene-assets/' + bundle + '/' + name)],
     extraResources: [

@@ -32,7 +32,8 @@ const perf = process.argv.includes('--perf');
 const launched = performance.now();
 app.setPath('userData', profile);
 if (!perf) app.commandLine.appendSwitch('enable-unsafe-swiftshader');
-else writeFileSync(join(profile, 'desktop.json'), JSON.stringify({ trayHint:true }));
+// Never opt automated checks into real global input.
+writeFileSync(join(profile, 'desktop.json'), JSON.stringify({ petInput:false, petEnabled:process.argv.includes('--pet'), trayHint:perf }));
 // Other windows on the desktop must not hide the check window from the page's visibility.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 process.env.MIKU_HOME = join(profile, 'state');
@@ -53,6 +54,8 @@ if (methods) await methods.prepareMethods(process.env.MIKU_HOME);
 const settings = process.argv.includes('--settings');
 const providerFixture = settings || process.argv.includes('--providers') ? await prepareProviderFixture(process.env.MIKU_HOME) : undefined;
 const settingsMusic = settings ? await prepareSettingsMusic(profile) : undefined;
+const petCheck = process.argv.includes('--pet') && await import('./check-desktop-pet.mjs');
+const advancePetClock = petCheck && await petCheck.preparePet();
 app.once('browser-window-created', async (_event, window) => {
   let code = 1;
   try {
@@ -157,6 +160,9 @@ app.once('browser-window-created', async (_event, window) => {
       stage = '问候、触碰、番茄钟与语音冷却';
       const { checkVoices } = await import('./check-desktop-voices.mjs');
       await checkVoices(window, capture);
+    } else if (petCheck) {
+      stage = 'Fufu 桌宠、按键与来信';
+      await petCheck.checkPet(window, capture, advancePetClock);
     } else if (process.argv.includes('--room')) {
       stage = '轻触、聊天、画质、静音、托盘和备份';
       const { checkRoom } = await import('./check-desktop-room.mjs');

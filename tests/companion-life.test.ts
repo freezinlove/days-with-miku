@@ -20,7 +20,7 @@ import { ControlledFactory, temporary, until } from './helpers.js';
 const min = 60_000;
 const hour = 60 * min;
 test('headphone gesture describes listening to music only during actual playback', () => {
-  const facts = { now:new Date(), here:true, roomAction:'listening' as const };
+  const facts = { now:new Date(), here:true, petVisible:false, roomAction:'listening' as const };
   const song = { title:'歌', file:'song.flac', playing:false };
   assert.match(environmentLine({...facts,listening:song}),/对方暂停在.*我正扶着耳机。/);
   assert.match(environmentLine({...facts,listening:{...song,playing:true}}),/我正扶着耳机听音乐/);
@@ -740,6 +740,136 @@ test('presence uses the local 05:00 day boundary, greets after three hours and d
   } finally { await f.close(); }
 });
 
+test('a visible pet earns time and allows outreach, hiding both starts a real absence', async () => {
+  const f = life();
+  try {
+    f.work.setOwnTimeLevel('off');
+    await f.here();
+    f.tick(min);
+    f.work.reportPresence('away');
+    f.share();
+    f.work.reportPresence('pet');
+    f.tick(4 * min - 1);
+    assert.equal(f.work.snapshot().runs.length, 1, 'room cooldown still applies');
+    f.work.typing({draft:true});
+    f.tick(1);
+    assert.equal(f.work.snapshot().runs.length, 1, 'draft wins');
+    f.work.reportPresence('away');
+    f.work.typing({draft:false});
+    f.tick();
+    assert.equal(f.work.snapshot().runs.length, 1, 'hidden pet cannot send');
+    f.work.reportPresence('pet');
+    f.tick();
+    await f.finishMain('画了一只猫。');
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'outreach');
+    assert.match(f.factory.inputs.at(-1)!.text, /消息会送到桌宠/);
+    assert.match(f.factory.inputs.at(-1)!.text, /画了猫/);
+    f.work.reportPresence('away');
+    f.tick(3 * hour);
+    const db = new WorkStore(join(f.dataDir, 'work.sqlite'));
+    try { assert.equal(db.life<{togetherMs:number}>('presence')?.togetherMs, 5 * min); }
+    finally { db.close(); }
+    f.work.reportPresence('here');
+    f.tick();
+    await f.finishMain();
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'greeting');
+  } finally { await f.close(); }
+});
+
+test('eight hours with Fufu count towards activities and still earn a contextual room greeting', async () => {
+  const f = life();
+  try {
+    f.work.setOwnTimeLevel('low'); // First threshold at three hours with this fixture's draw.
+    await f.here();
+    f.tick(10 * min);
+    f.work.reportPresence('pet');
+    await f.advanceIdle(3 * hour - 10 * min - 1);
+    assert.equal(f.ownRuns().length, 0);
+    f.tick(1);
+    const own = await f.own();
+    assert.match(f.factory.inputs.find(i => i.id === own.id)!.text, /房间已收起/);
+    await f.finishOwn();
+    await f.advanceIdle(5 * hour + 10 * min);
+    f.work.reportPresence('here');
+    f.tick();
+    await f.finishMain('回到房间啦。');
+    assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'greeting').length, 2);
+    assert.match(f.factory.inputs.at(-1)!.text, /离开房间8 小时.*8 小时.*通过桌宠陪着/);
+    f.work.reportPresence('here');
+    f.tick();
+    assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'greeting').length, 2);
+    assert.equal(f.ownRuns().length, 1);
+    const db = new WorkStore(join(f.dataDir, 'work.sqlite'));
+    try { assert.equal(db.life<{togetherMs:number}>('presence')?.togetherMs, 8 * hour + 10 * min); }
+    finally { db.close(); }
+  } finally { await f.close(); }
+});
+
+test('desktop returns count immediately but only greet after five uninterrupted seconds',async()=>{
+  const f=life();
+  try {
+    f.work.setOwnTimeLevel('off');
+    await f.here();
+    f.work.reportPresence('pet');
+    await f.advanceIdle(3*hour);
+    f.work.reportPresence('here',false,true);
+    f.tick(4999);
+    assert.equal(f.work.snapshot().runs.filter(run=>run.trigger==='greeting').length,1);
+    f.work.reportPresence('pet');
+    await f.advanceIdle(3*hour);
+    f.work.reportPresence('here',false,true);
+    f.tick(4999);
+    assert.equal(f.work.snapshot().runs.filter(run=>run.trigger==='greeting').length,1);
+    f.tick(1);
+    await f.finishMain();
+    assert.equal(f.work.snapshot().runs.at(-1)?.trigger,'greeting');
+    assert.equal(f.work.companionTime('0001-01-01','9999-12-31').totalMs,6*hour+9999);
+  } finally {await f.close();}
+});
+
+test('room greetings use time away from the room while activities use time away from both surfaces', () => {
+  const tmp = temporary(), store = new WorkStore(join(tmp.root, 'work.sqlite'));
+  try {
+    const at = +new Date(2026, 11, 8, 8);
+    const p = new Presence(store, at);
+    p.report('here', at);
+    p.report('pet', at + 2*min);
+    p.report('away', at + 47*min);
+    assert.equal(p.awayMs(at + 2*hour), 73*min);
+    p.report('pet', at + 2*hour);
+    assert.equal(p.awayMs(at + 3*hour), 0);
+    assert.deepEqual(p.report('here', at + 3*hour + 2*min),
+      {awayMs:3*hour, firstToday:false, petMs:107*min});
+    p.report('away', at + 4*hour);
+    assert.equal(p.report('here', at + 7*hour - 1), undefined);
+    assert.equal(p.togetherMs(at + 7*hour - 1), 4*hour - 73*min);
+  } finally { store.close(); tmp.cleanup(); }
+});
+
+test('repeated reports count once, a hidden pet earns nothing and a visible pet crosses the 05:00 boundary', () => {
+  const tmp = temporary(), store = new WorkStore(join(tmp.root, 'work.sqlite'));
+  try {
+    const at = new Date(2026, 11, 8, 4, 30).getTime();
+    const p = new Presence(store, at);
+    p.report('here', at);
+    p.report('pet', at + 10 * min);
+    p.report('pet', at + 12 * min);
+    p.report('away', at + 15 * min);
+    assert.equal(p.togetherMs(at + 15 * min), 15 * min);
+    p.report('pet', at + 25 * min);
+    p.tick(at + 29 * min);
+    assert.equal(p.togetherMs(at + 29 * min), 19 * min);
+    p.tick(at + 33 * min, true);
+    assert.equal(p.togetherMs(at + 33 * min), 3 * min);
+    assert.equal(p.here, false);
+    assert.equal(p.awayMs(at + 33 * min), 0);
+    const reopened = new Presence(store, at + 35 * min);
+    reopened.tick(at + hour);
+    assert.equal(reopened.togetherMs(at + hour), 3 * min);
+    assert.equal(reopened.petVisible, false);
+  } finally { store.close(); tmp.cleanup(); }
+});
+
 test('outreach waits for presence, interactions and every focus phase; delayed reply stays private', async () => {
   const f = life();
   const timer = new Pomodoro(f.dataDir, f.now, Infinity, c => f.work.focusChanged(c.state, c.node));
@@ -896,7 +1026,7 @@ test('coming back during a running focus phase gets no greeting', async () => {
 
 test('focus progress keeps seconds only under a minute and rounds remaining minutes up', () => {
   const focus = { id:'phase', kind:'work' as const, round:1, rounds:4, durationMs:25 * min, paused:false };
-  const line = (elapsed: number) => environmentLine({ now:new Date(), here:true,
+  const line = (elapsed: number) => environmentLine({ now:new Date(), here:true, petVisible:false,
     focus:{ ...focus, remainingMs:focus.durationMs - elapsed } });
   assert.match(line(0), /刚开始专注，第 1\/4 轮，25 分钟/);
   assert.match(line(8 * min + 12_000), /专注中，第 1\/4 轮，已过 8 分钟，剩 17 分钟/);
@@ -1353,8 +1483,7 @@ test('corrupt arcade and own-time settings fall back to empty, and HTTP routes v
     assert.deepEqual(await get('/own-time'), { level: 'normal', ...rules });
     assert.deepEqual(await get('/own-time', { level: 'off' }), { level: 'off', ...rules });
     await assert.rejects(get('/own-time', { level: 'never' }));
-    await assert.rejects(get('/presence', { state: 'maybe' }));
-    await get('/presence', { state: 'here' });
+    await assert.rejects(get('/presence', { state: 'here' }), /连接已失效/);
     await get('/listening', { file: 'a.mp3', title: 'Track', playing: true });
     await get('/listening', { file: '' });
     assert.equal((await get<{games: {you: unknown[]}[]}>('/arcade')).games[0]!.you.length, 0);
@@ -1694,7 +1823,7 @@ test('a ten-second reply gap never extends the lifetime of an arcade lead', asyn
 });
 
 test('proactive focus and greetings use time of day without exposing unrelated facts', () => {
-  const facts = {now:new Date(2026,11,19,1,42),here:true,
+  const facts = {now:new Date(2026,11,19,1,42),here:true,petVisible:false,
     listening:{title:'幽霊東京',file:'song.wav',playing:true},ownTime:{tool:'write',detail:'private.md'}};
   for (const occasion of ['focus','greeting'] as const) {
     const line = environmentLine({...facts,occasion});

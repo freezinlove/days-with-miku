@@ -43,6 +43,11 @@ for (const name of ['.git', '.miku', 'docs', 'tests', 'src', 'node_modules/elect
   assert.ok(!existsSync(join(app, name)), name);
 assert.ok(JSON.parse(execFileSync(python, ['-I', '-B', '-S', join(app, 'vendor/hermes-skills/bridge.py')],
   { ...run, input: '{"action":"scan","groups":[]}' })).value);
+for (const name of ['desktop/pet.js', 'desktop/pet-preload.cjs', 'web/app/attention.js', 'web/director/pet.js',
+  'web/pet/index.html', 'web/pet/pet.css', 'web/pet/pet.js', 'web/pet/sample.js', 'web/pet/player.js',
+  'web/pet/keyboard.js', 'web/pet/desk.js', 'web/pet/portrait.js','web/pet/stars.js','web/pet/letter.js'])
+  assert.ok(existsSync(join(app,name)), name);
+execFileSync(python, ['-I','-B','-S',join(app,'desktop/pet-input.py'),'--check'], run);
 
 let sequence = 0, delegated = false;
 const relay = createServer(async (incoming, response) => {

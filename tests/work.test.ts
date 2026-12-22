@@ -370,7 +370,7 @@ test('workers and user sessions share actual files, including overlapping direct
     for (const id of [a.sessionId, b.sessionId, user.id, nested.id]) { factory.finish(id); await work.wait(id); }
     assert.ok(!('files' in work.snapshot()));
     const db = new DatabaseSync(join(state, 'work.sqlite'), { readOnly: true });
-    try { assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(row => row.name), ['life', 'pending_items', 'runs', 'schedules', 'sessions', 'tasks']); }
+    try { assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(row => row.name), ['companion_time', 'life', 'pending_items', 'runs', 'schedules', 'sessions', 'tasks']); }
     finally { db.close(); }
     assert.equal(existsSync(join(state, 'workspaces')), false);
     assert.equal(existsSync(join(state, 'file-versions')), false);

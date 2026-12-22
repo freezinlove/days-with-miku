@@ -13,7 +13,7 @@ const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?
 const dots = '<div class="dots"><i></i><i></i><i></i></div>';
 const absolute = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
 const baseName = path => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
-const PEEK_MS = 6000, HOLD_MAX = 15_000, GAP_MS = 5 * 60_000;
+const HOLD_MAX = 15_000, GAP_MS = 5 * 60_000;
 /** Pause before showing a bubble, as if she were typing it: about half a second plus a little per character. */
 export const paceMs = text => Math.min(2000, 500 + 30 * [...text].length);
 const pad = n => String(n).padStart(2, '0');
@@ -105,7 +105,7 @@ export function documentMarkdown(text, file) {
   return bareUrls(markdown(text, chipLinks(undefined, folder)));
 }
 
-export function createChat({ store, api, desktop, onOpenTask, onOpenCard, onSent, onLink, onHer, currentAction, onExpand }) {
+export function createChat({ store, api, desktop, attention, onOpenTask, onOpenCard, onSent, onLink, onHer, currentAction, onExpand }) {
   const $ = id => document.getElementById(id);
   const chat = $('chat'), stream = $('stream'), input = $('input'), ctxRow = $('ctx'), comp = $('comp');
   const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
@@ -139,11 +139,7 @@ export function createChat({ store, api, desktop, onOpenTask, onOpenCard, onSent
   function reveal(key, parts, history, run) {
     let pace = paced.get(key);
     if (!pace) paced.set(key, pace = { shown: history ? Infinity : 1, heard: history ? Infinity : 0, timer: 0 });
-    if (document.hidden || document.body.classList.contains('away')) {
-      clearTimeout(pace.timer);
-      pace.timer = 0;
-      pace.shown = Math.max(pace.shown, parts.length);
-    }
+    // All surfaces consume these same paced segments, including while the room sleeps.
     if (pace.shown < parts.length && !pace.timer) {
       const next = parts[pace.shown];
       pace.timer = setTimeout(() => { pace.timer = 0; pace.shown++; render(store.state); },
@@ -321,10 +317,7 @@ export function createChat({ store, api, desktop, onOpenTask, onOpenCard, onSent
         text: runError ? '出错了：' + firstLine : failure,
         html: runError ? `<span title="${esc(runError)}">${esc('出错了：' + firstLine)}</span>${fix}` : esc(failure) });
       const mine = list.splice(begin), hers = mine.splice(split - begin);
-      if (history) for (const item of [...mine, ...hers]) {
-        item.history = true;
-        if (item.peek !== undefined || item.urgent) seen.add(item.key);
-      }
+      if (history) for (const item of [...mine, ...hers]) item.history = true;
       if (mine.length) segments.push({ at: mine.find(item => item.at)?.at ?? 0, items: mine });
       if (hers.length) segments.push({ at: hers.find(item => item.her && item.at)?.at
         ?? (liveRun ? Infinity : Date.parse(run.endedAt || run.startedAt) || 0), items: hers });
@@ -451,44 +444,54 @@ export function createChat({ store, api, desktop, onOpenTask, onOpenCard, onSent
       if (arriving) animate(el, [{ opacity: .28, translate: '0 .35rem' }, { opacity: 1, translate: '0 0' }]);
       previous = el;
     });
-    attention(list);
     if (pinned) stream.scrollTop = stream.scrollHeight;
     else if (anchor && anchor.el.isConnected) stream.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top;
+    const previousAttention = attention.state;
+    attention.update(list, viewport(), chat.hidden && !document.hidden);
+    primed = !!store.state.companionId;
+    if (attention.state === previousAttention) renderAttention(previousAttention);
     checkHistory();
   }
 
   // ---- collapsed: her avatar, an unread count and a one-line peek ----
-  const seen = new Set();
-  let primed = false, peeked = null, peekTimer = 0, urgentShown = false, transient = null, shownUnread = 0;
-  function attention(list) {
-    // History that was already there when the window opened is not news.
-    if (!primed || expanded) for (const item of list) if (item.peek !== undefined || item.urgent) seen.add(item.key);
-    primed = !!store.state.companionId;
-    const unread = list.filter(item => item.peek !== undefined && !seen.has(item.key));
-    badge.hidden = expanded || !unread.length;
-    // The dot pops when it appears or its count goes up.
-    if (!badge.hidden && unread.length > shownUnread)
-      animate(badge, [{ scale: '.72' }, { scale: '1.12', offset: .48 }, { scale: '1' }], 230);
-    shownUnread = badge.hidden ? 0 : unread.length;
-    badge.textContent = unread.length > 99 ? '99+' : String(unread.length);
-    if (expanded || transient || chat.hidden) return expanded && hidePeek();
-    // What needs the user stays until it is handled; her newest line shows for a few seconds.
-    const urgent = list.findLast(item => item.ask || item.key === 'storage-error') ??
-      list.findLast(item => item.urgent && !seen.has(item.key));
-    if (urgent) { urgentShown = true; return showPeek(urgent.text, true); }
-    if (urgentShown) { urgentShown = false; hidePeek(); }
-    const newest = unread.at(-1);
-    if (newest && newest.key !== peeked) { peeked = newest.key; showPeek(newest.peek, false, PEEK_MS); }
+  let primed = false, transient = null, shownUnread = 0;
+  attention.subscribe(renderAttention);
+
+  // Defer layout reads until a genuinely unread bubble exists. Scrolling through
+  // older messages must not acknowledge later messages below the viewport.
+  function viewport() {
+    if (!expanded || chat.hidden || document.hidden || !document.hasFocus() ||
+        document.body.matches('.away,.ui-hidden') || $('ui').inert || document.querySelector('dialog[open]')) return;
+    let view;
+    return key => {
+      const row = nodes.get(key)?.getBoundingClientRect();
+      view ??= stream.getBoundingClientRect();
+      return row && row.height > 0 && view.height > 0 && row.bottom > view.top && row.top < view.bottom;
+    };
   }
-  function showPeek(text, system, ms) {
-    clearTimeout(peekTimer);
+  function readVisible() { attention.read(viewport()); }
+  function renderAttention({count, badge:label, text}) {
+    badge.hidden = expanded || !count;
+    if (!badge.hidden && count > shownUnread)
+      animate(badge, [{ scale: '.72' }, { scale: '1.12', offset: .48 }, { scale: '1' }], 230);
+    shownUnread = badge.hidden ? 0 : count;
+    badge.textContent = label;
+    if (expanded || chat.hidden) return hidePeek();
+    if (transient) return;
+    // System prompts stay in the room, separate from her published replies.
+    const urgent = attention.urgent();
+    if (urgent) showPeek(urgent.text, true);
+    else if (text) showPeek(text, false);
+    else hidePeek();
+  }
+  function showPeek(text, system) {
     const changed = peek.hidden || peek.textContent !== text;
+    if (!changed && peek.firstElementChild?.classList.contains('sys') === system) return;
     peek.innerHTML = system ? `<div class="sys">${esc(text)}</div>` : `<div class="bub say">${esc(text)}</div>`;
     peek.hidden = false;
     if (changed) animate(peek, [{ opacity: .3, translate: '-.45rem 0' }, { opacity: 1, translate: '0 0' }]);
-    if (ms) peekTimer = setTimeout(hidePeek, ms);
   }
-  function hidePeek() { clearTimeout(peekTimer); peek.hidden = true; }
+  function hidePeek() { peek.hidden = true; }
   function setExpanded(on, manual = false) {
     if (expanded === on) return;
     expanded = on;
@@ -527,6 +530,7 @@ export function createChat({ store, api, desktop, onOpenTask, onOpenCard, onSent
     else if (!pinned || stream.scrollTop < 180 || !layoutMoved()) pinned = false;
     else stream.scrollTop = stream.scrollHeight;
     latest.hidden = pinned;
+    readVisible();
     checkHistory();
   });
   new ResizeObserver(() => {
@@ -882,11 +886,23 @@ export function createChat({ store, api, desktop, onOpenTask, onOpenCard, onSent
     }, 8000);
   }
 
-  // A hidden window shows held replies at once.
+  // Release the phone gesture on hide, keeping the shared inter-bubble cadence.
   document.addEventListener('visibilitychange', () => render(store.state));
+  window.addEventListener('focus',readVisible);
+  document.addEventListener('close',readVisible,true);
+  new MutationObserver(readVisible).observe($('ui'),{attributes:true,attributeFilter:['inert']});
 
   return {
     openLink, linkMenu,
+    readVisible,
+    openLatest() {
+      setExpanded(true);
+      pinned=true;
+      stream.scrollTop=stream.scrollHeight;
+      latest.hidden=true;
+      readVisible();
+      (input.disabled ? $('connect') : input).focus({preventScroll:true});
+    },
     // Start the unread preview when the user leaves the CRT.
     setHidden(hidden) {
       if (chat.hidden === hidden) return;

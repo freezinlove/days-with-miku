@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Fufu</title>
+  <link rel="stylesheet" href="./pet.css">
+</head>
+<body>
+  <canvas aria-label="摸摸 Fufu，拖动可换位置，右键打开菜单"></canvas>
+  <button id="mail" hidden><span class="line"><span class="current"></span></span></button>
+  <button id="count" hidden aria-label="查看未读消息">
+    <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>
+    <b></b>
+  </button>
+  <script type="module" src="./pet.js"></script>
+</body>
+</html>

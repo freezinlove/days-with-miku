@@ -28,6 +28,7 @@ async function desktopStream(t: TestContext, dataDir: string) {
   await until(() => !!owner);
   return { close, type: (draft: boolean, activity: { clearedAt?: number; pickerAt?: number } = {}) =>
       sendTyping(dataDir, { draft, ...activity }, owner!),
+    presence: (state: string) => request(dataDir, '/presence', {state,composerId:owner}),
     action: (action: RoomAction | null) => sendRoomAction(dataDir, action, owner!) };
 }
 
@@ -163,7 +164,7 @@ test('room actions follow the desktop stream, queued messages keep their own cli
   assert.doesNotMatch(await report(), /打哈欠/);
 });
 
-test('only the current desktop stream owns typing, even with a terminal connected', async t => {
+test('only the current desktop stream owns typing and companion time, even with a terminal connected', async t => {
   const tmp = temporary(), factory = new ControlledFactory(), clock = workClock();
   const config = loadConfig(tmp.dir('state'));
   const { work, close } = await startServer(config, factory, clock.now);
@@ -174,17 +175,26 @@ test('only the current desktop stream owns typing, even with a terminal connecte
   await until(() => !!snapshot);
   assert.equal(snapshot?.composerId, undefined);
   const old = await desktopStream(t, config.dataDir);
+  await old.presence('pet');
   await old.type(true);
   const current = await desktopStream(t, config.dataDir);
+  await assert.rejects(old.presence('pet'), /连接已失效/);
+  await assert.rejects(current.presence('maybe'), /无效的在场状态/);
+  await current.presence('pet');
+  await current.presence('here');
   await current.type(true);
   const receipt = await request<MessageReceipt>(config.dataDir, '/messages', { text: '等窗口关闭' });
   await old.close();
   await assert.rejects(old.type(false), /连接已失效/);
   clock.tick(work, 60_000);
   assert.equal(work.getRun(receipt.runId).status, 'queued');
+  assert.equal(work.companionTime('0001-01-01','9999-12-31').totalMs, 60_000);
   await current.close();
   await until(() => factory.pending.has(work.companionId));
   await assert.rejects(current.type(true), /连接已失效/);
+  await assert.rejects(current.presence('pet'), /连接已失效/);
+  clock.tick(work, 60_000);
+  assert.equal(work.companionTime('0001-01-01','9999-12-31').totalMs, 60_000);
   assert.equal(factory.inputs[0]?.text, '等窗口关闭');
   factory.finish(work.companionId); await work.wait(work.companionId);
 });

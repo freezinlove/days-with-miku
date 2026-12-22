@@ -164,21 +164,21 @@ export async function checkCompanionFlow(window, shotsDir) {
     await item('legacy-focus', () => checkPomodoroFlow(window, shot, { click, escape: () => key('Escape') }));
     await item('legacy-presence', async () => {
       await wait(5500);
-      for (const [label, change, immediately] of [
+      for (const [label, change] of [
         ['minimize', () => window.minimize()], ['restore', () => window.restore()],
         ['lock', () => powerMonitor.emit('lock-screen')], ['unlock', () => powerMonitor.emit('unlock-screen')],
-        ['suspend', () => powerMonitor.emit('suspend'), true], ['resume', () => powerMonitor.emit('resume')],
+        ['suspend', () => powerMonitor.emit('suspend')], ['resume', () => powerMonitor.emit('resume')],
       ]) {
         const n = presence.length, t = Date.now();
         change();
         await until(() => presence.length > n, label, 12_000);
         const elapsed = presence[n] - t;
-        assert.ok(immediately ? elapsed < 1500 : elapsed >= 4900, label + ' ' + elapsed + 'ms');
+        assert.ok(elapsed < 1500, label + ' ' + elapsed + 'ms');
         console.log('在场', label, elapsed, 'ms');
       }
       const n = presence.length;
       window.minimize(); await wait(1500); window.restore(); await wait(5500);
-      assert.equal(presence.length, n, '短时最小化不应上报');
+      assert.equal(presence.length, n+2, '短时最小化和恢复都要及时上报');
     });
 
     await item('26', async () => {

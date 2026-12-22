@@ -19,7 +19,7 @@ function local(time: string) {
 }
 const start = local('08:00'), midnight = local('00:00');
 const kinds = ['user', 'reply', 'musing', 'items', 'arcade', 'introduction', 'greeting', 'focus-start', 'focus-rest', 'focus-end',
-  'worker-report', 'own-start', 'own-end', 'here', 'away', 'pomodoro'] as const;
+  'worker-report', 'own-start', 'own-end', 'here', 'pet', 'away', 'pomodoro'] as const;
 type Kind = typeof kinds[number];
 type Entry = { at: number; kind: Kind; detail: string };
 type Turn = { run: RunRecord; at: number; presence: PresenceState; phase?: PomodoroPhase; input?: string };

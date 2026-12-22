@@ -1,5 +1,5 @@
 // Settings: models, tools and extensions, Miku (her time and profile), me (avatar and what she
-// remembers about you), general (music, data, about).
+// remembers about you), desktop pet, general (music, data, about).
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { animate } from './motion.js';
 import { feedback } from './settings-feedback.js';
@@ -11,7 +11,6 @@ import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
 import { activityCalendar } from './activity.js';
 import { helpIcon } from './tooltips.js';
 
-const pages = [['model', '模型'], ['ext', '工具与扩展'], ['miku', 'Miku'], ['me', '我'], ['general', '通用']];
 // The remembered lines are the file's list items; the rest of the file (its title) is kept as is.
 const item = /^\s*[-*]\s+(.*\S)\s*$/;
 const remembered = text => text.split(/\r?\n/).map((line, at) => ({ at, text: item.exec(line)?.[1] })).filter(line => line.text);
@@ -31,6 +30,9 @@ function renderUpdate(root, { phase, version, percent }) {
 }
 
 export function settingsPanel({ api, desktop, music, models, store, focus, resolution, showTour }) {
+  const pages = [['model', '模型'], ['ext', '工具与扩展'], ['miku', 'Miku'], ['me', '我']];
+  if (desktop.pet.supported) pages.push(['pet','桌宠']);
+  pages.push(['general','通用']);
   return {
     render(el, params, nav) {
       let page = pages.some(([key]) => key === params.page) ? params.page : 'model';
@@ -94,7 +96,7 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
           // A restarted window can still be connected to the previous backend.
           const { dailyLimits = { normal: 3, low: 2 }, focusMinutes = 5 } = own;
           pg.innerHTML = `<div class="fld"><div class="help-label"><label>自主活动</label>${helpIcon('自主活动说明',
-            `Miku 会自己找感兴趣的事做，比如上网阅读、创作或打磨已有作品。每天从本地 05:00 起计，「正常」最多 ${dailyLimits.normal} 次，「少」最多 ${dailyLimits.low} 次。每组番茄钟累计专注满 ${focusMinutes} 分钟后也可能开始，计入当天次数。`)}</div>
+            `Miku 会自己找感兴趣的事做，比如上网阅读、创作或打磨已有作品。房间和桌宠的陪伴时长合并计算。每天从本地 05:00 起计，「正常」最多 ${dailyLimits.normal} 次，「少」最多 ${dailyLimits.low} 次。每组番茄钟累计专注满 ${focusMinutes} 分钟后也可能开始，计入当天次数。`)}</div>
             <div class="seg" role="radiogroup" aria-label="自主活动">${levels.map(([value, name]) =>
               `<button role="radio" aria-checked="${own.level === value}" data-own-time="${value}">${name}</button>`).join('')}</div>
             <small>使用你的模型，可能产生费用。</small><small data-note class="bad" role="status"></small></div>
@@ -117,6 +119,68 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
               ${lines.length ? `<ul class="memory-list">${lines.map(line => `<li><span>${esc(line.text)}</span><button class="ib danger" data-forget="${line.at}" aria-label="删除该条记忆">${icon('trash')}</button></li>`).join('')}</ul>`
                 : '<p class="from">她还没记下什么。聊得多了，她会记下关于你的事，这里都看得到。</p>'}</div>`;
           activityCalendar(pg.querySelector('.activity-calendar'), { api, focus, signal });
+        },
+        async pet(signal) {
+          const pet=await desktop.pet.settings();
+          if (signal.aborted) return;
+          pg.innerHTML = `<section class="general-section"><b>Fufu 桌宠</b>
+              <label class="sw"><div><b>启用桌宠</b><span>切换到其他应用、最小化或收进托盘时出现。全屏和演示时自动隐藏。</span></div>
+                <input type="checkbox" role="switch" class="toggle" data-pet="petEnabled"></label>
+              <div class="pet-options" hidden>
+                <div class="general-line pet-size">
+                  <label class="rng"><span>桌宠大小</span><input type="range" min="50" max="200" step="1" data-pet-scale><span></span></label>
+                  <button type="button" class="text-action" data-pet-reset>重置</button>
+                </div>
+                <div class="pet-stage"><canvas class="pet-sample" tabindex="0" aria-label="试用 Fufu，点击后按键或移动鼠标"></canvas></div>
+                <small>在房间窗口内移动鼠标即可试用。摸摸 Fufu，或点一下预览再按键。</small>
+                <label class="sw"><div><b>全局键鼠联动</b><span>桌宠显示时，其他应用里的输入也会触发动作，包括输入密码时。只有小键盘上的键会亮起，不保存或上传。</span></div>
+                  <input type="checkbox" role="switch" class="toggle" data-pet="petInput"></label>
+                <label class="sw"><div><b>气泡显示消息正文</b><span>显示最新一条原文。关闭后只显示信封和未读数。</span></div>
+                  <input type="checkbox" role="switch" class="toggle" data-pet="petPreview"></label>
+                <small data-pet-error role="status" hidden></small>
+              </div>
+            </section><div data-note role="status"></div>`;
+          const sample=pg.querySelector('.pet-sample'), group=pg.querySelector('.pet-options');
+          const controls=pg.querySelectorAll('[data-pet]');
+          const note=pg.querySelector('[data-pet-error]');
+          const scale=pg.querySelector('[data-pet-scale]');
+          const reset=pg.querySelector('[data-pet-reset]');
+          function previewSize(value) {
+            scale.value=value;
+            scale.style.setProperty('--progress', (value-scale.min)*100/(scale.max-scale.min)+'%');
+            scale.setAttribute('aria-valuetext',value+'%');
+            scale.nextElementSibling.textContent=value+'%';
+            sample.style.width=value*100/scale.max+'%';
+          }
+          const fields={petEnabled:'enabled',petInput:'input',petPreview:'preview'};
+          let dispose, current;
+          function refresh(next) {
+            if (signal.aborted) return;
+            current=next;
+            previewSize(next.scale);
+            for (const control of controls) control.checked=next[fields[control.dataset.pet]];
+            group.hidden=!next.enabled;
+            note.hidden=!next.unavailable;
+            note.textContent=next.unavailable==='guard'
+              ? '无法检测全屏状态，桌宠已隐藏。请检查 Python 环境后重新启用桌宠。'
+              : next.unavailable ? '全局键鼠联动不可用。仍可摸头和查看来信。' : '';
+            if (!next.enabled) { dispose?.(); dispose=undefined; }
+            else if (!dispose) void import('../pet/sample.js').then(({petSample})=>{
+              if (signal.aborted || next!==current) return;
+              dispose=petSample(sample);
+            });
+          }
+          const set=(key,value)=>desktop.prefs.set({[key]:value}).catch(()=>{
+            refresh(current);
+            feedback(pg.querySelector('[data-note]'),'无法保存桌宠设置。','bad');
+          });
+          for (const control of controls) control.onchange=()=>set(control.dataset.pet,control.checked);
+          scale.oninput=()=>previewSize(scale.valueAsNumber);
+          scale.onchange=()=>set('petScale',scale.valueAsNumber);
+          reset.onclick=()=>{previewSize(100);set('petScale',100);};
+          refresh(pet);
+          const unsubscribePet=desktop.pet.onSettings(refresh);
+          signal.addEventListener('abort',()=>{unsubscribePet();dispose?.();},{once:true});
         },
         async general(signal) {
           let muteAway;

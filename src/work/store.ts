@@ -14,6 +14,7 @@ export class WorkStore {
     this.db.exec('CREATE TABLE IF NOT EXISTS life (id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_items (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_session ON runs(json_extract(body,'$.sessionId')); CREATE INDEX IF NOT EXISTS reviews_by_source ON sessions(json_extract(body,'$.skillReview.sourceId'))");
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS companion_time (day TEXT PRIMARY KEY, ms INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS runs_by_status ON runs(json_extract(body,'$.status'),json_extract(body,'$.sessionId'));
       CREATE INDEX IF NOT EXISTS runs_by_source ON runs(json_extract(body,'$.sessionId'),json_extract(body,'$.source'));
       CREATE INDEX IF NOT EXISTS tasks_by_session ON tasks(json_extract(body,'$.sessionId'));
@@ -55,6 +56,19 @@ export class WorkStore {
     try { return row && (JSON.parse(String(row.body)) as { value?: T }).value; } catch { return undefined; }
   }
   saveLife(id: string, value: unknown) { this.save('life', { id, value }); }
+  startCompanionTime(day: string) {
+    this.db.prepare('INSERT INTO companion_time SELECT ?, 0 WHERE NOT EXISTS (SELECT 1 FROM companion_time)').run(day);
+  }
+  addCompanionTime(day: string, ms: number) {
+    this.db.prepare('INSERT INTO companion_time VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET ms = ms + excluded.ms').run(day, ms);
+  }
+  companionTime(from: string, through: string) {
+    const summary = this.db.prepare('SELECT MIN(day) AS since, SUM(ms) AS total FROM companion_time').get()!;
+    const days: Record<string, number> = {};
+    for (const row of this.db.prepare('SELECT day, ms FROM companion_time WHERE day BETWEEN ? AND ?').all(from, through))
+      days[String(row.day)] = Number(row.ms);
+    return { since: String(summary.since), totalMs: Number(summary.total), days };
+  }
   pendingItems<T>() { return this.list<T>('pending_items'); }
   pendingItem<T>(id: string): T | undefined {
     const row = this.db.prepare('SELECT body FROM pending_items WHERE id=?').get(id);

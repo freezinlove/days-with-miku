@@ -1,6 +1,6 @@
 # 第三方使用声明
 
-Days with Miku 是非官方同人项目。除下述已有授权及另有声明的内容外，本项目的原创代码、文档和提示词采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)。下列作品和软件保留各自的版权与使用条件。
+Days with Miku 是非官方同人项目。项目原创代码采用 PolyForm Noncommercial 1.0.0，原创素材、文档和提示词采用 CC BY-NC 4.0，详见[项目许可](LICENSE)。下述历史授权继续有效，第三方作品和软件保留各自的版权与使用条件。
 
 ## 历史贡献
 
@@ -34,6 +34,8 @@ SOFTWARE.
 
 本作品以 Crypton Future Media, INC. 的角色「初音ミク / Hatsune Miku」为基础创作。请参阅 [Piapro Character License](https://piapro.jp/license/pcl) 和[角色使用指南](https://piapro.jp/license/character_guideline)。
 
+桌宠 Fufu 参考了三月八日的[初音ミク系列布偶设计](https://info.miku.sega.jp/5069)，并采用项目内的青墨造型。桌宠形象、键鼠和动作由 Canvas 2D 绘制，未打包第三方桌宠模型、视频素材或 Live2D SDK。
+
 | 使用内容 | 创作者及来源 | 项目中的使用方式 |
 | --- | --- | --- |
 | Miku V4 | [ISAO · WITCH★CRAFT](https://booth.pm/ja/items/5381802) | 角色外观、贴图与模型。项目制作了动画绑定、动作和实时材质。作者在发布页列明禁止商用与再分发，分发模型数据须另行获得许可 |
@@ -58,7 +60,7 @@ README 封面与页尾插画使用 [Krea 2 Turbo](https://huggingface.co/krea/Kr
 | [Part 3](https://karent.jp/album/3852) | 11 フォニイ |
 
 - 欢迎语 `welcome.wav` 取自 [rinrin 的《ミクVoice vol.1》](https://piapro.jp/t/8w6J) 第 21 条，调低音高并柔化高频。
-- [C85-E1 日语配音](web/media/voice/ja/audio/) 收录本项目 [Miku 日语语音包 B Turbo 修订版](https://github.com/freezinlove/days-with-miku/commit/34239aac576557cc293674d0f9ad5c90b9bb6b63) 的 54 条原始录音，保留原素材的权利归属。
+- [C85-E1 日语配音](web/media/voice/ja/audio/) 收录本项目 [Miku 日语语音包 B Turbo 修订版](https://github.com/freezinlove/days-with-miku/commit/34239aac576557cc293674d0f9ad5c90b9bb6b63) 的 54 条原始录音，由 Days with Miku 项目团队制作，采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans)。
 - 十一个界面音效归 Nintendo 所有，来自 [TOM-BadEN 整理的 Nintendo Switch Sounds Effect](https://github.com/TOM-BadEN/Nintendo-Switch-Sounds-Effect)。对应的原始音效名称见 [声音素材表](web/media/audio.md)。
 
 ## 随源码提供的第三方内容

@@ -4,7 +4,10 @@
 
 <p align="center"><b>和初音未来一起生活、一起工作的 AI 桌面伙伴</b></p>
 
-<p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="MIT + NO CLAUDE License (MITNC-1.0)"></a></p>
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Code-PolyForm%20Noncommercial%201.0.0-286b69" alt="代码许可 PolyForm Noncommercial 1.0.0"></a>
+  <a href="https://creativecommons.org/licenses/by-nc/4.0/"><img src="https://img.shields.io/badge/Assets-CC%20BY--NC%204.0-286b69" alt="素材许可 CC BY-NC 4.0"></a>
+</p>
 
 <p align="center">
   <a href="#快速开始">快速开始</a>　·　<a href="docs/usage.md">使用手册</a>　·　<a href="#致谢">致谢</a>
@@ -70,10 +73,10 @@ npm run desktop
 
 ## 许可证
 
-Days with Miku 是非官方同人项目。除另有声明的内容外，本项目的原创代码、文档和提示词采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)。
+Days with Miku 是非官方开源同人项目。欢迎在[许可范围](LICENSE)内非商业使用、修改和再分发原创内容。分享时请保留署名及许可声明，商用须另行获得授权。
 
-该许可证不向 Anthropic, PBC 及第 2 条列明的其他主体授予任何权利。其他用户可在遵守许可条款的前提下使用、修改、分发和商用上述内容。再分发时须保留版权声明、许可声明和第 2 条的限制。
-
-角色、模型、音乐等素材以及第三方依赖的许可见[第三方使用声明](THIRD_PARTY_NOTICES.md)。
+- 原创代码采用 [PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)。
+- 原创模型、贴图、美术、动画、配音、文档和提示词采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans)。分享改编内容时请注明修改。
+- 第三方角色、模型、音乐和依赖等保留各自的版权与许可条件，详见[第三方使用声明](THIRD_PARTY_NOTICES.md)。
 
 ![夜晚的窗边，耳机搁在合起的笔记本上](docs/images/goodnight.webp)

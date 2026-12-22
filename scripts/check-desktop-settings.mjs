@@ -27,7 +27,7 @@ export async function prepareSettingsMusic(profile) {
   await mkdir(folder);
   await Promise.all(Array.from({ length: 10 }, (_, index) => writeFile(join(folder, file(index + 1)), wav)));
   await writeFile(join(folder, 'cover.jpg'), 'ignore');
-  await writeFile(join(profile, 'desktop.json'), JSON.stringify({ musicFolder: folder, track: file(1), volume: .37 }));
+  await writeFile(join(profile, 'desktop.json'), JSON.stringify({ petEnabled:false, petInput:false, musicFolder: folder, track: file(1), volume: .37 }));
   return folder;
 }
 
@@ -146,9 +146,11 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   assert.equal(await read(query('[data-long]') + '.value'), '未保存的手记');
   await click('[data-long-cancel]');
   await visible('.activity-grid');
-  await checkButton('.activity-metric');
-  assert.ok(await read(`getComputedStyle(document.querySelector('.activity-metric')).backgroundColor ===
-    getComputedStyle(document.querySelector('.activity-modes')).backgroundColor`), '统计下拉按钮与分段控件使用相同底色');
+  assert.ok(await read(`(() => {
+    const buttons = [...document.querySelectorAll('.activity-controls > button, .activity-modes button')];
+    return buttons.length === 4 && buttons.every(b => getComputedStyle(b).backgroundColor === 'rgba(0, 0, 0, 0)') &&
+      getComputedStyle(buttons[1]).color !== getComputedStyle(buttons[2]).color;
+  })()`), '活动标题和视图使用无底色文字，选中项需要有明显区分');
   const zoom = page.getZoomFactor();
   try {
     page.setZoomFactor(1.25);
@@ -162,7 +164,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await click('.activity-metric');
   await visible('[data-metric=both]');
   await click('[data-metric=both]');
-  assert.equal(await read('document.querySelectorAll(".activity-calendar [data-help]:not([hidden])").length'), 2);
+  assert.equal(await read('document.querySelectorAll(".activity-calendar [data-help]:not([hidden])").length'), 3);
   await shot('05-activity-1600');
   await tab('general', '[data-folder]');
   await checkButton('[data-tour]');

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { localDay } from './local-date.js';
+import { forEachLocalDay, localDay } from './local-date.js';
 import type { PomodoroPhase, PomodoroSettings, PomodoroState } from './protocol.js';
 
 const defaults: PomodoroSettings = {
@@ -100,11 +100,7 @@ export class Pomodoro {
 
   private record(id: string, start: number, end: number) {
     const put = this.db.prepare("INSERT INTO focus VALUES (?, 'pomodoro', ?, ?) ON CONFLICT(id) DO UPDATE SET ms = focus.ms + excluded.ms");
-    while (start < end) {
-      const key = localDay(start), stop = Math.min(new Date(start).setHours(24, 0, 0, 0), end);
-      put.run(id + ':' + key, key, stop - start);
-      start = stop;
-    }
+    forEachLocalDay(start, end, (day, ms) => put.run(id + ':' + day, day, ms));
   }
 
   private advance(saved: Saved, at: number) {

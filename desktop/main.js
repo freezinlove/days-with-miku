@@ -1,6 +1,6 @@
 // Windows shell. Owns the window, starts or joins the user's backend, and relays the
 // product protocol to the page. The page never sees the backend token.
-import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, Tray, Notification, net, protocol, session, shell } from 'electron';
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, Tray, Notification, net, powerMonitor, protocol, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { appendFileSync, constants, closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
@@ -12,6 +12,7 @@ import { releaseUpdates } from './updates.js';
 import { closePreview, openPreview, resultOpenPath, servePreview } from './preview.js';
 import { desktopPomodoro } from './pomodoro.js';
 import { desktopPresence } from './presence.js';
+import { desktopPet } from './pet.js';
 import { isMusicFile, musicDirectory, musicTags, playlists } from './music-folder.js';
 import { events, request, sendRoomAction, sendTyping } from '../dist/client.js';
 
@@ -23,7 +24,7 @@ app.setName('Days with Miku');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on('second-instance', showWindow);
-let tray, trayMenu, muteAway = false;
+let tray, trayMenu, pet, muteAway = false;
 function showWindow() {
   const win = mainWindow;
   if (!win || win.isDestroyed() || exiting) return;
@@ -48,6 +49,17 @@ function setupTray(icon) {
     tray.on('click', showWindow);
     trayMenu = Menu.buildFromTemplate([
       { label: '打开 Days with Miku', click: showWindow },
+      { label:'Fufu 桌宠', submenu:[
+        { id:'pet-enabled', label:'启用桌宠', type:'checkbox', checked:pet.status().enabled,
+          click:item=>{
+            try { savePrefs({petEnabled:item.checked}); }
+            catch { item.checked=!item.checked; dialog.showErrorBox('无法保存桌宠设置','请检查桌面配置目录是否可写。'); }
+          } },
+        { label:'暂停键鼠联动', id:'pet-pause', enabled:pet.status().input,
+          click:()=>pet.disableInput() },
+        { label:'这次先隐藏', click:()=>pet.hide() },
+        { label:'重置位置', click:()=>pet.reset() },
+      ] },
       { id: 'mute-away', label: '失去焦点时静音', type: 'checkbox', checked: muteAway, click: item => {
         try { savePrefs({ muteAway: item.checked }); }
         catch {
@@ -70,13 +82,14 @@ function setupTray(icon) {
 async function requestExit() {
   if (maintaining || exiting || !mainWindow) return;
   maintaining = true;
+  pet?.pause(true);
   try {
     if (!await closeDesktop(mainWindow, config.dataDir, pomodoro, presence)) return;
     exiting = true;
     mainWindow?.destroy();
   } catch (error) {
     dialog.showErrorBox('未能确认后台退出', error.message.includes('npm run cli') ? '后台连接已断开，请重新选择退出。' : error.message);
-  } finally { maintaining = false; }
+  } finally { maintaining = false; if (!exiting) pet?.pause(false); }
 }
 
 let config, updates, maintaining = false, exiting = false;
@@ -87,9 +100,29 @@ let pomodoro, presence, mainWindow, composerId;
 function prefs() {
   try { return JSON.parse(readFileSync(prefsPath(), 'utf8')); } catch { return {}; }
 }
+let inputPaused=false;
 function savePrefs(value) {
   const next = { ...prefs(), ...value };
-  writeFileSync(prefsPath(), JSON.stringify(next, null, 2));
+  // A failed pause stays in force until persisted or explicitly reversed.
+  if (inputPaused && value.petInput!==true) next.petInput=false;
+  try {
+    writeFileSync(prefsPath(), JSON.stringify(next, null, 2));
+    inputPaused=false;
+  } catch (error) {
+    if (pet && value.petInput===false) {
+      inputPaused=true;
+      pet.configure({...next,petInput:false});
+      if (trayMenu) trayMenu.getMenuItemById('pet-pause').enabled=false;
+    }
+    throw error;
+  }
+  if (pet && ['petEnabled','petInput','petPreview','petScale'].some(key=>Object.hasOwn(value,key))) {
+    pet.configure(next);
+    if (trayMenu) {
+      trayMenu.getMenuItemById('pet-enabled').checked = pet.status().enabled;
+      trayMenu.getMenuItemById('pet-pause').enabled = pet.status().input;
+    }
+  }
   if (Object.hasOwn(value, 'muteAway')) {
     muteAway = !!next.muteAway;
     if (trayMenu) trayMenu.getMenuItemById('mute-away').checked = muteAway;
@@ -114,9 +147,10 @@ function migrateMusicFolder() {
 
 // A terminal may already have started a backend for this profile.
 async function ensureBackend() {
+  const compatible = health => health?.protocol === 1 && health.version === appVersion && health.desktopExit;
   const existing = await request(config.dataDir, '/health').catch(() => null);
   if (existing) {
-    if (existing.protocol === 1 && existing.version === appVersion && existing.desktopExit) return true;
+    if (compatible(existing)) return true;
     if (!existing.protocol) {
       if (!await replaceLegacyBackend(config.dataDir)) return false;
     } else await stopWhenIdle(config.dataDir);
@@ -132,7 +166,7 @@ async function ensureBackend() {
   for (let i = 0; i < 150; i++) {
     await wait(100);
     const health = await request(config.dataDir, '/health').catch(() => null);
-    if (health?.version === appVersion && health.protocol === 1 && health.desktopExit) return true;
+    if (compatible(health)) return true;
   }
   throw new Error('后台没有启动，请查看 ' + resolve(config.dataDir, 'server.log'));
 }
@@ -178,23 +212,26 @@ function serve() {
 }
 
 function relay(window, abort) {
-  let initialized = false;
   void events(config.dataDir, event => {
     if (window.isDestroyed() || abort.signal.aborted) return;
-    if (event.type === 'snapshot') composerId = event.composerId;
+    if (event.type === 'snapshot') {
+      composerId = event.composerId;
+      presence.connect(composerId);
+    }
     window.webContents.send('api:event', event);
   }, abort.signal, connected => {
     if (window.isDestroyed() || abort.signal.aborted) return;
-    if (connected && initialized) presence.reconnect();
-    if (connected) initialized = true;
-    if (!connected) composerId = undefined;
+    if (!connected) { composerId = undefined; presence.connect(undefined); }
     window.webContents.send('api:connection', connected);
   }, { desktop: true });
 }
 
 function handle(channel, action) {
   ipcMain.handle(channel, (event, ...args) => {
-    if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== desktopUrl) throw Error('请求来源无效');
+    // A request queued before teardown can outlive its main frame.
+    const frame = event.senderFrame;
+    if (!frame || frame.isDestroyed() || event.sender.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+    if (event.sender !== mainWindow.webContents || frame !== event.sender.mainFrame || frame.url !== desktopUrl) throw Error('请求来源无效');
     return action(event, ...args);
   });
 }
@@ -211,7 +248,7 @@ const discoveries = new Map();
 handle('directory:cancel', (_event, id) => discoveries.get(id)?.abort());
 handle('api:request', async (_event, path, body) => {
   if (typeof path !== 'string' || !path.startsWith('/')) throw new Error('无效的请求路径');
-  if (['/maintenance', '/shutdown'].includes(new URL('http://127.0.0.1' + path).pathname)) throw Error('请通过桌面应用操作后台。');
+  if (['/maintenance', '/shutdown', '/presence'].includes(new URL('http://127.0.0.1' + path).pathname)) throw Error('请通过桌面应用操作后台。');
   if (path === '/typing') return sendTyping(config.dataDir, body, composerId);
   // Visibility can change while the window or backend is already closing.
   if (path === '/room-action') return composerId ? sendRoomAction(config.dataDir, body?.action, composerId).catch(() => null) : null;
@@ -367,6 +404,7 @@ handle('app:update', (_event, action) => {
 let servicing = false;
 async function pauseForMaintenance() {
   servicing = true;
+  pet?.pause(true);
   mainWindow.webContents.send('app:maintenance', true);
   await pomodoro.pausePolling();
 }
@@ -378,6 +416,7 @@ handle('app:maintain', async (_event, action) => {
   } finally {
     if (servicing && !exiting) {
       servicing = false;
+      pet?.pause(false);
       mainWindow?.webContents.send('app:maintenance', false);
       pomodoro.resumePolling();
     }
@@ -385,6 +424,8 @@ handle('app:maintain', async (_event, action) => {
   }
 });
 handle('prefs:get', async () => prefs());
+handle('pet:settings', () => pet?.status());
+handle('pet:attention', (_event,badge,text) => pet?.letter(badge,text));
 handle('prefs:set', async (_event, value) => savePrefs(value && typeof value === 'object' ? value : {}));
 handle('pomodoro:command', (_event, action, values) => pomodoro.command(action, values));
 handle('presence:visible', (_event, visible) => presence.visible(visible));
@@ -435,11 +476,15 @@ async function open() {
     });
   }
   muteAway = !!prefs().muteAway;
+  if (process.platform==='win32') pet=desktopPet(window,prefs,savePrefs,chat=>{
+    showWindow();
+    if (chat && !exiting) window.webContents.send('pet:chat');
+  }, presence.updatePresence);
   setupTray(icon);
   window.once('ready-to-show', () => window.show());
   for (const event of ['focus', 'blur', 'hide', 'show', 'minimize', 'restore']) window.on(event, reportAudio);
   window.webContents.on('did-finish-load', reportAudio);
-  window.on('session-end', () => { exiting = true; pomodoro.close(); presence.close(); });
+  window.on('session-end', () => { exiting = true; pet?.pause(true); pomodoro.close(); presence.close(); });
   let lastCrash = 0;
   window.webContents.on('render-process-gone', () => {
     if (exiting || !window.isVisible()) return;
@@ -509,7 +554,8 @@ app.whenReady().then(async () => {
   // Keep Electron's development notification identity separate from the window's taskbar ID.
   if (process.platform === 'win32' && !app.isPackaged) app.setAppUserModelId(process.execPath);
   pomodoro = desktopPomodoro((path, body) => request(config.dataDir, path, body, 2500), showWindow);
-  presence = desktopPresence((state, restored) => request(config.dataDir, '/presence', { state, restored, desktop:true }, 2500));
+  presence = desktopPresence(body => request(config.dataDir, '/presence', body, 2500),
+    powerMonitor, () => pet?.state() ?? 'away');
   if (!await ensureBackend()) return app.quit();
   await open();
   app.on('activate', showWindow);

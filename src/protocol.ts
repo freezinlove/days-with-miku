@@ -86,14 +86,16 @@ export interface ActivityYear {
   today: string;
   focusSince: string;
   tokenSince: string;
-  days: Record<string, { focusMs?: number; tokens?: number; incomplete?: boolean }>;
+  togetherSince: string;
+  togetherTotalMs: number;
+  days: Record<string, { focusMs?: number; togetherMs?: number; tokens?: number; incomplete?: boolean }>;
 }
 
 // ---- Companion life: presence, listening, her own time and the CRT arcade ----
 
-/** POST /presence from the desktop main process. here = the window is visible on screen. */
-export type PresenceState = 'here' | 'away';
-export interface PresenceRequest { state: PresenceState; restored?: boolean; desktop?: boolean }
+/** POST /presence from the desktop main process. here = the room is in the foreground. */
+export type PresenceState = 'here' | 'pet' | 'away';
+export interface PresenceRequest { composerId: string; state: PresenceState; restored?: boolean }
 /** POST /introduction after the opening. Text is selected by the companion. */
 export interface IntroductionRequest { heard: boolean }
 export interface IntroductionResult { introduced: boolean }

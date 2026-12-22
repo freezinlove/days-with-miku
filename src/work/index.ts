@@ -108,7 +108,7 @@ export class WorkService {
   private focusRest?: Extract<FocusNode, { kind: 'rest' }>;
   private focusNode?: { node: FocusNode; at: number; wait?: string };
   private readonly focusSpoken = new Map<FocusNode['kind'], number>();
-  private greeting?: { awayMs: number; firstToday: boolean; at: number };
+  private greeting?: { awayMs: number; firstToday: boolean; petMs: number; at: number; readyAt: number };
   private chat: { userAt?: number; replyAt?: number };
   private userRevision = 0;
   private readonly firstReplies = new Map<string, number>();
@@ -271,24 +271,28 @@ export class WorkService {
   }
 
   reportPresence(state: unknown, restored = false, desktop = false) {
-    if (state !== 'here' && state !== 'away') throw new Error('无效的在场状态');
+    if (state !== 'here' && state !== 'pet' && state !== 'away') throw new Error('无效的在场状态');
     const firstVisit = this.presence.lastHereAt === undefined;
     const now = this.now(), greeting = this.presence.report(state, now, restored);
     if (greeting) this.outreach.resetUnanswered();
-    if (state === 'away') this.openingRevision++;
-    if (state === 'away' && this.focusNode) {
+    if (state !== 'here') this.openingRevision++;
+    if (state !== 'here' && this.focusNode) {
       this.focusTrace('drop: away');
       this.focusNode = undefined;
     }
-    if (state === 'away' || this.focusState?.phase && !this.focusState.phase.paused) this.greeting = undefined;
+    if (state !== 'here' || this.focusState?.phase && !this.focusState.phase.paused) this.greeting = undefined;
     else if (!restored && greeting && this.companionModel() && !this.store.hasQueuedCompanion(this.companionId)
         && this.active.get(this.companionId)?.record.source !== 'user') {
       if (desktop) {
         const last = this.store.lastRun(this.companionId);
         if (!last || (firstVisit && last.trigger === 'introduction')) return;
       }
-      this.greeting = { ...greeting, at: now };
+      this.greeting = { ...greeting, at: now, readyAt: now + (desktop ? 5000 : 0) };
     }
+  }
+
+  companionTime(from: string, through: string) {
+    return this.presence.history(from, through, this.now());
   }
 
   reportRoomAction(action?: RoomAction) {
@@ -385,6 +389,7 @@ export class WorkService {
     });
     const environment = environmentLine({
       now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
+      petVisible: this.presence.petVisible,
       focus: focus?.phase && { ...focus.phase, rounds: focus.settings.rounds, rest: this.focusRest },
       occasion, listening: song && { ...song, file: line(song.file), title: line(song.title), artist: song.artist && line(song.artist) },
       diaryReplies: replies?.notes,
@@ -438,8 +443,9 @@ export class WorkService {
     return modelRemoved(this.options.dataDir, model) ? undefined : model;
   }
 
-  private canSpeak(now: number) {
-    return this.presence.here && !this.draft && now >= this.inputUntil;
+  private canSpeak(now: number, trigger?: ProactiveTrigger) {
+    const reachable = trigger === 'outreach' ? this.presence.canShare(now) : this.presence.here;
+    return reachable && !this.draft && now >= this.inputUntil;
   }
 
   private lifeTick(now: number) {
@@ -479,6 +485,7 @@ export class WorkService {
         return;
       }
       if (this.greeting) {
+        if (now < this.greeting.readyAt) return;
         const greeting = this.greeting;
         this.greeting = undefined;
         if (!configured()) return;
@@ -504,18 +511,19 @@ export class WorkService {
         }
         return;
       }
-      if (!phase && quietFor >= 3 * minute && this.presence.canShare(now) && !this.ownTime.running && !this.store.hasWorkerWork()) {
-        const next = this.outreach.next(now);
-        if (this.outreach.eligible(now, !!next) && configured()) {
-          this.speak(main, 'outreach', (environment, active) => {
-            if (this.focusState?.phase || !this.presence.canShare(this.now()) || this.store.hasWorkerWork()) return;
-            const share = this.outreach.next(this.now());
-            if (share?.id !== next?.id) return;
-            active.share = share;
-            return outreachInput({ environment, item: share?.item, unanswered: this.outreach.unanswered(this.now()) });
-          }, next?.id);
-          return;
-        }
+    }
+    // Only ordinary outreach can use the pet. Greetings, focus and arcade stay in the room.
+    if (!phase && quietFor >= 3 * minute && this.canSpeak(now, 'outreach') && !this.ownTime.running && !this.store.hasWorkerWork()) {
+      const next = this.outreach.next(now);
+      if (this.outreach.eligible(now, !!next) && configured()) {
+        this.speak(main, 'outreach', (environment, active) => {
+          if (this.focusState?.phase || this.store.hasWorkerWork()) return;
+          const share = this.outreach.next(this.now());
+          if (share?.id !== next?.id) return;
+          active.share = share;
+          return outreachInput({ environment, item: share?.item, unanswered: this.outreach.unanswered(this.now()) });
+        }, next?.id);
+        return;
       }
     }
     if (phase ? phase.kind !== 'work' || phase.paused || !this.focusState?.group
@@ -1629,7 +1637,7 @@ export class WorkService {
             ? this.environment(active) : undefined;
           if (!active.privateInput) return active.handle!.run(text, run.attachments, environment);
           // Opening Pi can take time. A user message, pending result or draft wins this race.
-          if (!this.canSpeak(this.now()) || this.store.hasQueuedCompanion(session.id) ||
+          if (!this.canSpeak(this.now(), run.trigger) || this.store.hasQueuedCompanion(session.id) ||
               this.options.notifyCompanion !== false && this.store.hasPendingNotice()) return;
           const prompt = active.privateInput(environment!, active);
           if (prompt !== undefined) return active.handle!.run(prompt);

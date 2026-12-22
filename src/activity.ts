@@ -4,12 +4,14 @@ import type { ModelUsage } from './harness/index.js';
 import { localDay } from './local-date.js';
 import type { Pomodoro } from './pomodoro.js';
 import type { ActivityYear, DiaryPage } from './protocol.js';
+import type { WorkService } from './work/index.js';
 
 export class Activity {
   private readonly db: DatabaseSync;
   private readonly insertUsage: StatementSync;
 
-  constructor(dir: string, private readonly focus: Pomodoro, private readonly now = Date.now) {
+  constructor(dir: string, private readonly focus: Pomodoro,
+    private readonly work: Pick<WorkService, 'companionTime'>, private readonly now = Date.now) {
     this.db = new DatabaseSync(join(dir, 'focus.sqlite'));
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS token_coverage (
@@ -64,7 +66,10 @@ export class Activity {
       if (row.tokens !== null) value.tokens = Number(row.tokens);
       if (row.incomplete || String(row.day) < tokenSince) value.incomplete = true;
     }
-    return { year, today, days, focusSince: this.focus.focusSince(), tokenSince };
+    const together = this.work.companionTime(from, through);
+    for (const [day, ms] of Object.entries(together.days)) (days[day] ??= {}).togetherMs = ms;
+    return { year, today, days, focusSince: this.focus.focusSince(), tokenSince,
+      togetherSince: together.since, togetherTotalMs: together.totalMs };
   }
 
   diary(page: DiaryPage): DiaryPage {

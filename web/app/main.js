@@ -24,6 +24,7 @@ import { games } from '../games/index.js';
 import { arcadeSync } from './arcade.js';
 import { applyAvatar } from '../ui/avatar.js';
 import { createCurtain } from '../ui/curtain.js';
+import { createAttention } from './attention.js';
 import { createTours } from '../ui/tour.js';
 import { connectModel } from '../ui/connections.js';
 import { focusIdle } from '../ui/focus-idle.js';
@@ -78,8 +79,11 @@ async function start() {
   const sounds = createSounds({ startupVoice, volume: () => music?.volume() ?? 0 });
   audioChanged = sounds.audioState;
   audioChanged(audioState);
+  const attention = createAttention();
+  desktop.pet.onSurface(attention.setSurface);
+  attention.subscribe(({badge, text}) => desktop.pet.attention(badge, text.slice(0,512)).catch(() => {}));
   const chat = createChat({
-    store, api, desktop, currentAction,
+    store, api, desktop, currentAction, attention,
     onExpand: (open, manual) => tour?.chat(open, manual),
     onOpenTask: params => openTaskResult(nav,params),
     onOpenCard: card => nav.open('card', card, { replace: true }),
@@ -281,6 +285,12 @@ async function start() {
     if (tab === 'games') void refreshBoard();
   }
   function leaveCrt() { choosingMusic = false; direct(); }
+  desktop.pet.onChat(() => {
+    if (document.body.classList.contains('ui-hidden')) hideUi(false);
+    if (choosingMusic) { if (crt?.playing()) crt.parkGame(); leaveCrt(); }
+    chat.openLatest();
+  });
+  desktop.onRoomVisibility(({mode}) => { if (mode==='visible') chat.readVisible(); });
   $('back-scene').onclick = leaveCrt;
   // The CRT shows its list once the camera has arrived; leaving switches it back at once.
   let crtMode = 'now';

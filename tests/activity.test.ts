@@ -4,18 +4,87 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Activity } from '../src/activity.js';
 import { Pomodoro } from '../src/pomodoro.js';
+import { loadConfig } from '../src/config.js';
+import { request } from '../src/client.js';
+import { startServer } from '../src/server.js';
+import { Presence } from '../src/work/presence.js';
+import { WorkStore } from '../src/work/store.js';
 import type { ActivityYear, DiaryPage } from '../src/protocol.js';
 import { backfillUsage } from '../src/harness/usage.js';
-import { activityWeeks } from '../web/ui/activity.js';
-import { temporary } from './helpers.js';
+import { activityLayout, activityWeeks, focusDuration } from '../web/ui/activity.js';
+import { ControlledFactory, temporary } from './helpers.js';
 
 const minute = 60_000;
+test('the calendar fits whole physical squares with one pitch for every row and column', () => {
+  for (const width of [318, 351.25, 433, 500, 900, 1471]) {
+    for (const columns of [52, 53, 54]) for (const ratio of [1, 1.25, 1.5, 1.75, 2]) {
+      const grid = activityLayout(width, columns, ratio);
+      assert(grid.width <= width, 'the last column must fit');
+      const pitch = grid.step * ratio;
+      const side = grid.side * ratio;
+      assert(Math.abs(side - Math.round(side)) < 1e-6);
+      assert(Math.abs(pitch - Math.round(pitch)) < 1e-6);
+      assert(pitch > side && side > 0);
+      assert(Math.abs(grid.width - (columns - 1) * grid.step - grid.side) < 1e-6);
+    }
+  }
+});
 const emptyDiary = (date: string, diary: DiaryPage['diary'] = 'user'): DiaryPage => ({ date, diary, text: '', comments: [] });
+
+test('the activity API splits room and pet time at midnight and keeps its lifetime total through restarts', async () => {
+  const tmp = temporary(), dir = tmp.dir('state');
+  let now = +new Date(2026, 11, 31, 23, 50);
+  const open = () => startServer(loadConfig(dir), new ControlledFactory(), () => now);
+  const year = (n: number) => request<ActivityYear>(dir, '/activity?year=' + n);
+  let service = await open();
+  try {
+    const { work } = service;
+    work.reportPresence('here');
+    now += 5 * minute;
+    work.reportPresence('pet');
+    now += minute;
+    work.reportPresence('pet');
+    now += 4 * minute + 12_345;
+    assert.equal((await year(2026)).days['2026-12-31']?.togetherMs, 10 * minute);
+    const live = await year(2027);
+    assert.equal(live.days['2027-01-01']?.togetherMs, 12_345);
+    assert.equal(live.togetherTotalMs, 10 * minute + 12_345);
+    assert.deepEqual(await year(2027), live, 'reading a live interval never charges it twice');
+    work.backgroundTick();
+    now += 3 * minute;
+    work.reportPresence('away');
+    await service.close();
+    now += 24 * 60 * minute;
+    service = await open();
+    const later = await year(2027);
+    assert.equal(later.togetherSince, '2026-12-31');
+    assert.equal(later.togetherTotalMs, 13 * minute + 12_345);
+    assert.equal(activityWeeks(later, 'together', 'total').total, 3 * minute + 12_345);
+    const before = activityWeeks(await year(2026), 'together', 'day');
+    assert.equal(before.total, 10 * minute);
+    assert.equal(before.weeks[0]?.days.find(Boolean)?.value, undefined);
+    assert.equal(activityWeeks(later, 'together', 'week').weeks[0]?.value, 3 * minute + 12_345);
+  } finally { await service.close(); tmp.cleanup(); }
+});
+
+test('companion coverage starts at zero and keeps its first day after an idle restart', () => {
+  const db = new WorkStore(':memory:');
+  try {
+    const start = +new Date(2026, 11, 31, 22);
+    new Presence(db, start);
+    const reopened = new Presence(db, start + 3 * 60 * minute);
+    const history = reopened.history('2026-12-31', '2027-01-01', start + 3 * 60 * minute);
+    assert.equal(history.since, '2026-12-31');
+    assert.equal(history.totalMs, 0);
+  } finally { db.close(); }
+});
+
+const noCompanion = { companionTime: (from: string) => ({ since: from, totalMs: 0, days: {} }) };
 
 test('focus coverage and diary share settled time across a Sunday midnight, including after restart', () => {
   const tmp = temporary(), dir = tmp.dir('state');
   let at = +new Date(2026, 11, 13, 23, 50);
-  let timer = new Pomodoro(dir, () => at, Infinity), activity = new Activity(dir, timer, () => at);
+  let timer = new Pomodoro(dir, () => at, Infinity), activity = new Activity(dir, timer, noCompanion, () => at);
   const send = (action: string) => timer.command({ owner: 'desktop', action, phaseId: timer.snapshot().phase?.id, settings: { work: 45 } });
   try {
     send('attach'); send('start');
@@ -33,7 +102,7 @@ test('focus coverage and diary share settled time across a Sunday midnight, incl
     assert.equal(activity.diary(emptyDiary('2026-12-12')).focusMs, undefined);
     activity.close(); timer.close();
     at += 2 * 24 * 60 * minute;
-    timer = new Pomodoro(dir, () => at); activity = new Activity(dir, timer, () => at);
+    timer = new Pomodoro(dir, () => at); activity = new Activity(dir, timer, noCompanion, () => at);
     assert.equal(activity.diary(emptyDiary('2026-12-14')).focusMs, 15 * minute);
     assert.equal(activity.diary(emptyDiary('2026-12-15')).focusMs, 0);
   } finally { activity.close(); timer.close(); tmp.cleanup(); }
@@ -42,14 +111,14 @@ test('focus coverage and diary share settled time across a Sunday midnight, incl
 test('model usage is idempotent across replay and restart, with missing usage distinct from zero', () => {
   const tmp = temporary(), dir = tmp.dir('state'), at = +new Date(2026, 11, 15, 23, 59);
   const timer = new Pomodoro(dir, () => at), second = { id: 'second', tokens: 80, completedAt: at };
-  let activity = new Activity(dir, timer, () => at);
+  let activity = new Activity(dir, timer, noCompanion, () => at);
   try {
     activity.record({ id: 'first', tokens: 120, completedAt: at });
     activity.record(second);
     activity.record(second);
     assert.deepEqual(activity.year(2026).days['2026-12-15'], { tokens: 200 });
     activity.close();
-    activity = new Activity(dir, timer, () => at + minute);
+    activity = new Activity(dir, timer, noCompanion, () => at + minute);
     activity.record(second);
     activity.record({ id: 'unreported', completedAt: at + minute });
     const year = activity.year(2026);
@@ -69,7 +138,7 @@ test('historical backfill uses the persisted completion date and skips copies an
   const tmp = temporary(), dir = tmp.dir('state'), sessions = tmp.dir('state/sessions');
   const folder = tmp.dir('state/sessions/original'), fork = tmp.dir('state/sessions/fork');
   const at = +new Date(2026, 11, 15, 0, 1), previousDay = new Date(2026, 11, 14, 23, 59).toISOString();
-  const timer = new Pomodoro(dir, () => at), activity = new Activity(dir, timer, () => at);
+  const timer = new Pomodoro(dir, () => at), activity = new Activity(dir, timer, noCompanion, () => at);
   const header = { type: 'session', version: 3, id: 'original', timestamp: previousDay };
   const assistant = { type: 'message', id: 'assistant-entry', timestamp: previousDay, message: {
     role: 'assistant', timestamp: Date.parse(previousDay) - minute, usage: { totalTokens: 120, input: 100, output: 20, cacheRead: 50, cacheWrite: 5 },
@@ -95,6 +164,7 @@ test('historical backfill uses the persisted completion date and skips copies an
 
 test('calendar uses Monday columns, including leap day, partial weeks and column 54', () => {
   const year: ActivityYear = { year: 2012, today: '2013-01-01', focusSince: '2012-01-01', tokenSince: '2012-11-01',
+    togetherSince: '2012-01-01', togetherTotalMs: 0,
     days: { '2012-02-29': { focusMs: 200 }, '2012-12-31': { focusMs: 9000, tokens: 1000 } } };
   const daily = activityWeeks(year, 'focus', 'day');
   assert.equal(daily.weeks.length, 54);
@@ -108,7 +178,8 @@ test('calendar uses Monday columns, including leap day, partial weeks and column
   const partial = activityWeeks({ ...year, today: '2012-02-29', days: {} }, 'focus', 'week');
   assert.equal(partial.total, 0);
   assert.equal(partial.weeks.find(w => w.current)?.to, '2012-02-29');
-  assert.equal(partial.weeks[53]?.future, true);
+  assert.equal(partial.weeks.at(-1)?.to, '2012-02-29');
+  assert.equal(partial.months, 2);
   assert.equal(activityWeeks(year, 'token', 'day').weeks[0]?.days[6]?.value, undefined);
   const zero = { ...year, today: '2012-02-29', tokenSince: '2012-02-29', days: {} };
   for (const mode of ['day', 'week', 'total']) {
@@ -119,4 +190,45 @@ test('calendar uses Monday columns, including leap day, partial weeks and column
     assert.equal(days.get('2012-02-29')?.value, 0);
     assert.equal(days.get('2012-03-01')?.future, true);
   }
+});
+
+test('the current week is last in every view, including on Mondays and when the week is empty', () => {
+  const data: ActivityYear = {
+    year:2026, today:'2026-12-22', focusSince:'2026-01-01', tokenSince:'2026-01-01',
+    togetherSince:'2026-01-01', togetherTotalMs:0,
+    days:{'2026-12-14':{tokens:10},'2026-12-22':{tokens:4},'2026-12-31':{tokens:6}},
+  };
+  for (const mode of ['day','week','total']) {
+    const plot = activityWeeks(data, 'token', mode);
+    assert.equal(plot.weeks.length, 52);
+    assert.equal(plot.months, 12);
+    const last = plot.weeks.at(-1)!;
+    assert.equal(last.from, '2026-12-21');
+    assert.equal(last.to, data.today);
+    assert.equal(last.current, true);
+    assert.equal(last.value, mode === 'total' ? 14 : 4);
+    assert.equal(last.days[2]?.future, true);
+    assert.equal(plot.total, 14);
+    const monday = activityWeeks({...data,today:'2026-12-28'},'token',mode);
+    assert.equal(monday.weeks.length, 53);
+    assert.equal(monday.weeks.at(-1)?.value, mode === 'total' ? 14 : 0);
+    assert.equal(monday.weeks.at(-1)?.from, '2026-12-28');
+    const end = activityWeeks({...data,today:'2027-01-02'},'token',mode);
+    assert.equal(end.weeks.at(-1)?.to, '2026-12-31');
+    assert.equal(end.total, 20);
+  }
+});
+
+test('January 1 has one current column even with no activity, and whole hours omit zero minutes',()=>{
+  const data: ActivityYear={year:2027,today:'2027-01-01',focusSince:'2027-01-01',tokenSince:'2027-01-01',
+    togetherSince:'2027-01-01',togetherTotalMs:0,days:{}};
+  for (const metric of ['token','focus','together']) for (const mode of ['day','week','total']) {
+    const plot=activityWeeks(data,metric,mode);
+    assert.equal(plot.weeks.length,1);
+    assert.equal(plot.weeks[0]?.current,true);
+    assert.equal(plot.total,0);
+    assert.equal(plot.months,1);
+  }
+  assert.equal(focusDuration(651*60*minute),'651 小时');
+  assert.equal(focusDuration(651*60*minute+minute),'651 小时 1 分钟');
 });

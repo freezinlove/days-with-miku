@@ -1,0 +1,6 @@
+[
+  ["Space", 57], ["ControlLeft", 29],
+  ["KeyF", 33], ["KeyD", 32], ["KeyS", 31], ["KeyA", 30], ["ShiftLeft", 42],
+  ["KeyR", 19], ["KeyE", 18], ["KeyW", 17], ["KeyQ", 16], ["Tab", 15],
+  ["Digit5", 6], ["Digit4", 5], ["Digit3", 4], ["Digit2", 3], ["Digit1", 2]
+]

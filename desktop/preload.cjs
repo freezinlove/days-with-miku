@@ -8,11 +8,12 @@ const listen = (channel, callback) => {
 };
 
 const desktopPage = process.isMainFrame && location.href === 'miku://app/web/index.html';
-// Presence: the window counts as here while the page is visible; a fully covered or minimized
-// window turns hidden. Main combines this with window and system events.
+// Document visibility controls room rendering. Main handles focus and desktop presence.
 if (desktopPage) {
   const report = () => void ipcRenderer.invoke('presence:visible', document.visibilityState === 'visible').catch(() => {});
   document.addEventListener('visibilitychange', report);
+  // A closing document no longer owns a frame by the time the last IPC arrives.
+  window.addEventListener('pagehide', () => document.removeEventListener('visibilitychange', report), { once:true });
   window.addEventListener('DOMContentLoaded', report);
 }
 
@@ -26,6 +27,14 @@ if (desktopPage) contextBridge.exposeInMainWorld('miku', {
   }),
   onEvent: callback => listen('api:event', callback),
   onConnection: callback => listen('api:connection', callback),
+  pet: {
+    supported: process.platform === 'win32',
+    settings: () => ipcRenderer.invoke('pet:settings'),
+    onSettings: callback => listen('pet:settings',callback),
+    onChat: callback => listen('pet:chat',callback),
+    onSurface: callback => listen('pet:surface',callback),
+    attention: (badge,text) => ipcRenderer.invoke('pet:attention',badge,text),
+  },
   onRoomVisibility: callback => listen('room:visibility', callback),
   roomParked: () => ipcRenderer.invoke('room:parked'),
   music: { list: () => ipcRenderer.invoke('music:list'), choose: () => ipcRenderer.invoke('music:choose'),

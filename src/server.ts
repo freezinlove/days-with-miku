@@ -87,7 +87,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     });
     work.setCompanionTools(companionTools(work));
     pomodoro = new Pomodoro(config.dataDir, now, undefined, ({ state, node }) => work.focusChanged(state, node));
-    activity = new Activity(config.dataDir, pomodoro, now);
+    activity = new Activity(config.dataDir, pomodoro, work, now);
     factory.setUsageRecorder?.(record => {
       try { activity.record(record); }
       catch { console.error('无法保存模型用量统计'); }
@@ -142,7 +142,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'skills' && parts[1] === 'library' && parts[2] && parts[3] === 'document')
         return json(response, 200, work.skills.library.document(parts[2], url.searchParams.get('file')));
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
-      if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId, version, protocol: 1, pid: process.pid, desktopExit: true });
+      if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId,
+        version, protocol: 1, pid: process.pid, desktopExit: true });
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
       if (url.pathname === '/activity') {
         await activityHistory;
@@ -198,6 +199,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         // Snapshot and subscription are synchronous; no awaited gap can lose a transition.
         const owner = url.searchParams.get('client') === 'desktop' ? randomBytes(12).toString('hex') : undefined;
         if (owner) {
+          if (composerId) work.reportPresence('away', false, true);
           composerId = owner;
           work.reportRoomAction(undefined);
         }
@@ -212,7 +214,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
           if (owner && owner === composerId) {
             composerId = undefined;
             work.reportRoomAction(undefined);
-            if (!closed) work.typing({ draft: false });
+            if (!closed) {
+              // A terminal can keep the backend alive after a desktop crash.
+              work.reportPresence('away', false, true);
+              work.typing({ draft: false });
+            }
           }
         });
         return;
@@ -257,6 +263,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         if (!saved) return json(response, 409, { error: '手记已更新，请核对最新内容。' });
         return json(response, 200, saved satisfies AboutYou);
       }
+      if (url.pathname === '/presence') {
+        if (!composerId || input.composerId !== composerId) throw new Error('输入窗口连接已失效');
+        work.reportPresence(input.state, input.restored === true, true);
+        return json(response, 200, { ok: true });
+      }
       if (url.pathname === '/room-action') {
         if (!composerId || input.composerId !== composerId) throw new Error('输入窗口连接已失效');
         work.reportRoomAction(parseRoomAction(input.action));
@@ -278,7 +289,6 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         const opening = result.cause === 'start' ? work.openFocusStart() : undefined;
         return json(response, 200, opening ? { ...result, opening } : result);
       }
-      if (url.pathname === '/presence') { work.reportPresence(input.state, input.restored === true, input.desktop === true); return json(response, 200, { ok: true }); }
       if (url.pathname === '/introduction') return json(response, 200, work.introduce(input.heard === true) satisfies IntroductionResult);
       if (url.pathname === '/listening') { work.reportListening(input); return json(response, 200, { ok: true }); }
       if (url.pathname === '/own-time') return json(response, 200, work.setOwnTimeLevel(input.level));
