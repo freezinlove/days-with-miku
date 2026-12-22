@@ -13,7 +13,7 @@
   <a href="#快速开始">快速开始</a>　·　<a href="docs/usage.md">使用手册</a>　·　<a href="#致谢">致谢</a>
 </p>
 
-**Days with Miku** 是一款以初音未来为主角的 Windows 桌面应用。Miku 生活在一个随昼夜变化的 3D 房间里。你可以和她聊天、听歌、一起专注，也可以和她讨论项目，把调研和编程工作交给她。
+**Days with Miku** 是一款以初音未来为主角的 Windows 桌面应用。Miku 生活在一个随昼夜变化的 3D 房间里。你可以和她聊天、听歌、一起专注，也可以和她讨论项目、制定方案，把工作和大型开发任务交给她。
 
 房间设计与专注模式参考了[《Chill with You: Lo-Fi Story》](https://www.nestopi.co.jp/chillwithyou/)。
 
@@ -21,15 +21,15 @@
 
 ## 关于 Miku
 
-Miku 有自己的性格和长期记忆。她会记住你的喜好，空闲时也会去网上看看自己感兴趣的内容，偶尔和你分享新发现。你们各有一本日记，可以互相翻阅、留言。
+Miku 有自己的独立的性格和长期记忆。她会记住自己潜移默化改变的喜好，空闲时也会去网上看看自己感兴趣的内容，偶尔和你分享新发现。你们各有一本日记，可以互相翻阅、留言。
 
-房间由 Three.js 实时渲染。收到消息时，Miku 会拿起手机。休息时，她会戴上耳机听歌、玩掌机，或是打个盹。桌上的小电视可以点歌、玩小游戏，开启番茄钟后还会显示倒计时。
+房间由 Three.js 实时渲染。收到消息时，Miku 会拿起手机。休息时，她会戴上耳机听歌、玩掌机，或是打个盹。桌上的小电视可以点歌、玩小游戏，开启番茄钟后还会显示倒计时，一同进入专注。
 
 ## 你的 Personal Agent
 
 作为你的个人智能体，Miku 可以同时跟进多个项目。你可以在同一段对话里和她讨论方案、安排任务，也可以在预览成果时直接标注想改的地方。
 
-Miku 作为**主 Agent**，负责规划任务和核对结果。多个**子 Agent** 可以在后台并行工作，分别承担资料调研、文件处理、编程和测试。
+Miku 作为**主 Agent**，负责规划任务和核对结果。多个**子 Agent** 可以在后台并行工作，分别承担资料调研、文件处理、编程和测试、验收。
 
 项目基于 [Pi](https://github.com/earendil-works/pi) 构建，支持定时任务、Skill 和 MCP。工程设计参考了 [OpenAI Dots](https://openai.com/index/introducing-dots/) 和 [DeepSeek SuperAgent](https://github.com/deepseek-ai/dsh-superagent-prototype)。
 
@@ -40,8 +40,6 @@ Miku 作为**主 Agent**，负责规划任务和核对结果。多个**子 Agent
 1. [点击下载 Windows 安装包（64 位）](https://github.com/freezinlove/days-with-miku/releases/download/v0.1.0/Days-with-Miku-Setup-0.1.0-x64.exe)。
 2. 双击下载好的文件，按提示安装。
 3. 打开 Days with Miku，在 **设置 → 模型** 里[添加模型服务](#配置模型)，就可以和 Miku 聊天了。
-
-如果 Windows 阻止安装，请不要关闭安全保护。你也可以[从源码启动](#从源码启动)。
 
 ### 从源码启动
 
@@ -73,7 +71,7 @@ npm run desktop
 
 ## 许可证
 
-Days with Miku 是非官方开源同人项目。欢迎在[许可范围](LICENSE)内非商业使用、修改和再分发原创内容。分享时请保留署名及许可声明，商用须另行获得授权。
+Days with Miku 是非官方开源同人项目。欢迎在[许可范围](LICENSE)内非商业使用和修改。分享时请保留署名及许可声明，商用须另行获得授权。
 
 - 原创代码采用 [PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)。
 - 原创模型、贴图、美术、动画、配音、文档和提示词采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans)。分享改编内容时请注明修改。
