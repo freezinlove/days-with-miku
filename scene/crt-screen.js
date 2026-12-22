@@ -84,6 +84,7 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
   function releaseKeys() {
     play?.input.down.clear();
     play?.input.pressed.clear();
+    if (play?.snake) play.last = undefined;
   }
   function clearResult() {
     clearTimeout(resultTimer);
@@ -91,12 +92,24 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
   }
   function frameLoop(now) {
     if (!play || paused) return;
-    const dt = Math.min(0.05, (now - (play.last ?? now)) / 1000);
+    if (play.snake && document.hidden) {
+      releaseKeys();
+      play.frame = requestAnimationFrame(frameLoop);
+      return;
+    }
+    const dt = (now - (play.last ?? now)) / 1000;
     play.last = now;
-    play.game.update(dt, play.input);
+    // Snake has its own fixed cell clock. Keep the other games' original time cap.
+    // As on the standalone page, a gap over 550 ms is a suspension, not a late frame.
+    play.game.update(play.snake ? (dt > .55 ? 0 : dt) : Math.min(0.05, dt), play.input);
     play.input.pressed.clear();
     if (play.game.done) return end(true);
-    draw();
+    // Poll controls on every refresh, but don't repaint the snake texture
+    // twice before the room has had a chance to present it.
+    if (!play.snake || play.drawFrame !== stage.renderer.info.render.frame) {
+      draw();
+      if (play.snake) play.drawFrame = stage.renderer.info.render.frame;
+    }
     play.frame = requestAnimationFrame(frameLoop);
   }
   function end(showResult) {
@@ -277,7 +290,7 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
         volume, output,
         onScore: (score, floor) => onScore?.(def.id, score, floor),
       });
-      play = { game, input: { down: new Set(), pressed: new Set() } };
+      play = { game, snake: def.id === 'leek-loop', input: { down: new Set(), pressed: new Set() } };
       if (!paused) play.frame = requestAnimationFrame(frameLoop);
     },
     // Keep the round only when the timer interrupts it. Normal exits still quit.
