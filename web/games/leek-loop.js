@@ -52,7 +52,7 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
   }
   function begin(){
     game={body:[pos(7,5),pos(6,5),pos(5,5)],dir:0,queue:[],leek:pos(11,5),cherry:null,phones:null,
-      movedAt:null,oldTail:null,look:null,
+      moving:false,oldTail:null,look:null,
       score:0,leeks:0,cherries:0,headsets:0,clock:0,elapsed:0,remaining:roundSeconds,ready:1.18,crash:0,why:'',won:false,
       cherryLeft:0,power:0,beat:0,beatTime:0,particles:[],ate:0,happy:0,star:0,
       noteTime:0,notice:'',best:best(),target:rival(),passed:false};
@@ -90,7 +90,7 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
     const timedOut=game.remaining===0;
     game.won=won;game.why=why;game.crash=1.14;
     scene=timedOut?'finish':'crash';game.queue=[];game.power=0;
-    game.movedAt=null;game.look=null;
+    game.moving=false;game.look=null;
     if(!won&&!timedOut)burst(game.body[0],pink);
     record(game.score);
     set('cause',why+(game.score>game.best?' · 新纪录！':''));set('total',pad(game.score));
@@ -107,7 +107,7 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
     if(s.body.some((p,i)=>(grow||i<s.body.length-1)&&same(p,v))){stop('撞到自己啦');return}
     s.body.unshift(v);
     s.oldTail=grow?null:s.body.pop();
-    s.movedAt=s.clock;
+    s.moving=true;
     if(grow){
       s.leeks++;gain(10,v,aqua);chime([587,880],.05);
       s.leek=free([s.cherry,s.phones]);
@@ -133,7 +133,7 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
   }
   function resume(){
     if(scene!=='paused')return;
-    scene=frozen;game.elapsed=0;sync();chirp(660);announce('继续游戏');
+    scene=frozen;sync();chirp(660);announce('继续游戏');
   }
   function update(dt){
     const s=game;
@@ -556,9 +556,8 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
         }
       }
       food('leek',s.leek,t);food('cherry',s.cherry,t,s.cherryLeft<=2);food('phones',s.phones,t);
-      // Integer pixels preserve the original sprites. The animation clock
-      // freezes on pause even when resume grants a fresh input interval.
-      const back=s.movedAt==null?0:round(cell*Math.max(0,1-(t-s.movedAt)/speed()));
+      // Draw from the same fraction of a cell that drives the next move.
+      const back=s.moving?round(cell*(1-s.elapsed/speed())):0;
       body(t,back);head(t,back);
       g.beginPath();g.rect(x0,y0,cols*cell,rows*cell);g.clip();
       for(const v of s.particles){

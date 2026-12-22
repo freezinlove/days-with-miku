@@ -26,6 +26,37 @@ test('one turn per cell, no reversals, two buffered turns even across a late fra
   assert.deepEqual(game.snapshot().player, {x:5, y:4});
 });
 
+test('resuming on a late CRT frame never spends paused time or hits the wall', () => {
+  for (const key of ['KeyP', 'Space']) {
+    for (const gap of [.016, .261, .3, .5, .55]) {
+      const game = start();
+      for (let i=0; i<12; i++) game.update(.26, none);
+      assert.equal(game.snapshot().player.x,19);
+      game.update(0,press(key));
+      assert.equal(game.mode(),'paused');
+      game.update(gap,press(key));
+      assert.equal(game.mode(),'running',key+' after '+gap+' seconds');
+      game.update(.259,none);
+      assert.equal(game.mode(),'running');
+      game.update(.001,press('ArrowUp'));
+      assert.deepEqual(game.snapshot().player,{x:19,y:4});
+      game.dispose();
+    }
+  }
+});
+
+test('a paused countdown resumes with its remaining ready time', () => {
+  const game=games[0]!.create(()=>0);
+  game.update(0,press('Enter'));
+  game.update(1,none);
+  game.update(0,press('KeyP'));
+  game.update(.5,press('KeyP'));
+  assert.equal(game.mode(),'ready');
+  game.update(.181,none);
+  assert.equal(game.mode(),'running');
+  game.dispose();
+});
+
 test('growth, legal move into a departing tail and collision still use integer cells', () => {
   for (const growAgain of [false,true]) {
     // With four body cells on row 5, free cell 108 is immediately to the right.
@@ -121,9 +152,13 @@ test('the original head and tail sprites slide on the path; a buffered turn only
   assert.deepEqual(corner[1],[140,108,1,0]);
   frame(0,'KeyP');
   assert.deepEqual(frame(.4),corner);
-  assert.deepEqual(frame(0,'KeyP'),corner);
-  frame(.26,'KeyD');
-  frame(.26,'KeyS');
+  assert.deepEqual(frame(.3,'KeyP'),corner);
+  // Pause halfway through a turn. Both sprites must cross the next cell
+  // boundary after the remaining half-step and keep moving without a stall.
+  assert.deepEqual(frame(.13,'KeyD')[1]!.slice(0,2),[140,100]);
+  assert.deepEqual(game.snapshot().player,{x:9,y:4});
+  assert.deepEqual(frame(.13).map(p=>p.slice(0,2)),[[132,116],[148,100]]);
+  frame(.13,'KeyS');
   frame(.26,'KeyD');
   const growth=frame(.26);
   assert.equal(game.score,10);

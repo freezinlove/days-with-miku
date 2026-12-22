@@ -250,6 +250,8 @@ globalThis.mikuArcade = (() => {
     let time = 0;
     function update(dt, {pressed, down}) {
       if (loading) return;
+      // This interval elapsed before the CRT delivered the resume key.
+      if (id === 'leek-loop' && round.mode() === 'paused') dt = 0;
       time += dt;
       for (const code of pressed) {
         const mode = round.mode();
