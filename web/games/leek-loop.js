@@ -52,6 +52,7 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
   }
   function begin(){
     game={body:[pos(7,5),pos(6,5),pos(5,5)],dir:0,queue:[],leek:pos(11,5),cherry:null,phones:null,
+      movedAt:null,oldTail:null,look:null,
       score:0,leeks:0,cherries:0,headsets:0,clock:0,elapsed:0,remaining:roundSeconds,ready:1.18,crash:0,why:'',won:false,
       cherryLeft:0,power:0,beat:0,beatTime:0,particles:[],ate:0,happy:0,star:0,
       noteTime:0,notice:'',best:best(),target:rival(),passed:false};
@@ -60,7 +61,11 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
   function queue(dir){
     if(scene!=='running'&&scene!=='ready')return;
     const q=game.queue,prev=q.length?q[q.length-1]:game.dir;
-    if(q.length<2&&dir%2!==prev%2)q.push(dir);
+    if(q.length>=2||dir%2===prev%2)return;
+    // Acknowledge the first valid turn with the existing head sprite.
+    // Only advance() consumes a turn and changes the collision direction.
+    if(!q.length)game.look=dir;
+    q.push(dir);
   }
   function burst(head,color,amount){
     if(reduced)return;
@@ -85,6 +90,7 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
     const timedOut=game.remaining===0;
     game.won=won;game.why=why;game.crash=1.14;
     scene=timedOut?'finish':'crash';game.queue=[];game.power=0;
+    game.movedAt=null;game.look=null;
     if(!won&&!timedOut)burst(game.body[0],pink);
     record(game.score);
     set('cause',why+(game.score>game.best?' · 新纪录！':''));set('total',pad(game.score));
@@ -93,13 +99,15 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
     announce(why+'，得分 '+game.score);sync();
   }
   function advance(){
-    const s=game,head=s.body[0];s.dir=s.queue.shift()??s.dir;
+    const s=game,head=s.body[0];s.dir=s.queue.shift()??s.dir;s.look=null;
     const [dx,dy]=dirs[s.dir],v=pos(head.x+dx,head.y+dy);
     if(v.x<0||v.y<0||v.x>=cols||v.y>=rows){stop('撞到墙啦');return}
     const grow=same(v,s.leek);
     // A departing tail is free on the same tick.
     if(s.body.some((p,i)=>(grow||i<s.body.length-1)&&same(p,v))){stop('撞到自己啦');return}
-    s.body.unshift(v);if(!grow)s.body.pop();
+    s.body.unshift(v);
+    s.oldTail=grow?null:s.body.pop();
+    s.movedAt=s.clock;
     if(grow){
       s.leeks++;gain(10,v,aqua);chime([587,880],.05);
       s.leek=free([s.cherry,s.phones]);
@@ -120,14 +128,14 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
   }
   function pause(){
     if(scene==='running'||scene==='ready'){
-      frozen=scene;scene='paused';game.queue=[];sync();announce('已暂停');
+      frozen=scene;scene='paused';game.queue=[];game.look=null;sync();announce('已暂停');
     }
   }
   function resume(){
     if(scene!=='paused')return;
     scene=frozen;game.elapsed=0;sync();chirp(660);announce('继续游戏');
   }
-  function update(dt,realDt=dt){
+  function update(dt){
     const s=game;
     if(scene==='ready'){
       const old=s.ready;s.ready-=dt;
@@ -137,27 +145,40 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
       return;
     }
     if(scene!=='running'&&scene!=='crash')return;
-    s.clock+=dt;
-    for(const bit of s.particles){bit.life-=dt;bit.x+=bit.vx*dt;bit.y+=bit.vy*dt}
-    s.particles=s.particles.filter(b=>b.life>0);
     if(scene==='crash'){
+      tickEffects(dt);
       s.crash-=dt;
       if(s.crash<=0){scene='finish';sync()}
       return;
     }
-    // Only running frames count. Animation steps can be capped on slow screens.
-    s.remaining-=realDt;
-    if(s.remaining<=1e-7){
-      s.remaining=0;stop('时间到');return;
+    // Split a late frame at the original cell boundaries. Growth may change
+    // the very next period, and timers picked up mid-frame start at that cell.
+    while(dt>0&&scene==='running'){
+      const period=speed(),slice=Math.min(dt,period-s.elapsed);
+      tickEffects(slice);
+      s.remaining-=slice;
+      if(s.remaining<=1e-7){s.remaining=0;stop('时间到');return}
+      tickBonuses(slice);
+      dt-=slice;s.elapsed+=slice;
+      if(s.elapsed+1e-9<period)break;
+      s.elapsed=0;
+      advance();
     }
+  }
+  function tickEffects(dt){
+    const s=game;
+    s.clock+=dt;
+    for(const bit of s.particles){bit.life-=dt;bit.x+=bit.vx*dt;bit.y+=bit.vy*dt}
+    if(s.particles.length)s.particles=s.particles.filter(b=>b.life>0);
+  }
+  function tickBonuses(dt){
+    const s=game;
     for(const k of ['ate','happy','star','noteTime','power','cherryLeft'])s[k]=Math.max(0,s[k]-dt);
     if(s.cherryLeft===0)s.cherry=null;
     if(s.power>0){
       s.beatTime-=dt;
       if(s.beatTime<=0){beat();s.beatTime+=.125}
     }
-    s.elapsed+=dt;
-    if(s.elapsed>=speed()){s.elapsed-=speed();advance()}
   }
   const keys={ArrowRight:0,KeyD:0,ArrowDown:1,KeyS:1,ArrowLeft:2,KeyA:2,ArrowUp:3,KeyW:3};
 
@@ -411,48 +432,75 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
       '.kkkdttttttdkkk.',
       '....kddddddk....'
     ],{k:ink,g:'#595383',s:aqua,p:'#ff819f',w:'#fff8e5',e:'#381935',d:'#12677b',t:'#39c5bb',a:'#75efd5',l:'#baffef'});
-    function body(t){
-      const {body:snake,power}=game;
+    // All positions are on the last committed path. The head travels from
+    // body[1] to body[0]; only the departing tail cell has to be retained.
+    function body(t,back){
+      const {body:snake,power,oldTail}=game;
       const pulse=Math.floor(t*13);
+      const last=snake.length-1,behind=back?oldTail:null;
       for(let i=1;i<snake.length;i++){
-        const p=snake[i],prev=snake[i-1],next=snake[i+1];
-        const x=cx(p),y=cy(p),dx=prev.x-p.x,dy=prev.y-p.y;
+        const p=snake[i],prev=snake[i-1],next=snake[i+1]??behind;
+        if(!next)break;
         const lit=power>0&&(i+pulse)%6<2;
         const tiles=bands[Number(lit)];
-        if(!next){
-          g.save();g.transform(-dy,dx,-dx,-dy,x,y);
-          g.drawImage(tiles.tail,-8,-8);dotStar(0,-1,2,butter);g.restore();
-        }else{
-          let part;
-          if(prev.y===next.y)part=tiles.horizontal;
-          else if(prev.x===next.x)part=tiles.vertical;
-          else{
-            const right=prev.x>p.x||next.x>p.x;
-            const down=prev.y>p.y||next.y>p.y;
-            part=tiles.bends[Number(right)+2*Number(down)];
-          }
-          g.drawImage(part,x-8,y-8);
-          if(power&&i%3===0)dotStar(x,y,2,butter);
-          else rect(x+1,y+1,2,2,lit?'#85d8d5':'#1da8aa');
+        let part;
+        if(prev.y===next.y)part=tiles.horizontal;
+        else if(prev.x===next.x)part=tiles.vertical;
+        else{
+          const right=prev.x>p.x||next.x>p.x;
+          const down=prev.y>p.y||next.y>p.y;
+          part=tiles.bends[Number(right)+2*Number(down)];
         }
+        // Keep bends anchored. Clip the two end tiles at the sliding sprites
+        // so the square underneath never shows through their transparent edges.
+        if(back&&(i===1||i===last)){
+          const end=i===1?prev:next;
+          let trim=i===1?back:cell-back;
+          // At a bend the adjoining segment meets the side of the sprite.
+          if(prev.y!==next.y&&prev.x!==next.x)trim=Math.min(trim,cell/2-2);
+          const x=end.x<p.x?trim:0,y=end.y<p.y?trim:0;
+          const w=end.x===p.x?cell:cell-trim,h=end.y===p.y?cell:cell-trim;
+          if(w&&h)g.drawImage(part,x,y,w,h,cx(p)-8+x,cy(p)-8+y,w,h);
+        }else g.drawImage(part,cx(p)-8,cy(p)-8);
       }
-      // The seam is a single line across the skin, never a gap in the silhouette.
+      // Slide markings and seams along adjoining grid edges, never diagonally.
       for(let i=1;i<snake.length;i++){
-        const p=snake[i],q=snake[i-1],dx=q.x-p.x,dy=q.y-p.y;
+        const p=snake[i],q=snake[i-1],next=snake[i+1]??behind;
+        let dx=q.x-p.x,dy=q.y-p.y;
         if(i===1){
           // Continue the neck under the headphones, even on a blocked turn.
-          g.save();g.transform(-dy,dx,-dx,-dy,cx(q),cy(q));
+          g.save();g.transform(-dy,dx,-dx,-dy,cx(q)-back*dx,cy(q)-back*dy);
           rect(-7,4,14,4,ink);rect(-6,4,12,4,'#116877');
           g.restore();
         }
-        g.save();g.transform(dx,dy,-dy,dx,cx(p)+8*dx,cy(p)+8*dy);
+        if(i===last){
+          // On growth there is no departing cell; leave the tail planted.
+          const tx=behind?p.x-behind.x:dx,ty=behind?p.y-behind.y:dy;
+          const x=cx(p)-(behind?back*tx:0),y=cy(p)-(behind?back*ty:0);
+          const tiles=bands[Number(power>0&&(last+pulse)%6<2)];
+          // Rotate the tip only as it reaches the elbow. Keep its star pixel-aligned.
+          const turn=back<cell/2?tx*dy-ty*dx:0;
+          g.save();g.transform(-ty,tx,-tx,-ty,x,y);
+          if(turn){g.save();g.rotate(turn*pi*(.5-back/cell))}
+          g.drawImage(tiles.tail,-8,-8);
+          if(turn)g.restore();
+          dotStar(0,-1,2,butter);g.restore();
+        }else{
+          const x=cx(p)+back*(next.x-p.x),y=cy(p)+back*(next.y-p.y);
+          if(power&&i%3===0)dotStar(x,y,2,butter);
+          else rect(x+1,y+1,2,2,power&&(i+pulse)%6<2?'#85d8d5':'#1da8aa');
+        }
+        const offset=next?8-back:8;
+        if(offset<0){dx=p.x-next.x;dy=p.y-next.y}
+        g.save();g.transform(dx,dy,-dy,dx,cx(p)+offset*dx,cy(p)+offset*dy);
         const seam=power?'#227d91':'#127d80';
         rect(-1,-3,1,6,seam);rect(0,-5,1,2,seam);rect(0,3,1,2,seam);
         g.restore();
       }
     }
-    function head(t){
-      const s=game,x=cx(s.body[0]),y=cy(s.body[0]),[dx,dy]=dirs[s.dir];
+    function head(t,back){
+      const s=game,[dx,dy]=dirs[s.look??s.dir];
+      const x=cx(s.body[0])-back*dirs[s.dir][0],y=cy(s.body[0])-back*dirs[s.dir][1];
       const crash=scene==='crash'&&!s.won;
       g.save();
       // Exact quarter turns keep the 16 x 16 sprite aligned to the pixel grid.
@@ -508,7 +556,10 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
         }
       }
       food('leek',s.leek,t);food('cherry',s.cherry,t,s.cherryLeft<=2);food('phones',s.phones,t);
-      body(t);head(t);
+      // Integer pixels preserve the original sprites. The animation clock
+      // freezes on pause even when resume grants a fresh input interval.
+      const back=s.movedAt==null?0:round(cell*Math.max(0,1-(t-s.movedAt)/speed()));
+      body(t,back);head(t,back);
       g.beginPath();g.rect(x0,y0,cols*cell,rows*cell);g.clip();
       for(const v of s.particles){
         g.globalAlpha=Math.min(1,v.life*6);
@@ -604,17 +655,21 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
         else{redraw=true;last=performance.now()}
       }).observe(stage);
     }
+    let nextDraw=0;
     function frame(now){
       if(!root.isConnected)return;
       requestAnimationFrame(frame);
       if(!onscreen)return;
       const dt=now-last;
-      if(!redraw&&(modal||scene==='paused'||(reduced&&!active())||dt<(active()?15:40)))return;
+      if(!redraw&&(modal||scene==='paused'||(reduced&&!active())||(active()?now+1<nextDraw:dt<40)))return;
+      // Carry the fractional frame on 75/144 Hz displays instead of
+      // rounding the refresh interval up to a whole number of callbacks.
+      const period=1000/60;
+      nextDraw=(redraw||now+1>=nextDraw+period?now:nextDraw)+period;
       redraw=false;last=now;
       if(active()){
         if(dt>550&&scene==='running'){pause();return}
-        const realDt=Math.max(0,dt*.001);
-        update(Math.min(.08,realDt),realDt);
+        update(Math.max(0,dt*.001));
       }
       if(active())artwork.gameFrame();
       else artwork.titleWorld(reduced?1:now*.001,scene==='finish',game?.won);
@@ -634,7 +689,7 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
     const state={id:'leek-loop',mode:modal||scene,origin:'top left, right +x, down +y',score:game?.score??0,best:best(),rival:rival()};
     if(!game)return state;
     const s=game;
-    return {...state,level:level(),remaining:clockText(Math.ceil(s.remaining)),leeks:s.leeks,power:s.power,notice:s.noteTime?s.notice:'',
+    return {...state,level:level(),remaining:clockText(Math.ceil(s.remaining-1e-7)),leeks:s.leeks,power:s.power,notice:s.noteTime?s.notice:'',
       player:s.body[0],body:s.body,dir:s.dir,leek:s.leek,cherry:s.cherry,phones:s.phones,grid:'20x10 cells'};
   }
   return {mount,render,snapshot,active,begin,pause,resume,update,input,
