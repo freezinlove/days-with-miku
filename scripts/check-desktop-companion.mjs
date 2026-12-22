@@ -642,7 +642,10 @@ export async function checkCompanionFlow(window, shotsDir) {
       if (await read('document.querySelector(".focus-panel").hidden')) await click('.focus-dial');
       await click('[data-focus=end]'); key('Escape');
       await until(idle, '专注结束话已返回');
-      await until(async () => await hoverHead() === '', '空闲头顶不显示');
+      await until(async () => {
+        const idleLine = await hoverHead();
+        return idleLine && idleLine !== line;
+      }, '空闲时切换到生活状态');
       await shot('r2-18-idle');
     }, { needsChat:true });
     pending.own?.();

@@ -1,11 +1,17 @@
+const captionLimit = 14;
+const characters = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+
 // Keep the hint attached to the object, not to each pointer move.
 function hint(el) {
-  let over = false, timer, x, y, chatOpen, changed = 0;
+  const label = el.querySelector('span');
+  let over = false, timer, x, y, chatOpen, caption, width;
   function hide() {
+    if (!over && x === undefined && timer === undefined) return;
     clearTimeout(timer);
+    timer = undefined;
     el.classList.remove('on');
     over = false;
-    x = y = undefined;
+    x = y = caption = undefined;
   }
   return {
     hide,
@@ -18,28 +24,44 @@ function hint(el) {
         else if (!el.classList.contains('on')) timer = setTimeout(() => el.classList.add('on'), 300);
       }
       if (!anchor) return;
-      const now = performance.now();
-      if (text && text !== el.textContent && (x == null || now - changed > 1500)) {
-        el.textContent = text;
-        changed = now;
+      if (text && text !== caption) {
+        caption = text;
+        const cut = Array.from(characters.segment(text))[captionLimit]?.index;
+        label.textContent = cut === undefined ? text : text.slice(0, cut) + '…';
+        // Measure once per caption. Already shortened progress can keep its ellipsis.
+        el.style.maxWidth = '';
+        width = cut === undefined ? el.offsetWidth : 0;
         x = undefined;
       }
-      if (chatOpen === anchor.chatOpen && Math.abs(x - anchor.x) < 4 && Math.abs(y - anchor.y) < 4) return;
+      if (chatOpen === anchor.chatOpen && x === anchor.x && y === anchor.y) return;
       ({ x, y, chatOpen } = anchor);
       const margin = 8;
+      let shift = 0;
       if (text) {
-        // Keep the dots anchored as the text changes. Only wrap when the chat
-        // and the close-up leave too little space for a single line.
         const edge = chatOpen ? document.getElementById('chat').getBoundingClientRect().right : 0;
-        el.style.maxWidth = Math.floor(x - edge - margin) + 'px';
-        el.style.right = Math.round(innerWidth - x) + 'px';
+        const leftSpace = x - edge - margin;
+        // Keep short captions on the same side through a turn or a lean.
+        const reach = Math.floor((anchor.right - x) / 2);
+        const cramped = width ? leftSpace + reach < width : leftSpace < 126;
+        const rail = cramped && document.getElementById('rail-top');
+        const rightSpace = (rail ? rail.getBoundingClientRect().left : innerWidth) - anchor.right - margin;
+        // A few pixels of breathing motion shouldn't swap sides.
+        const flip = cramped && rightSpace >= width && rightSpace > leftSpace + (el.classList.contains('right') ? 0 : 16);
+        // Slide toward the crown, no farther than the head centre.
+        if (!flip && width > leftSpace) shift = Math.min(Math.ceil(width - leftSpace), reach);
+        el.classList.toggle('right', flip);
+        el.style.maxWidth = Math.floor(flip ? rightSpace : leftSpace + shift) + 'px';
+        el.style.right = flip ? '' : (innerWidth - x - shift) + 'px';
+        el.style.left = flip ? anchor.right + 'px' : '';
       } else {
         const w = el.offsetWidth;
         el.style.left = Math.round(Math.max(margin, Math.min(x - w / 2, innerWidth - w - margin))) + 'px';
       }
       const h = el.offsetHeight;
-      const top = text ? y - h / 2 : y - h * 1.44;
-      el.style.top = Math.round(Math.max(margin, Math.min(top, innerHeight - h - margin))) + 'px';
+      const top = text ? y - h / 2 - shift : y - h * 1.44;
+      const music = shift && document.getElementById('music');
+      const minTop = margin + (music ? music.getBoundingClientRect().bottom : 0);
+      el.style.top = Math.round(Math.max(minTop, Math.min(top, innerHeight - h - margin))) + 'px';
     },
   };
 }
@@ -90,19 +112,32 @@ function sparkle(stage, action) {
 export function roomPointer({ stage, crt, director, chat, herNow, openCrt, blocksCrt, select, focusing }) {
   const room = document.getElementById('stage');
   const radio = hint(document.getElementById('hint')), status = hint(document.getElementById('her-now'));
-  let point, down;
+  let point, down, frame;
+  const onHead = head => head && point && Math.hypot(point.clientX - head.x, point.clientY - head.y) <= head.r;
+  function follow() {
+    frame = undefined;
+    const head = stage.head();
+    if (onHead(head)) showStatus(head);
+    else stopFollowing();
+  }
+  function stopFollowing() {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    status.hide();
+  }
   function clear(immediate = true) {
     point = down = null;
     room.style.cursor = '';
-    if (immediate) { radio.hide(); status.hide(); }
-    else { radio.update(); status.update(); }
+    stopFollowing();
+    if (immediate) radio.hide();
+    else radio.update();
     stage.crtFeedback(false);
     crt.hover(null);
   }
-  function pick() {
+  function pick(scene = stage.state(), head = stage.head()) {
     if (!point) return;
     const { clientX:x, clientY:y } = point;
-    const scene = stage.state(), { target, arrived } = scene.camera;
+    const { target, arrived } = scene.camera;
     if (!arrived || document.body.matches('.opening,.ui-hidden,.away,.panel-open,[data-intro]')) return clear();
     if (target === 'crt') {
       const hit = crt.hit(x, y);
@@ -111,8 +146,7 @@ export function roomPointer({ stage, crt, director, chat, herNow, openCrt, block
       return hit;
     }
     if (target !== 'main' && target !== 'phone') return clear();
-    const head = stage.head();
-    const overHead = head && Math.hypot(x - head.x, y - head.y) <= head.r;
+    const overHead = onHead(head);
     // The case stays put for the entire main shot, even during a press.
     const overCrt = !overHead && target === 'main' && !blocksCrt() && (point.radio ??= !!crt.hit(x, y, true));
     const kind = overHead ? 'head' : overCrt ? 'radio' : null;
@@ -123,13 +157,22 @@ export function roomPointer({ stage, crt, director, chat, herNow, openCrt, block
   }
   // Recheck even for a still pointer as she moves, finishes work or comes out of cooldown.
   function update() {
-    if (!point || stage.state().camera.target === 'crt') return;
-    const kind = pick();
+    if (!point) return;
+    const scene = stage.state();
+    if (scene.camera.target === 'crt') return stopFollowing();
+    const head = stage.head();
+    const kind = pick(scene, head);
     const box = kind === 'radio' && !down && !focusing() && stage.crtRect();
     radio.update(box && { x:box.left + box.width / 2, y:box.top });
-    const text = kind === 'head' && herNow();
-    const head = text && stage.head();
-    status.update(head && { x:head.x - head.r * 1.3, y:head.y - head.r * .58, chatOpen:chat.expanded() }, text);
+    if (kind === 'head') showStatus(head);
+    else stopFollowing();
+  }
+  function showStatus(head) {
+    const text = herNow();
+    if (!text) return stopFollowing();
+    status.update({ x:Math.round(head.x - head.r * 1.3), right:Math.round(head.x + head.r * 1.3),
+      y:Math.round(head.y - head.r * .58), chatOpen:chat.expanded() }, text);
+    if (frame === undefined) frame = requestAnimationFrame(follow);
   }
   function locate(event) {
     point = {clientX:event.clientX, clientY:event.clientY};

@@ -44,7 +44,7 @@ export type HarnessEvent =
   | { type: 'next-reply'; text?: string }
   /** The model moved from text to a tool call, so the text written so far is complete. */
   | { type: 'text-end' }
-  | { type: 'tool-start'; name: string; detail?: string; callId?: string }
+  | { type: 'tool-start'; name: string; progress?: string; detail?: string; callId?: string }
   | { type: 'tool-update' | 'tool-end'; name: string; text?: string; isError?: boolean; writtenPath?: string; callId?: string }
   | { type: 'status'; text: string }
   | { type: 'interaction'; interaction: Interaction }

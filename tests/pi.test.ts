@@ -14,6 +14,29 @@ import { WorkService } from '../src/work/index.js';
 import { temporary, until, workClock } from './helpers.js';
 import { answer, fixture, type Packet } from './model-fixture.js';
 
+test('worker progress reaches the live event and snapshot, then clears before the next run', async () => {
+  const preamble = '正在核对播放列表';
+  const f = await fixture({}, (input,response) => {
+    if (input.messages.at(-1).role === 'tool') return answer(response, '最终报告');
+    answer(response, {name:'read',args:{path:'tracks.txt'},preamble});
+  });
+  const work = new WorkService({ dataDir:f.config.dataDir, factory:new PiFactory(f.config), companionPrompt:'', notifyCompanion:false });
+  try {
+    writeFileSync(join(f.cwd,'tracks.txt'),'one');
+    const observed: unknown[] = [];
+    work.subscribe(event => {
+      if (event.type !== 'tool-start') return;
+      const preview = work.snapshot().previews.find(p=>p.runId === event.runId);
+      observed.push([event.progress, preview?.progress, preview?.stepSeq === event.seq]);
+    });
+    const task = work.delegate('测试','查看曲目',f.cwd);
+    await work.wait(task.sessionId);
+    assert.deepEqual(observed,[[preamble,preamble,true]]);
+    assert.equal(work.getRun(task.runId).result,'最终报告');
+    assert.ok(!work.snapshot().previews.some(p=>p.runId === task.runId));
+  } finally { await work.close(); await f.close(); }
+});
+
 test('a missing Python executable does not block shell startup or confirm a stop', { skip: process.platform !== 'win32', timeout: 5000 }, async () => {
   const path = process.env.PATH;
   let job: ShellJob | undefined;

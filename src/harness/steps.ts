@@ -8,6 +8,18 @@ export interface SessionSteps { steps: ToolStep[]; changes: FileChange[]; }
 
 const clip = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + '…' : text;
 
+// Only a brief preamble accompanying a tool call can appear in the room.
+export function progressLine(text: string): string | undefined {
+  const value = text.trim();
+  // Never extract from a credential-bearing message or a fenced code block.
+  if (/密码|口令|密钥|令牌|验证码|私钥|凭据|账号|password|secret|token|bearer|api[-_ ]?key|(?:\d[ -]*){7}|\w{20,}|\x60{3}/i.test(value)) return;
+  // Keep the last complete sentence. An earlier sentence may mention a file.
+  const line = value.replace(/[。！？.!?]+$/, '').split(/[。！？\r\n]+|[.!?]\s+/).at(-1)?.trim();
+  if (!line || line.length < 3 || !/\p{L}/u.test(line)) return;
+  if (/[<>@#\x60/\\{}$|=]|\w\.[a-z]|\s-\w|\b(?:npm|npx|pnpm|git|node|curl|pwsh|powershell|python3?|bash|cmd)\s+[-\w]/i.test(line)) return;
+  return line;
+}
+
 export function toolDetail(args: unknown): string {
   if (!args || typeof args !== 'object') return '';
   const value = args as Record<string, unknown>;

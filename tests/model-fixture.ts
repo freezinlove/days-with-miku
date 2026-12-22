@@ -7,12 +7,12 @@ import { ownTimeRole } from '../src/companion/index.js';
 import { temporary } from './helpers.js';
 
 export type Packet = Record<string, any>;
-type ToolCall = { name: string; args: Packet };
+type ToolCall = { name: string; args: Packet; preamble?: string };
 export function answer(response: ServerResponse, content: string | ToolCall | ToolCall[], inputTokens = 10, finish?: 'length', cachedTokens?: number) {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const tool = typeof content !== 'string';
   const calls = !tool ? [] : Array.isArray(content) ? content : [content];
-  const delta = tool ? { role: 'assistant', tool_calls: calls.map((call, index) => ({ index, id: index ? `call-fixture-${index}` : 'call-fixture',
+  const delta = tool ? { role: 'assistant', content: calls[0]?.preamble, tool_calls: calls.map((call, index) => ({ index, id: index ? `call-fixture-${index}` : 'call-fixture',
     type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } })) } : { role: 'assistant', content };
   const usage = { prompt_tokens: inputTokens, completion_tokens: 1, total_tokens: inputTokens + 1,
     prompt_tokens_details: cachedTokens === undefined ? undefined : { cached_tokens: cachedTokens } };

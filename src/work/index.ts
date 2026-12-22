@@ -586,11 +586,12 @@ export class WorkService {
       && !this.memory.reviewing && !this.memory.tidying;
   }
 
-  private emit(event: Omit<WorkEvent, 'seq'>): void {
+  private emit(event: Omit<WorkEvent, 'seq'>, active?: ActiveRun): void {
     // Durable changes are already saved. Include their public records so clients
     // need not race a separate HTTP lookup against later stream events.
     if ((event.type === 'session' || event.type === 'run') && this.getSession(event.sessionId).skillReview) return;
     const value: WorkEvent = { ...event, seq: ++this.seq };
+    if (active) active.preview = updateRunPreview(active.preview, value) ?? active.preview;
     if (event.type === 'session') value.session = this.getSession(event.sessionId);
     if ((event.type === 'run' || event.type === 'notice' || (event.type === 'next-reply' && event.text)) && event.runId) value.run = this.getRun(event.runId);
     if (event.type === 'task' || event.type === 'run') value.task = this.store.taskForSession(event.sessionId);
@@ -694,7 +695,7 @@ export class WorkService {
     if (role === 'worker') tools.push(this.fileDeliveryTool(session));
     const collaboration = (skills ? foregroundSkillGuidance(skills.writeApproval) + '\n只有用户明确要求直接编辑技能文件时才用通用文件工具修改它。\n' : '') +
       '除非用户明确要求隔离，否则直接使用指定目录，不自行建立副本或 worktree。当前工作目录可能被其他会话同时使用。修改前核对相关文件，保留非本任务的已有修改；发现外部变化时重新读取并调整，无法协调时报告具体问题。不要覆盖或撤销他人的工作。';
-    const workerPrompt = role === 'worker' ? '\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : '';
+    const workerPrompt = role === 'worker' ? '\n第一次调用工具前和换阶段时，先用一句简短的中文说说正在处理的具体问题。\n有文件交付时，用 work_deliver 报告本轮交给用户的最终文件，包括脚本生成的文件。' : '';
     const report = role === 'worker' && !review
       ? '\n你所在的任务已在后台运行，用户能在面板查看。命令直接在当前终端前台运行并等它结束，避免脱离终端后无法停止。仅在用户要求服务持续运行时单独启动，并说明停止方法。'
         + '\n你的最后一条回复是给 Miku 的工作回报。客观陈述，省略第一人称主语。写清实际成果、修改的文件（包括用命令生成或修改的文件）、验证情况，以及尚未完成或需要用户决定的事项。区分搜索线索、实际读过的资料和亲自验证的结果。' : '';
@@ -1562,9 +1563,7 @@ export class WorkService {
         }
       }
       const after = event.type === 'text' && sessionId === this.companionId && active.preview.after === undefined ? run.directives.length : undefined;
-      const update = { ...event, after, runId: run.id, sessionId };
-      active.preview = updateRunPreview(active.preview, update) ?? active.preview;
-      this.emit(update);
+      this.emit({ ...event, after, runId: run.id, sessionId }, active);
       return;
     }
     this.emit({ ...event, sessionId, runId: run.id });

@@ -178,7 +178,7 @@ test('interruptions, missing media, offscreen or missed action frames never repl
   assert.deepEqual(r.offsets,[3]);
 });
 
-test('focus permits gestures, task cues and greetings',()=>{
+test('focus keeps handheld, task cues and greetings audible',()=>{
   const r=room();
   const b=batch(r.d);
   r.step('handheld-pickup',1,0);
@@ -189,7 +189,21 @@ test('focus permits gestures, task cues and greetings',()=>{
   b.worker('a','running',30000);
   r.step('typing',100,30000,{focusing:true});
   r.step('typing',110,45000);
-  assert.deepEqual(r.log,['14A','29A','05A','26A']);
+  assert.deepEqual(r.log,['14A','05A','26A']);
+});
+
+test('focus skips just the three keyboard gestures on entry, preserving their first chance',()=>{
+  for (const [name,frame,id] of [['chin-rest',55,'29B'],['headphone-listen',80,'16B'],['recline-and-yawn',145,'11B']] as const) {
+    const r=room(()=>.9);
+    r.step('typing',1,0);
+    r.step(name,1,1000,{focusing:true,musicPlaying:true});
+    r.step(name,frame,6000,{musicPlaying:true});
+    assert.deepEqual(r.log,[]);
+    r.step('typing',1,7000);
+    r.step(name,1,8000,{musicPlaying:true});
+    r.step(name,frame,13000,{focusing:true,musicPlaying:true});
+    assert.deepEqual(r.log,[id]);
+  }
 });
 
 test('rest and next round: first, alternation, miss protection and no consecutive next',()=>{

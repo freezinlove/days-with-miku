@@ -177,7 +177,8 @@ export class OwnTime {
         if (path && event.name !== 'read') paths.set(event.callId ?? event.name, path);
         const detail = path ? relative(this.studio, path).split(sep).join('/')
           : event.name === 'web_search' || event.name === 'fetch_content' ? event.detail : undefined;
-        this.activity = { ...this.activity, step: { tool: event.name, detail } };
+        const progress = event.progress ?? this.activity.progress;
+        this.activity = { ...this.activity, progress, step: { tool: event.name, detail } };
         this.options.activity(this.activity);
       } else if (event.type === 'tool-end') {
         const id = event.callId ?? event.name;
