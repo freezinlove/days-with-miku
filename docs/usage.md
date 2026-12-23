@@ -492,13 +492,14 @@ HTTP 仅监听 127.0.0.1，要求本机连接令牌并拒绝带 Origin 的浏览
 
 先运行 `npm run build`。桌面验收使用隔离的数据目录，请让测试窗口自行切换前后台。运行 `npm run desktop:check -- --resume` 可核对短暂切回时的弹层、快速恢复、深蓝首帧、失败重试与时段切换。
 
-`npm run perf:scene` 默认启动三个独立实例依次采样，报告保存在本地 `docs/acceptance/performance/`。可以追加以下参数。
+`npm run perf:scene` 默认启动三个独立实例依次采样，报告保存在本地 `docs/acceptance/performance/`。支持并行编译的设备会在开场动画开始前预编译房间着色器。比较启动耗时时，请区分新建测试目录和复用已有缓存的启动。可以追加以下参数。
 
 | 命令 | 用途 |
 | --- | --- |
 | `npm run perf:scene -- --quick --rounds=1 --lighting=dusk` | 快速采样，光照可选 `daylight`、`dusk`、`night-cel`。聊天由本地导演信号触发，不调用模型 |
 | `npm run perf:scene -- --panel-only --panel-long --panel-diagnostics` | 对照首次和第二次进入设置，检查稳定帧率和小窗口滚动。另加 `--panel-30` 对照旧的面板稳态上限 |
-| `npm run perf:scene -- --visual --actions-only --order-visual` | 对比旧绘制顺序与当前顺序下的闲坐、打字、伸展和读手机画面。可配合 `--lighting` 参数指定时段 |
+| `npm run perf:scene -- --visual --actions-only --order-visual` | 对比默认排序和当前排序下的闲坐、打字、伸展和读手机画面。当前排序优先绘制人物的不透明表面，延后绘制椅背和座面。可配合 `--lighting` 参数指定时段 |
+| `npm run perf:scene -- --rounds=1 --order-matrix` | 分别测试默认排序、仅延后椅子、仅优先绘制人物及两项同时启用，覆盖主镜头、手机和设置镜头 |
 | `npm run perf:scene -- --rounds=1 --ribbon-reference --ribbon-cases` | 核对遮挡范围、时长、提前跳过、再次隐藏、重试和减少动态效果 |
 
 `three` 记录原始 3D 提交间隔，`raf` 记录浏览器回调，`ribbon` 记录过渡画布重绘。恢复时先提交新画面，再仅在彩带完全遮住房间时跳过重复的 3D 绘制，动作继续推进。报告中的 `coveredMs` 为跳绘时长，`visibleThree` 单独统计房间开始露出后的绘制节奏。上述数据都不能直接代表屏幕实际呈现时间。截图和逐像素对照请与性能采样分开运行。

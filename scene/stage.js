@@ -25,6 +25,19 @@ export function lightingAt(hour) {
   return hour>=6 && hour<16 ? 'daylight' : hour>=16 && hour<19 ? 'dusk' : 'night-cel';
 }
 
+// The GLB gives every primitive the same animation tracks, even where no
+// vertex moves. Keep the mixer's dictionary and weights, skip only GPU data.
+export function trimEmptyMorphs(geometry) {
+  const attributes = geometry.morphAttributes;
+  if (!geometry.morphTargetsRelative || !attributes.position?.length || Object.keys(attributes).length !== 1) return;
+  for (const target of attributes.position) {
+    if (!target.isBufferAttribute || target.itemSize !== 3 || target.count !== geometry.attributes.position.count) return;
+    const values = target.array;
+    for (let i = 0; i < values.length; i++) if (values[i] !== 0) return;
+  }
+  delete attributes.position;
+}
+
 /**
  * @param {HTMLCanvasElement} canvas
  * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, onCameraCue?:(id:string)=>void}} options
@@ -180,6 +193,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
       mesh.material = letters ? room.ink : room.caps;
       mesh.receiveShadow = true; continue;
     }
+    trimEmptyMorphs(mesh.geometry);
     if (!spec.alpha) {mesh.visible=false; continue;}
     const eyeWhite = spec === specs.face_z2 || spec === specs.face_z2b;
     const isFace = spec === specs.face || spec === specs.face_z;
@@ -197,6 +211,11 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
     const hasCloth=mesh.geometry.attributes._greeting?.array.some(value=>value>0);
     mesh.material.dispose();
     mesh.material=material;
+    // Write depth before the room shades pixels hidden by the performer.
+    // Outlines, cutouts and blended surfaces keep their original ordering.
+    if (!material.transparent && material.depthTest && material.depthWrite && !material.defines.PMX_ALPHA_CUTOUT) {
+      mesh.renderOrder = -1;
+    }
     if(hasCloth) bindGreetingCloth(material,room.cloth);
     const depth=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking,
       map:maps.get(spec.base),alphaTest:0.35,side:material.side});
@@ -268,6 +287,15 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
     if (!terminal) return;
     terminal.show(atKeyboard.has(player.state().action) ? 'replay' : 'saver');
     terminal.advance(ms);
+  }
+
+  // Warm the scene before the animation clock starts, including the portrait
+  // corner. Keep the existing on-demand path on drivers without parallel compile.
+  if (renderer.extensions.has('KHR_parallel_shader_compile')) {
+    try {
+      await renderer.compileAsync(scene, camera);
+      room.corner.cancelWarmup();
+    } catch (error) { console.warn('房间着色器预热失败，将在绘制时编译。', error); }
   }
 
   // The director advances hidden time explicitly through elapse().

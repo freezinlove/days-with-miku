@@ -30,9 +30,11 @@ function installProbe(resumeDiagnostics) {
     for (const [o, current] of orders) {
       o.renderOrder = current;
       if (mode === 'current' || !opaque(o)) continue;
-      // The shipped scene already defers the chair. Reconstruct its pre-change order.
+      // Reconstruct each ordering independently of the shipped defaults.
       if (['back','seat'].includes(o.userData.part)) o.renderOrder = mode === 'chair' || mode === 'both' ? 1 : 0;
-      if ((mode === 'actor' || mode === 'both') && o.isSkinnedMesh && o.material.uniforms?.baseMap && o.material.lights && !o.material.defines?.PMX_ALPHA_CUTOUT) o.renderOrder = -1;
+      if (o.isSkinnedMesh && o.material.uniforms?.baseMap && o.material.lights && !o.material.defines?.PMX_ALPHA_CUTOUT) {
+        o.renderOrder = mode === 'actor' || mode === 'both' ? -1 : 0;
+      }
     }
   }
   function poll() {

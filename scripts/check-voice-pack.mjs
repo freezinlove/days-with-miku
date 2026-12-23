@@ -4,6 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { AnimationMixer } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { touchLayer } from '../scene/touch.js';
+import { trimEmptyMorphs } from '../scene/stage.js';
 import { voiceLayer } from '../scene/voice-layer.js';
 
 const root = new URL('../', import.meta.url);
@@ -25,6 +26,23 @@ const ids = [1,2,3,4,5,6,7,8,10,11,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,
 assert.deepEqual(pack.events.map(event => event.id), ids);
 assert.equal(new Set(pack.events.map(e => e.key)).size, ids.length);
 const touched = await json(new URL('touches.json', bundle));
+// Exercise the same geometry as the first draw. The supplement arrives later,
+// so verify the pinned performer still has every extended mouth primitive.
+let trimmed = 0;
+model.scene.traverse(mesh => {
+  if (!mesh.isSkinnedMesh || !mesh.geometry.morphAttributes.position) return;
+  const {geometry, morphTargetInfluences} = mesh;
+  const targets = geometry.morphAttributes.position;
+  const index = model.parser.associations.get(mesh).primitives;
+  trimEmptyMorphs(geometry);
+  assert.equal(morphTargetInfluences.length, targets.length);
+  if (!geometry.morphAttributes.position) {
+    assert.ok(geometry.morphTargetsRelative && targets.every(t => t.array.every(x => x === 0)));
+    assert.ok(!supplement.primitives[index], 'Missing mouth geometry ' + index);
+    trimmed++;
+  }
+});
+assert.ok(trimmed > 0, 'Expected empty performer morphs to be skipped');
 const voice = voiceLayer(model, supplement);
 const mixer = new AnimationMixer(model.scene);
 const meshes = [], bones = [];
@@ -100,7 +118,7 @@ for (const event of pack.events) {
     let extended = 0;
     for (const [i,mesh] of meshes.entries()) {
       const values = mesh.morphTargetInfluences;
-      assert.equal(values.length, mesh.geometry.morphAttributes.position.length);
+      assert.equal(values.length, mesh.geometry.morphAttributes.position?.length ?? saved[i].length);
       if (values.length>saved[i].length) extended++;
       for (const key of names) {
         const j = key==='え' ? saved[i].length : mesh.morphTargetDictionary[key];
@@ -119,7 +137,7 @@ for (const event of pack.events) {
     assert.deepEqual(pose(), basePose);
     for (const [i,mesh] of meshes.entries()) {
       assert.deepEqual(mesh.morphTargetInfluences, saved[i]);
-      assert.equal(mesh.geometry.morphAttributes.position.length, saved[i].length);
+      if (mesh.geometry.morphAttributes.position) assert.equal(mesh.geometry.morphAttributes.position.length, saved[i].length);
     }
     touch?.restore();
     count++;
