@@ -45,9 +45,9 @@ function frame(line) {
       [0,1,-1].includes(wheel)) return data;
 }
 
-function watchDesktop(input, visibility, accept, failed, inputFailed) {
+function watchInput(accept, failed) {
   const python = app.isPackaged ? join(process.resourcesPath,'python','python.exe') : 'python';
-  const child = spawn(python,['-I','-B','-S',join(root,'desktop','pet-input.py'),...(input ? ['--input'] : [])],{
+  const child = spawn(python,['-I','-B','-S',join(root,'desktop','pet-input.py'),'--input'],{
     windowsHide:true, stdio:['pipe','pipe','ignore'], cwd:root,
     env:{SystemRoot:process.env.SystemRoot,Path:process.env.Path},
   });
@@ -66,18 +66,17 @@ function watchDesktop(input, visibility, accept, failed, inputFailed) {
   child.once('close',fail);
   lines.on('line',line=>{
     if (stopped) return;
-    if (line==='input-unavailable') return inputFailed();
-    if (line==='true' || line==='false') return visibility(line==='true');
-    const data=input && frame(line);
+    const data=frame(line);
     if (data) accept(data);
     else fail();
   });
-  return {stop, startInput() { if (input && !stopped) child.stdin.write('1'); }};
+  child.stdin.write('1');
+  return {stop};
 }
 
 export function desktopPet(room, prefs, save, openRoom, reportVisible) {
   const isolated=servePet();
-  let config=prefsForPet(prefs()), pet, timer, watcher, drag, shown=false, blocked=false;
+  let config=prefsForPet(prefs()), pet, timer, watcher, drag, shown=false;
   let locked=powerMonitor.getSystemIdleState(60)==='locked', asleep=false, paused=false, hidden=false;
   let badge='0', preview='', unavailable=false;
   let menu, starting=false, retries=0, startupTimer, surface;
@@ -90,7 +89,7 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
     starting=false;
     shown = value;
     reportVisible();
-    const next=locked || asleep || blocked || (unavailable==='guard' && allowed()) ? 'private' : shown ? 'pet' : 'room';
+    const next=locked || asleep || (unavailable==='window' && allowed()) ? 'private' : shown ? 'pet' : 'room';
     if (next==='private') preview='';
     if (next!==surface && !room.isDestroyed() && !room.webContents.isCrashed())
       room.webContents.send('pet:surface',next);
@@ -103,7 +102,6 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
     watcher?.stop();
     watcher=drag=undefined;
     if (!config.enabled || !config.preview || paused || hidden) preview='';
-    blocked=false;
     const w=pet;
     pet=undefined;
     const animate=fade && shown;
@@ -158,24 +156,26 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
     if (!allowed() || pet) { if (!pet) visible(false); return; }
     const window=pet=new BrowserWindow({
       ...position(prefs().petPosition).bounds, frame:false, transparent:true, show:false, hasShadow:false,
-      resizable:false, focusable:false, skipTaskbar:true, alwaysOnTop:true, fullscreenable:false,
+      resizable:false, focusable:false, skipTaskbar:true, fullscreenable:false,
       webPreferences:{session:isolated, sandbox:true, contextIsolation:true, nodeIntegration:false,
         preload:join(root,'desktop','pet-preload.cjs')},
     });
+    // The default floating level can lose topmost status when another app is already fullscreen.
+    window.setAlwaysOnTop(true,'pop-up-menu');
     window.setMenu(null);
     const page=window.webContents;
     const started=Date.now();
     function fail() {
       if (pet!==window) return;
       if (Date.now()-started>30000) retries=0;
-      unavailable='guard';
+      unavailable='window';
       close();
       sendSettings();
       if (allowed() && retries<recoveryDelays.length)
         timer=setTimeout(create,recoveryDelays[retries++]);
     }
     startupTimer=setTimeout(fail,5000);
-    const hide=()=>{ if (window===pet && !blocked) { hidden=true;sync(); } };
+    const hide=()=>{ if (window===pet) { hidden=true;sync(); } };
     window.on('hide',hide);
     window.on('minimize',hide);
     page.setWindowOpenHandler(()=>({action:'deny'}));
@@ -187,36 +187,22 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
     page.ipc.once('pet:ready',event=>{
       if (window!==pet || !allowed() || event.senderFrame!==page.mainFrame ||
           event.senderFrame?.url!==petURL) return;
-      function display(suppress) {
-        if (window!==pet || !allowed()) return;
-        clearTimeout(startupTimer);
-        if (unavailable==='guard') { unavailable=false; sendSettings(); }
-        blocked=suppress;
-        if (blocked) {
-          menu?.closePopup(window);
-          visible(false);
-          drag=undefined;
-          preview='';
-          page.send('pet:display',null);
-          window.hide();
-          return;
-        }
-        if (shown) return;
-        displayLayout(position(window.getBounds()).art);
-        window.showInactive();
-        visible(true);
-        sendLetter();
-        if (config.input && !unavailable && !prefs().petInputHint && Notification.isSupported()) {
-          const hint=new Notification({title:'Fufu 已开启全局键鼠联动',silent:true,
-            body:'桌宠可见时，输入密码也会触发动作。不会保存或上传输入。右键 Fufu 可暂停联动。'});
-          hint.once('show',()=>update({petInputHint:true}));
-          hint.show();
-        }
-        watcher?.startInput();
+      clearTimeout(startupTimer);
+      if (unavailable) { unavailable=false; sendSettings(); }
+      displayLayout(position(window.getBounds()).art);
+      window.showInactive();
+      visible(true);
+      sendLetter();
+      if (!config.input) return;
+      if (!prefs().petInputHint && Notification.isSupported()) {
+        const hint=new Notification({title:'Fufu 已开启全局键鼠联动',silent:true,
+          body:'桌宠可见时，输入密码也会触发动作。不会保存或上传输入。右键 Fufu 可暂停联动。'});
+        hint.once('show',()=>update({petInputHint:true}));
+        hint.show();
       }
-      watcher=watchDesktop(config.input,display,data=>{
+      watcher=watchInput(data=>{
         if (window===pet && shown) page.send('pet:frame',data);
-      },fail,()=>{
+      },()=>{
         if (window!==pet) return;
         unavailable='input';
         sendSettings();

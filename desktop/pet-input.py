@@ -1,4 +1,4 @@
-"""Windows display guard. Raw Input is registered only while visible with input enabled.
+"""Windows input for the visible desktop pet, only when input is enabled.
 
 Only the current keycap lights, short taps, mouse buttons, wheel direction
 and normalized pad target can leave this process. No text translation, hooks,
@@ -83,35 +83,6 @@ class Lights:
         return result
 
 
-class Monitor(c.Structure):
-    _fields_ = [('size', w.DWORD), ('bounds', w.RECT), ('work', w.RECT), ('flags', w.DWORD)]
-
-
-def blocked(user, shell):
-    # Exclusive Direct3D / presentation mode, including presentations on a second screen.
-    state = c.c_int()
-    if shell.SHQueryUserNotificationState(c.byref(state)) != 0 or state.value in (3, 4):
-        return True
-    # Borderless fullscreen games and video are not necessarily exclusive.
-    hwnd = user.GetForegroundWindow()
-    if not hwnd:
-        return True
-    if user.IsIconic(hwnd):
-        return False
-    name = c.create_unicode_buffer(64)
-    user.GetClassNameW(hwnd, name, len(name))
-    if name.value in ('WorkerW', 'Progman', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
-        return False
-    info = Monitor(c.sizeof(Monitor))
-    rect = w.RECT()
-    monitor = user.MonitorFromWindow(hwnd, 2)
-    if not user.GetMonitorInfoW(monitor, c.byref(info)) or not user.GetWindowRect(hwnd, c.byref(rect)):
-        return True
-    screen = info.bounds
-    return (rect.left <= screen.left and rect.right >= screen.right and
-            rect.top <= screen.top and rect.bottom >= screen.bottom)
-
-
 def axis(value, origin, size):
     if size <= 1:
         return 0
@@ -119,17 +90,10 @@ def axis(value, origin, size):
 
 
 def run():
+    if '--input' not in sys.argv and '--check' not in sys.argv:
+        return
     user = c.WinDLL('user32', use_last_error=True)
-    shell = c.WinDLL('shell32')
-    user.GetForegroundWindow.restype = w.HWND
-    user.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
-    user.IsIconic.argtypes = [w.HWND]
-    user.MonitorFromWindow.argtypes = [w.HWND, w.DWORD]
-    user.MonitorFromWindow.restype = w.HANDLE
-    user.GetMonitorInfoW.argtypes = [w.HANDLE, c.POINTER(Monitor)]
-    user.GetWindowRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
     user.CreateWindowExW.restype = w.HWND
-    user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
     user.GetRawInputData.argtypes = [w.HANDLE, w.UINT, c.c_void_p, c.POINTER(w.UINT), w.UINT]
     user.SetTimer.restype = w.WPARAM
     # Keep cursor and virtual desktop bounds in physical pixels across mixed-DPI displays.
@@ -139,20 +103,14 @@ def run():
     target = user.CreateWindowExW(0, 'STATIC', '', 0, 0, 0, 0, 0, w.HWND(-3), 0, 0, 0)
     if not target:
         raise c.WinError(c.get_last_error())
-    lights = Lights() if '--input' in sys.argv or '--check' in sys.argv else None
-    listening = False
+    lights = Lights()
 
     def subscribe(enable):
-        nonlocal listening
-        if not lights or enable == listening:
-            return
-        # INPUTSINK | DEVNOTIFY when visible, REMOVE with null HWND when hidden.
+        # INPUTSINK | DEVNOTIFY. The registration check removes both immediately.
         flags, sink = (0x2100, target) if enable else (1, None)
         devices = (Device * 2)(*(Device(1, usage, flags, sink) for usage in (2, 6)))
         if not user.RegisterRawInputDevices(devices, 2, c.sizeof(Device)):
             raise c.WinError(c.get_last_error())
-        listening = enable
-        lights.reset()
 
     cursor = (0, 0)
 
@@ -164,56 +122,31 @@ def run():
                       axis(point.y, user.GetSystemMetrics(77), user.GetSystemMetrics(79)))
         print(json.dumps(lights.frame(*cursor), separators=(',', ':')), flush=True)
 
-    hidden = blocked(user, shell)
     if '--check' in sys.argv:
         subscribe(True)
         subscribe(False)
         return
 
-    # The owner only sends an enable byte after showInactive(). Pipe EOF
-    # terminates this process even if Electron crashes.
+    # Only the visible pet enables input. Pipe EOF also stops us if Electron crashes.
+    if os.read(0, 1) != b'1':
+        return
+
     def watch_parent():
         try:
-            while os.read(0, 1) == b'1':
-                user.PostMessageW(target, 0x8001, 0, 0)
+            os.read(0, 1)
         finally:
             os._exit(0)
 
     threading.Thread(target=watch_parent, daemon=True).start()
+    subscribe(True)
+    emit()
     msg, packet = w.MSG(), Packet()
     timer = 0
-    guard = user.SetTimer(None, 0, 400, None)
-    if not guard:
-        raise c.WinError(c.get_last_error())
-    print(json.dumps(hidden), flush=True)
     while user.GetMessageW(c.byref(msg), None, 0, 0) > 0:
-        if msg.message == 0x8001:
-            if lights and not hidden:
-                try:
-                    subscribe(True)
-                except OSError:
-                    # Keep checking fullscreen even if Windows refuses Raw Input.
-                    lights = None
-                    print('input-unavailable', flush=True)
-                    continue
-                emit()
-            continue
-        if msg.message == 0x113 and msg.wParam == guard:
-            now = blocked(user, shell)
-            if now != hidden:
-                hidden = now
-                if hidden:
-                    subscribe(False)
-                print(json.dumps(hidden), flush=True)
-            continue
         if msg.message == 0x113 and msg.wParam == timer:  # WM_TIMER
             user.KillTimer(None, w.WPARAM(timer))
             timer = 0
-            if listening:
-                emit()
-            continue
-        if not listening:
-            user.DispatchMessageW(c.byref(msg))
+            emit()
             continue
         if msg.message == 0xFF:  # WM_INPUT
             size = w.UINT(c.sizeof(packet))

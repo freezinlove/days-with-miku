@@ -150,32 +150,60 @@ export async function checkPet(room,capture,advanceClock) {
   await delay(450);
   assert.notEqual(await pixels(),pressed);
   await take(mini,'release');
-  const full=new BrowserWindow({...screen.getPrimaryDisplay().bounds, frame:false, show:false,
+  const full=new BrowserWindow({...screen.getDisplayMatching(mini.getBounds()).bounds, frame:false, show:false,
     backgroundColor:'#233841',skipTaskbar:true});
   try {
     await full.loadURL('data:text/html,<body style="background:%23233841;color:white">Fufu fullscreen check</body>');
     full.show();
     full.setFullScreen(true);
     full.focus();
-    await delay(400);
-    const hwnd=full.getNativeWindowHandle().readBigUInt64LE().toString();
-    // Electron can report focus before Windows gives the fixture the foreground.
+    await until(()=>full.isFullScreen(),'进入全屏');
+    const hwnd=w=>w.getNativeWindowHandle().readBigUInt64LE().toString();
     const run=promisify(execFile);
+    // Electron can report focus before Windows gives the fixture the foreground.
     const foreground=async()=> (await run('python',['-I','-B','-S','-c',`
 import ctypes as c, sys
 from ctypes import wintypes as w
 user=c.WinDLL('user32')
-user.SetProcessDPIAware()
 user.GetForegroundWindow.restype=w.HWND
 window=w.HWND(int(sys.argv[1]))
-user.SetWindowPos(window,-1,0,0,user.GetSystemMetrics(0),user.GetSystemMetrics(1),0x40)
 user.SetForegroundWindow(window)
 print(int(user.GetForegroundWindow()==window.value))
-`,hwnd],{windowsHide:true,encoding:'utf8'})).stdout.trim()==='1';
+`,hwnd(full)],{windowsHide:true,encoding:'utf8'})).stdout.trim()==='1';
     await until(foreground,'全屏测试窗口取得系统焦点');
-    await until(()=>!mini.isVisible(),'全屏避让');
+    async function checkAbove(window) {
+      // Wait past the old 400 ms hide interval. Visibility alone doesn't establish stacking order.
+      await delay(800);
+      const {stdout}=await run('python',['-I','-B','-S','-c',`
+import ctypes as c, sys
+from ctypes import wintypes as w
+user=c.WinDLL('user32')
+user.GetForegroundWindow.restype=w.HWND
+pet,full=map(int,sys.argv[1:])
+order=[]
+@c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+def visit(hwnd,_):
+    if hwnd in (pet,full):
+        order.append(hwnd)
+    return len(order)<2
+user.EnumWindows(visit,0)
+print(int(user.GetForegroundWindow()==full),int(order==[pet,full]))
+`,hwnd(window),hwnd(full)],{windowsHide:true,encoding:'utf8'});
+      assert.equal(stdout.trim(),'1 1','全屏窗口保有系统焦点，Fufu 在它上方');
+      assert(window.isVisible() && window.isAlwaysOnTop());
+    }
+    await checkAbove(mini);
+    const beforeKey=await pixels();
+    mini.webContents.send('pet:frame',[.7,.25,chord,chord,false,1,1,1]);
+    await until(async ()=>(await pixels())!==beforeKey,'全屏时键鼠动画');
+    mini.webContents.send('pet:frame',[0,0,[],[],false,0,0,0]);
+    powerMonitor.emit('suspend');
+    await until(()=>!other(),'休眠时收起桌宠');
+    powerMonitor.emit('resume');
+    await checkAbove(await next());
+    console.log('全屏前后出现均置顶、保持前台焦点和键鼠动画通过');
   } finally { full.destroy(); away.focus(); }
-  await until(()=>mini.isVisible(),'退出全屏');
+  await until(()=>other()?.isVisible(),'退出全屏');
   room.restore();
   room.focus();
   await until(()=>!other(),'还原');

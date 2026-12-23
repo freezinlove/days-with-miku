@@ -113,7 +113,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           const pet=await desktop.pet.settings();
           if (signal.aborted) return;
           pg.innerHTML = `<section class="general-section"><b>Fufu 桌宠</b>
-              <label class="sw"><div><b>启用桌宠</b><span>切换到其他应用、最小化或收进托盘时出现。全屏和演示时自动隐藏。</span></div>
+              <label class="sw"><div><b>启用桌宠</b><span>切出房间时出现，其他应用全屏时也保持置顶。</span></div>
                 <input type="checkbox" role="switch" class="toggle" data-pet="petEnabled"></label>
               <div class="pet-options" hidden>
                 <div class="general-line pet-size">
@@ -150,8 +150,8 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             for (const control of controls) control.checked=next[fields[control.dataset.pet]];
             group.hidden=!next.enabled;
             note.hidden=!next.unavailable;
-            note.textContent=next.unavailable==='guard'
-              ? '无法检测全屏状态，桌宠已隐藏。请检查 Python 环境后重新启用桌宠。'
+            note.textContent=next.unavailable==='window'
+              ? '桌宠窗口暂时无法显示，请稍后重新启用桌宠。'
               : next.unavailable ? '全局键鼠联动不可用。仍可摸头和查看来信。' : '';
             if (!next.enabled) { dispose?.(); dispose=undefined; }
             else if (!dispose) void import('../pet/sample.js').then(({petSample})=>{
