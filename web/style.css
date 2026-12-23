@@ -2,7 +2,7 @@
 #stage{position:fixed;inset:0;overflow:hidden;background:#0b101c;display:grid;place-items:center}
 #stage canvas{display:block;flex:none}
 #vig{position:fixed;inset:0;pointer-events:none;z-index:3;background:linear-gradient(180deg,rgba(8,11,20,.55),rgba(8,11,20,0) 9rem)}
-#vig::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(8,11,20,.55),rgba(8,11,20,0) 40rem);opacity:0;transition:opacity var(--duration-normal);will-change:opacity}
+#vig::after{content:"";position:absolute;inset:0 auto 0 0;width:min(40rem,100%);background:linear-gradient(90deg,rgba(8,11,20,.55),rgba(8,11,20,0) 40rem);opacity:0;transition:opacity var(--duration-normal);will-change:opacity}
 body.chat-full #vig::after{opacity:1}
 
 /* ---------- interface layer ---------- */
@@ -49,16 +49,22 @@ body.ui-hidden #ui>*{pointer-events:none}
 #rail-actions{display:contents}
 
 /* ---------- chat ---------- */
-.chat{--chat-top:max(5rem, var(--music-top) + var(--hit-min));position:absolute;left:2.2rem;bottom:2.2rem;top:var(--chat-top);width:34rem;display:flex;flex-direction:column;gap:var(--space-6);transition:width var(--duration-normal) var(--ease-out)}
+.chat{--chat-top:max(5rem, var(--music-top) + var(--hit-min));--chat-width:34rem;--avatar-space:calc(2.5rem + var(--space-4));position:absolute;left:2.2rem;bottom:2.2rem;top:var(--chat-top);width:var(--chat-width);display:flex;flex-direction:column;gap:var(--space-6);transition:width var(--duration-normal) var(--ease-out)}
 .chat-close{position:absolute;left:0;top:calc(var(--music-top) - var(--chat-top))}
-body.panel-open .chat:not(.closed){width:28rem}
+body.panel-open .chat:not(.closed){width:29.5rem}
 .stream{margin-bottom:calc(0px - var(--space-6));padding-bottom:var(--space-6);flex:1;min-height:0;display:flex;flex-direction:column;gap:var(--space-6);overflow-y:auto;scrollbar-width:none;padding-top:3rem;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 3.5rem);mask-image:linear-gradient(180deg,transparent 0,#000 3.5rem)}
 .chat:has(#chat-latest:not([hidden])) .stream{mask-image:linear-gradient(transparent,#000 3.5rem,#000 calc(100% - 1.4rem),transparent)}
 .stream::-webkit-scrollbar{display:none}
 .stream>:first-child{margin-top:auto}
+/* Move the two gutters together without rewrapping each message as the panel slides. */
+.stream{overflow-x:hidden;padding-inline:var(--avatar-space);transition:padding-inline var(--duration-normal) var(--ease-out)}
+body.panel-open .stream{padding-inline:0}
+body.panel-open .m .av{display:none}
 /* Collapsed conversation: her avatar, an unread count and a one-line peek */
 .chat.closed{top:auto;width:auto}
-.chat.closed>:not(.chat-open,.peek){display:none}
+.chat.closed>:not(.chat-open,.peek,.stream){display:none}
+/* Keep measured lines when collapsed, outside the avatar's layout and hit area. */
+.chat.closed .stream{position:absolute;visibility:hidden;width:var(--chat-width);height:0;padding-block:0;transition:none}
 .chat:not(.closed)>.chat-open,.chat:not(.closed)>.peek{display:none}
 body{--avatar-size:max(3.6rem,3.2 * var(--text-body))}
 .chat-open{position:relative;width:var(--avatar-size);aspect-ratio:1;border-radius:50%;box-shadow:0 0 0 1px var(--line-2),0 0 0 .35rem rgba(13,18,32,.45)}
@@ -87,8 +93,10 @@ body{--avatar-size:max(3.6rem,3.2 * var(--text-body))}
 
 .pdf-controls button:disabled{opacity:.35}
 
-.m{display:flex;gap:var(--space-4);align-items:flex-end}
-.m.me{flex-direction:row-reverse}
+.m{position:relative;display:flex;align-self:flex-start;align-items:flex-end;flex:none;min-height:2.5rem;width:calc(var(--chat-width) * .84)}
+.m.me{flex-direction:row-reverse;align-self:flex-end}
+.m .av{position:absolute;bottom:0;right:calc(100% + var(--space-4))}
+.m.me .av{right:auto;left:calc(100% + var(--space-4))}
 /* Consecutive messages from one side sit close; her avatar shows beside the last one. */
 .m.her+.m.her,.m.me+.m.me{margin-top:calc(var(--space-2) - var(--space-6))}
 .m.her:not(.tail) .av,.m.me:not(.tail) .av{visibility:hidden}
@@ -123,7 +131,7 @@ img.sticker{width:6rem;height:6rem;object-fit:contain;border-radius:.7rem;backgr
 .av.you{background:#2a3352 var(--you-avatar,none) center/cover;display:flex;align-items:center;justify-content:center;font-size:var(--text-label);color:var(--ink)}
 .av.you::after{content:'我'}
 :root.you-avatar .av.you::after{content:none}
-.bub{max-width:84%;min-width:0;overflow:hidden}
+.bub{max-width:100%;min-width:0;overflow:hidden}
 .m .bub{padding:.45em .86em;font-size:var(--text-chat);line-height:var(--leading-reading);border-radius:1.07em}
 .her .bub{background:rgba(241,232,214,.97);color:var(--paper-ink);border-bottom-left-radius:.32em}
 
@@ -455,10 +463,37 @@ body.opening:has(#loading:not([hidden]) #retry-room[hidden]) #ui::before{
   content:"";position:absolute;inset:5rem auto auto 5rem;width:18rem;height:18rem;
   background:var(--paper);border-radius:var(--radius-panel);box-shadow:var(--shadow-panel)
 }
+/* Paint the chat gradient and controls under the opaque startup cover.
+   Reset the gradient immediately on greeting or load failure. */
+body.opening #vig::after,body:has(#loading:not([hidden])) #vig::after{transition:none}
+body.opening:has(#loading:not([hidden]) #retry-room[hidden]) #vig::after{opacity:1}
+body.opening:has(#loading:not([hidden]) #retry-room[hidden]) .chat.closed .stream{
+  visibility:visible;bottom:5rem;height:13rem;will-change:transform,opacity
+}
+body.opening:has(#loading:not([hidden]) #retry-room[hidden]) .chat.closed .comp{
+  display:block;position:absolute;bottom:0;width:var(--chat-width);will-change:opacity
+}
 #loading{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;gap:var(--space-6);background:#000;color:var(--ink);font-size:var(--text-body);will-change:opacity}
-#loading:has(#retry-room[hidden]):not(.error) span{visibility:hidden;animation:slow-load 0s 8s forwards}
+/* Match the first frame of the eyelid or ribbon reveal. Both use black with reduced motion. */
+@media(prefers-reduced-motion:no-preference){
+  #loading{background:#03050a}
+  #loading[data-opening="seated-greeting"]{background:#0d172b}
+}
+.loading-stars{overflow:visible}
+.loading-stars path{transform-box:fill-box;transform-origin:center;animation:starlight 1.6s ease-in-out -.704s infinite}
+.loading-stars path:nth-child(2){animation-delay:-.414s}
+.loading-stars path:nth-child(3){animation-delay:-.124s}
+@keyframes starlight{
+  0%,79%,100%{opacity:.52;transform:scale(.79)}
+  34%{opacity:1;transform:scale(1.02)}
+}
+#loading.error .loading-stars,#loading:has(#retry-room:not([hidden])) .loading-stars{display:none}
+/* Only delay the label, never the opening. Keep this instant reveal with reduced motion. */
+#loading:has(#retry-room[hidden]):not(.error) span{
+  position:absolute;top:calc(50% + 34px);opacity:0;animation:slow-load 0s 8s forwards!important
+}
 #loading:has(#retry-room:not([hidden])){inset:auto auto 1rem 50%;transform:translateX(-50%);border-radius:var(--radius-control);padding:var(--space-3) var(--space-6);font-size:var(--text-body)}
-@keyframes slow-load{to{visibility:visible}}
+@keyframes slow-load{to{opacity:1}}
 body:is(.opening,[data-intro=waiting]) #ui{transition:none}
 body.opening:has(#loading[hidden]) :is(#ui,#hint,#vig),
 body[data-intro=waiting] #ui,

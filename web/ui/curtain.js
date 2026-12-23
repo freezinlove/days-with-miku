@@ -104,7 +104,7 @@ export function createCurtain(dialog, setCovered = () => {}) {
     return full >= 0;
   }
 
-  let frame, skip, nextPaint=0;
+  let frame, skip, openingRibbon, nextPaint=0;
   function paintDue(now) {
     const next=nextFrameAt(now,nextPaint,frameBudget);
     if(next===null)return false;
@@ -119,6 +119,28 @@ export function createCurtain(dialog, setCovered = () => {}) {
       shade.setTransform(w/1920,0,0,h/1080,0,0);
     }
     shade.clearRect(0,0,1920,1080);
+  }
+  // Start on the first compositor callback, independent of the character clock.
+  function ribbon(opening) {
+    let origin;
+    const duration = reduced.matches ? (opening ? 350 : 300) : ribbonMs;
+    return now => {
+      origin ??= now;
+      const t = Math.max(0, (now-origin)/duration);
+      if (t >= 1) return false;
+      if (!paintDue(now)) return true;
+      if (t > 0 && dialog.style.background !== 'transparent') dialog.style.background = 'transparent';
+      paint();
+      if (reduced.matches) {
+        shade.fillStyle = opening ? 'rgba(0,0,0,' + (1-ease(t)) + ')' : 'rgba(13,23,43,' + (1-t) + ')';
+        shade.fillRect(0,0,1920,1080);
+        setCovered(false);
+      } else {
+        // The opaque band skips only the room draw. The pose keeps advancing.
+        setCovered(drawBand(t));
+      }
+      return true;
+    };
   }
   function cover(color) {
     cancelAnimationFrame(frame);
@@ -148,11 +170,18 @@ export function createCurtain(dialog, setCovered = () => {}) {
   return {
     opening(stage, done) {
       const seated = stage.state().action === 'seated-greeting';
-      cover('transparent');
+      // When returning mid-greeting, continue the sweep without flashing its backing.
+      const startRibbon = seated && !openingRibbon;
+      cover(startRibbon ? (reduced.matches ? 'black' : midnight) : 'transparent');
+      if (startRibbon) {
+        openingRibbon = ribbon(true);
+        setCovered(!reduced.matches);
+      }
       // The modal curtain hides the regular room controls. Keep one live notice above it.
       const notice = document.getElementById('update-notice');
       dialog.append(notice);
       const end = skipped => {
+        openingRibbon = undefined;
         if (skipped) stage.skipGreeting();
         finish();
         done(skipped);
@@ -162,19 +191,25 @@ export function createCurtain(dialog, setCovered = () => {}) {
         const { action, frame: at } = stage.state();
         if (action !== (seated ? 'seated-greeting' : 'startup-greeting')) return end(false);
         const t = (at-1) / 30;
-        if (t < (seated ? ribbonMs/1000 : 4.2)) {
+        if (seated) {
+          if (canvas.width && !openingRibbon(now)) {
+            dialog.style.background = 'transparent';
+            setCovered(false);
+            canvas.width = 0;
+          }
+        } else if (t < 4.2) {
           if(paintDue(now)) {
             paint();
             if (reduced.matches) {
               shade.fillStyle = 'rgba(0,0,0,' + (1-ease(t/.35)) + ')';
               shade.fillRect(0,0,1920,1080);
-            } else if (seated) drawBand(t*1000/ribbonMs);
-            else drawBlink(t);
+            } else drawBlink(t);
           }
         } else if (canvas.width) canvas.width = 0;
         frame = requestAnimationFrame(tick);
       }
-      tick();
+      if (startRibbon) frame = requestAnimationFrame(tick);
+      else tick();
     },
     park() { cover(midnight); },
     failed: () => !failure.hidden,
@@ -184,8 +219,7 @@ export function createCurtain(dialog, setCovered = () => {}) {
       // the same task. A short return needs only the new room frame.
       if (long) cover(midnight);
       const start = performance.now();
-      let origin;
-      const duration = reduced.matches ? 300 : ribbonMs;
+      const sweep = long && ribbon(false);
       // The first visible draw can fail on resume, during the sweep or
       // when skipping. Keep the same retry path for all three cases.
       function guard(action) {
@@ -210,24 +244,7 @@ export function createCurtain(dialog, setCovered = () => {}) {
         };
       }
       const tick = guard(now => {
-        // The compositor can resume later than the renderer. Start the
-        // sweep at zero on its first frame, with the solid cover still up.
-        origin ??= now;
-        const t = Math.max(0, (now-origin)/duration);
-        if (t >= 1) return finish();
-        if(paintDue(now)) {
-          if (t > 0 && dialog.style.background !== 'transparent') dialog.style.background = 'transparent';
-          paint();
-          if (reduced.matches) {
-            shade.fillStyle = 'rgba(13,23,43,' + (1-t) + ')';
-            shade.fillRect(0,0,1920,1080);
-            setCovered(false);
-          } else {
-            // The same geometry that proves a full fill also gates room draws.
-            // Both canvases are submitted before this callback returns.
-            setCovered(drawBand(t));
-          }
-        }
+        if (!sweep(now)) return finish();
         frame = requestAnimationFrame(tick);
       });
       // Keep the solid backing until the room has submitted a fresh draw.

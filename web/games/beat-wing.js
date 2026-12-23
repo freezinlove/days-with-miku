@@ -1,7 +1,7 @@
 // 音浪飞行 by @Zwdmw001. Both hosts use the same simulation and pixel artwork.
 'use strict';
 globalThis.mikuArcade.define('beat-wing', '音浪飞行', '空格、↑ 或 W 喷气', 50, ({
-  root,screen,stage,$,all,random,reduced,fields,set,announce,records,record,best,rival,pad,
+  root,screen,stage,$,all,random,reduced,frameDue,fields,set,announce,records,record,best,rival,pad,
   wake,chirp,chime,sound,simulate,pixels,art,item,image
 }) => {
   const W=328,H=212, ink='#100e30', aqua='#75ffe1', butter='#fff4cb', pink='#ff76a7',sun='#ffdc66';
@@ -698,7 +698,8 @@ globalThis.mikuArcade.define('beat-wing', '音浪飞行', '空格、↑ 或 W �
       requestAnimationFrame(frame);
       if(!onscreen)return;
       const dt=now-last;
-      if(!redraw&&(modal||scene==='paused'||(reduced&&!active())||dt<(active()?15:40)))return;
+      if(!redraw&&(modal||scene==='paused'||(!active()&&(reduced||dt<40))))return;
+      if(!frameDue(now,redraw))return;
       redraw=false;last=now;
       if(active()){
         if(dt>550&&scene==='running'){pause();return}

@@ -66,7 +66,7 @@ test('head caption enters and leaves immediately, follows motion, and respects c
 test('incoming bubble is still travelling at the old deadline and clears at 1650 ms',()=>{
   const box={getBoundingClientRect:()=>({width:1000,height:600,left:0,top:0})};
   const svg={style:{translate:''},classList:new Set(),setAttribute(){},remove(){},querySelectorAll:()=>[],
-    animate:()=>({pause(){},cancel(){}})};
+    firstElementChild:{animate:()=>({pause(){},cancel(){}})}};
   Object.assign(globalThis,{document:{createElementNS:()=>svg},matchMedia:()=>({matches:false})});
   try {
     const bubble=messageBubble({...box,parentElement:box,after(){}},null,null,()=>null,11);

@@ -168,7 +168,7 @@ test('the original head and tail sprites slide on the path; a buffered turn only
   game.dispose();
 });
 
-test('only the snake uses full foreground time and paints once per room frame', async t => {
+test('all CRT games update and paint once per room frame while keeping their own time caps', async t => {
   let raf:(now:number)=>void;
   const document = {hidden:false, createElement:()=>createCanvas(1,1), fonts:{load:async()=>[]}};
   Object.assign(globalThis, {
@@ -197,21 +197,25 @@ test('only the snake uses full foreground time and paints once per room frame', 
     raf!(5);
     crt.key('ArrowDown',false);
     raf!(10);
+    assert.deepEqual(pressed,[]);
     render.frame++;
     raf!(110);
     assert.deepEqual(pressed,['ArrowDown']);
-    if (id==='leek-loop') {
-      assert.deepEqual(deltas,[0,.005,.005,.1]);
-      assert.equal(draws,2);
-      document.hidden=true;raf!(310);
-      document.hidden=false;raf!(410);
-      raf!(2000);
-      crt.pause(true);crt.pause(false);raf!(2400);
-      assert.deepEqual(deltas.slice(4),[0,0,0]);
-    } else {
-      assert.deepEqual(deltas,[0,.005,.005,.05]);
-      assert.equal(draws,4);
+    assert.deepEqual(deltas,[0,id==='leek-loop' ? .11 : .05]);
+    assert.equal(draws,2);
+    document.hidden=true;render.frame++;raf!(310);
+    document.hidden=false;render.frame++;raf!(410);
+    render.frame++;raf!(2000);
+    crt.pause(true);crt.pause(false);render.frame++;raf!(2400);
+    assert.deepEqual(deltas.slice(2),[0,id==='leek-loop' ? 0 : .05,0]);
+    const before=draws;
+    for (let i=1;i<=120;i++) {
+      if (i%2===0) render.frame++;
+      raf!(2400+i*1000/120);
     }
+    assert.equal(draws-before,60);
+    assert.equal(deltas.length,draws);
+    assert.ok(Math.abs(deltas.slice(-60).reduce((sum,dt)=>sum+dt,0)-1)<1e-6);
   }
   crt.dispose();
 });

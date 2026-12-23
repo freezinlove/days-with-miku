@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { VoiceDirector, chooseTake } from '../web/director/voices.js';
 import { roomDay } from '../web/director/director.js';
-import { createVoicePack } from '../web/ui/voice-pack.js';
+import { createVoicePack, loadVoiceMetadata } from '../web/ui/voice-pack.js';
 
 type Entry = {key:string, id:number, sync:string, baseAction:string, takes:{id:string,referenceStartFrame:number}[]};
 type History = Record<string,{at:number,id:string,streak:number,end:number}>;
@@ -361,6 +361,19 @@ test('scheduled workers, failure, cancellation and reports without deliverables 
   b.worker('new','running',t); b.worker('new','stopped',t+1);
   r.step('typing',5,t+50);
   assert.deepEqual(r.log,[]);
+});
+
+test('room preparation shares the manifest and mouth data without loading any voice takes', async t=>{
+  const requests:string[]=[];
+  t.mock.method(globalThis,'fetch',async (url:URL)=>{
+    requests.push(url.pathname.split('/').at(-1)!);
+    return new Response(new Uint8Array(readFileSync(url)));
+  });
+  const data=await loadVoiceMetadata();
+  let bound;
+  await createVoicePack({prepareVoiceLayer:(shape:unknown)=>{bound=shape;}},{context:{}},undefined,data);
+  assert.equal(bound,data.supplement);
+  assert.deepEqual(requests,['manifest.json',pack.mouthSupplement]);
 });
 
 test('the audio clock controls lead-in cancellation and actual end even with zero output gain',async t=>{

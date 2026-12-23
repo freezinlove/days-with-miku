@@ -231,7 +231,16 @@ globalThis.mikuArcade = (() => {
       images.push(img.decode());
       return img;
     }
-    const round = def.factory({root,screen,stage,$,all,random,reduced,fields,set,announce,records,record,best,rival,pad,
+    // Standalone pages don't have the room's clock. Keep the fractional
+    // remainder on 75/144 Hz displays and don't catch up after a suspension.
+    let nextDraw=0;
+    function frameDue(now, redraw) {
+      const period=1000/60;
+      if (!redraw && now+1<nextDraw) return false;
+      nextDraw=(redraw || now+1>=nextDraw+period ? now : nextDraw)+period;
+      return true;
+    }
+    const round = def.factory({root,screen,stage,$,all,random,reduced,frameDue,fields,set,announce,records,record,best,rival,pad,
       wake,chirp,chime,sound,simulate,pixels,art,item,image});
     let loading = images.length ? 'loading' : null;
     const ready = Promise.all(images).then(() => {

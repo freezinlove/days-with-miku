@@ -444,7 +444,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       if (arriving) animate(el, [{ opacity: .28, translate: '0 .35rem' }, { opacity: 1, translate: '0 0' }]);
       previous = el;
     });
-    if (pinned) stream.scrollTop = stream.scrollHeight;
+    if (expanded && pinned) stream.scrollTop = stream.scrollHeight;
     else if (anchor && anchor.el.isConnected) stream.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top;
     const previousAttention = attention.state;
     attention.update(list, viewport(), chat.hidden && !document.hidden);
@@ -498,8 +498,12 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     onExpand?.(on, manual);
     localStorage.setItem('chat-expanded', String(on));
     layout();
-    render(store.state);
+    // Store updates already maintain the conversation while it is collapsed.
+    renderAttention(attention.state);
     if (on) {
+      syncComposerLayout();
+      readVisible();
+      checkHistory();
       animate(stream, [{ opacity: .1, translate: '0 .65rem' }, { opacity: 1, translate: '0 0' }], 190);
       animate(comp, [{ opacity: .4 }, { opacity: 1 }], 140);
     } else {
@@ -510,10 +514,8 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     chat.classList.toggle('closed', !expanded);
     document.body.classList.toggle('chat-full', expanded);
     opener.setAttribute('aria-expanded', String(expanded));
-    syncComposerLayout();
     latest.hidden = true;
     pinned = true;
-    stream.scrollTop = stream.scrollHeight;
   }
   $('chat-close').onclick = () => {
     setExpanded(false, true);
@@ -534,6 +536,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     checkHistory();
   });
   new ResizeObserver(() => {
+    if (!expanded) return;
     layoutAt = Date.now();
     if (pinned) stream.scrollTop = stream.scrollHeight;
     checkHistory();
@@ -637,6 +640,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     render(state, page && new Set(page.runs.map(run => run.id)));
   });
   layout();
+  syncComposerLayout();
   render(store.state);
 
   // ---- composer ----
@@ -878,7 +882,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     const el = document.createElement('div');
     el.className = 'sys'; el.textContent = text;
     stream.append(el);
-    if (pinned) stream.scrollTop = stream.scrollHeight;
+    if (expanded && pinned) stream.scrollTop = stream.scrollHeight;
     if (!expanded) { transient = text; showPeek(text, true); }
     setTimeout(() => {
       el.remove();
@@ -896,11 +900,13 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     openLink, linkMenu,
     readVisible,
     openLatest() {
-      setExpanded(true);
-      pinned=true;
-      stream.scrollTop=stream.scrollHeight;
-      latest.hidden=true;
-      readVisible();
+      if (!expanded) setExpanded(true);
+      else {
+        pinned = true;
+        latest.hidden = true;
+        stream.scrollTop = stream.scrollHeight;
+        readVisible();
+      }
       (input.disabled ? $('connect') : input).focus({preventScroll:true});
     },
     // Start the unread preview when the user leaves the CRT.

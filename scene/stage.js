@@ -13,6 +13,8 @@ import {bindGreetingCloth, group, loadRoom} from './room.js';
 import {messageBubble} from './message-bubble.js';
 import {nextFrameAt} from './frame-pacing.js';
 
+export {warmMessageBubble} from './message-bubble.js';
+
 function displayGeometry(surface) {
   const geometry = new T.BufferGeometry();
   geometry.setAttribute('position', new T.Float32BufferAttribute(surface.positions, 3));
@@ -40,19 +42,20 @@ export function trimEmptyMorphs(geometry) {
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, onCameraCue?:(id:string)=>void}} options
+ * @param {{assets?:string, fit?:'contain'|'cover', start?:string, maxFps?:number, onCameraCue?:(id:string)=>void, prepare?:(stage:object)=>Promise<void>}} options
  */
-export async function createStage(canvas, {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60, onCameraCue}={}) {
+export async function createStage(canvas, options={}) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});
   try {
-    return await assembleStage(renderer, canvas, assets, fit, start, maxFps, lightingAt(new Date().getHours()), onCameraCue);
+    return await assembleStage(renderer, canvas, options, lightingAt(new Date().getHours()));
   } catch (error) {
     renderer.dispose(); renderer.forceContextLoss();
     throw error;
   }
 }
 
-async function assembleStage(renderer, canvas, assets, fit, start, maxFps, period, onCameraCue) {
+async function assembleStage(renderer, canvas, options, period) {
+  const {assets='/assets/', fit='contain', start='startup-greeting', maxFps=60, onCameraCue, prepare} = options;
   const json = async file => {
     const response = await fetch(assets + file);
     if (!response.ok) throw new Error(file + ' 载入失败');
@@ -289,36 +292,27 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
     terminal.advance(ms);
   }
 
-  // Warm the scene before the animation clock starts, including the portrait
-  // corner. Keep the existing on-demand path on drivers without parallel compile.
-  if (renderer.extensions.has('KHR_parallel_shader_compile')) {
-    try {
-      await renderer.compileAsync(scene, camera);
-      room.corner.cancelWarmup();
-    } catch (error) { console.warn('房间着色器预热失败，将在绘制时编译。', error); }
-  }
-
   // The director advances hidden time explicitly through elapse().
   let active = true, playing = true, last = 0, dirty = true, runHidden = false, covered = false;
   const area = canvas.parentElement;
-  let resolution = 'auto';
+  let resolution = 'auto', renderedWidth;
   function resize() {
     const w = area.clientWidth, h = area.clientHeight;
     const width = Math.max(1, fit==='cover' ? Math.max(w, h*16/9) : Math.min(w, h*16/9));
     const height = Math.round(width * 9 / 16);
     const cap = resolution === '2k' || resolution === 'auto' && width * devicePixelRatio >= 2304 ? 2560 : 1920;
-    renderer.setPixelRatio(Math.min(devicePixelRatio, cap / width));
+    const ratio = Math.min(devicePixelRatio, cap / width);
+    // The initial ResizeObserver notification must not clear the primed frame.
+    if (width === renderedWidth && ratio === renderer.getPixelRatio()) return;
+    renderer.setPixelRatio(ratio);
     renderer.setSize(width, height);
+    renderedWidth = width;
   }
   // Resizing clears the canvas. Apply it only when the next frame can be drawn.
-  let resizePending = false;
+  let resizePending = true;
   const resized = () => { resizePending = dirty = true; };
   const observer = new ResizeObserver(resized);
-  window.addEventListener('resize', resized);
-  observer.observe(area);
-  resize();
   const visibility = () => { dirty=true; };
-  document.addEventListener('visibilitychange', visibility);
   let voice;
   const draw = () => {
     if (resizePending) { resize(); resizePending = false; }
@@ -351,7 +345,6 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
     last = now;
     if (!covered) { draw(); dirty = false; }
   }
-  renderer.setAnimationLoop(renderFrame);
   let pending, disposed=false;
   function discardPending() {
     const old=pending;
@@ -434,7 +427,7 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
     return view.target==='main' && view.arrived;
   }
 
-  return {
+  const stage = {
     syncLighting, greet:player.greet,
     // Opt in once per room. The caller owns audio, event selection and timing.
     prepareVoiceLayer(supplement) {
@@ -515,4 +508,25 @@ async function assembleStage(renderer, canvas, assets, fit, start, maxFps, perio
     redraw() { dirty = true; },
     head,
   };
+
+  // Prepare the actual first-frame materials, including the extra mouth shape.
+  // As during draw(), the mixer must get its original binding width back.
+  await prepare?.(stage);
+  monitor(0);
+  if (renderer.extensions.has('KHR_parallel_shader_compile')) {
+    try {
+      voice?.sample();
+      await renderer.compileAsync(scene, camera);
+      room.corner.cancelWarmup();
+    } catch (error) { console.warn('房间着色器预热失败，将在绘制时编译。', error); }
+    finally { voice?.restore(); }
+  }
+  // Submit frame one under the loading cover, without ticking the performer.
+  draw();
+  if (!document.hidden) await new Promise(resolve => requestAnimationFrame(resolve));
+  window.addEventListener('resize', resized);
+  observer.observe(area);
+  document.addEventListener('visibilitychange', visibility);
+  renderer.setAnimationLoop(renderFrame);
+  return stage;
 }

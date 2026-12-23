@@ -1,7 +1,7 @@
 // 回声突围 by @Zwdmw001. Both hosts use the same simulation and pixel artwork.
 'use strict';
 globalThis.mikuArcade.define('echo-rush', '回声突围', '方向键移动 · 1–3 强化', 390, ({
-  root,screen,stage,$,all,random,reduced,fields,set,announce,records,record,best,rival,pad,
+  root,screen,stage,$,all,random,reduced,frameDue,fields,set,announce,records,record,best,rival,pad,
   wake,chirp,chime,sound,simulate,pixels,art,item,image
 }) => {
   const W=328,H=212, ink='#100e30', aqua='#75ffe1', butter='#fff4cb', pink='#ff76a7',sun='#ffdc66';
@@ -951,7 +951,8 @@ globalThis.mikuArcade.define('echo-rush', '回声突围', '方向键移动 · 1�
       requestAnimationFrame(frame);
       if(!onscreen)return;
       const dt=now-last;
-      if(!redraw&&(modal||scene==='paused'||scene==='pick'||(reduced&&!active())||dt<(active()?12:45)))return;
+      if(!redraw&&(modal||scene==='paused'||scene==='pick'||(!active()&&(reduced||dt<45))))return;
+      if(!frameDue(now,redraw))return;
       last=now;redraw=false;
       if(scene==='run'&&dt>550){pause();return}
       if(active())update(clamp(dt*.001,0,.1));

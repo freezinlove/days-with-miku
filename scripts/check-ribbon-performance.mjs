@@ -25,7 +25,26 @@ export async function captureRibbonReference(window, output) {
       }
       const openBeforeEnd=dialog.open;
       step(ribbonMs);
-      return {duration:ribbonMs,openBeforeEnd,closedAtEnd:!dialog.open,shots,hidden};
+      const closedAtEnd=!dialog.open;
+
+      // A stalled or advanced greeting pose must not drive the ribbon clock.
+      let action='seated-greeting', skipped, same=true;
+      const stage={state:()=>({action,frame:70}),skipGreeting(){action='seated-idle'}};
+      const open=()=>curtain.opening(stage,value=>{skipped=value});
+      open();
+      for(const [at,url] of Object.entries(shots)){
+        step(Number(at));
+        same &&= dialog.querySelector('canvas').toDataURL()===url && opaque===hidden.includes(Number(at));
+      }
+      step(ribbonMs);
+      const waiting=dialog.open && !opaque && dialog.querySelector('canvas').width===0 && skipped===undefined;
+      action='seated-idle';step(ribbonMs+20);
+      const greeted=!dialog.open && skipped===false;
+      action='seated-greeting';open();step(0);
+      const coveredBeforeSkip=opaque;
+      dialog.click();
+      const earlySkip=coveredBeforeSkip && !opaque && !dialog.open && skipped && action==='seated-idle';
+      return {duration:ribbonMs,openBeforeEnd,closedAtEnd,shots,hidden,same,waiting,greeted,earlySkip};
     } finally {
       curtain.dismiss();dialog.remove();window.requestAnimationFrame=raf;window.cancelAnimationFrame=caf;
     }
@@ -44,7 +63,8 @@ export async function captureRibbonReference(window, output) {
   assert.ok(result.hidden.includes(0) && !result.hidden.includes(950));
   assert.equal(result.duration,1900);
   assert.ok(result.openBeforeEnd && result.closedAtEnd);
-  console.log('固定彩带时间点及 1900ms 结束检查通过');
+  assert.ok(result.same && result.waiting && result.greeted && result.earlySkip);
+  console.log('开场与恢复的彩带画面、独立计时、1900ms 结束和跳过问候通过');
 }
 
 export async function checkRibbonCases(window, output) {

@@ -2,7 +2,7 @@
 import { updateRunPreview } from '../../dist/preview.js';
 import { Director, roomAction, openingForDay, startupGreeting } from '../director/director.js';
 import { VoiceDirector } from '../director/voices.js';
-import { createVoicePack } from '../ui/voice-pack.js';
+import { createVoicePack, loadVoiceMetadata } from '../ui/voice-pack.js';
 import { createStore } from './store.js';
 import { chatFilePath, createChat } from '../ui/chat.js';
 import { modelSettings } from '../ui/models.js';
@@ -52,6 +52,9 @@ desktop.onRoomVisibility(next => {
 });
 
 async function start() {
+  const loading = $('loading'), retry = $('retry-room');
+  const opening = openingForDay(localStorage.getItem('miku-opening-day'));
+  loading.dataset.opening = opening.action;
   let stage, crt, music, tour, pointer, voices, openingRun, paused = false, background = false, heard = false;
   const firstSnapshot = new Promise(resolve => desktop.onEvent(event => {
     // An entire proactive turn can arrive between director ticks. Arm the
@@ -68,13 +71,12 @@ async function start() {
   desktop.onConnection(connected => {
     store.setConnected(connected);
     if (!connected) { openingRun = undefined; voices?.disconnected(); }
-    if (!connected && !store.state.companionId) $('loading').querySelector('span').textContent = '正在重新连接后台…';
+    if (!connected && !store.state.companionId) loading.querySelector('span').textContent = '正在重新连接后台…';
   });
   await firstSnapshot;
 
   const curtain = createCurtain($('curtain'), covered => stage?.setCovered(covered));
   const currentAction = (scene = stage?.state()) => visibility.mode !== 'visible' || document.hidden ? null : roomAction(scene?.action);
-  const opening = openingForDay(localStorage.getItem('miku-opening-day'));
   const { startupVoice, next: nextGreeting } = opening.action === 'startup-greeting'
     ? startupGreeting(localStorage.getItem('miku-introduced')) : { startupVoice: null, next: null };
   const sounds = createSounds({ startupVoice, volume: () => music?.volume() ?? 0 });
@@ -386,9 +388,7 @@ async function start() {
   function canSpeak() {
     return !paused && visibility.mode === 'visible' && sounds.canSpeak();
   }
-  async function prepareVoices(room) {
-    const pack = await createVoicePack(room, sounds.voiceOutput, sounds.duckVoice);
-    if (room !== stage) return;
+  async function prepareVoices(room, pack) {
     const key = 'miku-voice-history-v1';
     let history = {};
     try {
@@ -581,7 +581,6 @@ async function start() {
   });
   renderRail();
   void refreshSkills();
-  const loading = $('loading'), retry = $('retry-room');
   async function loadRoom() {
     retry.disabled = true;
     retry.hidden = true;
@@ -589,19 +588,29 @@ async function start() {
     $('ui').inert = true;
     loading.querySelector('span').textContent = '正在载入房间…';
     try {
-      const [{ createStage }, { createCrtScreen }] = await Promise.all([import('../../scene/stage.js'), import('../../scene/crt-screen.js')]);
+      const voiceError = error => console.warn('语音包载入失败', error);
+      const metadata = loadVoiceMetadata().catch(voiceError);
+      const [{ createStage, warmMessageBubble }, { createCrtScreen }, prefs] = await Promise.all([
+        import('../../scene/stage.js'), import('../../scene/crt-screen.js'), desktop.prefs.get(),
+      ]);
       const canvas = document.querySelector('#stage canvas').cloneNode(false);
       $('stage').replaceChildren(canvas);
+      let pack;
+      const sample = warmMessageBubble(canvas);
       stage = await createStage(canvas, {
         assets: '/assets/', fit: 'cover', start: opening.action,
+        async prepare(room) {
+          room.setResolution(prefs.resolution ?? 'auto');
+          const data = await metadata;
+          if (data) pack = await createVoicePack(room, sounds.voiceOutput, sounds.duckVoice, data).catch(voiceError);
+          crt = createCrtScreen(room, { output: sounds.output, onScore: submitScore, volume: () => music.volume() });
+          crt.update({ ...music.state(), focus, games: boardRows() });
+        },
         // During catch-up the director is already stepping through the past.
         // Apply its enabled cue at that instant without re-entering it at now.
         onCameraCue: shot => paused || background ? stage.shot(shot) : direct(),
-      });
-      stage.setResolution((await desktop.prefs.get()).resolution ?? 'auto');
-      void prepareVoices(stage).catch(error => console.warn('语音包载入失败', error));
-      crt = createCrtScreen(stage, { output: sounds.output, onScore: submitScore, volume: () => music.volume() });
-      crt.update({ ...music.state(), focus, games: boardRows() });
+      }).finally(() => sample.remove());
+      if (pack) void prepareVoices(stage, pack).catch(voiceError);
       tour = createTours(stage, () => !nav.current() && shot === 'main' && !chat.expanded() &&
         !chat.busy() && !store.companionRun() && !chat.revealing() && visibility.mode === 'visible');
       void refreshBoard();

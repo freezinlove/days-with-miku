@@ -1,7 +1,7 @@
 // 葱葱蛇 by @Zwdmw001. Both hosts use the same simulation and pixel artwork.
 'use strict';
 globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向', 50, ({
-  root,screen,stage,$,all,random,reduced,fields,set,announce,records,record,best,rival,pad,
+  root,screen,stage,$,all,random,reduced,frameDue,fields,set,announce,records,record,best,rival,pad,
   wake,chirp,chime,sound,simulate,pixels,art,item,image
 }) => {
   const W=328,H=212, ink='#100e30', aqua='#75ffe1', butter='#fff4cb', pink='#ff76a7',sun='#ffdc66';
@@ -654,17 +654,13 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
         else{redraw=true;last=performance.now()}
       }).observe(stage);
     }
-    let nextDraw=0;
     function frame(now){
       if(!root.isConnected)return;
       requestAnimationFrame(frame);
       if(!onscreen)return;
       const dt=now-last;
-      if(!redraw&&(modal||scene==='paused'||(reduced&&!active())||(active()?now+1<nextDraw:dt<40)))return;
-      // Carry the fractional frame on 75/144 Hz displays instead of
-      // rounding the refresh interval up to a whole number of callbacks.
-      const period=1000/60;
-      nextDraw=(redraw||now+1>=nextDraw+period?now:nextDraw)+period;
+      if(!redraw&&(modal||scene==='paused'||(!active()&&(reduced||dt<40))))return;
+      if(!frameDue(now,redraw))return;
       redraw=false;last=now;
       if(active()){
         if(dt>550&&scene==='running'){pause();return}
