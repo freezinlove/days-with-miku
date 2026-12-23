@@ -932,6 +932,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     updateAnnotation, context: () => context, system,
     onContextChange(fn) { contextListeners.add(fn); return () => contextListeners.delete(fn); },
     busy: () => !!input.value.trim(),
+    hasDraft: () => !!(input.value.trim() || context || attachments.length || sending.length || unsent.length),
     expanded: () => expanded,
     collapse: (manual = false) => setExpanded(false, manual),
     /** Her reply still has bubbles waiting to show (paced or held). */

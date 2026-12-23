@@ -107,15 +107,13 @@ async function exercise(directory, previous) {
       return record.status === 'returned' && record;
     }, 'chat');
     assert.match(result.result, /ok/);
-    if (!previous) {
-      await until(() => existsSync(join(project, 'release-check.txt')), 'worker write');
-      assert.equal(readFileSync(join(project, 'release-check.txt'), 'utf8'), 'ok');
-    }
     await until(() => api('/maintenance', { pid: backend.pid }).catch(error => {
       if (!error.message.includes('暂缓')) throw error;
     }), 'idle');
     await until(() => backend.exitCode !== null, 'backend exit');
     assert.equal(backend.exitCode, 0);
+    // An existing file can still be empty between create and write. Check after the worker settles.
+    if (!previous) assert.equal(readFileSync(join(project, 'release-check.txt'), 'utf8'), 'ok');
     return health.companionId;
   } finally {
     if (backend.exitCode === null) {

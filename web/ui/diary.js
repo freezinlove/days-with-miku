@@ -11,7 +11,7 @@ function day(offset = 0, date = new Date()) {
 // Drafts live with the window, across author changes, calendar navigation and panel closes.
 export function diaryPanel({ api, store, focus }) {
   const drafts = new Map(), replies = new Map();
-  return { render(el) {
+  return { hasDraft: () => replies.size > 0 || [...drafts.values()].some(d => d.text !== d.expected), render(el) {
     let date = day(), author = 'miku', editing = false, page;
     let ticket = 0, closed = false, saving = false;
     el.innerHTML = `<div class="diary">

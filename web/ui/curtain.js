@@ -138,6 +138,8 @@ export function createCurtain(dialog, setCovered = () => {}) {
     skip = undefined;
     setCovered(false);
     canvas.width = 0;
+    const notice = dialog.querySelector('#update-notice');
+    if (notice) document.body.append(notice);
     dialog.close();
   }
   dialog.onclick = () => skip?.();
@@ -147,6 +149,9 @@ export function createCurtain(dialog, setCovered = () => {}) {
     opening(stage, done) {
       const seated = stage.state().action === 'seated-greeting';
       cover('transparent');
+      // The modal curtain hides the regular room controls. Keep one live notice above it.
+      const notice = document.getElementById('update-notice');
+      dialog.append(notice);
       const end = skipped => {
         if (skipped) stage.skipGreeting();
         finish();

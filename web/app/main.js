@@ -10,6 +10,7 @@ import { createPanel, icon } from '../ui/panel.js';
 import { tasksPanel, taskPanel, localFilePanel, cardPanel } from '../ui/tasks.js';
 import { skillsPanel, skillPanel } from '../ui/skills.js';
 import { settingsPanel } from '../ui/settings.js';
+import { updateNotice } from '../ui/updates.js';
 import { resourceAddPanel, resourcePanel } from '../ui/resources.js';
 import { openTaskResult } from '../ui/result-tabs.js';
 import { createAnnotator } from '../ui/annotate.js';
@@ -166,19 +167,23 @@ async function start() {
   } });
   desktop.pomodoro.onState(update => voices?.timer(update, Date.now(), canSpeak()));
   let panelShown = false;
+  const diary = diaryPanel({ api, store, focus: activityFocus });
+  const settings = settingsPanel({ api, desktop, music, models, store,
+    resolution: value => stage?.setResolution(value), focus: activityFocus,
+    showTour: () => { nav.close(); chat.collapse(); tour?.replay(); },
+    updates: (root, signal) => updates.mount(root, signal),
+  });
   const nav = createPanel({
     // Sample once. Reclining with the handheld puts her much farther to the right.
     enterDuration: () => (stage?.head()?.x > innerWidth * .78 ? 520 : 400),
     panels: {
-      diary: diaryPanel({ api, store, focus: activityFocus }),
+      diary,
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck,
         onPreview: (holder, kind) => tour?.result(holder, kind) }),
       card: cardPanel({desktop,chat}),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, store }), skill: skillPanel({ api, store, onChanged: refreshSkills, onOpenTask: openSourceTask }),
-      settings: settingsPanel({ api, desktop, music, models, store, resolution: value => stage?.setResolution(value), focus: activityFocus, showTour: () => {
-        nav.close(); chat.collapse(); tour?.replay();
-      } }), resource: resourcePanel({ api, desktop, store }), resourceAdd: resourceAddPanel({ api, desktop }),
+      settings, resource: resourcePanel({ api, desktop, store }), resourceAdd: resourceAddPanel({ api, desktop }),
     },
     onChange: top => {
       document.body.classList.toggle('panel-open', !!top);
@@ -204,9 +209,8 @@ async function start() {
   $('rail-actions').innerHTML = railButton('tasks','list','任务') + railButton('skills','book','做法') + railButton('diary','diary','日记');
   $('rail-low').innerHTML = railButton('hide','eye','只看她',true) + railButton('settings','gear','设置',true);
   const rail = name => document.querySelector(`.rb[data-open="${name}"]`);
-  const markUpdate = update => mark(rail('settings'), ['available', 'ready'].includes(update?.phase), 'dot');
-  desktop.app.onUpdate(markUpdate);
-  void desktop.app.info().then(info => markUpdate(info.update)).catch(() => {});
+  const updates = updateNotice(desktop, visible => mark(rail('settings'), visible, 'dot', 'red'),
+    () => chat.hasDraft() || diary.hasDraft() || settings.hasDraft() || $('connection').open);
   function mark(button, visible, ...classes) {
     const current = button.querySelector('.' + classes[0]);
     if (!visible) current?.remove();

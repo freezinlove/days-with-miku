@@ -15,30 +15,19 @@ import { helpIcon } from './tooltips.js';
 const item = /^\s*[-*]\s+(.*\S)\s*$/;
 const remembered = text => text.split(/\r?\n/).map((line, at) => ({ at, text: item.exec(line)?.[1] })).filter(line => line.text);
 
-function renderUpdate(root, { phase, version, percent }) {
-  const status = {
-    idle: '', checking: '正在检查更新…', current: '已是最新版本', available: '发现新版本 ' + version,
-    downloading: '正在下载 ' + version + ' · ' + percent + '%', ready: version + ' 已准备好',
-    error: '暂时无法获取更新，请检查 GitHub 连接或稍后重试。',
-  };
-  const action = (key, label) => `<button class="b2" data-update="${key}">${label}</button>`;
-  const buttons = phase === 'available' ? action('download', '下载更新') + action('later', '稍后提醒') + action('skip', '跳过此版本')
-    : phase === 'ready' ? '<button class="b2" data-maintain="install">重启并更新</button>'
-    : ['checking', 'downloading'].includes(phase) ? '' : action('check', '检查更新');
-  root.innerHTML = `<small role="status" class="${phase === 'error' ? 'bad' : ''}">${esc(status[phase])}</small>
-    <div class="settings-actions">${buttons}</div>`;
-}
-
-export function settingsPanel({ api, desktop, music, models, store, focus, resolution, showTour }) {
+export function settingsPanel({ api, desktop, updates, music, models, store, focus, resolution, showTour }) {
   const pages = [['model', '模型'], ['ext', '工具与扩展'], ['miku', 'Miku'], ['me', '我']];
   if (desktop.pet.supported) pages.push(['pet','桌宠']);
   pages.push(['general','通用']);
+  let editing;
   return {
+    hasDraft: () => !!editing?.(),
     render(el, params, nav) {
       let page = pages.some(([key]) => key === params.page) ? params.page : 'model';
       el.innerHTML = header({ title: '设置', settings: true }) + `<div class="set"><nav>${pages.map(([k, n]) => `<button data-page="${k}">${n}</button>`).join('')}</nav><div class="pg"></div></div>`;
       const pg = el.querySelector('.pg');
       const drafts = new Map();
+      editing = () => drafts.size || pg.dataset.editing || pg.querySelector('.connection-form');
       let view, persona, aboutYou = '';
       const show = async next => {
         const changed = page !== next;
@@ -237,12 +226,7 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
             button.setAttribute('aria-pressed', String((button.dataset.screen === 'full') === active)));
           displayMode(info.fullScreen);
           signal.addEventListener('abort', desktop.app.onFullScreen(displayMode), { once: true });
-          if (info.update) {
-            const root = pg.querySelector('[data-release]');
-            renderUpdate(root, info.update);
-            const stop = desktop.app.onUpdate(update => renderUpdate(root, update));
-            signal.addEventListener('abort', stop, { once: true });
-          }
+          if (info.update) updates(pg.querySelector('[data-release]'), signal);
           const list = pg.querySelector('[data-playlists]'), help = pg.querySelector('[aria-label="音乐文件夹说明"]');
           const error = pg.querySelector('[data-music-error]');
           let last;
@@ -351,19 +335,16 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
             if (t.getAttribute('aria-pressed') !== 'true') await desktop.app.setFullScreen(t.dataset.screen === 'full');
             return;
           }
-          if (t.dataset.maintain || t.dataset.update) {
+          if (t.dataset.maintain) {
             const maintenance = t.dataset.maintain;
-            if (maintenance && maintenance !== 'backup' && drafts.size)
+            if (maintenance !== 'backup' && drafts.size)
               return note('请先保存或取消其他设置页里的编辑草稿。');
             t.disabled = true;
             try {
               note('', '');
-              if (maintenance) {
-                if (maintenance === 'backup') note('正在准备备份…', '');
-                const result = await desktop.app.maintain(maintenance);
-                if (current() && !result) note('', '');
-                if (result && current()) note(result, 'ok');
-              } else await desktop.app.update(t.dataset.update);
+              if (maintenance === 'backup') note('正在准备备份…', '');
+              const result = await desktop.app.maintain(maintenance);
+              if (current()) note(result || '', result ? 'ok' : '');
             } finally { t.disabled = false; }
             return;
           }
@@ -467,6 +448,7 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
         view?.abort();
         for (const draft of drafts.values()) draft.view.abort();
         drafts.clear();
+        editing = undefined;
         unsubscribe();
         el.onclick = el.oninput = el.onchange = null;
       };

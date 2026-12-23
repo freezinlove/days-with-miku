@@ -105,6 +105,13 @@ app.once('browser-window-created', async (_event, window) => {
     stage = '初见与无模型启动';
     if (await page.executeJavaScript("!document.querySelector('#ws').hidden")) throw Error('启动时不应打开设置');
     if (!window.isVisible()) window.showInactive();
+    if (process.argv.includes('--updates')) {
+      stage = '开场更新通知、下载和重启确认';
+      const { checkUpdateNotice } = await import('./check-desktop-updates.mjs');
+      await checkUpdateNotice(window, capture);
+      code = 0;
+      return;
+    }
     const welcome = process.argv.includes('--welcome');
     if (!welcome) await page.executeJavaScript("localStorage.setItem('room-tour','done');document.querySelector('#curtain[open]')?.click()");
     else {

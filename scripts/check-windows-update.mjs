@@ -15,26 +15,54 @@ app.whenReady().then(async () => {
   const version = '99.0.0', name = 'Days-with-Miku-Setup-' + version + '-x64.exe';
   const bytes = Buffer.from('local update fixture, not executable');
   const sha512 = createHash('sha512').update(bytes).digest('base64');
+  let downloads = 0;
+  let started;
+  const first = new Promise(resolve => { started = resolve; });
   const server = createServer((request, response) => {
     if (request.url.startsWith('/latest.yml')) response.end(JSON.stringify({ version, path: name, sha512,
       files: [{ url: name, sha512, size: bytes.length }] }));
-    else if (request.url === '/' + name) response.writeHead(200, { 'Content-Length': bytes.length }).end(bytes);
+    else if (request.url === '/' + name) {
+      downloads++;
+      response.writeHead(200, { 'Content-Length': bytes.length });
+      if (downloads === 1) {
+        response.write(bytes.subarray(0, 1));
+        started();
+        setTimeout(() => response.end(bytes.subarray(1)), 1000).unref();
+      } else response.end(bytes);
+    }
     else response.writeHead(404).end();
   });
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const client = new updater.NsisUpdater();
-    client.forceDevUpdateConfig = true;
-    client.disableDifferentialDownload = true;
     const config = join(profile, 'dev-app-update.yml');
     writeFileSync(config, 'provider: generic\nurl: http://127.0.0.1:' + server.address().port + '/\nupdaterCacheDirName: cache\n');
-    client.updateConfigPath = config;
-    const updates = releaseUpdates(client, () => ({}), () => {}, () => {});
+    const cacheDir = join(profile, 'cache');
+    function start() {
+      const client = new updater.NsisUpdater();
+      client.forceDevUpdateConfig = true;
+      client.disableDifferentialDownload = true;
+      client.updateConfigPath = config;
+      return releaseUpdates(client, () => ({}), () => {}, () => {}, {
+        cacheDir, launch: () => assert.fail('Must not execute a fixture'),
+      });
+    }
+    const updates = start();
     assert.equal((await updates.action('check')).phase, 'available');
-    assert.equal((await updates.action('download')).phase, 'ready');
-    await assert.rejects(updates.install(async () => { throw Error('busy'); }), /busy/);
+    const interrupted = updates.action('download', version);
+    await Promise.race([first, interrupted]);
+    await updates.action('cancel', version);
+    assert.equal((await interrupted).phase, 'available');
+    assert.equal((await updates.action('download', version)).phase, 'ready');
+    assert.equal(await updates.install(version, async () => false), false);
     assert.equal(updates.get().phase, 'ready');
-    console.log('NSIS 更新器通过：本地清单、手动下载、校验、忙时拒绝安装。');
+    writeFileSync(join(cacheDir, 'pending', name), 'damaged');
+    await updates.install(version, () => assert.fail('corrupt file must not stop the backend'));
+    assert.equal(updates.get().phase, 'available');
+    assert.equal((await updates.action('download', version)).phase, 'ready');
+    assert.equal(downloads, 3, 'corrupt in-session cached installer must be downloaded again');
+    assert.equal((await start().action('check')).phase, 'ready');
+    assert.equal(downloads, 3, 'reuse a validated installer on relaunch');
+    console.log('NSIS 更新器通过：取消及重试、忙时推迟、校验、损坏重下、跨启动复用。');
     app.exit(0);
   } catch (error) {
     console.error(error);
