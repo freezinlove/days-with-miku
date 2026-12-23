@@ -188,6 +188,10 @@ app.once('browser-window-created', async (_event, window) => {
       };
       try {
         assert.ok(tray && trayMenu);
+        assert.equal(!!trayMenu.getMenuItemById('pet-enabled'), process.platform === 'win32');
+        const reopen = () => process.platform === 'darwin'
+          ? trayMenu.items.find(item => item.label === '打开 Days with Miku').click()
+          : tray.emit('click');
         const quit = trayMenu.items.find(item => item.label === '退出');
         if (process.argv.includes('--no-tray')) {
           tray.destroy();
@@ -204,7 +208,7 @@ app.once('browser-window-created', async (_event, window) => {
           page.forcefullyCrashRenderer();
           await gone;
           const loaded = new Promise(resolve => page.once('did-finish-load', resolve));
-          tray.emit('click');
+          reopen();
           await loaded;
           while (!await page.executeJavaScript("!!window.mikuCheck?.scene()?.ready")) {
             if (Date.now() > deadline) throw Error('托盘无法恢复渲染进程');
@@ -212,7 +216,7 @@ app.once('browser-window-created', async (_event, window) => {
           }
           assert.equal((await request(home, '/health')).pid, pid);
         }
-        tray.emit('click');
+        reopen();
         assert.ok(window.isVisible());
         const read = js => page.executeJavaScript(js);
         const mute = trayMenu.getMenuItemById('mute-away');
@@ -225,7 +229,7 @@ app.once('browser-window-created', async (_event, window) => {
         mute.click(undefined, window);
         await until(() => read(control+'.checked && mikuCheck.audioGain()===0'));
         assert.equal(await read('miku.prefs.get().then(p=>p.muteAway)'), true);
-        tray.emit('click');
+        reopen();
         await until(() => read('document.hasFocus() && mikuCheck.audioGain()===1'));
         assert.ok(mute.checked, '前台恢复音量但保留失焦静音设置');
         await read(control+'.click()');

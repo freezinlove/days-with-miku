@@ -9,6 +9,7 @@ Miku_V4.zip
 /docs/*
 !/docs/companion-experience.md
 !/docs/usage.md
+!/docs/macos.md
 !/docs/images/
 /docs/images/*
 !/docs/images/cover.webp

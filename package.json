@@ -26,6 +26,7 @@
     "desktop:check": "electron --force-device-scale-factor=1 scripts/check-desktop.mjs",
     "perf:scene": "node scripts/scene-performance.mjs",
     "pack:win": "npm run build && node scripts/package-windows.mjs",
+    "pack:mac": "npm run build && node scripts/package-macos.mjs",
     "pack:check": "node scripts/check-windows-package.mjs",
     "desktop": "npm run build && electron desktop/main.js"
   },

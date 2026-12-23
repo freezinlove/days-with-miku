@@ -1,6 +1,6 @@
-// Windows shell. Owns the window, starts or joins the user's backend, and relays the
+// Desktop shell. Owns the window, starts or joins the user's backend, and relays the
 // product protocol to the page. The page never sees the backend token.
-import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, Tray, Notification, net, powerMonitor, protocol, session, shell } from 'electron';
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, Tray, Notification, nativeImage, net, powerMonitor, protocol, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { appendFileSync, constants, closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
@@ -42,14 +42,15 @@ function reportAudio() {
 }
 
 function setupTray(icon) {
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return;
   try {
-    tray = new Tray(icon);
+    tray = new Tray(process.platform === 'darwin'
+      ? nativeImage.createFromPath(icon).resize({ width: 18, height: 18 }) : icon);
     tray.setToolTip(app.getName());
-    tray.on('click', showWindow);
+    if (process.platform === 'win32') tray.on('click', showWindow);
     trayMenu = Menu.buildFromTemplate([
       { label: '打开 Days with Miku', click: showWindow },
-      { label:'Fufu 桌宠', submenu:[
+      ...(pet ? [{ label:'Fufu 桌宠', submenu:[
         { id:'pet-enabled', label:'启用桌宠', type:'checkbox', checked:pet.status().enabled,
           click:item=>{
             try { savePrefs({petEnabled:item.checked}); }
@@ -59,7 +60,7 @@ function setupTray(icon) {
           click:()=>pet.disableInput() },
         { label:'这次先隐藏', click:()=>pet.hide() },
         { label:'重置位置', click:()=>pet.reset() },
-      ] },
+      ] }] : []),
       { id: 'mute-away', label: '失去焦点时静音', type: 'checkbox', checked: muteAway, click: item => {
         try { savePrefs({ muteAway: item.checked }); }
         catch {
@@ -159,7 +160,7 @@ async function ensureBackend() {
   const child = spawn(process.execPath, [join(root, 'dist/server.js')], {
     detached: true, windowsHide: true, stdio: ['ignore', log, log],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', MIKU_HOME: config.dataDir,
-      ...(app.isPackaged ? { MIKU_PYTHON: join(process.resourcesPath, 'python', 'python.exe') } : {}) },
+      ...(app.isPackaged && process.platform === 'win32' ? { MIKU_PYTHON: join(process.resourcesPath, 'python', 'python.exe') } : {}) },
   });
   closeSync(log);
   child.unref();
@@ -455,7 +456,8 @@ function editMenu(window) {
 
 async function open() {
   if (mainWindow) return;
-  const icon = join(root, 'desktop', 'miku.ico');
+  const icon = join(root, 'desktop', process.platform === 'darwin' ? 'miku.png' : 'miku.ico');
+  if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(icon);
   const window = mainWindow = new BrowserWindow({
     width: 1600, height: 900, minWidth: 960, minHeight: 540, backgroundColor: '#000000', title: 'Days with Miku',
     icon,
@@ -504,7 +506,8 @@ async function open() {
     presence.toTray();
     if (!prefs().trayHint && Notification.isSupported()) {
       try {
-        const hint = new Notification({ title: app.getName(), body: '仍在后台运行。可从系统托盘打开或退出。', silent: true });
+        const body = process.platform === 'darwin' ? '仍在后台运行。可从菜单栏打开或退出。' : '仍在后台运行。可从系统托盘打开或退出。';
+        const hint = new Notification({ title: app.getName(), body, silent: true });
         hint.on('click', showWindow);
         hint.show();
         savePrefs({ trayHint: true });

@@ -41,6 +41,10 @@ Miku 作为**主 Agent**，负责规划任务和核对结果。多个**子 Agent
 2. 双击下载好的文件，按提示安装。
 3. 打开 Days with Miku，在 **设置 → 模型** 里[添加模型服务](#配置模型)，就可以和 Miku 聊天了。
 
+### macOS 实验版
+
+在 Mac 上从源码启动、制作本机安装包和验证签名，见 [macOS 构建说明](docs/macos.md)。
+
 ### 从源码启动
 
 在 Windows 上安装 [Node.js 24 或更高版本](https://nodejs.org/) 和 [Git](https://git-scm.com/) 后，在 PowerShell 里运行以下命令即可启动。
