@@ -1,4 +1,5 @@
 const releases = 'https://github.com/freezinlove/days-with-miku/releases/latest';
+const mirror = 'https://cnb.cool/freezinlove/days-with-miku/-/releases/tag/stable';
 
 export function updateNotice(desktop, mark, hasDraft) {
   const notice = document.getElementById('update-notice');
@@ -87,7 +88,7 @@ export function updateNotice(desktop, mark, hasDraft) {
   }
   const perform = () => void run({ available: 'download', downloading: 'cancel', ready: 'install', error: 'check' }[state.phase]);
   primary.onclick = perform;
-  manual.onclick = () => void desktop.shell.open(releases);
+  manual.onclick = () => void desktop.shell.open(state?.mirror ? mirror : releases);
   notice.querySelector('[data-dismiss]').onclick = () => {
     restart = undefined;
     dismissed = state.version;

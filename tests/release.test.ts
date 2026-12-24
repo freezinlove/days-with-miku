@@ -141,17 +141,22 @@ function fixtureUpdate() {
   const sha512 = createHash('sha512').update('fixture').digest('base64');
   const info = (version:string) => ({ version, files:[{url:'Days-with-Miku-Setup-'+version+'-x64.exe', sha512}] });
   const calls:string[] = [];
-  const client = Object.assign(new EventEmitter(), {
+  const makeClient = (name = '') => Object.assign(new EventEmitter(), {
     currentVersion:{version:'0.1.0'}, latest:info('0.2.0'), offline:false,
+    httpExecutor: { addErrorAndTimeoutHandlers(_request: EventEmitter, _reject: (e:Error)=>void) {} },
     autoDownload:true, autoInstallOnAppQuit:true,
     async checkForUpdates() {
-      calls.push('check');
+      calls.push(name+'check');
       if (this.offline) throw Error('offline');
       return {isUpdateAvailable:this.currentVersion.version !== this.latest.version, updateInfo:this.latest,
-        cancellationToken:{cancelled:false,cancel(){this.cancelled=true;}}};
+        cancellationToken:new class extends EventEmitter {
+          cancelled = false;
+          cancel(){ this.cancelled=true; this.emit('cancel'); }
+          onCancel(fn:()=>void){ this.once('cancel',fn); }
+        }()};
     },
     async downloadUpdate(token:{cancelled:boolean}) {
-      calls.push('download');
+      calls.push(name+'download');
       await new Promise(resolve=>setImmediate(resolve));
       if (token.cancelled) throw Error('cancelled');
       const path = join(pending,this.latest.files[0]!.url);
@@ -159,15 +164,220 @@ function fixtureUpdate() {
       return [path];
     },
   });
-  const start = (fail = false) => releaseUpdates(client,()=>prefs,(value:object)=>Object.assign(prefs,value),()=>{},
-    {cacheDir,launch:async (file:string)=>{
+  const client = makeClient();
+  const start = (fail = false, mirror?: () => typeof client) => releaseUpdates(client.currentVersion.version,()=>prefs,(value:object)=>Object.assign(prefs,value),()=>{},
+    {cacheDir,github:()=>client,mirror,launch:async (file:string)=>{
       assert.equal(readFileSync(file,'utf8'),'fixture');
       assert.equal(prefs.pendingUpdate,client.latest.version);
       calls.push('launch');
       if(fail) throw Error('fixture denied');
     }});
-  return {tmp,cacheDir,pending,prefs,calls,client,start,info};
+  return {tmp,cacheDir,pending,prefs,calls,client,start,info,makeClient};
 }
+
+test('GitHub is authoritative, CNB is used only on failure and cannot replace a known file', async () => {
+  const {tmp,client,makeClient,start,info,calls} = fixtureUpdate();
+  const mirror = makeClient('mirror-'), updates = start(false, () => mirror);
+  try {
+    client.latest = info('0.1.0');
+    assert.equal((await updates.action('check')).phase, 'current');
+    client.latest = info('0.2.0');
+    assert.equal((await updates.action('check')).version, '0.2.0');
+    assert.deepEqual(calls.splice(0), ['check','check']);
+    client.offline = true;
+    assert.equal((await updates.action('check')).mirror, true);
+    assert.equal((await updates.action('download','0.2.0')).phase, 'ready');
+    assert.deepEqual(calls.splice(0), ['check','mirror-check','mirror-download']);
+    mirror.latest = info('0.1.0');
+    assert.equal((await updates.action('check')).phase, 'ready');
+    client.offline = false;
+    client.latest = info('0.2.1');
+    assert.equal((await updates.action('check')).version, '0.2.1');
+    assert.equal(updates.get().mirror, undefined);
+    client.offline = true;
+    mirror.latest = info('0.2.1');
+    mirror.latest.files[0]!.sha512 = createHash('sha512').update('different').digest('base64');
+    assert.ok((await updates.action('check')).error);
+    assert.equal(updates.get().mirror, undefined);
+  } finally { tmp.cleanup(); }
+});
+
+test('late GitHub response cannot redirect the subsequent CNB download', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {tmp,client,makeClient,start,calls} = fixtureUpdate();
+  const mirror = makeClient('mirror-'), updates = start(false, () => mirror);
+  const check = client.checkForUpdates.bind(client);
+  let resume!: () => void;
+  client.checkForUpdates = async () => { await new Promise<void>(done => { resume=done; }); return check(); };
+  try {
+    const pending = updates.action('check');
+    t.mock.timers.tick(5000);
+    assert.equal((await pending).version, '0.2.0');
+    resume();
+    assert.equal((await updates.action('download','0.2.0')).phase, 'ready');
+    assert.ok(calls.includes('mirror-download') && !calls.includes('download'));
+  } finally { t.mock.timers.reset(); tmp.cleanup(); }
+});
+
+test('download retries only once on network errors and only for identical files', async () => {
+  const {tmp,makeClient,start,client,info,calls} = fixtureUpdate();
+  const mirror = makeClient('mirror-'), updates = start(false, () => mirror);
+  let code = 'ENOSPC';
+  client.downloadUpdate = async () => { throw Object.assign(Error(code), {code}); };
+  try {
+    const v='0.2.0';
+    await updates.action('check');
+    assert.match((await updates.action('download',v)).error!, /磁盘/);
+    code='ERR_CHECKSUM_MISMATCH';
+    assert.match((await updates.action('download',v)).error!, /校验/);
+    code='ECONNRESET';
+    mirror.latest=info('0.2.1');
+    assert.equal((await updates.action('download',v)).phase,'available');
+    mirror.latest=info(v);
+    mirror.latest.files[0]!.sha512=createHash('sha512').update('other').digest('base64');
+    assert.equal((await updates.action('download',v)).phase,'available');
+    assert.deepEqual(calls,['check','check','check','mirror-check','check','mirror-check']);
+    mirror.latest=info(v);
+    assert.equal((await updates.action('download',v)).phase,'ready');
+    assert.equal(calls.filter(c=>c==='mirror-download').length,1);
+  } finally { tmp.cleanup(); }
+});
+
+test('a stale CNB feed after restart cannot remove or authorize an unverified later installer', async () => {
+  const {tmp,client,makeClient,start,info,calls,pending} = fixtureUpdate();
+  const mirror = makeClient('mirror-'), version = '0.3.0';
+  const file = join(pending, info(version).files[0]!.url);
+  try {
+    client.latest = info(version);
+    const first = start(false, () => mirror);
+    await first.action('check');
+    assert.equal((await first.action('download', version)).phase, 'ready');
+    writeFileSync(join(pending,'update-info.json'),'cached metadata');
+    client.offline = true;
+    const after = start(false, () => mirror);
+    for (const stale of ['0.1.0', '0.2.0']) {
+      mirror.latest = info(stale);
+      assert.equal((await after.action('check')).phase, 'error');
+      assert.equal(readFileSync(file,'utf8'), 'fixture');
+      assert.ok(existsSync(join(pending,'update-info.json')));
+      await assert.rejects(after.install(version, async () => assert.fail('unverified')), /请先下载/);
+    }
+    mirror.latest = info(version);
+    assert.equal((await after.action('check')).phase, 'ready');
+    assert.equal(calls.filter(c => c.endsWith('download')).length, 1);
+    client.offline = false;
+    client.latest = info('0.4.0');
+    assert.equal((await after.action('check')).version, '0.4.0');
+    assert.ok(!existsSync(file));
+  } finally { tmp.cleanup(); }
+});
+
+test('manual retries start at GitHub, never reuse a failed probe or download a different release', async () => {
+  const {tmp,client,makeClient,start,info,calls} = fixtureUpdate();
+  const mirror = makeClient('mirror-'), updates = start(false, () => mirror);
+  mirror.downloadUpdate = async () => { calls.push('mirror-download'); throw Error('net::ERR_EMPTY_RESPONSE'); };
+  try {
+    client.offline = true;
+    const v='0.2.0';
+    await updates.action('check');
+    await updates.action('download',v);
+    assert.deepEqual(calls.splice(0), ['check','mirror-check','mirror-download']);
+    mirror.offline = true;
+    assert.ok((await updates.action('download',v)).error);
+    assert.deepEqual(calls.splice(0), ['check','mirror-check']);
+    client.offline = false;
+    client.latest = info('0.3.0');
+    assert.equal((await updates.action('download',v)).version, '0.3.0');
+    assert.deepEqual(calls.splice(0), ['check']);
+    assert.equal((await updates.action('download','0.3.0')).phase, 'ready');
+    assert.deepEqual(calls, ['download']);
+  } finally { tmp.cleanup(); }
+});
+
+test('manual retry uses GitHub again when both transfers failed for the same version', async () => {
+  const {tmp,client,makeClient,start,calls} = fixtureUpdate();
+  const mirror = makeClient('mirror-'), updates = start(false, () => mirror);
+  const download = client.downloadUpdate;
+  try {
+    client.downloadUpdate = mirror.downloadUpdate = async () => { throw Error('net::ERR_EMPTY_RESPONSE'); };
+    await updates.action('check');
+    const failed = await updates.action('download', '0.2.0');
+    assert.equal(failed.phase, 'available');
+    assert.equal(failed.mirror, true);
+    assert.deepEqual(calls.splice(0), ['check','mirror-check']);
+    client.downloadUpdate = download;
+    const next = await updates.action('download', '0.2.0');
+    assert.deepEqual(calls, ['check','download']);
+    assert.equal(next.phase, 'ready');
+    assert.equal(next.mirror, undefined);
+  } finally { tmp.cleanup(); }
+});
+
+test('GitHub empty response and server abort can fall back, unknown and local failures cannot', async () => {
+  const {tmp,client,makeClient,start,info,calls} = fixtureUpdate();
+  const mirror = makeClient('mirror-'), updates = start(false, () => mirror);
+  try {
+    for (const [i, message] of ['unknown','EACCES','net::ERR_EMPTY_RESPONSE','Request has been aborted by the server'].entries()) {
+      const version = '0.2.' + i;
+      client.latest = mirror.latest = info(version);
+      client.downloadUpdate = async () => { throw Error(message); };
+      await updates.action('check');
+      const result = await updates.action('download', version);
+      assert.equal(result.phase, i < 2 ? 'available' : 'ready', message);
+      assert.deepEqual(calls.splice(0), i < 2 ? ['check'] : ['check','mirror-check','mirror-download']);
+    }
+  } finally { tmp.cleanup(); }
+});
+
+test('cancelling during a mirror recheck prevents the second transfer', async () => {
+  const {tmp,client,makeClient,start,calls} = fixtureUpdate();
+  const mirror = makeClient('mirror-'), updates = start(false, () => mirror);
+  const check = mirror.checkForUpdates.bind(mirror);
+  let resume!: () => void;
+  mirror.checkForUpdates = async () => { await new Promise<void>(done => { resume=done; }); return check(); };
+  client.downloadUpdate = async () => { throw Error('net::ERR_CONNECTION_RESET'); };
+  try {
+    await updates.action('check');
+    const pending = updates.action('download', '0.2.0');
+    await until(() => !!resume);
+    await updates.action('cancel', '0.2.0');
+    resume();
+    const state = await pending;
+    assert.equal(state.phase, 'available');
+    assert.equal(state.error, undefined);
+    assert.ok(!calls.includes('mirror-download'));
+  } finally { tmp.cleanup(); }
+});
+
+test('slow transfers keep their source, a stalled download stops before switching', { timeout: 5000 }, async t => {
+  const {tmp,client,makeClient,start,calls} = fixtureUpdate();
+  const mirror = makeClient('mirror-'), updates = start(false, () => mirror);
+  try {
+    const version = '0.2.0';
+    await updates.action('check');
+    t.mock.timers.enable({ apis:['setTimeout', 'Date'], now:Date.now() });
+    const request = Object.assign(new EventEmitter(), { abort(){ calls.push('stop'); } });
+    const response = new EventEmitter();
+    let finish!: () => void;
+    client.downloadUpdate = () => new Promise((_, reject) => {
+      client.httpExecutor.addErrorAndTimeoutHandlers(request, error => { finish = () => reject(error); });
+      request.emit('close'); // Electron closes the request body before receiving the response.
+      request.emit('response', response);
+    });
+    const pending = updates.action('download', version);
+    for (let i=1; i<=4; i++) {
+      t.mock.timers.tick(15_000);
+      response.emit('data', Buffer.from([i]));
+    }
+    assert.deepEqual(calls, ['check']);
+    t.mock.timers.tick(30_000);
+    assert.deepEqual(calls, ['check','stop']);
+    finish();
+    assert.equal((await pending).phase, 'ready');
+    assert.deepEqual(calls, ['check','stop','mirror-check','mirror-download']);
+    assert.equal(client.listenerCount('download-progress'), 0);
+  } finally { t.mock.timers.reset(); tmp.cleanup(); }
+});
 
 test('updates reuse valid bytes, evict damaged bytes before stopping and persist the handoff',async()=>{
   const {tmp,cacheDir,pending,prefs,calls,client,start}=fixtureUpdate();
@@ -176,9 +386,9 @@ test('updates reuse valid bytes, evict damaged bytes before stopping and persist
     writeFileSync(join(cacheDir,'installer.exe'),'delta base');
     writeFileSync(join(pending,'unrelated.txt'),'leave alone');
     const a=start();
+    assert.equal((await a.action('check')).phase,'available');
     assert.equal(client.autoInstallOnAppQuit,false);
     assert.equal(client.autoDownload,false);
-    assert.equal((await a.action('check')).phase,'available');
     assert.equal((await a.action('download',v)).phase,'ready');
     const b=start(true);
     assert.equal((await b.action('check')).phase,'ready');
