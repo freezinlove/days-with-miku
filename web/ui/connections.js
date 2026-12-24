@@ -492,7 +492,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       const oauth = p.methods?.includes('oauth');
       const method = oauth ? (p.methods.includes('api_key') ? 'API/账号登录' : '账号登录')
         : kind === 'relay' || p.methods?.includes('api_key') ? 'API' : '外部凭据';
-      const status = p.configured
+      const status = p.preferAccount && p.sharedAuth !== 'oauth' ? '<span>需要登录</span>' : p.configured
         ? `<span class="provider-configured" role="img" aria-label="已配置" title="已配置">${icon('check')}</span>`
         : `<span>${method}</span>`;
       return `<button type="button" data-${kind}="${esc(p.id)}"><strong title="${esc(p.originalName ?? p.name)}">${esc(p.name)}</strong>${status}${icon('back')}</button>`;

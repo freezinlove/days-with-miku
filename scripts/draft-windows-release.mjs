@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { cleanHead, receipt } from './release-source.mjs';
 import { mirrorUrl } from '../desktop/updates.js';
 
 // Only upload the four locally verified assets, never the entire build directory.
@@ -15,7 +16,15 @@ const checkMirror = process.argv.length === 3 && process.argv[2] === '--check-mi
 const manifest = parse(readFileSync(files[2], 'utf8'));
 if (manifest.version !== version || manifest.files?.length !== 1 || manifest.files[0].url !== installer)
   throw Error('更新清单与本地版本不匹配');
-const sums = readFileSync(files[3], 'utf8').trim().split(/\r?\n/);
+const contents = readFileSync(files[3], 'utf8');
+if (!checkMirror) {
+  const path = 'release/build.json';
+  const saved = existsSync(path) && JSON.parse(readFileSync(path, 'utf8'));
+  const head = cleanHead();
+  if (!head || saved.commit !== head || saved.checksums !== receipt(head, contents).checksums)
+    throw Error('安装包缺少当前提交的构建记录或校验清单不一致，请在干净的工作区重新运行 npm run pack:win。');
+}
+const sums = contents.trim().split(/\r?\n/);
 if (sums.length !== 3) throw Error('校验清单应包含三个文件');
 for (const [i, file] of files.slice(0, 3).entries()) {
   const hash = createHash('sha256');

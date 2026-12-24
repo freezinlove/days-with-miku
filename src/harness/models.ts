@@ -219,4 +219,14 @@ export async function registerConnections(runtime: ModelRuntime, config: AppConf
     } else if (settings.overrides.length || route && newModels.length)
       runtime.registerProvider(provider, { ...runtime.getRegisteredProviderConfig(provider), models });
   }
+  // A missing OAuth credential otherwise lets Pi resolve an ambient API key.
+  // Keep the login methods available, but disable key resolution for this runtime.
+  for (const [id, settings] of Object.entries(book.presets ?? {})) {
+    if (!settings.preferAccount || relays.has(id)) continue;
+    const provider = runtime.getProvider(id);
+    if (!provider?.auth.apiKey) continue;
+    runtime.registerNativeProvider({ ...provider, auth: { ...provider.auth, apiKey: {
+      ...provider.auth.apiKey, check: async () => undefined, resolve: async () => undefined,
+    } } });
+  }
 }

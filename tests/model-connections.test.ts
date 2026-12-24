@@ -635,6 +635,34 @@ test('removal protects the active model and a queued turn on the newly chosen pr
   } finally { await app.close(); tmp.cleanup(); }
 });
 
+test('an explicit account preference never falls through to an ambient or shared key after logout', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state')), id = 'openrouter';
+  const path = join(tmp.dir('state/pi'),'auth.json');
+  const old = process.env.OPENROUTER_API_KEY;
+  process.env.OPENROUTER_API_KEY = 'fixture-env';
+  const models = await runtime(config);
+  try {
+    const model = models.getModels(id)[0]!;
+    assert.equal((await models.getAuth(model))?.auth.apiKey, 'fixture-env');
+    await registerConnections(models, config, {connections:[],credentials:{},presets:{
+      [id]:{preferAccount:true,models:[model.id],overrides:[{id:model.id,maxTokens:512}]},
+    }});
+    assert.equal(models.getModel(id,model.id)?.maxTokens,512);
+    assert.equal(await models.getAuth(model),undefined);
+    assert.equal((await models.getAvailable()).some(m=>m.provider===id),false);
+    writeFileSync(path,JSON.stringify({[id]:{type:'oauth',access:'fixture-account',refresh:'',expires:Number.MAX_SAFE_INTEGER}}));
+    assert.equal((await models.getAuth(model))?.auth.apiKey,'fixture-account');
+    await models.logout(id);
+    assert.equal(await models.getAuth(model),undefined);
+    writeFileSync(path,JSON.stringify({[id]:{type:'api_key',key:'fixture-shared'}}));
+    assert.equal(await models.getAuth(model),undefined);
+    assert.ok(models.getProvider(id)?.auth.oauth);
+  } finally {
+    if (old === undefined) delete process.env.OPENROUTER_API_KEY; else process.env.OPENROUTER_API_KEY = old;
+    await models.dispose(); tmp.cleanup();
+  }
+});
+
 test('dual authentication tests the chosen mode before saving and keeps the previous key', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), provider = 'openrouter';
   const factory: ExecutionFactory = new ControlledFactory();

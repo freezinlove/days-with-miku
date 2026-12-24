@@ -366,6 +366,8 @@ export class PiSessionFactory implements ExecutionFactory {
       const model = runtime.getModel(selection.provider, selection.id);
       if (!model) throw Error('模型不存在，请检查模型 ID 或重新选择模型');
       const auth = (await runtime.getAuth(model, { signal }))?.auth;
+      if (!auth && (candidate?.book ?? readBook(this.config)).presets?.[selection.provider]?.preferAccount)
+        throw Error('账号登录已失效，请重新登录或切换到 API Key。');
       if (auth?.apiKey) secrets.push(auth.apiKey);
       for (const [header, value] of Object.entries(auth?.headers ?? {})) {
         if (/(?:key|token|secret|auth|cookie)/i.test(header) && value) secrets.push(value);
@@ -412,6 +414,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const stored = await (await piCredentials(resolve(this.config.dataDir, 'pi', 'auth.json'))).list();
     const credentials = new Map(stored.map(({ providerId, type }) => [providerId, type]));
     const available = new Set(runtime.getAvailableSnapshot().map(m => m.provider));
+    const { presets } = readBook(this.config);
     return (this.presets.get(runtime) ?? []).map((p): ModelPreset => {
       const status = runtime.getProviderAuthStatus(p.id);
       const external = status.source === 'environment' ? 'environment'
@@ -424,7 +427,9 @@ export class PiSessionFactory implements ExecutionFactory {
         const model = runtime.getModel(provider, id);
         if (model) models = [...models, { id, name: model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens }];
       }
-      return { ...p, models, authenticated: status.configured || available.has(p.id), sharedAuth: credentials.get(p.id), external };
+      const sharedAuth = credentials.get(p.id);
+      const authenticated = presets?.[p.id]?.preferAccount ? sharedAuth === 'oauth' : status.configured || available.has(p.id);
+      return { ...p, models, authenticated, sharedAuth, external };
     });
   }
 

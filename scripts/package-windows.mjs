@@ -6,11 +6,13 @@ import { build, Platform, Arch } from 'electron-builder';
 import { buildBlockMap } from 'app-builder-lib/out/targets/blockmap/blockmap.js';
 import ts from 'typescript';
 import { parse, stringify } from 'yaml';
+import { cleanHead, receipt } from './release-source.mjs';
 import { sceneAssets } from './scene-assets.mjs';
 
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('需要 Windows x64 构建环境');
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('仅支持稳定版版本号');
+const commit = cleanHead();
 const bundle = basename(await sceneAssets());
 const cache = resolve('.build-cache');
 mkdirSync(cache, { recursive: true });
@@ -109,5 +111,8 @@ if (!unpacked) {
     if (name === file && sha512.digest('base64') !== manifest.files[0].sha512) throw Error('安装包校验失败');
     checks.push(sha256.digest('hex') + '  ' + name);
   }
-  writeFileSync('release/SHA256SUMS.txt', checks.join('\n') + '\n');
+  const sums = checks.join('\n') + '\n';
+  writeFileSync('release/SHA256SUMS.txt', sums);
+  const source = commit && commit === cleanHead() ? commit : null;
+  writeFileSync('release/build.json', JSON.stringify(receipt(source, sums)));
 }

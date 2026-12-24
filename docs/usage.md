@@ -35,7 +35,7 @@ GitHub 托管代码和发行文件。推送分支、创建 PR 或推送标签都
 1. 开发者在 Windows x64 上安装 Visual Studio 的「使用 C++ 的桌面开发」工具（含 x86 编译器和 Windows SDK）。编译器仅用于构建 NSIS 安装界面，用户不需要安装。
 2. 同步更新 package.json 和锁文件版本，在本机运行 `npm ci`、`npm run check`、`npm run build`、`npm run test:all` 和 `npm run scene:check`。
 3. 本机运行 `npm run pack:win`、`npm run pack:check`，再用 `npm run desktop:check -- --settings --unpacked` 验收打包界面，用 `./node_modules/.bin/electron.cmd scripts/check-windows-update.mjs` 检查更新。安装和卸载脚本 `scripts/check-windows-install.ps1` 仅在本机干净的 Windows Sandbox 中运行，避免覆盖日常安装。
-4. 运行 `npm run release:draft -- --dry-run` 核对本地版本、更新清单和校验和。验收通过后，将对应提交的 `vX.Y.Z` 标签推送到 GitHub。用已登录的 GitHub CLI 运行 `npm run release:draft`，只把 `release/` 下对应的安装包、`.blockmap`、`latest.yml` 和 `SHA256SUMS.txt` 上传到发行草稿。确认版本和附件后手动发布，客户端才可发现更新。不要将私有仓库令牌写进客户端。
+4. 运行 `npm run release:draft -- --dry-run` 核对本地版本、更新清单和校验和。打正式包前提交改动并保持工作区干净。`release/build.json` 在本机记录构建提交和校验清单摘要，不上传。验收通过后，将对应提交的 `vX.Y.Z` 标签推送到 GitHub。用已登录的 GitHub CLI 运行 `npm run release:draft`，只把 `release/` 下对应的安装包、`.blockmap`、`latest.yml` 和 `SHA256SUMS.txt` 上传到发行草稿。确认版本和附件后手动发布，客户端才可发现更新。不要将私有仓库令牌写进客户端。
 5. 从 0.2.0 起，在 [CNB 发行页](https://cnb.cool/freezinlove/days-with-miku/-/releases) 使用固定标签 `stable`。若发行页尚未创建，选择已有的 `stable` 标签。后续版本沿用这个发行页，更改标题与说明。仅手动上传与 GitHub 同一批次的 Windows 文件，不同步源码。先传有版本号的 `.exe` 和同名 `.exe.blockmap`，确认完成后再替换 `latest.yml`。旧版差分文件可保留供跨版更新。为避免影响下载，先确认新版本可用，再清理旧安装包。
 6. 运行 `npm run release:check-mirror`，匿名验证 CNB 单区间下载并逐个读取三个远端文件，与本地校验和对比。此操作会消耗约一个完整安装包的下载流量，不会保存、上传或运行安装包。若校验失败，核对附件名称、上传状态和缓存，修正后重新验证。两个平台均有分发权限，妥善保护各自的账号。文件校验防止损坏，无法替代发行者签名。
 
@@ -64,7 +64,7 @@ init 只在配置不存在时创建数据目录下的 config.json，并显示实
 
 - 首次聊天向导只选一个模型，选中后列表自动收起。设置页支持多选，勾选后可点「仅看已选」核对，再点「确定」收起。误点「清空已选」后，可在重新选择前点「撤销清空」。点击已选模型可重新展开。「确定」只确认当前选择，点「测试并保存」或「仅保存」才会写入配置。
 - 登录时会打开系统浏览器。若没有跳转，点「重新打开浏览器」。Codex 和 Radius 也可以选择设备码登录，GitHub Copilot 企业用户可单独填写企业域名。完成授权后回到应用选择模型。
-- 同时支持两种连接方式的服务商可以在「API Key」和「账号登录」之间切换。保存后使用选中方式，应用单独保存的 Key 会保留。切换账号时，浏览器授权成功会立即更新 Pi 共享账号，取消表单不会撤销授权。
+- 同时支持两种连接方式的服务商可以在「API Key」和「账号登录」之间切换。保存后使用选中方式，应用单独保存的 Key 会保留。明确选用账号登录后，如果授权被移除，需要重新登录或主动切回 API Key，应用不会自动改用环境变量中的密钥。切换账号时，浏览器授权成功会立即更新 Pi 共享账号，取消表单不会撤销授权。
 - OpenAI 支持 API Key 或 ChatGPT 登录，OpenAI Codex 是单独的账号登录入口。Anthropic 请使用 API Key。仅通过账号登录时，请从预设中选择模型。登录完成后仍需测试所选模型，账号实际权限由服务商决定。
 - 千问 Token Plan 按个人版、团队版和国内、国际地区选择。智谱 Coding 的国内入口对应智谱开放平台，国际入口对应 Z.AI。
 - 小米 MiMo 按量付费使用普通 API Key。订阅 Token Plan 时，按照套餐密钥对应的区域选择国内、新加坡（SGP）或阿姆斯特丹（AMS）。
