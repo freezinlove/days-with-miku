@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { VERSION } from '@earendil-works/pi-coding-agent';
 import { companionRole, companionTools, loadCompanionPrompt } from '../src/companion/index.js';
@@ -59,9 +60,37 @@ test('wire requests preserve the companion persona and worker instructions witho
     for (const { tools } of [main, worker]) {
       assert.equal(tools.filter(t => t === 'powershell' || t === 'bash').length, 1);
     }
+    for (const { system } of [main, worker]) {
+      assert.equal(system.match(/<model>/g)?.length, 1);
+      assert.match(system, /<model>\nYou are powered by the model fixture \(provider: fixture\)\.\n<\/model>/);
+    }
     const commands = (names: string[]) => names.filter(t => !['powershell','bash'].includes(t));
     assert.deepEqual(commands(main.tools), [...shared, 'task_start','task_send','task_stop','task_status',
       'task_schedule','chat_search','arcade_scores','skill_review'].sort());
     assert.deepEqual(commands(worker.tools), [...shared, 'skills_list','skill_view','skill_manage','work_deliver'].sort());
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+        '### Pi ' + VERSION + ' 离线请求检查', '',
+        '人格、职责、模型身份与 Worker 分工断言通过。', '',
+        '- Miku · ' + main.tools.join(', '),
+        '- Worker · ' + worker.tools.join(', '), '',
+      ].join('\n'));
+    }
   } finally { await work.close(); await f.close(); }
+});
+
+test('a pre-upgrade search route still loads, without editing the user configuration', async () => {
+  const f = await fixture({ defaultProjectTrust: 'never' });
+  const path = join(f.pi, 'web-search.json');
+  const original = JSON.stringify({ searchRouting: { providers: ['serper'] } });
+  writeFileSync(path, original);
+  const factory = new PiFactory(f.config, { webAccess: true });
+  try {
+    const session = await factory.open({ id: 'legacy-web', cwd: f.cwd, onEvent() {} });
+    await session.run('List local capabilities only.');
+    const search = f.requests[0]!.tools.find((tool: Packet) => tool.function.name === 'web_search');
+    assert.ok(search);
+    assert.ok(!Object.hasOwn(search.function.parameters.properties, 'objective'));
+    assert.equal(readFileSync(path, 'utf8'), original);
+  } finally { await factory.close(); await f.close(); }
 });

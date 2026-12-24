@@ -44,7 +44,14 @@ if (process.argv[3] === '--snapshot') {
     lines.push('### ' + title + '变化（' + changes.length + '）', '', ...changes.map(x => '    ' + x), '');
   }
   compare('依赖', packages(root), packages('.'), ['version']);
-  compare('模型', snapshot(root), snapshot('.'), ['api', 'baseUrl', 'auth', 'contextWindow', 'maxTokens', 'input', 'reasoning', 'thinking']);
+  const oldModels = snapshot(root), newModels = snapshot('.');
+  compare('模型', oldModels, newModels, ['api', 'baseUrl', 'auth', 'contextWindow', 'maxTokens', 'input', 'reasoning', 'thinking']);
+  const legacy = JSON.parse(readFileSync('shared/pi-legacy-models.json', 'utf8'));
+  const missing = Object.keys(oldModels).filter(key => !Object.hasOwn(newModels, key) && !Object.hasOwn(legacy, key));
+  if (missing.length) {
+    lines.push('### 待检查的旧模型 ID', '', ...missing.map(key => '    ' + key), '');
+    process.exitCode = 1;
+  }
   const summary = lines.join('\n');
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);

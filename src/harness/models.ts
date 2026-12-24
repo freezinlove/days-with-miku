@@ -133,7 +133,7 @@ export async function registerConnections(runtime: ModelRuntime, config: AppConf
   const byId = indexModels(runtime, relays);
   restoreSelections(runtime, Object.entries(book.presets ?? {}).flatMap(([provider, entry]) =>
     relays.has(provider) || book.removedPresets?.includes(provider) ? [] :
-      [...entry.models ?? [], ...entry.retired ?? []].map(id => ({ provider, id }))));
+      [...entry.models ?? [], ...entry.retired ?? [], ...entry.overrides.map(m => m.id)].map(id => ({ provider, id }))));
   const catalogModel = (api: string, id: string) => byId.get(id)?.find(model => model.api === api);
   for (const id of Object.keys(book.credentials)) {
     if (relays.has(id) || book.presets?.[id]?.cloud || !runtime.getProvider(id)) continue;
@@ -177,7 +177,13 @@ export async function registerConnections(runtime: ModelRuntime, config: AppConf
         input: override?.input ?? metadata?.input ?? ['text'], reasoning: override?.reasoning ?? metadata?.reasoning ?? false,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
     }
-    if (settings.overrides.length || route && newModels.length)
+    // Azure supplies the endpoint at authentication time. Re-registering it
+    // as a custom provider would require a URL and lose that native behavior.
+    if (settings.overrides.length && provider === 'azure' && !runtime.getRegisteredProviderConfig(provider)) {
+      const native = runtime.getProvider(provider)!;
+      runtime.registerNativeProvider({ ...native, getAllModels: () => models,
+        getModels: () => models.filter((m): m is PiModel => 'reasoning' in m) });
+    } else if (settings.overrides.length || route && newModels.length)
       runtime.registerProvider(provider, { ...runtime.getRegisteredProviderConfig(provider), models });
   }
 }

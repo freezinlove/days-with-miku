@@ -573,6 +573,13 @@ export class PiSessionFactory implements ExecutionFactory {
       : options.ref ? SessionManager.open(options.ref, sessionDir, options.cwd)
       : reviewSource ? forkSkillReview(reviewSource, sessionDir, options.cwd, routedReview)
       : SessionManager.create(options.cwd, sessionDir);
+    if (!selected && options.ref) {
+      const prior = manager.buildSessionContext().model;
+      if (prior) {
+        const selection = { provider: prior.provider, id: prior.modelId };
+        if (!modelRemoved(this.config.dataDir, selection)) restoreSelections(runtime, [selection]);
+      }
+    }
     const trustStore = new ProjectTrustStore(agentDir), resolveTrust = hasTrustRequiringProjectResources(options.cwd);
     const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: options.ownTime || resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
     const usePowerShell = configureSessionShell(settings);

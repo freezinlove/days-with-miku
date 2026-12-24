@@ -56,6 +56,20 @@ test('v0.1.0 model references resolve only on demand without changing current ro
   } finally { await models.dispose(); tmp.cleanup(); }
 });
 
+test('Azure model overrides keep the native cloud transport even for legacy IDs', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const models = await runtime(config);
+  try {
+    const id = 'gpt-4', native = models.getProvider('azure')!;
+    await registerConnections(models, config, { connections: [], credentials: {}, presets: {
+      azure: { models: [id], overrides: [{ id, contextWindow: 8192, maxTokens: 2048 }] },
+    } });
+    assert.equal(models.getModel('azure', id)?.maxTokens, 2048);
+    assert.equal(models.getModel('azure', id)?.baseUrl, '');
+    assert.equal(models.getProvider('azure')?.stream, native.stream);
+  } finally { await models.dispose(); tmp.cleanup(); }
+});
+
 test('saved presets and slot-only IDs survive a catalog change without rewriting the connection book', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state'));
   const path = bookPath(config.dataDir);

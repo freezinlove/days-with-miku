@@ -45,6 +45,9 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: npm run test:all
+      - name: Check production advisories
+        if: github.event_name != 'pull_request' || steps.scope.outputs.deps == 'true'
+        run: npm audit --omit=dev --audit-level=high
       - name: Verify Windows package and installer
         if: github.event_name != 'pull_request' || steps.scope.outputs.deps == 'true' || steps.scope.outputs.pack == 'true'
         run: |
