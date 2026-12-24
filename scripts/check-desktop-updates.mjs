@@ -87,5 +87,15 @@ export async function checkUpdateNotice(window, capture) {
   finish();
   await wait(150);
   assert.deepEqual(installs.at(-1),['install','0.2.2',false]);
+  const links = [];
+  ipcMain.removeHandler('shell:open');
+  ipcMain.handle('shell:open', (_event, url) => { links.push(url); });
+  for (const mirror of [false, true]) {
+    page.send('app:update-state', { phase: 'available', version: mirror ? '0.2.4' : '0.2.3', error: '网络中断', mirror });
+    await until(`document.querySelector('#update-notice b').textContent.includes('${mirror ? '0.2.4' : '0.2.3'}')`);
+    await click('#update-notice [data-manual]');
+  }
+  assert.deepEqual(links, ['https://github.com/freezinlove/days-with-miku/releases/latest',
+    'https://cnb.cool/freezinlove/days-with-miku/-/releases/tag/stable']);
   console.log('开场可操作、关闭后不重启、红点、新版本重提示、忙时确认和空闲一键更新通过。');
 }

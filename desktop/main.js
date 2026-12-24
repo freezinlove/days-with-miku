@@ -9,7 +9,7 @@ import { isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { closeDesktop, stopDesktop, maintain, replaceLegacyBackend, startupConfig, stopWhenIdle } from './maintenance.js';
-import { releaseUpdates } from './updates.js';
+import { mirrorUrl, releaseUpdates } from './updates.js';
 import { closePreview, openPreview, resultOpenPath, servePreview } from './preview.js';
 import { desktopPomodoro } from './pomodoro.js';
 import { desktopPresence } from './presence.js';
@@ -582,9 +582,13 @@ app.whenReady().then(async () => {
   if (app.isPackaged && process.platform === 'win32') {
     app.setAppUserModelId('freezinlove.DaysWithMiku');
     const { default: updater } = await import('electron-updater');
-    updates = releaseUpdates(updater.autoUpdater, prefs, savePrefs, state => {
+    updates = releaseUpdates(appVersion, prefs, savePrefs, state => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:update-state', state);
-    }, { cacheDir: join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'days-with-miku-updater') });
+    }, {
+      cacheDir: join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'days-with-miku-updater'),
+      github: () => new updater.NsisUpdater(),
+      mirror: () => new updater.NsisUpdater({ provider: 'generic', url: mirrorUrl, useMultipleRangeRequest: false }),
+    });
     updates.start();
   }
   // Keep Electron's development notification identity separate from the window's taskbar ID.

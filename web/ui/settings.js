@@ -481,7 +481,8 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           pg.innerHTML = `<section class="general-section"><b>版本与更新</b>
             <div class="setting-row">Days with Miku<small>${esc(info.version)}</small></div>
             ${info.update ? '<div class="general-line" data-release></div>' : ''}
-            <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku/releases/latest">更新说明${icon('ext')}</button>
+            <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku/releases/latest">GitHub 下载与更新说明${icon('ext')}</button>
+            <button class="general-link" data-url="https://cnb.cool/freezinlove/days-with-miku/-/releases/tag/stable">国内备用下载${icon('ext')}</button>
             <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku">源代码${icon('ext')}</button>
           </section>
           <section class="general-section"><b>使用引导</b>

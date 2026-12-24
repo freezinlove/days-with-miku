@@ -28,6 +28,7 @@
     "pack:win": "npm run build && node scripts/package-windows.mjs",
     "pack:check": "node scripts/check-windows-package.mjs",
     "release:draft": "node scripts/draft-windows-release.mjs",
+    "release:check-mirror": "node scripts/draft-windows-release.mjs --check-mirror",
     "desktop": "npm run build && electron desktop/main.js"
   },
   "dependencies": {
