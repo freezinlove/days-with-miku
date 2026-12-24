@@ -142,8 +142,13 @@ export async function checkArcade(window, saveShot) {
   key('r');
   await wait(200);
   await capture('ranking-saved');
+  window.focus();
+  page.focus();
+  await until(() => read('document.hasFocus()'), '排行榜键盘焦点');
   key('Escape');
   key('1');
+  // Wait for the two native key events and the resulting playlist layout.
+  await capture('playlist-before-selection');
   await clickScreen('track', 3);
   await until(() => read('mikuCheck.music().index===3'), '窄窗口点选长歌名');
   await capture('playlist-narrow');

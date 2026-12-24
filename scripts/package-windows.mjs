@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join, posix, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { build, Platform, Arch } from 'electron-builder';
 import { buildBlockMap } from 'app-builder-lib/out/targets/blockmap/blockmap.js';
 import ts from 'typescript';
@@ -11,7 +11,6 @@ import { sceneAssets } from './scene-assets.mjs';
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('需要 Windows x64 构建环境');
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('仅支持稳定版版本号');
-if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== 'v' + version) throw Error('标签与版本号不一致');
 const bundle = basename(await sceneAssets());
 const cache = resolve('.build-cache');
 mkdirSync(cache, { recursive: true });
@@ -60,17 +59,21 @@ await build({
   config: {
     appId: 'freezinlove.DaysWithMiku',
     directories: { output: 'release' },
-    electronDist: resolve('node_modules/electron/dist'),
+    // Electron 45 installs its binary lazily on a fresh machine.
+    electronDist: dirname((await import('electron')).default),
     asar: false, npmRebuild: false,
     files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/pet-input.py',
       '!node_modules/**/*.{js.map,mjs.map,cjs.map,d.ts.map,d.mts.map,d.cts.map,d.mts,d.cts}',
+      '!node_modules/pi-web-access-legacy/**/*',
       ...webModules.map(([name]) => '!node_modules/' + name + '/**/*'),
       'desktop/miku.ico', ...compiled, ...inputs,
       'web/app/attention.js', 'web/director/pet.js', 'web/pet/*.js', 'web/pet/index.html', 'web/pet/pet.css', 'web/pet/keys.json',
-      'personas/miku.md', 'shared/stickers.json', 'scripts/shell-job.py',
+      'personas/miku.md', 'shared/stickers.json', 'shared/pi-legacy-models.json', 'scripts/shell-job.py',
       'LICENSE', 'THIRD_PARTY_NOTICES.md', 'scene-assets.lock.json', ...Object.keys(assets).map(name => 'scene-assets/' + bundle + '/' + name)],
     extraResources: [
       { from: runtime, to: 'python' },
+      { from: 'node_modules/pi-web-access-legacy', to: 'app/node_modules/pi-web-access-legacy',
+        filter: ['dist/index.js', 'package.json', 'LICENSE', 'CHANGELOG.md'] },
       ...webModules.map(([name, ...files]) => ({
         from: 'node_modules/' + name, to: 'app/node_modules/' + name, filter: [...files, 'LICENSE', 'package.json'],
       })),

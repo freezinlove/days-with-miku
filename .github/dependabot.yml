@@ -1,0 +1,31 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 4
+    groups:
+      pi:
+        patterns: ['@earendil-works/pi-*']
+      maintenance:
+        patterns: ['yaml', 'papaparse', 'parse5', 'croner', 'tsx', '@napi-rs/canvas']
+        update-types: [patch]
+    # Review these together with their runtime or compiler. Keep security alerts.
+    ignore:
+      - dependency-name: 'pi-web-access-legacy'
+        update-types: ['version-update:semver-minor', 'version-update:semver-patch']
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'three'
+        update-types: ['version-update:semver-minor', 'version-update:semver-patch']
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-minor', 'version-update:semver-patch']
+      - dependency-name: 'typebox'
+        update-types: ['version-update:semver-minor', 'version-update:semver-patch']
+      - dependency-name: 'diff'
+        update-types: ['version-update:semver-minor', 'version-update:semver-patch']
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-minor']

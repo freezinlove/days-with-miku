@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import ts from 'typescript';
 import { request } from '../dist/client.js';
@@ -40,6 +41,18 @@ for (const module of ['three/examples/jsm/loaders/GLTFLoader.js', 'three/example
   'pdfjs-dist/build/pdf.worker.min.mjs', '@highlightjs/cdn-assets/es/highlight.min.js', 'papaparse/papaparse.min.js'])
   assert.ok(existsSync(join(app, 'node_modules', module)), module);
 const modules = join(app, 'node_modules');
+for (const file of ['shared/pi-legacy-models.json', 'node_modules/quickjs-wasi/quickjs.wasm',
+  'node_modules/pi-web-access/dist/index.js', 'node_modules/pi-web-access-legacy/dist/index.js'])
+  assert.ok(existsSync(join(app, file)), file);
+// Exercise both entry points using only installed files. Keep web traffic off.
+for (const name of ['pi-web-access', 'pi-web-access-legacy']) {
+  const entry = pathToFileURL(join(modules, name, 'dist/index.js')).href;
+  const version = JSON.parse(readFileSync(join(modules, name, 'package.json'), 'utf8')).version;
+  assert.equal(version, JSON.parse(readFileSync(join('node_modules', name, 'package.json'), 'utf8')).version);
+  execFileSync(executable, ['-e', `import(${JSON.stringify(entry)}).then(m => {
+    if (typeof m.default !== 'function') throw Error('Missing web extension');
+  }).catch(e => { console.error(e); process.exitCode = 1; })`], run);
+}
 for (const name of ['@fontsource/noto-sans-sc', '@highlightjs/cdn-assets', '@videojs/cdn']) {
   assert.ok(readFileSync(join(modules, name, 'LICENSE')).equals(readFileSync(join('node_modules', name, 'LICENSE'))), name);
 }

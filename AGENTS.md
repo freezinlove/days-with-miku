@@ -46,6 +46,7 @@ npm run desktop
 
 ## 验证与提交
 
+- 提交前在本机完成改动相关的测试和验收。构建、安装、升级和发布前检查也在本机执行。GitHub 用于托管、PR、依赖提醒和发行文件分发，不配置远端测试或构建工作流。
 - `npm run check` 检查类型与模块边界。单项测试可用 `node --import tsx --test tests/work.test.ts`，按改动替换文件名。`npm test` 跑基础回归，`npm run test:all` 跑完整套件。升级 Pi 时重点核对 `parity.test.ts`。
 - `npm run scene:check` 校验运行资源和动作衔接。桌面验证先执行 `npm run build`，再运行 `npm run desktop:check`。可按需追加 `-- --diary`、`-- --pomodoro`、`-- --resources` 或 `-- --companion`。
 - 核对用户可见结果和文件副作用。性能改动记录前后测量。提交说明写清验证条件、实际结果与未测项目，分开报告模拟服务和真实模型验证。

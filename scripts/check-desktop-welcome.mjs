@@ -381,10 +381,13 @@ export async function checkWelcome(window, capture) {
   const chooser = 'document.querySelector("#connection[open] .provider-chooser")';
   await until('!!' + chooser);
   assert.deepEqual(await read(`[...${chooser}.querySelectorAll('[data-native]')].filter(button => button.checkVisibility()).map(button => button.dataset.native)`),
-    ['deepseek','moonshotai-cn','qwen-token-plan-cn','qwen-token-plan-individual-cn','zai-coding-cn','minimax-cn','xiaomi','xiaomi-token-plan-cn']);
+    ['openai-codex','deepseek','moonshotai-cn','qwen-token-plan-individual-cn','zai-coding-cn','minimax-cn','anthropic','google']);
   assert.equal(await read(chooser + '.querySelectorAll("[data-relay]").length'), 2);
   assert.ok(await read('document.querySelector("#connection [data-back]").hidden'));
   await wait(300); await capture('connection');
+  await click('#connection [data-native=openai-codex]');
+  assert.ok(await read('!!document.querySelector("#connection [data-oauth]") && !document.querySelector("#connection [data-secret]")'));
+  await click('#connection [data-back]');
   await click('#connection [data-native=deepseek]');
   await click('#connection .model-directory-row');
   await wait(200);

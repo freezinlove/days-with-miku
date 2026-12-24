@@ -107,8 +107,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     modelSave = result.then(() => {}, () => {});
     return result;
   }
+  const currentProviders = () => desktopProviders(config, factory, work.desktopSelections());
   async function removal(provider: string): Promise<ConnectionRemoval> {
-    const providers = await desktopProviders(config, factory);
+    const providers = await currentProviders();
     const relay = providers.relays.find(p => p.id === provider);
     const preset = providers.native.find(p => p.id === provider && p.configured);
     const name = relay?.name ?? preset?.name;
@@ -176,7 +177,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/about-you') return json(response, 200, work.aboutYou() satisfies AboutYou);
       if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
       if (url.pathname === '/desktop-providers' || url.pathname === '/desktop-models') {
-        const providers = await desktopProviders(config, factory);
+        const providers = await currentProviders();
         if (url.pathname === '/desktop-models') return json(response, 200, await work.desktopModels(providers));
         for (const p of [...providers.native, ...providers.relays]) Object.assign(p, checks.get(p.id));
         return json(response, 200, providers);
@@ -316,7 +317,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         });
         work.connectionsChanged();
         const external = plan.external ?? (!plan.relay
-          ? (await desktopProviders(config, factory).catch(() => undefined))?.native.find(p => p.id === provider)?.external
+          ? (await currentProviders().catch(() => undefined))?.native.find(p => p.id === provider)?.external
           : undefined);
         return json(response, 200, { ok: true, external });
       }
@@ -333,7 +334,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
           }
           const provider = text(input, 'provider');
           if (accounts.snapshot().status === 'running' && accounts.snapshot().provider === provider) throw Error('请先完成或取消正在进行的登录');
-          await savePresetKey(config, factory, input as unknown as PresetSaveRequest);
+          await savePresetKey(config, factory, input as unknown as PresetSaveRequest, work.desktopSelections());
           checks.clear(provider);
           return { ok: true };
         });
@@ -341,7 +342,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, saved);
       }
       if (url.pathname === '/desktop-model') {
-        return json(response, 200, await changeModels(async () => work.selectDesktopModel(input as unknown as DesktopModelRequest, await desktopProviders(config, factory))));
+        return json(response, 200, await changeModels(async () => work.selectDesktopModel(input as unknown as DesktopModelRequest, await currentProviders())));
       }
       if (url.pathname === '/desktop-model/test' || url.pathname === '/connections/check') {
         const path = url.pathname, network = path === '/connections/check';
@@ -360,7 +361,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
           return reply(pending.result);
         }
         const result = changeModels(async () => {
-          const providers = await desktopProviders(config, factory);
+          const providers = await currentProviders();
           const relay = providers.relays.find(p => p.id === provider);
           const preset = providers.native.find(p => p.id === provider && p.configured);
           const models = relay?.models ?? preset?.models.map(m => m.id) ?? [];

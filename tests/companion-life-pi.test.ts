@@ -6,7 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { PiFactory, PiResources, type HarnessEvent } from '../src/harness/index.js';
 import { PiSessionFactory } from '../src/harness/pi.js';
-import { webAccessExtension } from '../src/harness/native.js';
+import { needsLegacyWeb, webAccessExtension } from '../src/harness/native.js';
 import { WorkService } from '../src/work/index.js';
 import { temporary, workClock } from './helpers.js';
 import { answer, fixture, type Packet } from './model-fixture.js';
@@ -20,7 +20,7 @@ const extension = [
   'export default function(pi) {',
   'for (const name of ' + JSON.stringify([...tools, 'fixture_web_tool']) + ') pi.registerTool({',
   'name, label: name, description: name, promptSnippet: "WEB_SNIPPET_" + name, promptGuidelines: ["WEB_GUIDELINE_" + name],',
-  'parameters:{type:"object",properties:{query:{type:"string"},url:{type:"string"}}},',
+  'parameters:{type:"object",properties:{query:{type:"string"},url:{type:"string"},urls:{type:"array",items:{type:"string"}}}},',
   'execute: async (_id, args) => { if (args.query === "fail") throw Error("fixture web failure"); return {content:[{type:"text",text:"WEB_READ_OK"}]}; }',
   '}); }',
 ].join('\n');
@@ -212,6 +212,22 @@ test('about-you stays read-only before and after web use and on a reused work up
   } finally { await factory.close(); await f.close(); }
 });
 
+test('removed web routes keep their old implementation unless replaced explicitly', () => {
+  assert.ok(!needsLegacyWeb({searchRouting:{providers:['exa','parallel-mcp']}}));
+  assert.ok(needsLegacyWeb({provider:'serper'}));
+  assert.ok(needsLegacyWeb({webSearch:{allowedProviders:['exa','serpapi']}}));
+  assert.ok(needsLegacyWeb({fetchRouting:{providers:['specstream']}}));
+  assert.ok(!needsLegacyWeb({provider:'serper',customSearchProviders:{serper:{}}}));
+  assert.ok(needsLegacyWeb({ provider: 'auto', search1apiApiKey: 'fixture' }));
+  assert.ok(needsLegacyWeb({ serpdiveApiKey: 'fixture' }));
+  assert.ok(needsLegacyWeb({ searchProvider: 'all' }, { SEARCH1API_KEY: 'fixture' }));
+  assert.ok(needsLegacyWeb({}, { SERPDIVE_API_KEY: 'fixture' }));
+  assert.ok(!needsLegacyWeb({ searchRouting: { providers: ['exa', 'parallel-mcp'] } }, { SEARCH1API_KEY: 'fixture' }));
+  assert.ok(!needsLegacyWeb({ provider: 'exa', search1apiApiKey: 'fixture' }));
+  assert.ok(!needsLegacyWeb({ webSearch: { allowedProviders: ['exa'] }, serpdiveApiKey: 'fixture' }));
+  assert.ok(!needsLegacyWeb({ customSearchProviders: { search1api: {} }, search1apiApiKey: 'fixture' }, {}));
+});
+
 test('Pi studio tool hooks reject disallowed file targets and block bash only after a successful web result', async t => {
   const f = await fixture({}, (_input, response) => {
     const call = steps.shift();
@@ -226,6 +242,8 @@ test('Pi studio tool hooks reject disallowed file targets and block bash only af
     { name: 'edit', args: { path: join(outside, 'out.md'), edits: [{ oldText: 'outside', newText: 'bad' }] } },
     { name: 'edit', args: { path: '../memory/self.md', edits: [{ oldText: 'outside', newText: 'bad' }] } },
     { name: 'web_search', args: { query: 'fail' } },
+    { name: 'fetch_content', args: { url: 'file:///private.pdf' } },
+    { name: 'fetch_content', args: { urls: ['https://example.test', '../private.pdf'] } },
     { name: 'bash', args: { command: 'echo cwd-proof > bash-ok.txt' } },
     { name: 'fetch_content', args: { url: 'https://example.test' } },
     { name: 'bash', args: { command: 'echo no > bash-blocked.txt' } },
@@ -245,6 +263,7 @@ test('Pi studio tool hooks reject disallowed file targets and block bash only af
     assert.equal((await own.run('fixture')).text, 'own summary');
     const results = f.requests.map(r => r.messages.at(-1)).filter(m => m.role === 'tool').map(text);
     assert.equal(results.filter(result => result.includes('只能写在 studio/')).length, 5);
+    assert.equal(results.filter(result => result.includes('只能通过 fetch_content')).length, 2);
     assert.ok(results.some(result => result.includes('读过网页后，这一次不能再用 bash')));
     assert.ok(results.some(result => result.includes('fixture web failure')));
     assert.ok(results.some(result => result.includes('WEB_READ_OK')));

@@ -829,7 +829,7 @@ body.offline #comp{opacity:.6}
   min-height:var(--choice-min);padding:var(--space-4) var(--space-6);border:1px solid var(--paper-line);border-radius:var(--radius-choice);overflow-wrap:anywhere;
   display:flex;flex-direction:column;justify-content:center;gap:var(--space-1);text-align:left;background:var(--paper-2)
 }
-.provider-choices strong{font-size:var(--text-body);font-weight:var(--weight-medium)}
+.provider-choices strong{font-size:var(--text-body);font-weight:var(--weight-medium);text-wrap:balance}
 .provider-choices span{color:var(--paper-mid);font-size:var(--text-meta);line-height:var(--leading-ui)}
 .provider-choices button:enabled:hover{background:var(--field-focus);border-color:var(--paper-mid)}
 .provider-choices button:enabled:active{background:var(--paper-selected)}

@@ -185,7 +185,7 @@ export class PiFactory implements ExecutionFactory {
     this.apiKey = readApiKey(config);
     this.catalog = new PiSessionFactory(config, this.apiKey);
   }
-  getModels(currentThinking?: string) { return this.catalog.getModels(currentThinking); }
+  getModels(currentThinking?: string, selected?: ModelSelection[]) { return this.catalog.getModels(currentThinking, selected); }
   setUsageRecorder(record: (usage: ModelUsage) => void) {
     this.recordUsage = record;
     this.catalog.setUsageRecorder(record);
@@ -222,6 +222,6 @@ export class PiFactory implements ExecutionFactory {
   readChat(ref: string) { return this.catalog.readChat(ref); }
   readEntries(ref: string, displayWorkUpdates?: boolean) { return this.catalog.readEntries(ref, displayWorkUpdates); }
   readSteps(...args: Parameters<NonNullable<ExecutionFactory['readSteps']>>) { return this.catalog.readSteps(...args); }
-  getModelPresets() { return this.catalog.getModelPresets(); }
+  getModelPresets(selected?: ModelSelection[]) { return this.catalog.getModelPresets(selected); }
   presetDirectoryKey(provider: string) { return this.catalog.presetDirectoryKey(provider); }
 }

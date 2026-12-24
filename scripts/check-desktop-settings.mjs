@@ -301,7 +301,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
           })`), name + '：最小窗口 125% 缩放不横移');
           if (name === 'model') {
             await click('[data-add-provider]');
-            await visible('[data-native=qwen-token-plan-cn]');
+            await visible('[data-native=qwen-token-plan-individual-cn]');
             assert.equal(await read("document.querySelectorAll('#ws [data-back], #ws [data-nav=back]').length"), 1);
             await shot('settings-providers-125');
             await click('#ws [data-nav=back]');

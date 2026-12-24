@@ -8,7 +8,8 @@ import { loadConfig, type AppConfig } from '../src/config.js';
 import { desktopProviders, savePresetKey, bookPath, connectionKey, discoverDraft, readBook, recordModelTest, saveConnection } from '../src/model-connections.js';
 import { ConnectionChecks } from '../src/connection-checks.js';
 import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
-import { registerConnections } from '../src/harness/models.js';
+import { configureModel, registerConnections, restoreSelections } from '../src/harness/models.js';
+import legacy from '../shared/pi-legacy-models.json' with { type: 'json' };
 import { PiSessionFactory } from '../src/harness/pi.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
@@ -31,6 +32,137 @@ function runtime(config: AppConfig) {
   return ModelRuntime.create({ authPath: join(config.dataDir, 'pi', 'auth.json'), modelsPath: join(config.dataDir, 'pi', 'models.json'),
     modelsStorePath: join(config.dataDir, 'pi', 'model-catalog.json'), allowModelNetwork: false, refreshOnCreate: false });
 }
+
+test('v0.1.0 model references resolve only on demand without changing current routes', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const models = await runtime(config);
+  try {
+    const selections = Object.keys(legacy).map(key => {
+      const slash = key.indexOf('/');
+      return { provider: key.slice(0, slash), id: key.slice(slash + 1) };
+    });
+    const before = models.getModels();
+    const example = { provider: 'openrouter', id: 'anthropic/claude-sonnet-4.5:batch' };
+    assert.ok(!models.getModel(example.provider, example.id));
+    restoreSelections(models, [example, example]);
+    assert.equal(models.getModels().length, before.length + 1);
+    restoreSelections(models, selections);
+    for (const { provider, id } of selections) {
+      const model = models.getModel(provider, id);
+      assert.ok(model, provider + '/' + id);
+      assert.ok(before.some(m => m.provider === provider && m.api === model.api && m.baseUrl === model.baseUrl));
+    }
+    for (const m of before) assert.deepEqual(models.getModel(m.provider, m.id), m);
+  } finally { await models.dispose(); tmp.cleanup(); }
+});
+
+test('Azure model overrides keep the native cloud transport even for legacy IDs', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const models = await runtime(config);
+  try {
+    const id = 'gpt-4', native = models.getProvider('azure')!;
+    await registerConnections(models, config, { connections: [], credentials: {}, presets: {
+      azure: { models: [id], overrides: [{ id, contextWindow: 8192, maxTokens: 2048 }] },
+    } });
+    assert.equal(models.getModel('azure', id)?.maxTokens, 2048);
+    assert.equal(models.getModel('azure', id)?.baseUrl, '');
+    assert.equal(models.getProvider('azure')?.stream, native.stream);
+  } finally { await models.dispose(); tmp.cleanup(); }
+});
+
+test('retired direct models keep the configured URL and their original capabilities', async t => {
+  const tmp = temporary(), dir = tmp.dir('state');
+  writeFileSync(join(dir, 'fixture-key'), 'test-only');
+  writeFileSync(bookPath(dir), JSON.stringify({ connections: [], credentials: { google: { apiKeyFile: 'fixture-key' } } }));
+  const baseUrl = 'https://fixture.invalid/gateway', hosts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    hosts.push(new URL(new Request(input, init).url).hostname);
+    return Response.json({ error: { message: 'invalid_api_key' } }, { status: 401 });
+  });
+  try {
+    for (const [original, id, api] of [
+      ['google', 'gemini-3.1-flash-lite-preview', 'google-generative-ai'],
+      ['openai', 'o3-mini', 'openai-responses'], ['anthropic', 'claude-sonnet-4-5', 'anthropic-messages'],
+    ] as const) for (const provider of [original, 'custom-' + original]) {
+      const model = { provider, model: id, api, baseUrl, apiKeyFile: 'fixture-key' };
+      const config = { ...loadConfig(dir), model };
+      const factory = new PiFactory(config);
+      try {
+        assert.deepEqual(await factory.modelEndpoint({ provider, id }), { baseUrl, api });
+        const preset = legacy[(original + '/' + id) as keyof typeof legacy];
+        const models = await runtime(config);
+        try {
+          configureModel(models, model);
+          await registerConnections(models, config);
+          const registered = models.getModel(provider, id)!;
+          for (const field of ['contextWindow', 'maxTokens', 'reasoning', 'input'] as const)
+            assert.deepEqual(registered[field], preset[field], provider + '/' + field);
+        } finally { await models.dispose(); }
+        await assert.rejects(factory.testModel({ provider, id }), /401|invalid_api_key/);
+        assert.deepEqual(hosts.splice(0), ['fixture.invalid']);
+      } finally { await factory.close(); }
+    }
+  } finally { tmp.cleanup(); }
+});
+
+test('inherited v0.1.0 slots survive unrelated overrides and remain testable from provider settings', async t => {
+  const tmp = temporary(), dir = tmp.dir('state'), config = loadConfig(dir);
+  const provider = 'google', ids = ['gemini-3.1-flash-lite-preview', 'gemini-2.5-computer-use-preview-10-2025'];
+  const slots = ids.map(id => ({ provider, id }));
+  const factory = new PiFactory(config);
+  await savePresetKey(config, factory, { provider, apiKey: 'test-only' });
+  let app = await startServer(config, factory);
+  try {
+    const old = await desktopProviders(config, factory, slots);
+    await app.work.selectDesktopModel({ role: 'companion', ...slots[0] }, old);
+    await app.work.selectDesktopModel({ role: 'worker', ...slots[1] }, old);
+    const other = old.native.find(p => p.id === provider)!.models.find(m => !ids.includes(m.id))!.id;
+    await request(dir, '/connections/preset', { provider, overrides: [{ id: other, maxTokens: 1024 }] });
+    await app.close();
+    app = await startServer(config);
+    const service = (await request<DesktopProviders>(dir, '/desktop-providers')).native.find(p => p.id === provider)!;
+    const desktop = await request<DesktopModels>(dir, '/desktop-models');
+    const listed = desktop.groups.find(p => p.provider === provider)!.models;
+    assert.deepEqual([desktop.companion.model, desktop.worker.model], slots);
+    const local = globalThis.fetch, sent: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(new Request(input, init).url);
+      if (url.hostname === '127.0.0.1') return local(input, init);
+      sent.push(url.pathname);
+      return Response.json({ error: { message: 'invalid_api_key' } }, { status: 401 });
+    });
+    for (const id of ids) {
+      assert.equal(service.models.filter(m => m.id === id).length, 1);
+      assert.ok(listed.find(m => m.id === id)?.available);
+      await assert.rejects(request(dir, '/desktop-model/test', { provider, id }), /401/);
+      await assert.rejects(request(dir, '/connections/preset', { provider, testModel: id }), /401/);
+      assert.equal(sent.splice(0).filter(path => path.includes(id)).length, 2);
+    }
+    assert.equal(readBook(config).presets?.[provider]?.models, undefined);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('saved presets and slot-only IDs survive a catalog change without rewriting the connection book', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const path = bookPath(config.dataDir);
+  const google = { provider: 'google', id: 'gemini-3.1-flash-lite-preview' };
+  const router = { provider: 'openrouter', id: 'anthropic/claude-sonnet-4.5:batch' };
+  const contents = JSON.stringify({ connections: [], credentials: {
+    google: { apiKeyFile: 'fixture-key' }, openrouter: { apiKeyFile: 'fixture-key' },
+  }, presets: { google: { models: [google.id], overrides: [{ id: google.id, maxTokens: 2222 }] } } });
+  writeFileSync(path, contents);
+  writeFileSync(join(config.dataDir, 'fixture-key'), 'fake-only');
+  const factory = new PiFactory(config);
+  try {
+    const names = async (slots: typeof google[]) => (await factory.getModels(undefined, slots)).models.map(m => m.provider + '/' + m.id);
+    const initial = await names([]);
+    assert.ok(initial.includes('google/' + google.id));
+    assert.ok(!initial.includes('openrouter/' + router.id));
+    assert.ok((await names([router])).includes('openrouter/' + router.id));
+    assert.equal((await factory.modelEndpoint(router))?.baseUrl, 'https://openrouter.ai/api/v1');
+    assert.equal(readFileSync(path, 'utf8'), contents);
+  } finally { await factory.close(); tmp.cleanup(); }
+});
 
 test('context and output limits parse one decimal K/M representation', () => {
   for (const [input, value] of [[' 128K ', 128000], ['1.5m', 1500000], ['0.001K', 1], ['0012', 12], ['', undefined]] as const) {
@@ -227,9 +359,9 @@ test('native Qwen discovery enables only the selected new ID across tests, tool 
   try {
     const presets = new Map((await factory.getModelPresets()).map(p => [p.id, p.directory]));
     for (const name of ['qwen-token-plan', 'qwen-token-plan-individual', 'qwen-token-plan-cn']) {
-      const region = name.endsWith('-cn') ? 'cn-beijing' : 'ap-southeast-1';
+      const domain = name.endsWith('-cn') ? 'qianwenaiapi.com' : 'qwencloudapi.com';
       assert.deepEqual(presets.get(name), { api: 'openai-completions', enumerable: true,
-        baseUrl: 'https://token-plan.' + region + '.maas.aliyuncs.com/compatible-mode/v1' });
+        baseUrl: 'https://token-plan.maas.' + domain + '/compatible-mode/v1' });
     }
     assert.equal(presets.get('openai')?.api, 'openai-responses');
     assert.equal(presets.get('anthropic')?.api, 'anthropic-messages');
@@ -720,6 +852,7 @@ test('relay capability fields resolve independently and every explicit model is 
     res.writeHead(unavailable ? 503 : 200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ has_more: true, data: [
       { id: 'fixture-auto', context_window: 100000, max_output_tokens: 50000 },
+      { id: 'fixture-agree', context_window: 128000, max_output_tokens: 4096, input_modalities: ['text', 'image'], reasoning: false },
       { id: 'vendor/fixture-auto', context_window: 110000, max_output_tokens: 30000 },
       { id: 'remote', context_length: 120000, top_provider: { max_completion_tokens: 16000 } },
       { id: 'tiny', context_window: 20000, input_modalities: ['text'], reasoning: true }, { id: 'output-only', max_output_tokens: 12345 },
@@ -750,8 +883,10 @@ test('relay capability fields resolve independently and every explicit model is 
     };
     assert.deepEqual(caps('unknown'), [272000, 32000, ['text', 'image'], false]);
     assert.deepEqual(caps('fixture-other-api'), caps('unknown'));
-    assert.deepEqual(caps('vendor/fixture-auto'), [65536, 2048, ['text'], true]);
-    assert.deepEqual(caps('fixture-auto'), [90000, 2048, ['image'], false]);
+    assert.deepEqual(caps('fixture-agree'), [128000, 4096, ['text', 'image'], false]);
+    assert.deepEqual(group.models.find(m => m.id === 'fixture-agree')?.levels, ['off']);
+    assert.deepEqual(caps('vendor/fixture-auto'), [110000, 30000, ['text'], true]);
+    assert.deepEqual(caps('fixture-auto'), [90000, 50000, ['image'], false]);
     assert.deepEqual(caps('fixture-conflict'), [65536, 2048, ['text'], true]);
     assert.deepEqual(caps('remote'), [120000, 8000, ['text', 'image'], false]);
     assert.deepEqual(caps('tiny'), [20000, 20000, ['text'], true]);

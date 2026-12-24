@@ -766,7 +766,7 @@ export class WorkService {
   async models(sessionId: string) {
     const session = this.getSession(sessionId);
     if (!this.options.factory.getModels) throw new Error('当前执行器不提供模型选择');
-    const catalog = await this.options.factory.getModels(session.thinking);
+    const catalog = await this.options.factory.getModels(session.thinking, session.model ? [session.model] : []);
     return { ...catalog, selected: this.getSession(sessionId).model ?? catalog.defaultModel };
   }
 
@@ -781,8 +781,13 @@ export class WorkService {
     return session;
   }
 
+  desktopSelections() {
+    const main = this.getSession(this.companionId);
+    return [main.model, main.newWorkerModel?.model].filter((m): m is ModelSelection => !!m);
+  }
+
   async desktopModels(providers: DesktopProviders): Promise<DesktopModels> {
-    const catalog = await this.options.factory.getModels?.();
+    const catalog = await this.options.factory.getModels?.(undefined, this.desktopSelections());
     const available = new Map<string, Map<string, DesktopModels['groups'][number]['models'][number]>>();
     for (const model of catalog?.models ?? []) {
       if (!available.has(model.provider)) available.set(model.provider, new Map());

@@ -548,7 +548,8 @@ test('a record without evidence.end still sends the legacy review JSON and legac
     const id = work.skills.request(session.id, true, 'legacy focus')!.reviewId!;
     await work.wait(id);
     const legacy = f.requests.at(-1)!;
-    assert.equal(legacy.messages[0].content, skillReviewPrompt + '\n\n' + skillReviewFocus + '\nlegacy focus\n\n<cwd>\n'
+    assert.equal(legacy.messages[0].content, skillReviewPrompt + '\n\n' + skillReviewFocus + '\nlegacy focus\n\n'
+      + '<model>\nYou are powered by the model fixture (provider: fixture).\n</model>\n\n<cwd>\n'
       + f.cwd.replaceAll('\\','/') + '\n</cwd>');
     assert.deepEqual(legacy.tools.map((t: Packet) => t.function.name).sort(), ['read_file','search_files','skill_manage','skill_view','skills_list']);
     assert.deepEqual(JSON.parse(messageText(legacy.messages.at(-1))), { work: [{ input: 'OLD_WORK', corrections: [], finalReply: 'FINAL_FIXTURE' }] });
