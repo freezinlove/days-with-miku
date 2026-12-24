@@ -51,11 +51,11 @@ async function cleanPending(dir, current, keep) {
 }
 
 // quitAndInstall announces quit before the asynchronous Windows spawn can fail.
-// Use the same per-user NSIS flags but wait for actual process creation.
+// Let NSIS show update progress and restart the app on success.
 function launchInstaller(file) {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, ['--updated', '/S', '--force-run'], {
-      cwd: dirname(file), detached: true, stdio: 'ignore', windowsHide: true,
+    const child = spawn(file, ['--updated'], {
+      cwd: dirname(file), detached: true, stdio: 'ignore',
     });
     child.once('error', reject);
     child.once('spawn', () => { child.unref(); resolve(); });
