@@ -1,6 +1,6 @@
 import { VERSION, type DefaultPackageManager, type InlineExtension, type ProjectTrustContext, type ProjectTrustStore, type DefaultProjectTrust, type LoadExtensionsResult, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
 import type { McpCheck } from '../protocol.js';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,6 +13,21 @@ const defaultWebSearch = {
     fallbackOn: ['quota', 'transient', 'network', 'invalid-response', 'empty'],
   },
 };
+
+// 0.49 removed these built-ins. Keep the pre-upgrade extension only for
+// explicit legacy routes. Never translate keys or send them to another service.
+const removedSearch = new Set(['serper', 'serpapi', 'serply', 'searchapi', 'serpbase', 'autom', 'cloro',
+  'xcrawl', 'serpdive', 'search1api', 'outcrawl', 'sofya', 'specstream', 'brightdata']);
+export function needsLegacyWeb(config: {
+  provider?: unknown; searchProvider?: unknown; searchRouting?: { providers?: unknown };
+  webSearch?: { allowedProviders?: unknown }; fetchRouting?: { providers?: unknown };
+  customSearchProviders?: object; customFetchProviders?: object;
+}) {
+  const search = [config?.provider, config?.searchProvider, config?.searchRouting?.providers, config?.webSearch?.allowedProviders].flat();
+  return search.some(id => typeof id === 'string' && removedSearch.has(id) && !Object.hasOwn(config.customSearchProviders ?? {}, id)) ||
+    [config?.fetchRouting?.providers].flat().some(id => (id === 'specstream' || id === 'search1api') &&
+      !Object.hasOwn(config.customFetchProviders ?? {}, id));
+}
 
 export const webAccessExtension: InlineExtension = {
   name: webAccessName, builtin: true,
@@ -29,7 +44,12 @@ export const webAccessExtension: InlineExtension = {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       }
     }
-    const { default: factory } = await import('pi-web-access/dist/index.js');
+    let legacy = false;
+    if (directory) {
+      try { legacy = needsLegacyWeb(JSON.parse(readFileSync(join(directory, 'web-search.json'), 'utf8'))); }
+      catch { /* Missing or malformed settings are handled by the extension. */ }
+    }
+    const { default: factory } = legacy ? await import('pi-web-access-legacy/dist/index.js') : await import('pi-web-access/dist/index.js');
     await factory(pi);
   },
 };

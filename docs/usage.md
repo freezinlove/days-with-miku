@@ -390,6 +390,8 @@ npm run cli -- skills undo CANDIDATE_ID
 
 默认搜索先把查询发给 Exa。若遇到限流、临时服务错误、网络错误，或插件判定响应无效、结果为空，会把同一查询交给 Parallel MCP。两项服务均可免密钥使用，也都有用量限制。切换只适用于自动搜索，不改变直接读取网页的方式。
 
+内置联网扩展使用 0.49.0。若旧配置仍指定 Serper、SerpApi 等已移除的内置搜索服务，或使用已移除的 Search1API、SpecStream 抓取路由，会为该配置加载 0.48.0 兼容版本。不会自动改写配置或转移密钥。改用新版支持的路由后重新加载即可。自主活动的网页读取只接受 HTTP 和 HTTPS 地址。
+
 首次加载扩展时，应用在数据目录的 `pi/web-search.json` 创建默认配置。如果文件已存在，或已通过 `SEARXNG_BASE_URL` 设置自托管搜索，应用就保留原配置。可按[插件文档](https://github.com/nicobailon/pi-web-access#configuration)调整搜索顺序。明确指定搜索服务的请求沿用指定服务。
 
 普通工作 session 与 worker 使用 Pi 原生的项目指令继承：从父目录到当前目录加载，遵守 AGENTS.override.md 优先级与 CLAUDE.md 等兼容规则。主 Agent 的私人目录不继承安装目录的项目规则；共享 Pi 目录中的全局身份指令也不注入普通工作会话。

@@ -64,6 +64,7 @@ await build({
     asar: false, npmRebuild: false,
     files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/pet-input.py',
       '!node_modules/**/*.{js.map,mjs.map,cjs.map,d.ts.map,d.mts.map,d.cts.map,d.mts,d.cts}',
+      '!node_modules/pi-web-access-legacy/**/*',
       ...webModules.map(([name]) => '!node_modules/' + name + '/**/*'),
       'desktop/miku.ico', ...compiled, ...inputs,
       'web/app/attention.js', 'web/director/pet.js', 'web/pet/*.js', 'web/pet/index.html', 'web/pet/pet.css', 'web/pet/keys.json',
@@ -71,6 +72,8 @@ await build({
       'LICENSE', 'THIRD_PARTY_NOTICES.md', 'scene-assets.lock.json', ...Object.keys(assets).map(name => 'scene-assets/' + bundle + '/' + name)],
     extraResources: [
       { from: runtime, to: 'python' },
+      { from: 'node_modules/pi-web-access-legacy', to: 'app/node_modules/pi-web-access-legacy',
+        filter: ['dist/index.js', 'package.json', 'LICENSE', 'CHANGELOG.md'] },
       ...webModules.map(([name, ...files]) => ({
         from: 'node_modules/' + name, to: 'app/node_modules/' + name, filter: [...files, 'LICENSE', 'package.json'],
       })),

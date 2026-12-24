@@ -36,7 +36,7 @@ for (const file of files) {
     if (path.startsWith('@earendil-works/pi-tui')) {
       if (moduleOf(file) !== 'terminal' || path !== '@earendil-works/pi-tui') errors.push(`${relative(root, file)} imports Pi TUI outside the terminal presentation module or bypasses its public entry`);
     } else if (/^@earendil-works\/pi-/.test(path) && moduleOf(file) !== 'harness') errors.push(`${relative(root, file)} directly imports Pi execution SDK`);
-    if (/^pi-web-access(?:\/|$)/.test(path) && moduleOf(file) !== 'harness') errors.push(`${relative(root, file)} imports pi-web-access outside the harness`);
+    if (/^pi-web-access(?:-legacy)?(?:\/|$)/.test(path) && moduleOf(file) !== 'harness') errors.push(`${relative(root, file)} imports pi-web-access outside the harness`);
     if (moduleOf(file) === 'terminal' && /^node:(fs|sqlite|child_process)/.test(path)) errors.push(`${relative(root, file)} bypasses the client transport`);
     if (path.startsWith('.')) {
       const target = resolve(dirname(file), path.replace(/\.js$/, '.ts'));

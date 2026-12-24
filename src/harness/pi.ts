@@ -108,6 +108,11 @@ function studioGuard(studio: string, pathFor: (path: string, cwd: string) => str
   let readWeb = false;
   return pi => {
     pi.on('tool_call', ({ toolName, input }) => {
+      if (toolName === 'fetch_content') {
+        const urls = [input.url, input.urls].flat().filter(value => value !== undefined);
+        if (urls.some(url => typeof url !== 'string' || !/^https?:\/\//i.test(url)))
+          return { block: true, reason: '自主活动只能通过 fetch_content 读取 HTTP 或 HTTPS 网页。' };
+      }
       if ((toolName === 'bash' || toolName === 'powershell') && readWeb) {
         return { block: true, reason: `读过网页后，这一次不能再用 ${toolName}。想跑代码，下次再做。` };
       }
