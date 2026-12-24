@@ -180,10 +180,11 @@ export async function registerConnections(runtime: ModelRuntime, config: AppConf
       const source = existing ?? catalogModel(c.api, id) ?? (shortId ? catalogModel(c.api, shortId) : undefined)
         ?? legacySource(id, c.api) ?? (shortId ? legacySource(shortId, c.api) : undefined);
       const remote = Object.hasOwn(c.metadata ?? {}, id) ? c.metadata?.[id] : undefined;
-      const contextWindow = m?.contextWindow ?? source?.contextWindow ?? remote?.contextWindow ?? 272000;
-      const maxTokens = Math.min(contextWindow, m?.maxTokens ?? source?.maxTokens ?? remote?.maxTokens ?? 32000);
+      const contextWindow = m?.contextWindow ?? remote?.contextWindow ?? source?.contextWindow ?? 272000;
+      const maxTokens = Math.min(contextWindow, m?.maxTokens ?? remote?.maxTokens ?? source?.maxTokens ?? 32000);
       return { ...existing, provider: c.id, id, name: existing?.name ?? id, baseUrl: c.baseUrl, api: c.api, contextWindow, maxTokens,
-        input: m?.input ?? source?.input ?? remote?.input ?? ['text', 'image'] as const, reasoning: m?.reasoning ?? source?.reasoning ?? remote?.reasoning ?? false,
+        input: m?.input ?? remote?.input ?? source?.input ?? ['text', 'image'] as const,
+        reasoning: m?.reasoning ?? remote?.reasoning ?? source?.reasoning ?? false,
         thinkingLevelMap: source?.api === c.api ? source.thinkingLevelMap : undefined,
         cost: existing?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
     });

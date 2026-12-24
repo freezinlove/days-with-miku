@@ -852,6 +852,7 @@ test('relay capability fields resolve independently and every explicit model is 
     res.writeHead(unavailable ? 503 : 200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ has_more: true, data: [
       { id: 'fixture-auto', context_window: 100000, max_output_tokens: 50000 },
+      { id: 'fixture-agree', context_window: 128000, max_output_tokens: 4096, input_modalities: ['text', 'image'], reasoning: false },
       { id: 'vendor/fixture-auto', context_window: 110000, max_output_tokens: 30000 },
       { id: 'remote', context_length: 120000, top_provider: { max_completion_tokens: 16000 } },
       { id: 'tiny', context_window: 20000, input_modalities: ['text'], reasoning: true }, { id: 'output-only', max_output_tokens: 12345 },
@@ -882,8 +883,10 @@ test('relay capability fields resolve independently and every explicit model is 
     };
     assert.deepEqual(caps('unknown'), [272000, 32000, ['text', 'image'], false]);
     assert.deepEqual(caps('fixture-other-api'), caps('unknown'));
-    assert.deepEqual(caps('vendor/fixture-auto'), [65536, 2048, ['text'], true]);
-    assert.deepEqual(caps('fixture-auto'), [90000, 2048, ['image'], false]);
+    assert.deepEqual(caps('fixture-agree'), [128000, 4096, ['text', 'image'], false]);
+    assert.deepEqual(group.models.find(m => m.id === 'fixture-agree')?.levels, ['off']);
+    assert.deepEqual(caps('vendor/fixture-auto'), [110000, 30000, ['text'], true]);
+    assert.deepEqual(caps('fixture-auto'), [90000, 50000, ['image'], false]);
     assert.deepEqual(caps('fixture-conflict'), [65536, 2048, ['text'], true]);
     assert.deepEqual(caps('remote'), [120000, 8000, ['text', 'image'], false]);
     assert.deepEqual(caps('tiny'), [20000, 20000, ['text'], true]);
