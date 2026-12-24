@@ -82,6 +82,12 @@ export async function checkRoom(window, profile, capture) {
   await read(`(() => {
     const stream = document.querySelector('#stream');
     for (let i = 0; i < 32; i++) stream.append(stream.querySelector('.m').cloneNode(true));
+    for (const who of ['her','me']) {
+      const row = document.createElement('div');
+      row.className = 'm tail ' + who;
+      row.innerHTML = '<div class="av"></div><div class="bub">' + '这是一条用于检查聊天换行的长消息。'.repeat(4) + '</div>';
+      stream.append(row);
+    }
     stream.scrollTop = 65;
     stream.dispatchEvent(new Event('scroll'));
   })()`);
@@ -94,6 +100,15 @@ export async function checkRoom(window, profile, capture) {
   await capture('chat-bottom');
   await click('#chat-latest');
   assert.ok(await read('!getComputedStyle(document.querySelector("#stream")).maskImage.includes("100%")'));
+  const chatLayout = () => read(`(() => {
+    const stream = document.querySelector('#stream');
+    const rows = [...stream.querySelectorAll('.m')].slice(-2);
+    return { width:stream.clientWidth, bottom:stream.scrollHeight-stream.scrollTop-stream.clientHeight,
+      avatars:rows.map(row=>row.querySelector('.av').checkVisibility({visibilityProperty:true})),
+      sizes:rows.map(row=>{const b=row.querySelector('.bub');return [b.offsetWidth,b.offsetHeight]}) };
+  })()`);
+  const wide = await chatLayout();
+  assert.deepEqual(wide.avatars,[true,true]);
   await click('[data-open=settings]');
   const transition = await read(`(() => {
     const animation = document.querySelector('#ws').getAnimations().find(a => a.effect.getKeyframes().some(f => f.opacity === '0'));
@@ -108,6 +123,11 @@ export async function checkRoom(window, profile, capture) {
   }
   await click('[data-page=general]');
   await until('!!document.querySelector("[data-resolution]")');
+  await until('!document.querySelector("#chat").getAnimations().length');
+  const narrow = await chatLayout();
+  assert.ok(narrow.width < wide.width && Math.abs(narrow.bottom) <= 1);
+  assert.deepEqual(narrow.avatars,[false,false]);
+  assert.deepEqual(narrow.sizes,wide.sizes);
   assert.equal(await read('document.querySelector("[data-volume]").value'), '50');
   assert.equal(await read('!!document.querySelector("[data-maintain=exit]")'), false);
   const width = 'document.querySelector("#stage canvas").width';

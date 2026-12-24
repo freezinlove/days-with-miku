@@ -98,8 +98,7 @@ const directionalVisibility = `
 
 const softShadow = `
   #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
-    vec4 fourShadowGaps(vec2 point, ivec2 edge, vec2 pixel, vec2 depthPerTexel, float depth) {
-      ivec2 base = ivec2(floor(point));
+    vec4 fourShadowGaps(ivec2 base, ivec2 edge, vec2 pixel, vec2 depthPerTexel, float depth) {
       return vec4(
         shadowGap(base, edge, pixel, depthPerTexel, depth),
         shadowGap(base + ivec2(1, 0), edge, pixel, depthPerTexel, depth),
@@ -107,8 +106,7 @@ const softShadow = `
         shadowGap(base + ivec2(1, 1), edge, pixel, depthPerTexel, depth)
       );
     }
-    vec4 bilinearWeights(vec2 point) {
-      vec2 f = fract(point);
+    vec4 bilinearWeights(vec2 f) {
       return vec4((1. - f.x) * (1. - f.y), f.x * (1. - f.y), (1. - f.x) * f.y, f.x * f.y);
     }
   #endif
@@ -133,13 +131,16 @@ const softShadow = `
 
       // Estimate blocker separation around the receiving point. Farther blockers,
       // such as the head casting onto the shirt, need a wider penumbra than contacts.
-      const vec2 probes[5] = vec2[5](vec2(0.), vec2(-4., -4.), vec2(4., -4.), vec2(-4., 4.), vec2(4., 4.));
+      // Whole-texel offsets preserve the fractional position of all five probes.
+      const ivec2 probes[5] = ivec2[5](ivec2(0), ivec2(-4, -4), ivec2(4, -4), ivec2(-4, 4), ivec2(4, 4));
+      ivec2 origin = ivec2(floor(pixel));
+      vec2 fraction = fract(pixel);
+      vec4 probeWeights = bilinearWeights(fraction);
       float blockers = 0.;
       float totalGap = 0.;
       for (int i = 0; i < 5; ++i) {
-        vec2 point = pixel + probes[i];
-        vec4 gaps = fourShadowGaps(point, edge, pixel, depthPerTexel, depth);
-        vec4 weights = bilinearWeights(point) * smoothstep(vec4(0.002), vec4(0.005), gaps);
+        vec4 gaps = fourShadowGaps(origin + probes[i], edge, pixel, depthPerTexel, depth);
+        vec4 weights = probeWeights * smoothstep(vec4(0.002), vec4(0.005), gaps);
         blockers += dot(weights, vec4(1.));
         totalGap += dot(weights, clamp(gaps, 0., 0.15));
       }
@@ -157,11 +158,22 @@ const softShadow = `
         float contactOcclusion = 0.;
       #endif
       ivec2 reach = ivec2(ceil(filterRadius));
-      ivec2 origin = ivec2(floor(pixel));
-      vec2 fraction = fract(pixel);
       float occlusion = 0.;
       float totalWeight = 0.;
-      // Evaluate each texel within the tent so wider penumbras stay continuous.
+      #if !defined(SHOULDER_SHADOW) && !defined(CHAIR_SHADOW)
+      // Each axis spans 2 * reach texels. Match the row order of fourShadowGaps.
+      for (int y = 1 - reach.y; y <= reach.y; y += 2) {
+        vec2 wy = max(vec2(0.), radius - abs(vec2(y, y + 1) - fraction.y));
+        for (int x = 1 - reach.x; x <= reach.x; x += 2) {
+          vec2 wx = max(vec2(0.), radius - abs(vec2(x, x + 1) - fraction.x));
+          vec4 weights = wx.xyxy * wy.xxyy;
+          vec4 gaps = fourShadowGaps(origin + ivec2(x, y), edge, pixel, depthPerTexel, depth);
+          occlusion += dot(weights, smoothstep(0., 0.002, gaps));
+          totalWeight += dot(weights, vec4(1.));
+        }
+      }
+      #else
+      // Keep the per-tap shoulder and chair filters.
       for (int y = 1 - reach.y; y <= reach.y; ++y) {
         for (int x = 1 - reach.x; x <= reach.x; ++x) {
           ivec2 offset = ivec2(x, y);
@@ -189,6 +201,7 @@ const softShadow = `
           #endif
         }
       }
+      #endif
       float visible = 1. - occlusion / totalWeight;
       #ifdef SHOULDER_SHADOW
         if (shoulderWeight > 0.) {

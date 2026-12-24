@@ -50,7 +50,18 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     }
   }
   const visible = selector => until(`!!${query(selector)}?.checkVisibility()`);
-  const tab = async (name, selector) => { await click(`[data-page=${name}]`); await visible(selector); };
+  const tab = async (name, selector) => {
+    for (let i=0; i<2 && !await read("document.querySelector('.set nav').checkVisibility()"); i++)
+      await click('#ws [data-nav=back]');
+    await visible(`[data-page=${name}]`);
+    await click(`[data-page=${name}]`);
+    await visible(selector);
+  };
+  const playlists = async () => {
+    await tab('general', '[data-detail=playlists]');
+    await click('[data-detail=playlists]');
+    await visible('[data-folder]');
+  };
   async function move(selector) {
     if (selector !== '#settings-help-tip:popover-open') await read(`${query(selector)}.scrollIntoView({block:'nearest'})`);
     const rect = await read(`${query(selector)}.getBoundingClientRect().toJSON()`);
@@ -98,7 +109,35 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     }});
   })()`);
   await click('[data-open=settings]');
-  await visible('[data-provider-edit]');
+  await visible('[data-resolution]');
+  assert.ok(await read(`(async () => {
+    const selected = document.querySelector('.set nav [aria-current=page]');
+    await Promise.allSettled(selected.getAnimations().map(animation => animation.finished));
+    const style = selector => getComputedStyle(document.querySelector(selector));
+    const nav = style('.set nav'), active = getComputedStyle(selected);
+    const title = style('.general-section > b'), row = style('.setting-row');
+    return active.color === row.color && title.color === row.color &&
+      nav.getPropertyValue('--control-selected') === nav.getPropertyValue('--paper-selected') &&
+      parseFloat(row.fontSize) < parseFloat(title.fontSize) &&
+      parseFloat(title.fontSize) < parseFloat(style('#ws .wh b').fontSize);
+  })()`), '选中分类用纸面按下色，分组标题沿用墨色，字号介于正文与面板标题之间');
+  const pending = await read(`(${checkPendingSettings.toString()})()`);
+  assert.deepEqual(pending, { resolution:'2k', expected:'- 新记忆', hasDraft:false }, '切页期间完成的保存要更新对应的状态');
+  const volume = query('[data-volume]');
+  await read(`for(let n=38; n<=48; n++) {
+    ${volume}.value=n;
+    ${volume}.dispatchEvent(new Event('input',{bubbles:true}));
+  }`);
+  assert.equal(await read('fixturePlayer.volume'), .48);
+  assert.equal(await read('miku.prefs.get().then(p=>p.volume)'), .37, '试听期间不写配置');
+  await read(`${volume}.dispatchEvent(new Event('change',{bubbles:true}))`);
+  await until('miku.prefs.get().then(p=>p.volume===.48)');
+  await read(`${volume}.value=37;
+    for(const event of ['input','change']) ${volume}.dispatchEvent(new Event(event,{bubbles:true}))`);
+  await until('miku.prefs.get().then(p=>p.volume===.37)');
+  assert.deepEqual(await read("[...document.querySelectorAll('.set nav button')].map(b=>b.textContent.trim())"),
+    ['画面与声音','Miku',...await read("miku.pet.supported ? ['fufu'] : []"),'我','模型','工具与扩展','数据管理','帮助与更新']);
+  await tab('model','[data-provider-edit]');
   await wait(1000);
   await checkButton('[data-provider-check]');
   assert.ok(await read(`(() => {
@@ -112,6 +151,13 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await shot('09-delete-hover-1600');
   await click('[data-provider-edit]');
   await visible('[data-directory-fetch]');
+  await read(`${query('[data-model]')}.value='filter';
+    ${query('[data-model]')}.dispatchEvent(new Event('input',{bubbles:true}))`);
+  assert.equal(await read("!!document.querySelector('[data-page=model][data-draft]')"), false, '搜索不改变设置');
+  await click('#ws [data-nav=back]');
+  await visible('[data-provider-edit]');
+  assert.equal(await read("!!document.querySelector('[data-page=model][data-draft]')"), false);
+  await click('[data-provider-edit]');
   for (const selector of ['.advanced summary', '[data-save-only]', '[data-cancel]'])
     await checkButton(selector);
   const advancedAligned = `(() => {
@@ -124,15 +170,37 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   assert.ok(await read(advancedAligned), '展开后高级按钮保持靠左');
   await shot('02-model-editor-1600');
   await read(`${query('[data-context]')}.value='96K'; ${query('[data-model]')}.value='fixture-work'`);
+  await click('#ws [data-nav=back]');
+  await visible('.resume-provider');
+  await click('.resume-provider');
+  assert.equal(await read(query('[data-context]') + '.value'), '96K');
   await tab('ext', '[data-res]');
   await shot('03-resources-1600');
-  await tab('miku', '[data-edit-persona]');
+  await click('.res-head [data-add]');
+  await visible('#res-source');
+  await click('#ws [data-nav=back]');
+  await visible('[data-res]');
+  await tab('miku', '[data-detail=profile]');
   await visible('[role=radiogroup][aria-label="自主活动"] [data-own-time=off][aria-checked=true]');
   await visible('[data-help][aria-label="自主活动说明"]');
   await shot('04-miku-1600');
+  await click('[data-detail=profile]');
+  await visible('[data-edit-persona]');
   await click('[data-edit-persona]');
   await read(`${query('[data-long]')}.value='未保存的档案'`);
-  await tab('me', '[data-edit-about]');
+  await click('#ws [data-nav=back]');
+  await visible('[data-detail=profile]');
+  assert.match(await read(query('[data-detail=profile]') + '.textContent'), /草稿/);
+  await tab('me', '[data-detail=memory]');
+  await click('#ws [data-nav=close]');
+  await visible('.settings-confirm[open]');
+  await shot('draft-confirm');
+  await click('.settings-confirm [value=stay]');
+  await visible('[data-detail=memory]');
+  await shot('me-1600');
+  await click('[data-detail=memory]');
+  await visible('[data-edit-about]');
+  await shot('memory-1600');
   await click('[data-edit-about]');
   await read(`${query('[data-long]')}.value='未保存的手记'`);
   await tab('model', '[data-context]');
@@ -145,6 +213,30 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await tab('me', '[data-long]');
   assert.equal(await read(query('[data-long]') + '.value'), '未保存的手记');
   await click('[data-long-cancel]');
+  await visible('[data-edit-about]');
+  await click('[data-edit-about]');
+  const writeMemory = value => read(`(() => {
+    const input = document.querySelector('[data-long]');
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+    return [document.querySelector('[data-long-save]').disabled, document.querySelector('[data-count]').textContent];
+  })()`);
+  assert.deepEqual(await writeMemory('🌱'.repeat(1501)), [true, '1501 / 1500']);
+  assert.deepEqual(await writeMemory('🌱'.repeat(1500)), [false, '1500 / 1500']);
+  await writeMemory('在周末画画。');
+  await click('[data-long-save]');
+  await visible('[data-forget]');
+  assert.equal(await read(query('.memory-list li span') + '.textContent'), '在周末画画。');
+  await click('[data-forget]');
+  await visible('[data-undo-memory]');
+  assert.equal(await read(query('[data-edit-about]') + '.textContent.trim()'), '添加记忆');
+  await shot('memory-undo');
+  await click('[data-undo-memory]');
+  await visible('[data-forget]');
+  assert.equal((await service('/about-you')).text, '在周末画画。');
+  await click('#ws [data-nav=back]');
+  await visible('[data-detail=activity]');
+  await click('[data-detail=activity]');
   await visible('.activity-grid');
   assert.ok(await read(`(() => {
     const buttons = [...document.querySelectorAll('.activity-controls > button, .activity-modes button')];
@@ -166,19 +258,24 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await click('[data-metric=both]');
   assert.equal(await read('document.querySelectorAll(".activity-calendar [data-help]:not([hidden])").length'), 3);
   await shot('05-activity-1600');
-  await tab('general', '[data-folder]');
-  await checkButton('[data-tour]');
-  await checkButton('[data-result-tour]');
+  await tab('help', '[data-tour]');
+  await visible('[data-result-tour]');
+  await shot('help-1600');
+  await tab('data', '[data-open-data]');
+  await shot('data-1600');
+  await move('[data-open-data]');
+  await visible('.control-tip');
+  await shot('08-icon-hover-1600');
+  await tab('general', '[data-detail=playlists]');
   await shot('06-general-1600');
+  await click('[data-detail=playlists]');
+  await visible('[data-folder]');
 
   const help = '[aria-label="音乐文件夹说明"]';
   const tip = '#settings-help-tip:popover-open';
   const count = n => until(`mikuCheck.music().tracks.length === ${n} && ${query(help)}.dataset.help.includes('共有 ${n} 首')`);
   await count(10);
   assert.deepEqual(await read('miku.prefs.get().then(p=>p.playlists.map(x=>x.folder))'), [folder], '旧目录已持久化');
-  await move('[data-open-data]');
-  await visible('.control-tip');
-  await shot('08-icon-hover-1600');
   for (const [width, height] of [[960, 540], [2560, 1440]]) {
     window.setContentSize(width, height);
     await wait(300);
@@ -190,7 +287,13 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     if (width === 960) {
       try {
         page.setZoomFactor(1.25);
-        for (const [name, selector] of [['model','[data-add-provider]'], ['ext','[data-res]'], ['miku','[data-edit-persona]'], ['me','.activity-grid'], ['general','[data-folder]']]) {
+        await wait(250);
+        await click('#ws [data-nav=back]');
+        await visible('[data-detail=playlists]');
+        press('Escape');
+        await visible('.set nav');
+        await shot('categories-125');
+        for (const [name, selector] of [['model','[data-add-provider]'], ['ext','[data-res]'], ['miku','[data-detail=profile]'], ['me','[data-detail=activity]'], ['data','[data-open-data]'], ['help','[data-tour]'], ['general','[data-detail=playlists]']]) {
           await tab(name, selector);
           await wait(200);
           assert.ok(await read(`['.set','.set nav','.set .pg'].every(selector => {
@@ -199,7 +302,20 @@ export async function checkSettings(window, profile, folder, provider, capture) 
           if (name === 'model') {
             await click('[data-add-provider]');
             await visible('[data-native=qwen-token-plan-cn]');
+            assert.equal(await read("document.querySelectorAll('#ws [data-back], #ws [data-nav=back]').length"), 1);
             await shot('settings-providers-125');
+            await click('#ws [data-nav=back]');
+            await visible('[data-provider-edit]');
+            await click('[data-provider-edit]');
+            await visible('[data-directory-fetch]');
+            await read(`${query('[data-name]')}.value='draft-at-125'`);
+            await click('#ws [data-nav=back]');
+            await visible('.resume-provider');
+            await click('#ws [data-nav=back]');
+            await visible('.set nav');
+            await tab('model', '[data-directory-fetch]');
+            assert.equal(await read(query('[data-name]') + '.value'), 'draft-at-125');
+            await click('[data-cancel]');
           }
         }
       } finally { page.setZoomFactor(zoom); await wait(250); }
@@ -208,13 +324,18 @@ export async function checkSettings(window, profile, folder, provider, capture) 
       const input = row.firstElementChild.getBoundingClientRect(), button = row.lastElementChild.getBoundingClientRect();
       return Math.abs(input.height - button.height) < 1 && input.right < button.left && button.right <= row.getBoundingClientRect().right + 1;
     })`;
+    await tab('data','[data-open-data]');
     assert.ok(await read(pathFits));
+    await playlists();
     await move(help);
     await visible(tip);
     assert.ok(await read(`(() => { const r = ${query(tip)}.getBoundingClientRect();
       return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()`));
     await shot(width === 960 ? '10-general-narrow-960' : '11-general-2560');
     press('Escape');
+    // Resizing also hides the tip. Wait for Escape to be consumed before it
+    // can reach the playlist page's Back action instead.
+    await until(`!${query(tip)} && !!${query(help)}`);
   }
   window.setContentSize(1600, 900);
   await wait(300);
@@ -237,9 +358,9 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await until(`!${query(tip)} && !document.querySelector('#ws').hidden`);
   await click(help);
   await visible(tip);
-  await tab('miku', '[data-edit-persona]');
+  await tab('miku', '[data-detail=profile]');
   await until(`!${query(tip)}`);
-  await tab('general', '[data-folder]');
+  await playlists();
   await read(`${query(help)}.focus({focusVisible:true})`);
   await visible(tip);
   press('Escape');
@@ -271,8 +392,8 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await read('mikuCheck.leaveCrt()');
   await visible('[data-open=settings]');
   if (!await read(`!!${query(help)}?.checkVisibility()`)) {
-    if (!await read(`!!${query('[data-page=general]')}?.checkVisibility()`)) await click('[data-open=settings]');
-    await tab('general', '[data-folder]');
+    if (!await read("!!document.querySelector('#ws:not([hidden]) .set')")) await click('[data-open=settings]');
+    await playlists();
   }
   await read('window.musicNotifications = 0; void (window.stopMusicFixture = miku.music.onChanged(() => window.musicNotifications++))');
   await Promise.all([11, 12, 13].map(n => writeFile(join(folder, file(n)), wav)));
@@ -323,6 +444,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     await until("!document.querySelector('.album-menu:popover-open')");
     await click(added + ' [data-album-menu]');
     await click(added + ' [data-rename]');
+    await until("document.activeElement.matches('.album-name')");
     await read("document.querySelector('.album-name').value='另一份歌单'");
     press('Enter');
     await until('mikuCheck.music().playlists.at(-1).name === "另一份歌单"');
@@ -337,7 +459,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     await until(`mikuCheck.music().folder === ${JSON.stringify(alternate)}`);
     await read('mikuCheck.leaveCrt()');
     await click('[data-open=settings]');
-    await tab('general', '[data-folder]');
+    await playlists();
     await count(1);
     assert.equal(await read('mikuCheck.music().folder'), alternate);
   } finally { dialog.showOpenDialog = choose; }
@@ -356,6 +478,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await read(`miku.music.edit('select', ${JSON.stringify(folder)})`);
   await until(`mikuCheck.music().folder === ${JSON.stringify(folder)}`);
   await count(12);
+  await tab('help', '[data-result-tour]');
   await read("document.querySelector('[data-result-tour]').scrollIntoView({block:'center'})");
   await shot('settings-about');
 
@@ -390,5 +513,74 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     await reordered;
     assert.deepEqual((await builtIn.list(folder)).files.slice(0, 2), [file(6), file(4)]);
   } finally { builtIn.stop(); }
-  console.log('设置五页、说明及按钮状态、实时歌单和播放状态通过');
+  console.log('设置分类与详情、说明及按钮状态、实时歌单和播放状态通过');
+}
+
+// Use the real settings panel with controlled responses. No credentials or
+// preferences from the live window are needed for these interleavings.
+async function checkPendingSettings() {
+  const { settingsPanel } = await import('./ui/settings.js');
+  const root = document.createElement('div');
+  root.hidden = true;
+  document.body.append(root);
+  const $ = selector => root.querySelector(selector);
+  const click = selector => $(selector).click();
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const noop = () => {};
+  let finish, expected, memory = '- 旧记忆';
+  const delay = () => new Promise(resolve => { finish = resolve; });
+  const panel = settingsPanel({
+    api: async (key, body) => {
+      if (key === '/desktop-providers') return { supportsModelDirectory:true, native:[], relays:[
+        { id:'test', name:'测试', api:'openai-completions', baseUrl:'http://localhost', hasKey:true, models:['test'] },
+      ] };
+      if (key === '/connections') { await delay(); return { id:'test' }; }
+      if (key === '/about-you' && !body) return { text:memory };
+      if (key === '/about-you') {
+        expected = body.expected;
+        await delay();
+        if (expected !== memory) throw Error('记忆有更新');
+      }
+    },
+    desktop:{ pet:{supported:false}, app:{info:async()=>({}), onFullScreen:()=>noop, onAudio:()=>noop},
+      prefs:{get:async()=>({}), set:delay} },
+    music:{volume:()=>.5, subscribe:()=>noop}, store:{subscribe:()=>noop}, resolution:noop,
+    models:{refresh:noop, subscribe:()=>noop, find:noop, get:()=>({companion:{model:{provider:'test',id:'test'}},worker:{},groups:[]})},
+  });
+  let close = panel.render(root, {page:'general'});
+  try {
+    await settle();
+    click('[data-resolution="2k"]');
+    click('[data-page=me]');
+    click('[data-page=general]');
+    await settle();
+    finish(); await settle();
+    const resolution = $('[data-resolution][aria-pressed=true]')?.dataset.resolution;
+    click('[data-page=me]');
+    click('[data-detail=memory]'); await settle();
+    click('[data-edit-about]');
+    $('[data-long]').value = '- 草稿';
+    click('[data-long-save]');
+    panel.back();
+    memory = '- 新记忆';
+    finish(); await settle();
+    click('[data-detail=memory]');
+    $('[data-long]').value = '- 合并后的记忆';
+    $('[data-long]').dispatchEvent(new Event('input'));
+    click('[data-long-save]');
+    // Visit a resource and return to the same pending draft in a new panel.
+    click('[data-page=data]');
+    close();
+    close = panel.render(root, {page:'me'});
+    click('[data-detail=memory]');
+    finish(); await settle();
+    if (!$('[data-edit-about]')) throw Error('记忆保存结束后，编辑器应回到列表');
+    click('[data-page=model]'); await settle();
+    click('[data-provider-edit]');
+    $('[data-name]').value = '修改后的服务商';
+    click('[data-save-only]');
+    click('[data-page=data]');
+    finish(); await settle();
+    return {resolution, expected, hasDraft:panel.hasDraft()};
+  } finally { close(); panel.dispose(); root.remove(); }
 }

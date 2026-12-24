@@ -98,12 +98,21 @@ function sparkle(stage, action) {
   }
   document.body.append(burst);
   const start = performance.now();
+  let lastFrame, scale;
   function follow(now) {
-    const head = stage.head();
-    if (!head || now - start > 950 || document.hidden || !stage.state().camera.arrived) return burst.remove();
-    const scale = Math.min(head.r, innerHeight * .24);
-    burst.style.fontSize = scale + 'px';
-    burst.style.transform = 'translate('+head.x+'px,'+Math.max(scale*1.36,head.y-head.r*.27)+'px)';
+    if (now - start > 950 || document.hidden) return burst.remove();
+    const frame = stage.renderer.info.render.frame;
+    if (frame !== lastFrame) {
+      lastFrame = frame;
+      const head = stage.head();
+      if (!head || !stage.state().camera.arrived) return burst.remove();
+      // All star offsets use em. Size the burst once, then only move its origin.
+      if (scale === undefined) {
+        scale = Math.min(head.r, innerHeight * .24);
+        burst.style.fontSize = scale + 'px';
+      }
+      burst.style.transform = 'translate('+head.x+'px,'+Math.max(scale*1.36,head.y-head.r*.27)+'px)';
+    }
     requestAnimationFrame(follow);
   }
   follow(start);

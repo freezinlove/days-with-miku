@@ -316,6 +316,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       // Fixture setup, not an assertion about model selection UI.
       // The same steps a user takes in settings.
       await click('[data-open=settings]');
+      await click('[data-page=model]');
       await until('!!document.querySelector("[data-add-provider]")', '模型设置');
       await click('[data-add-provider]');
       await click('[data-relay=openai-completions]');

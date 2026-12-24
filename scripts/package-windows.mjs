@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, posix, resolve } from 'node:path';
 import { build, Platform, Arch } from 'electron-builder';
 import { buildBlockMap } from 'app-builder-lib/out/targets/blockmap/blockmap.js';
+import ts from 'typescript';
 import { parse, stringify } from 'yaml';
 import { sceneAssets } from './scene-assets.mjs';
 
@@ -28,6 +29,29 @@ const compiled = readdirSync('src', { recursive: true }).filter(name => name.end
 const inputs = execFileSync('git', ['ls-files', '-z', '--', 'web', 'scene', 'music', 'vendor/hermes-skills'], { encoding: 'utf8' })
   .split('\0').filter(Boolean);
 for (const name of [...compiled, ...inputs]) if (!existsSync(name)) throw Error('缺少发行文件：' + name);
+
+// Keep the browser entries in sync with web/index.html and web/ui/results.js.
+// Follow the CDN's hashed chunks, including lazy subtitle and locale imports.
+const player = new Set(['video-neutral.js', 'audio-neutral.js', 'locales/zh-CN.js']);
+for (const file of player) {
+  const code = readFileSync(join('node_modules/@videojs/cdn', file), 'utf8');
+  for (const { fileName } of ts.preProcessFile(code, true, true).importedFiles) {
+    const chunk = posix.join(posix.dirname(file), fileName);
+    if (!fileName.startsWith('.') || chunk.startsWith('../')) throw Error('播放器依赖超出包目录：' + fileName);
+    player.add(chunk);
+  }
+}
+const fonts = ['400.css', '500.css'].flatMap(css => {
+  const style = readFileSync(join('node_modules/@fontsource/noto-sans-sc', css), 'utf8');
+  const files = Array.from(style.matchAll(/url\(\.\/(files\/[\w-]+\.woff2?)\)/g), match => match[1]);
+  if (!files.length || files.length !== style.match(/url\(/g)?.length) throw Error('字体引用格式已变化：' + css);
+  return [css, ...files];
+});
+const webModules = [
+  ['@fontsource/noto-sans-sc', ...fonts],
+  ['@highlightjs/cdn-assets', 'es/highlight.min.js'],
+  ['@videojs/cdn', ...player],
+];
 const unpacked = process.argv.includes('--dir');
 if (!unpacked) await import('./build-installer-ui.mjs');
 await build({
@@ -39,12 +63,17 @@ await build({
     electronDist: resolve('node_modules/electron/dist'),
     asar: false, npmRebuild: false,
     files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/pet-input.py',
+      '!node_modules/**/*.{js.map,mjs.map,cjs.map,d.ts.map,d.mts.map,d.cts.map,d.mts,d.cts}',
+      ...webModules.map(([name]) => '!node_modules/' + name + '/**/*'),
       'desktop/miku.ico', ...compiled, ...inputs,
       'web/app/attention.js', 'web/director/pet.js', 'web/pet/*.js', 'web/pet/index.html', 'web/pet/pet.css', 'web/pet/keys.json',
       'personas/miku.md', 'shared/stickers.json', 'scripts/shell-job.py',
       'LICENSE', 'THIRD_PARTY_NOTICES.md', 'scene-assets.lock.json', ...Object.keys(assets).map(name => 'scene-assets/' + bundle + '/' + name)],
     extraResources: [
       { from: runtime, to: 'python' },
+      ...webModules.map(([name, ...files]) => ({
+        from: 'node_modules/' + name, to: 'app/node_modules/' + name, filter: [...files, 'LICENSE', 'package.json'],
+      })),
       { from: 'node_modules/three/examples/jsm', to: 'app/node_modules/three/examples/jsm',
         filter: ['loaders/GLTFLoader.js', 'utils/BufferGeometryUtils.js'] },
     ],

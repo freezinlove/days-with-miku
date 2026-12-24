@@ -1,13 +1,14 @@
 // Windows shell. Owns the window, starts or joins the user's backend, and relays the
 // product protocol to the page. The page never sees the backend token.
-import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, Tray, Notification, net, powerMonitor, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Tray, Notification, net, powerMonitor, protocol, session, shell } from 'electron';
+import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { appendFileSync, constants, closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
-import { closeDesktop, maintain, replaceLegacyBackend, startupConfig, stopWhenIdle } from './maintenance.js';
+import { closeDesktop, stopDesktop, maintain, replaceLegacyBackend, startupConfig, stopWhenIdle } from './maintenance.js';
 import { releaseUpdates } from './updates.js';
 import { closePreview, openPreview, resultOpenPath, servePreview } from './preview.js';
 import { desktopPomodoro } from './pomodoro.js';
@@ -49,11 +50,11 @@ function setupTray(icon) {
     tray.on('click', showWindow);
     trayMenu = Menu.buildFromTemplate([
       { label: '打开 Days with Miku', click: showWindow },
-      { label:'Fufu 桌宠', submenu:[
-        { id:'pet-enabled', label:'启用桌宠', type:'checkbox', checked:pet.status().enabled,
+      { label:'fufu', submenu:[
+        { id:'pet-enabled', label:'启用 fufu', type:'checkbox', checked:pet.status().enabled,
           click:item=>{
             try { savePrefs({petEnabled:item.checked}); }
-            catch { item.checked=!item.checked; dialog.showErrorBox('无法保存桌宠设置','请检查桌面配置目录是否可写。'); }
+            catch { item.checked=!item.checked; dialog.showErrorBox('无法保存 fufu 设置','请检查桌面配置目录是否可写。'); }
           } },
         { label:'暂停键鼠联动', id:'pet-pause', enabled:pet.status().input,
           click:()=>pet.disableInput() },
@@ -397,22 +398,57 @@ handle('app:fullscreen', (event, active) => {
   if (typeof active !== 'boolean') throw Error('无效的显示模式');
   BrowserWindow.fromWebContents(event.sender).setFullScreen(active);
 });
-handle('app:update', (_event, action) => {
-  if (!updates || maintaining) throw Error('暂时无法更新。');
-  return updates.action(action);
+handle('app:update', (_event, action, version) => {
+  if (!updates || maintaining || exiting) throw Error('暂时无法更新。');
+  return updates.action(action, version);
 });
 let servicing = false;
-async function pauseForMaintenance() {
+function beginMaintenance() {
   servicing = true;
   pet?.pause(true);
   mainWindow.webContents.send('app:maintenance', true);
+}
+async function pauseForMaintenance() {
+  beginMaintenance();
   await pomodoro.pausePolling();
 }
-handle('app:maintain', async (_event, action) => {
+let busyUpdate;
+async function installUpdate(version, confirmed) {
+  if (!updates) throw Error('当前版本不支持自动更新。');
+  const prior = busyUpdate;
+  busyUpdate = undefined;
+  let stopped = false;
+  try {
+    // Protect drafts, but keep the timer ticking through a slow feed or hash check.
+    beginMaintenance();
+    const installed = await updates.install(version, async () => {
+      await pomodoro.pausePolling();
+      const { pid, desktopExit } = await request(config.dataDir, '/health');
+      if (!desktopExit || !Number.isSafeInteger(pid) || pid <= 0) throw Error('无法确认后台状态。');
+      const force = confirmed === true && prior?.pid === pid && prior.version === version;
+      stopped = await stopDesktop(config.dataDir, pomodoro, pid, force);
+      if (!stopped) busyUpdate = { pid, version };
+      return stopped;
+    });
+    if (!installed) return { busy: !!busyUpdate };
+  } catch (error) {
+    if (!stopped) throw error;
+    if (!await ensureBackend().catch(() => false)) throw Error('后台未能恢复，请重新打开应用。');
+    throw Error('未能启动安装程序，请重试或手动下载。');
+  }
+  exiting = true;
+  pomodoro.close();
+  presence.close();
+  app.quit();
+}
+
+handle('app:maintain', async (_event, action, version, confirmed) => {
   if (maintaining || exiting) throw Error('操作进行中，请稍候。');
   maintaining = true;
   try {
-    return await maintain(mainWindow, action, config.dataDir, updates, ensureBackend, () => { exiting = true; }, pauseForMaintenance);
+    if (action === 'install') return await installUpdate(version, confirmed);
+    if (updates?.get().phase === 'downloading') throw Error('正在下载更新，请稍后重试。');
+    return await maintain(mainWindow, action, config.dataDir, ensureBackend, () => { exiting = true; }, pauseForMaintenance);
   } finally {
     if (servicing && !exiting) {
       servicing = false;
@@ -548,7 +584,7 @@ app.whenReady().then(async () => {
     const { default: updater } = await import('electron-updater');
     updates = releaseUpdates(updater.autoUpdater, prefs, savePrefs, state => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:update-state', state);
-    }, autoUpdater);
+    }, { cacheDir: join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'days-with-miku-updater') });
     updates.start();
   }
   // Keep Electron's development notification identity separate from the window's taskbar ID.

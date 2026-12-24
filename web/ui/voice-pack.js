@@ -1,18 +1,24 @@
-// C85-E1 player. The director owns eligibility, repetition and choice.
-// Preparing a take never schedules audio or changes the performer's action.
-export async function createVoicePack(stage, output, duckVoice) {
-  const context = output.context;
-  const url = new URL('../../scene/voice/manifest.json', import.meta.url);
-  async function resource(path) {
-    const response = await fetch(new URL(path, url));
-    if (!response.ok) throw Error('无法载入语音资产 ' + path);
-    return response;
-  }
-  const json = async path => (await resource(path)).json();
+const url = new URL('../../scene/voice/manifest.json', import.meta.url);
+async function resource(path) {
+  const response = await fetch(new URL(path, url));
+  if (!response.ok) throw Error('无法载入语音资产 ' + path);
+  return response;
+}
+const json = async path => (await resource(path)).json();
+
+// Only the mouth geometry affects shader compilation. Audio stays on demand.
+export async function loadVoiceMetadata() {
   const manifest = await json(url);
-  const audioRoot = new URL(manifest.audioRoot, url);
   const supplement = await json(manifest.mouthSupplement);
   if (supplement.performer !== manifest.performerSha256) throw Error('语音口型与清单版本不一致');
+  return {manifest, supplement};
+}
+
+// Preparing a take never schedules audio or changes the performer's action.
+export async function createVoicePack(stage, output, duckVoice, metadata) {
+  const context = output.context;
+  const {manifest, supplement} = metadata ?? await loadVoiceMetadata();
+  const audioRoot = new URL(manifest.audioRoot, url);
   const layer = stage.prepareVoiceLayer(supplement);
   const events = new Map(manifest.events.map(event => [event.key, event]));
   const loading = new Map(), ready = new Map();

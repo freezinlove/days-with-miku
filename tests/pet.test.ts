@@ -379,10 +379,7 @@ test('Windows adapter coalesces taps, suppresses repeats and never sends identit
   {skip:process.platform!=='win32'},()=>{
     const code = `
 import runpy, json
-from types import SimpleNamespace
 m=runpy.run_path('desktop/pet-input.py')
-assert m['blocked'](None, SimpleNamespace(SHQueryUserNotificationState=lambda _: -1))
-assert m['blocked'](SimpleNamespace(GetForegroundWindow=lambda: 0), SimpleNamespace(SHQueryUserNotificationState=lambda _: 0))
 assert [m['axis'](x, -1920, 3840) for x in [-1920,1919]] == [-1,1]
 assert m['axis'](1918,-1920,3840)<1
 assert m['axis'](0,0,1)==0

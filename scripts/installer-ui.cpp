@@ -28,6 +28,7 @@ constexpr ARGB cream = 0xfffffaf0, mint = 0xffa6e8e4, ink = 0xff0d3440;
 HWND wizard, source;
 ULONG_PTR token;
 Step step = Directory;
+bool updating = false;
 std::unique_ptr<Bitmap> background;
 float scale;
 const wchar_t* phase = L"正在准备安装…";
@@ -221,8 +222,9 @@ LRESULT CALLBACK buttonProc(HWND button, UINT message, WPARAM key, LPARAM arg, U
 
 LRESULT CALLBACK hostProc(HWND window, UINT message, WPARAM key, LPARAM arg, UINT_PTR, DWORD_PTR) {
     switch (message) {
-    case WM_APP + 1: phase = L"正在完成安装…"; return 0;
-    case WM_APP + 2: phase = L"正在解压并写入程序文件…"; return 0;
+    case WM_APP + 1: phase = updating ? L"正在完成更新…" : L"正在完成安装…"; return 0;
+    case WM_APP + 2: phase = updating ? L"正在更新程序文件…" : L"正在解压并写入程序文件…"; return 0;
+    case WM_APP + 3: updating = true; phase = L"正在准备更新…"; return 0;
     case WM_MOUSEMOVE: setHover(nullptr); break;
     case WM_ACTIVATE:
         if (LOWORD(key) == WA_INACTIVE) setHover(nullptr);

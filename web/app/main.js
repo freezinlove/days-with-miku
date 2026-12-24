@@ -2,7 +2,7 @@
 import { updateRunPreview } from '../../dist/preview.js';
 import { Director, roomAction, openingForDay, startupGreeting } from '../director/director.js';
 import { VoiceDirector } from '../director/voices.js';
-import { createVoicePack } from '../ui/voice-pack.js';
+import { createVoicePack, loadVoiceMetadata } from '../ui/voice-pack.js';
 import { createStore } from './store.js';
 import { chatFilePath, createChat } from '../ui/chat.js';
 import { modelSettings } from '../ui/models.js';
@@ -10,6 +10,7 @@ import { createPanel, icon } from '../ui/panel.js';
 import { tasksPanel, taskPanel, localFilePanel, cardPanel } from '../ui/tasks.js';
 import { skillsPanel, skillPanel } from '../ui/skills.js';
 import { settingsPanel } from '../ui/settings.js';
+import { updateNotice } from '../ui/updates.js';
 import { resourceAddPanel, resourcePanel } from '../ui/resources.js';
 import { openTaskResult } from '../ui/result-tabs.js';
 import { createAnnotator } from '../ui/annotate.js';
@@ -51,6 +52,9 @@ desktop.onRoomVisibility(next => {
 });
 
 async function start() {
+  const loading = $('loading'), retry = $('retry-room');
+  const opening = openingForDay(localStorage.getItem('miku-opening-day'));
+  loading.dataset.opening = opening.action;
   let stage, crt, music, tour, pointer, voices, openingRun, paused = false, background = false, heard = false;
   const firstSnapshot = new Promise(resolve => desktop.onEvent(event => {
     // An entire proactive turn can arrive between director ticks. Arm the
@@ -67,13 +71,12 @@ async function start() {
   desktop.onConnection(connected => {
     store.setConnected(connected);
     if (!connected) { openingRun = undefined; voices?.disconnected(); }
-    if (!connected && !store.state.companionId) $('loading').querySelector('span').textContent = '正在重新连接后台…';
+    if (!connected && !store.state.companionId) loading.querySelector('span').textContent = '正在重新连接后台…';
   });
   await firstSnapshot;
 
   const curtain = createCurtain($('curtain'), covered => stage?.setCovered(covered));
   const currentAction = (scene = stage?.state()) => visibility.mode !== 'visible' || document.hidden ? null : roomAction(scene?.action);
-  const opening = openingForDay(localStorage.getItem('miku-opening-day'));
   const { startupVoice, next: nextGreeting } = opening.action === 'startup-greeting'
     ? startupGreeting(localStorage.getItem('miku-introduced')) : { startupVoice: null, next: null };
   const sounds = createSounds({ startupVoice, volume: () => music?.volume() ?? 0 });
@@ -118,6 +121,7 @@ async function start() {
   let focus = null;
   const idle = focusIdle(store), activityListeners = new Set();
   const activityFocus = {
+    todayMs: 0,
     active: () => focus?.kind === 'work' && !focus.paused,
     subscribe(listener) { activityListeners.add(listener); return () => activityListeners.delete(listener); },
   };
@@ -142,6 +146,7 @@ async function start() {
     return true;
   }
   const pomodoro = createPomodoro({ desktop: desktop.pomodoro, previewSound: () => music.chime('rest'), onState: (state, update) => {
+    activityFocus.todayMs = state.todayMs;
     const phase = state?.phase;
     if (update.action === 'start') openingRun = update.opening;
     if (focusPhase && (phase?.id !== focus?.id || phase?.paused && !focus?.paused)) {
@@ -166,19 +171,23 @@ async function start() {
   } });
   desktop.pomodoro.onState(update => voices?.timer(update, Date.now(), canSpeak()));
   let panelShown = false;
+  const diary = diaryPanel({ api, store, focus: activityFocus });
+  const settings = settingsPanel({ api, desktop, music, models, store,
+    resolution: value => stage?.setResolution(value), focus: activityFocus,
+    showTour: async () => { if (await nav.close()) { chat.collapse(); tour?.replay(); } },
+    updates: (root, signal) => updates.mount(root, signal),
+  });
   const nav = createPanel({
     // Sample once. Reclining with the handheld puts her much farther to the right.
     enterDuration: () => (stage?.head()?.x > innerWidth * .78 ? 520 : 400),
     panels: {
-      diary: diaryPanel({ api, store, focus: activityFocus }),
+      diary,
       tasks: tasksPanel({ store }), task: taskPanel({ store, api, desktop, chat, annotate, onPlayback: music.duck,
         onPreview: (holder, kind) => tour?.result(holder, kind) }),
       card: cardPanel({desktop,chat}),
       localFile: localFilePanel({desktop,chat,onPlayback:music.duck}),
       skills: skillsPanel({ api, store }), skill: skillPanel({ api, store, onChanged: refreshSkills, onOpenTask: openSourceTask }),
-      settings: settingsPanel({ api, desktop, music, models, store, resolution: value => stage?.setResolution(value), focus: activityFocus, showTour: () => {
-        nav.close(); chat.collapse(); tour?.replay();
-      } }), resource: resourcePanel({ api, desktop, store }), resourceAdd: resourceAddPanel({ api, desktop }),
+      settings, resource: resourcePanel({ api, desktop, store }), resourceAdd: resourceAddPanel({ api, desktop }),
     },
     onChange: top => {
       document.body.classList.toggle('panel-open', !!top);
@@ -204,9 +213,8 @@ async function start() {
   $('rail-actions').innerHTML = railButton('tasks','list','任务') + railButton('skills','book','做法') + railButton('diary','diary','日记');
   $('rail-low').innerHTML = railButton('hide','eye','只看她',true) + railButton('settings','gear','设置',true);
   const rail = name => document.querySelector(`.rb[data-open="${name}"]`);
-  const markUpdate = update => mark(rail('settings'), ['available', 'ready'].includes(update?.phase), 'dot');
-  desktop.app.onUpdate(markUpdate);
-  void desktop.app.info().then(info => markUpdate(info.update)).catch(() => {});
+  const updates = updateNotice(desktop, visible => mark(rail('settings'), visible, 'dot', 'red'),
+    () => chat.hasDraft() || diary.hasDraft() || settings.hasDraft() || $('connection').open);
   function mark(button, visible, ...classes) {
     const current = button.querySelector('.' + classes[0]);
     if (!visible) current?.remove();
@@ -240,8 +248,8 @@ async function start() {
     skillDot();
   }
   // From her link: open the list, then the candidate, so back lands on the list.
-  function openSkill(id) {
-    if (nav.current()?.kind !== 'skills') nav.open('skills', {}, { replace: true });
+  async function openSkill(id) {
+    if (nav.current()?.kind !== 'skills' && !await nav.open('skills', {}, { replace: true })) return;
     const item = candidates.find(c => c.id === id);
     nav.open('skill', item?.status === 'applied' && !item.name.includes(', ') ? {name:item.name} : {id});
   }
@@ -276,10 +284,10 @@ async function start() {
 
   // ---- shots ----
   let shot = 'main', choosingMusic = false;
-  function openCrt(tab = 'radio', gameId) {
+  async function openCrt(tab = 'radio', gameId) {
     if (!crt || tour.blocksCrt() || blockDistraction()) return;
+    if (!await nav.close()) return;
     choosingMusic = true;
-    nav.close();
     crt.show(tab, gameId);
     direct();
     if (tab === 'games') void refreshBoard();
@@ -366,7 +374,7 @@ async function start() {
     if (document.body.classList.contains('ui-hidden')) return hideUi(false);
     if (document.querySelector('.cm.open, :popover-open')) return;
     if (pomodoro.collapse(true)) return;
-    if (nav.current()) return ['task', 'skill', 'resource', 'resourceAdd'].includes(nav.current().kind) ? nav.back() : nav.close();
+    if (nav.current()) return ['task', 'skill', 'settings', 'resource', 'resourceAdd'].includes(nav.current().kind) ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
   });
 
@@ -382,9 +390,7 @@ async function start() {
   function canSpeak() {
     return !paused && visibility.mode === 'visible' && sounds.canSpeak();
   }
-  async function prepareVoices(room) {
-    const pack = await createVoicePack(room, sounds.voiceOutput, sounds.duckVoice);
-    if (room !== stage) return;
+  async function prepareVoices(room, pack) {
     const key = 'miku-voice-history-v1';
     let history = {};
     try {
@@ -577,7 +583,6 @@ async function start() {
   });
   renderRail();
   void refreshSkills();
-  const loading = $('loading'), retry = $('retry-room');
   async function loadRoom() {
     retry.disabled = true;
     retry.hidden = true;
@@ -585,19 +590,29 @@ async function start() {
     $('ui').inert = true;
     loading.querySelector('span').textContent = '正在载入房间…';
     try {
-      const [{ createStage }, { createCrtScreen }] = await Promise.all([import('../../scene/stage.js'), import('../../scene/crt-screen.js')]);
+      const voiceError = error => console.warn('语音包载入失败', error);
+      const metadata = loadVoiceMetadata().catch(voiceError);
+      const [{ createStage, warmMessageBubble }, { createCrtScreen }, prefs] = await Promise.all([
+        import('../../scene/stage.js'), import('../../scene/crt-screen.js'), desktop.prefs.get(),
+      ]);
       const canvas = document.querySelector('#stage canvas').cloneNode(false);
       $('stage').replaceChildren(canvas);
+      let pack;
+      const sample = warmMessageBubble(canvas);
       stage = await createStage(canvas, {
         assets: '/assets/', fit: 'cover', start: opening.action,
+        async prepare(room) {
+          room.setResolution(prefs.resolution ?? 'auto');
+          const data = await metadata;
+          if (data) pack = await createVoicePack(room, sounds.voiceOutput, sounds.duckVoice, data).catch(voiceError);
+          crt = createCrtScreen(room, { output: sounds.output, onScore: submitScore, volume: () => music.volume() });
+          crt.update({ ...music.state(), focus, games: boardRows() });
+        },
         // During catch-up the director is already stepping through the past.
         // Apply its enabled cue at that instant without re-entering it at now.
         onCameraCue: shot => paused || background ? stage.shot(shot) : direct(),
-      });
-      stage.setResolution((await desktop.prefs.get()).resolution ?? 'auto');
-      void prepareVoices(stage).catch(error => console.warn('语音包载入失败', error));
-      crt = createCrtScreen(stage, { output: sounds.output, onScore: submitScore, volume: () => music.volume() });
-      crt.update({ ...music.state(), focus, games: boardRows() });
+      }).finally(() => sample.remove());
+      if (pack) void prepareVoices(stage, pack).catch(voiceError);
       tour = createTours(stage, () => !nav.current() && shot === 'main' && !chat.expanded() &&
         !chat.busy() && !store.companionRun() && !chat.revealing() && visibility.mode === 'visible');
       void refreshBoard();

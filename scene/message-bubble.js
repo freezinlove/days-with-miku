@@ -22,9 +22,9 @@ function artwork() {
   svg.setAttribute('aria-hidden','true');
   svg.setAttribute('viewBox','0 0 164 110');
   svg.classList.add('message-bubble');
-  svg.style.cssText = 'position:absolute;visibility:hidden;left:0;top:0;pointer-events:none;overflow:visible;filter:drop-shadow(0 3px 4px #1535484d)';
+  svg.style.cssText = 'position:absolute;visibility:hidden;left:0;top:0;pointer-events:none;overflow:visible;will-change:transform,opacity;filter:drop-shadow(0 3px 4px #1535484d)';
   svg.innerHTML = `
-    <g stroke-linejoin="round" stroke-linecap="round">
+    <g style="transform-origin:center" stroke-linejoin="round" stroke-linecap="round">
       <path d="${shape}" fill="#48bbae" stroke="#fff8dc" stroke-width="4" transform="translate(1 4)"/>
       <path d="${shape}" fill="#fffbeb" stroke="#61cdbf" stroke-width="2.5"/>
       <path d="M43 41Q47 30 65 28" fill="none" stroke="white" stroke-width="5"/>
@@ -41,6 +41,15 @@ function artwork() {
       <circle cx="154" cy="61" r="2.8" fill="#9dfbee"/>
     </g>`;
   return svg;
+}
+
+// The desktop paints one still under its loading cover, outside the player's clock.
+export function warmMessageBubble(canvas) {
+  const sample = artwork();
+  sample.style.width = 'min(14.5vw, 24vh)';
+  sample.style.visibility = 'visible';
+  canvas.after(sample);
+  return sample;
 }
 
 // Screen-space presentation shared by the room and the animation rehearsal.
@@ -68,7 +77,9 @@ export function messageBubble(canvas, monitor, camera, head, expandedFrame) {
       animation.pause();
       animations.push(animation);
     }
-    animate(svg, [
+    // Scale the artwork inside the shadow so the blur radius stays constant
+    // through the pop, instead of rasterizing a different blur at every scale.
+    animate(svg.firstElementChild, [
       { transform:'scale(.06) rotate(-18deg)', opacity:0 },
       { transform:'scale(1.13,.84) rotate(-12deg)', opacity:1, offset:.15 },
       { transform:'scale(.95,1.08) rotate(-4deg)', offset:.23 },

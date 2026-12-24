@@ -39,6 +39,10 @@ export function createPanel({ panels, onChange, enterDuration }) {
   ws.tabIndex = -1;
   let stack = [], cleanup = null, waiting = null;
   const current = () => stack.at(-1);
+  function discardStack() {
+    if (stack.length) panels[stack[0].kind].dispose?.();
+    stack = [];
+  }
   let motion;
   function show(swap, direction = 0) {
     cleanup?.(); cleanup = null;
@@ -93,21 +97,33 @@ export function createPanel({ panels, onChange, enterDuration }) {
     setTimeout(() => { waiting?.disconnect(); waiting = null; }, 3000);
   }
   const nav = {
-    open(kind, params, { replace = false } = {}) {
-      const swap = stack.length > 0;
+    async open(kind, params, { replace = false } = {}) {
+      const discard = stack.length && (replace || !panels[kind].child);
       const parent = current();
+      const guard = discard && panels[stack[0].kind].confirmLeave;
+      if (guard && (!await guard() || current() !== parent)) return false;
+      const swap = stack.length > 0;
       if (parent && ws.contains(document.activeElement)) parent.restore = rowSelector(document.activeElement);
-      if (replace || (stack.length && !panels[kind].child)) stack = [];
+      if (discard) discardStack();
       stack.push({ kind, params }); show(swap, 1);
       ws.focus({ preventScroll: true });
+      return true;
     },
-    back() { stack.pop(); show(true, -1); restore(current()?.restore); },
-    close() {
-      if (!current()) return;
+    back() {
+      if (current() && panels[current().kind].back?.()) return;
+      if (stack.length < 2) return nav.close();
+      stack.pop(); show(true, -1); restore(current()?.restore);
+    },
+    async close() {
+      const top = current();
+      if (!top) return true;
       const root = stack[0].kind;
+      const guard = panels[root].confirmLeave;
+      if (guard && (!await guard() || current() !== top)) return false;
       const opener = stack[0].params?.opener;
-      stack = []; show(false);
+      discardStack(); show(false);
       (opener?.isConnected ? opener : document.querySelector(`[data-open="${root}"]`) || document.getElementById('input'))?.focus({ preventScroll: true });
+      return true;
     },
     refresh() { if (current()) show(true); },
     current,
@@ -115,7 +131,7 @@ export function createPanel({ panels, onChange, enterDuration }) {
   ws.addEventListener('click', event => {
     const target = event.target.closest('[data-nav]');
     if (!target) return;
-    if (target.dataset.nav === 'back') stack.length > 1 ? nav.back() : nav.close();
+    if (target.dataset.nav === 'back') nav.back();
     else nav.close();
   });
   return nav;

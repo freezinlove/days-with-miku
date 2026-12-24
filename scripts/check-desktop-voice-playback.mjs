@@ -24,10 +24,12 @@ async function prepare(captureMotion) {
     stage?.dispose();
     canvas = document.createElement('canvas');
     box.replaceChildren(canvas);
-    stage = await createStage(canvas, {start:'startup-greeting'});
+    stage = await createStage(canvas, {
+      start:'startup-greeting',
+      async prepare(room) { player = await createVoicePack(room,meter); },
+    });
     stage.setActive(false);
     stage.followPhone(false);
-    player = await createVoicePack(stage,meter);
     face = null;
     stage.scene.traverse(mesh => {
       if (!face && mesh.isSkinnedMesh && mesh.morphTargetDictionary?.['あ'] !== undefined) face = mesh;

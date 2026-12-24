@@ -31,7 +31,7 @@ export async function preparePet() {
 
 export async function checkPet(room,capture,advanceClock) {
   app.on('browser-window-created',(_,w)=>{
-    w.webContents.on('console-message', e=>{ if (e.level==='error') console.error('Fufu',e.message,e.lineNumber); });
+    w.webContents.on('console-message', e=>{ if (e.level==='error') console.error('fufu',e.message,e.lineNumber); });
   });
   const read=js=>room.webContents.executeJavaScript(js);
   const click=s=>read(`document.querySelector('${s}').click()`);
@@ -49,7 +49,7 @@ export async function checkPet(room,capture,advanceClock) {
     writeFileSync(join(process.env.MIKU_CHECK_SHOTS,name+'.png'),shot.toPNG());
   };
   const next=async ()=>{
-    await until(()=>other()?.isVisible(),'桌宠显示');
+    await until(()=>other()?.isVisible(),'fufu 显示');
     const w=other();
     assert.equal(w.isFocused(),false);
     assert(w.isAlwaysOnTop());
@@ -68,7 +68,7 @@ export async function checkPet(room,capture,advanceClock) {
   await until(()=>read("!!document.querySelector('[data-pet=petEnabled]')"),'设置');
   assert(await read('miku.pet.settings().then(s=>s.enabled && s.preview)'));
   await click('[data-pet=petEnabled]');
-  await until(()=>read('miku.pet.settings().then(s=>!s.enabled)'),'关闭桌宠');
+  await until(()=>read('miku.pet.settings().then(s=>!s.enabled)'),'关闭 fufu');
   await click('[data-pet=petEnabled]');
   await until(()=>read("document.querySelector('.pet-sample').style.aspectRatio!==''"),'试用');
   const previewWidth=()=>read("document.querySelector('.pet-sample').clientWidth");
@@ -88,10 +88,11 @@ export async function checkPet(room,capture,advanceClock) {
   await delay(280);
   await capture('pet-settings');
   await click('#ws [data-nav=close]');
+  room.focus();
   await read("document.querySelector('#chat-open').click();document.querySelector('#input').value='保留这份草稿'");
   const together = async () => (await request(process.env.MIKU_HOME,'/activity?year='+new Date().getFullYear())).togetherTotalMs;
   await until(async ()=>(await together())>0, '房间开始计时');
-  assert(!other());
+  await until(()=>room.isFocused() && !other(), '聚焦房间后收起 fufu');
   // Keep the secondary window behind the room. When the room minimizes,
   // the test application retains foreground rights for the fullscreen check.
   const away=new BrowserWindow({width:400,height:300,skipTaskbar:true,show:false});
@@ -118,12 +119,12 @@ export async function checkPet(room,capture,advanceClock) {
   await take(mini,'pat');
   mini.webContents.sendInputEvent({type:'mouseUp',...point});
   await until(()=>view("!document.querySelector('.pet-stars')"),'特效自行回收');
-  mini.webContents.send('pet:letter',{badge:'99+',text:'一条足够长的消息，用来验收桌宠调整大小时的文字和信封位置。'});
+  mini.webContents.send('pet:letter',{badge:'99+',text:'一条足够长的消息，用来验收 fufu 调整大小时的文字和信封位置。'});
   await delay(420);
   for (const percent of [50,75,125,150,200,100]) {
     await read(`miku.prefs.set({petScale:${percent}})`);
     const width=Math.round(209*percent/100);
-    await until(()=>view(`document.querySelector('canvas').clientWidth===${width}`),'调整桌宠 '+percent);
+    await until(()=>view(`document.querySelector('canvas').clientWidth===${width}`),'调整 fufu '+percent);
     const bounds=mini.getBounds();
     assert.equal(bounds.x+bounds.width,before.x+before.width);
     assert.equal(bounds.y+bounds.height,before.y+before.height);
@@ -150,32 +151,62 @@ export async function checkPet(room,capture,advanceClock) {
   await delay(450);
   assert.notEqual(await pixels(),pressed);
   await take(mini,'release');
-  const full=new BrowserWindow({...screen.getPrimaryDisplay().bounds, frame:false, show:false,
+  const full=new BrowserWindow({...screen.getDisplayMatching(mini.getBounds()).bounds, frame:false, show:false,
     backgroundColor:'#233841',skipTaskbar:true});
   try {
-    await full.loadURL('data:text/html,<body style="background:%23233841;color:white">Fufu fullscreen check</body>');
+    await full.loadURL('data:text/html,<body style="background:%23233841;color:white">fufu fullscreen check</body>');
     full.show();
     full.setFullScreen(true);
+    await until(()=>full.isFullScreen(),'进入全屏');
+    // Windows can reassign focus during the fullscreen transition.
+    await delay(200);
     full.focus();
-    await delay(400);
-    const hwnd=full.getNativeWindowHandle().readBigUInt64LE().toString();
-    // Electron can report focus before Windows gives the fixture the foreground.
+    const hwnd=w=>w.getNativeWindowHandle().readBigUInt64LE().toString();
     const run=promisify(execFile);
+    // Electron can report focus before Windows gives the fixture the foreground.
     const foreground=async()=> (await run('python',['-I','-B','-S','-c',`
 import ctypes as c, sys
 from ctypes import wintypes as w
 user=c.WinDLL('user32')
-user.SetProcessDPIAware()
 user.GetForegroundWindow.restype=w.HWND
 window=w.HWND(int(sys.argv[1]))
-user.SetWindowPos(window,-1,0,0,user.GetSystemMetrics(0),user.GetSystemMetrics(1),0x40)
 user.SetForegroundWindow(window)
 print(int(user.GetForegroundWindow()==window.value))
-`,hwnd],{windowsHide:true,encoding:'utf8'})).stdout.trim()==='1';
+`,hwnd(full)],{windowsHide:true,encoding:'utf8'})).stdout.trim()==='1';
     await until(foreground,'全屏测试窗口取得系统焦点');
-    await until(()=>!mini.isVisible(),'全屏避让');
+    async function checkAbove(window) {
+      // Wait past the old 400 ms hide interval. Visibility alone doesn't establish stacking order.
+      await delay(800);
+      const {stdout}=await run('python',['-I','-B','-S','-c',`
+import ctypes as c, sys
+from ctypes import wintypes as w
+user=c.WinDLL('user32')
+user.GetForegroundWindow.restype=w.HWND
+pet,full=map(int,sys.argv[1:])
+order=[]
+@c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+def visit(hwnd,_):
+    if hwnd in (pet,full):
+        order.append(hwnd)
+    return len(order)<2
+user.EnumWindows(visit,0)
+print(int(user.GetForegroundWindow()==full),int(order==[pet,full]))
+`,hwnd(window),hwnd(full)],{windowsHide:true,encoding:'utf8'});
+      assert.equal(stdout.trim(),'1 1','全屏窗口保有系统焦点，fufu 在它上方');
+      assert(window.isVisible() && window.isAlwaysOnTop());
+    }
+    await checkAbove(mini);
+    const beforeKey=await pixels();
+    mini.webContents.send('pet:frame',[.7,.25,chord,chord,false,1,1,1]);
+    await until(async ()=>(await pixels())!==beforeKey,'全屏时键鼠动画');
+    mini.webContents.send('pet:frame',[0,0,[],[],false,0,0,0]);
+    powerMonitor.emit('suspend');
+    await until(()=>!other(),'休眠时收起 fufu');
+    powerMonitor.emit('resume');
+    await checkAbove(await next());
+    console.log('全屏前后出现均置顶、保持前台焦点和键鼠动画通过');
   } finally { full.destroy(); away.focus(); }
-  await until(()=>mini.isVisible(),'退出全屏');
+  await until(()=>other()?.isVisible(),'退出全屏');
   room.restore();
   room.focus();
   await until(()=>!other(),'还原');
@@ -196,7 +227,7 @@ print(int(user.GetForegroundWindow()==window.value))
   await new Promise(done=>relay.listen(0,'127.0.0.1',done));
   try {
     const home=process.env.MIKU_HOME;
-    const {id}=await request(home,'/connections/test-and-save',{api:'openai-completions',name:'Fufu 测试',
+    const {id}=await request(home,'/connections/test-and-save',{api:'openai-completions',name:'fufu 测试',
       catalog:[],baseUrl:'http://127.0.0.1:'+relay.address().port+'/v1',apiKey:'fixture',models:['fixture'],testModel:'fixture'});
     await request(home,'/desktop-model',{role:'companion',provider:id,id:'fixture'});
     await request(home,'/own-time',{level:'off'});
@@ -248,17 +279,17 @@ print(int(user.GetForegroundWindow()==window.value))
     await until(()=>privatePet.webContents.executeJavaScript(label+"==='2'"),'隐藏正文仍同步未读');
     assert.equal(await privatePet.webContents.executeJavaScript(message),'');
     advanceClock(86*60000);
-    await until(async ()=>(await together())-before >= 181*60000, '桌宠累计超过三小时');
+    await until(async ()=>(await together())-before >= 181*60000, 'fufu 累计超过三小时');
     const elapsed=(await together())-before;
-    assert(elapsed<182*60000,'房间与桌宠切换不重复累计');
+    assert(elapsed<182*60000,'房间与 fufu 切换不重复累计');
     answer='回来啦，坐一会儿吧。';
     await privatePet.webContents.executeJavaScript("document.querySelector('#count').click()");
     await until(()=>!other() && room.isVisible() && room.isFocused() && read("!document.hidden && document.hasFocus()"),'信封回房并聚焦');
     // Advance the existing virtual clock after the focus IPC reaches the backend.
     await delay(250);
     advanceClock(5500);
-    await until(async ()=>(await request(home,'/snapshot')).runs.some(r=>r.trigger==='greeting' && r.result===answer),'桌宠陪伴后的回房问候');
-    console.log('桌宠累计 181 分钟、点击回房和久别问候通过');
+    await until(async ()=>(await request(home,'/snapshot')).runs.some(r=>r.trigger==='greeting' && r.result===answer),'fufu 陪伴后的回房问候');
+    console.log('fufu 累计 181 分钟、点击回房和久别问候通过');
     away.destroy();
     await read("miku.prefs.set({petEnabled:false})");
     await until(()=>!other(),'关闭');

@@ -84,7 +84,7 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
   function releaseKeys() {
     play?.input.down.clear();
     play?.input.pressed.clear();
-    if (play?.snake) play.last = undefined;
+    if (play) play.last = undefined;
   }
   function clearResult() {
     clearTimeout(resultTimer);
@@ -92,8 +92,11 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
   }
   function frameLoop(now) {
     if (!play || paused) return;
-    if (play.snake && document.hidden) {
-      releaseKeys();
+    // The room already paces presentations at 60 Hz. Keep taps queued until
+    // there is a new frame to show, including key-down/up between two draws.
+    const frame = stage.renderer.info.render.frame;
+    if (document.hidden || play.drawFrame === frame) {
+      if (document.hidden) releaseKeys();
       play.frame = requestAnimationFrame(frameLoop);
       return;
     }
@@ -104,12 +107,8 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
     play.game.update(play.snake ? (dt > .55 ? 0 : dt) : Math.min(0.05, dt), play.input);
     play.input.pressed.clear();
     if (play.game.done) return end(true);
-    // Poll controls on every refresh, but don't repaint the snake texture
-    // twice before the room has had a chance to present it.
-    if (!play.snake || play.drawFrame !== stage.renderer.info.render.frame) {
-      draw();
-      if (play.snake) play.drawFrame = stage.renderer.info.render.frame;
-    }
+    play.drawFrame = frame;
+    draw();
     play.frame = requestAnimationFrame(frameLoop);
   }
   function end(showResult) {
@@ -311,7 +310,6 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
       }
       cancelAnimationFrame(play.frame);
       releaseKeys();
-      play.last = undefined;
       if (!paused) play.frame = requestAnimationFrame(frameLoop);
     },
     key(code, down) {

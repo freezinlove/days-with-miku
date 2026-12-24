@@ -1,5 +1,4 @@
-// Settings: models, tools and extensions, Miku (her time and profile), me (avatar and what she
-// remembers about you), desktop pet, general (music, data, about).
+// Settings keep the same categories and detail pages at both panel widths.
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { animate } from './motion.js';
 import { feedback } from './settings-feedback.js';
@@ -8,54 +7,148 @@ import { connectionForm } from './connections.js';
 import { mountResources } from './resources.js';
 import { replayResultTour } from './result-tour.js';
 import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
-import { activityCalendar } from './activity.js';
+import { activityCalendar, focusDuration } from './activity.js';
 import { helpIcon } from './tooltips.js';
 
-// The remembered lines are the file's list items; the rest of the file (its title) is kept as is.
-const item = /^\s*[-*]\s+(.*\S)\s*$/;
-const remembered = text => text.split(/\r?\n/).map((line, at) => ({ at, text: item.exec(line)?.[1] })).filter(line => line.text);
+const memoryLimit = 1500;
+const normalized = text => text.replace(/\r\n?/g, '\n');
+const restartHint = '<small>改动在后台重启后生效。可从系统托盘退出，再打开应用。</small>';
+// Preserve original offsets for deletion, including blank lines and Markdown headings.
+const remembered = text => text.split(/\r?\n/).map((line, at) => ({
+  at, text:line.trim().replace(/^[-*•]\s+/, ''),
+})).filter(line => line.text && !/^#{1,6}\s/.test(line.text));
 
-function renderUpdate(root, { phase, version, percent }) {
-  const status = {
-    idle: '', checking: '正在检查更新…', current: '已是最新版本', available: '发现新版本 ' + version,
-    downloading: '正在下载 ' + version + ' · ' + percent + '%', ready: version + ' 已准备好',
-    error: '暂时无法获取更新，请检查 GitHub 连接或稍后重试。',
-  };
-  const action = (key, label) => `<button class="b2" data-update="${key}">${label}</button>`;
-  const buttons = phase === 'available' ? action('download', '下载更新') + action('later', '稍后提醒') + action('skip', '跳过此版本')
-    : phase === 'ready' ? '<button class="b2" data-maintain="install">重启并更新</button>'
-    : ['checking', 'downloading'].includes(phase) ? '' : action('check', '检查更新');
-  root.innerHTML = `<small role="status" class="${phase === 'error' ? 'bad' : ''}">${esc(status[phase])}</small>
-    <div class="settings-actions">${buttons}</div>`;
+function confirmChange(title, detail, action, stay) {
+  if (document.querySelector('.settings-confirm[open]')) return Promise.resolve(false);
+  const dialog = document.createElement('dialog');
+  dialog.className = 'settings-confirm';
+  dialog.setAttribute('aria-labelledby', 'settings-confirm-title');
+  dialog.setAttribute('aria-describedby', 'settings-confirm-detail');
+  dialog.innerHTML = `<form method="dialog"><h3 id="settings-confirm-title">${esc(title)}</h3>
+    <p id="settings-confirm-detail">${esc(detail)}</p>
+    <div class="connection-actions"><button class="b2" value="stay" autofocus>${esc(stay)}</button>
+      <button class="b1" value="discard">${esc(action)}</button></div></form>`;
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue === 'discard'); };
+    dialog.showModal();
+  });
 }
 
-export function settingsPanel({ api, desktop, music, models, store, focus, resolution, showTour }) {
-  const pages = [['model', '模型'], ['ext', '工具与扩展'], ['miku', 'Miku'], ['me', '我']];
-  if (desktop.pet.supported) pages.push(['pet','桌宠']);
-  pages.push(['general','通用']);
+export function settingsPanel({ api, desktop, updates, music, models, store, focus, resolution, showTour }) {
+  const pages = [
+    ['general', '画面与声音', 'tv'], ['miku', 'Miku', 'heart'],
+    ...(desktop.pet.supported ? [['pet', 'fufu', 'smile']] : []), ['me', '我', 'person'],
+    ['model', '模型', 'box'], ['ext', '工具与扩展', 'plug'],
+    ['data', '数据管理', 'folder'], ['help', '帮助与更新', 'info'],
+  ];
+  const details = {
+    playlists: ['general', '管理歌单'], profile: ['miku', '她的档案'],
+    activity: ['me', '活动日历'], memory: ['me', '管理记忆'],
+  };
+  // A resource detail temporarily replaces the settings panel. Keep drafts only
+  // for this visit, including provider forms that hold unsaved credentials.
+  const drafts = new Map();
+  let active;
+  const section = key => details[key]?.[0] ?? key;
+  const label = key => pages.find(p => p[0] === key)?.[1];
+  const dirtySections = () => {
+    const keys = new Set(Array.from(drafts.keys(), section));
+    const current = active?.dirtySection();
+    if (current) keys.add(current);
+    return keys;
+  };
+  const hasDraft = () => drafts.size > 0 || !!active?.dirtySection();
+  function discard(key) {
+    drafts.get(key)?.view.abort();
+    drafts.delete(key);
+  }
   return {
+    hasDraft,
+    confirmLeave() {
+      const dirty = dirtySections();
+      if (!dirty.size) return true;
+      const names = pages.filter(([key]) => dirty.has(key)).map(([,name]) => name);
+      return confirmChange('放弃未保存的更改？', `离开设置会丢失${names.map(name => '「' + name + '」').join('、')}里的草稿。`, '放弃更改', '继续编辑');
+    },
+    back: () => active?.back(),
+    dispose() {
+      for (const draft of drafts.values()) draft.view.abort();
+      drafts.clear();
+    },
     render(el, params, nav) {
-      let page = pages.some(([key]) => key === params.page) ? params.page : 'model';
-      el.innerHTML = header({ title: '设置', settings: true }) + `<div class="set"><nav>${pages.map(([k, n]) => `<button data-page="${k}">${n}</button>`).join('')}</nav><div class="pg"></div></div>`;
-      const pg = el.querySelector('.pg');
-      const drafts = new Map();
-      let view, persona, aboutYou = '';
-      const show = async next => {
-        const changed = page !== next;
-        if (changed && (pg.dataset.editing || pg.querySelector('.connection-form'))) {
-          drafts.set(page, { view, node: pg.firstElementChild, editing: pg.dataset.editing, scroll: pg.scrollTop });
+      el.innerHTML = header({ title:'设置', back:true, settings:true }) + `<div class="set">
+        <nav aria-label="设置分类">${pages.map(([key, name, glyph]) =>
+          `<button data-page="${key}">${icon(glyph)}${name}<i class="draft-dot" aria-hidden="true"></i>${icon('back')}</button>`).join('')}</nav>
+        <div class="pg" hidden></div></div>`;
+      const layout = el.querySelector('.set'), menu = layout.querySelector('nav'), pg = layout.querySelector('.pg');
+      const title = el.querySelector('.wh .tb b'), up = el.querySelector('[data-nav=back]');
+      const positions = params.positions ??= new Map();
+      let compact = true, page = '', view, record;
+      let undo, undoTimer, changingMemory = false;
+      function clearUndo() {
+        clearTimeout(undoTimer);
+        undo = undefined;
+        pg.querySelector('.memory-undo')?.remove();
+      }
+      const itemFor = key => menu.querySelector(`[data-page="${key}"]`);
+      const editing = () => pg.dataset.editing
+        ? pg.querySelector('[data-long]').value !== normalized(record.text)
+        : page === 'model' && !!record?.step?.changed?.();
+      const dirtySection = () => editing() ? section(page) : '';
+      function syncDrafts() {
+        const sections = dirtySections();
+        for (const button of menu.children) {
+          const key = button.dataset.page;
+          const dirty = sections.has(key);
+          if (dirty === button.hasAttribute('data-draft')) continue;
+          button.toggleAttribute('data-draft', dirty);
+          if (dirty) button.setAttribute('aria-label', label(key) + '，有草稿');
+          else button.removeAttribute('aria-label');
+        }
+      }
+      function syncNavigation() {
+        const owner = section(page);
+        const step = page === 'model' && record?.step;
+        syncDrafts();
+        layout.classList.toggle('compact', compact);
+        menu.hidden = compact && !!page;
+        pg.hidden = !page;
+        up.hidden = !page || (!compact && !details[page] && !step);
+        up.setAttribute('aria-label', step ? '返回模型设置' : details[page] ? '返回' + label(owner) : '返回设置');
+        title.textContent = step ? step.title : details[page]?.[1] ?? (compact && page ? label(page) : '设置');
+        for (const button of menu.children) {
+          button.setAttribute('aria-current', button.dataset.page === owner ? 'page' : 'false');
+        }
+      }
+      const show = async (next, modelHome = false) => {
+        const previous = page;
+        const changed = previous !== next;
+        if (changed) clearUndo();
+        if (changed && previous && !pg.dataset.editing) positions.set(previous, pg.scrollTop);
+        if ((changed || modelHome) && editing()) {
+          drafts.set(previous, { view, node:pg.firstElementChild, editing:pg.dataset.editing, record });
         } else view?.abort();
+        record = undefined;
         delete pg.dataset.editing;
-        if (changed) pg.scrollTop = 0;
+        delete pg.dataset.dir;
         page = params.page = next;
-        el.querySelectorAll('nav button').forEach(b => b.setAttribute('aria-current', b.dataset.page === page ? 'page' : 'false'));
-        const draft = drafts.get(page);
+        syncNavigation();
+        if (!page) {
+          view = undefined;
+          pg.replaceChildren();
+          itemFor(previous)?.focus();
+          return;
+        }
+        if (changed && !up.hidden) up.focus({ preventScroll:true });
+        const draft = !modelHome && drafts.get(page);
         if (draft) {
           drafts.delete(page);
-          view = draft.view;
+          ({ view, record } = draft);
           if (draft.editing) pg.dataset.editing = draft.editing;
           pg.replaceChildren(draft.node);
-          pg.scrollTop = draft.scroll;
+          syncNavigation();
+          pg.scrollTop = positions.get(page) ?? 0;
           return;
         }
         view = new AbortController();
@@ -63,7 +156,10 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
         if (next !== 'model') pg.innerHTML = '<p class="from">正在读取…</p>';
         try {
           await views[page](signal);
-          if (!signal.aborted && changed) animate(pg, [{ opacity: .58 }, { opacity: 1 }]);
+          if (signal.aborted) return;
+          pg.scrollTop = positions.get(page) ?? 0;
+          if (details[previous]?.[0] === page) pg.querySelector(`[data-detail="${previous}"]`)?.focus({preventScroll:true});
+          if (changed && previous) animate(pg, [{ opacity:.58 }, { opacity:1 }]);
         } catch (error) {
           if (signal.aborted) return;
           pg.innerHTML = '<div role="alert"></div><div><button class="b2" data-retry>重新读取</button></div>';
@@ -71,75 +167,182 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
           pg.querySelector('[data-retry]').onclick = () => show(page);
         }
       };
+      const back = () => {
+        if (page === 'model' && record?.step) {
+          if (pg.querySelector('form[inert]')) return true;
+          if (editing()) void show('model', true);
+          else record.step.goBack();
+        } else if (details[page]) void show(section(page));
+        else if (page && compact) void show('');
+        else return false;
+        return true;
+      };
+      const resize = new ResizeObserver(([entry]) => {
+        const narrow = entry.contentRect.width < 570;
+        if (compact === narrow) return;
+        compact = narrow;
+        if (!compact && !page) void show('general');
+        else syncNavigation();
+      });
+      resize.observe(layout);
+      const detailLink = (key, value = '') => `<button class="general-link" data-detail="${key}">
+        ${details[key][1]}<span><span>${value}</span>${icon('back')}</span></button>`;
       // A long text edited in place: the box fills the page, save and cancel stay at the bottom.
       const editor = (text, save) => {
+        clearUndo();
+        positions.set(page, pg.scrollTop);
         view?.abort();
         view = new AbortController();
-        pg.innerHTML = `<div class="long-edit"><textarea data-long>${esc(text)}</textarea>
-          <div class="long-acts"><button class="b1" data-long-save>保存</button><button class="b2" data-long-cancel>取消</button></div><div data-note role="status"></div></div>`;
-        pg.querySelector('[data-long]').focus();
+        const memory = save === 'about';
+        pg.innerHTML = `<div class="long-edit">
+          ${memory ? '<small>每行一条，可直接输入文字。</small>' : ''}
+          <textarea data-long aria-label="${memory ? '编辑记忆' : '编辑她的档案'}"></textarea>
+          <div class="long-acts"><button class="b1" data-long-save>保存</button><button class="b2" data-long-cancel>取消</button>
+            ${memory ? '<span data-count></span>' : ''}</div><div data-note role="status"></div></div>`;
         pg.dataset.editing = save;
+        const field = pg.querySelector('[data-long]');
+        field.value = text;
+        if (memory) {
+          const count = pg.querySelector('[data-count]'), button = pg.querySelector('[data-long-save]');
+          field.oninput = () => {
+            const length = Array.from(field.value).length;
+            count.textContent = length + ' / ' + memoryLimit;
+            count.classList.toggle('bad', length > memoryLimit);
+            field.setAttribute('aria-invalid', String(length > memoryLimit));
+            button.disabled = length > memoryLimit || button.hasAttribute('aria-busy');
+          };
+          field.oninput();
+        }
+        field.focus();
       };
       const views = {
         async model(signal) {
           const mount = document.createElement('div');
           pg.replaceChildren(mount);
-          await connectionForm(mount, { api, desktop, models, edit: params.edit, signal });
+          const model = record = {};
+          const onStep = (title, goBack, changed, id) => {
+            if (signal.aborted) return;
+            model.step = goBack && { title, goBack, changed, id };
+            if (!goBack && drafts.get('model')?.record === model) discard('model');
+            active?.syncNavigation();
+          };
+          await connectionForm(mount, { api, desktop, models, edit:params.edit, signal, onStep,
+            onDraft: () => active?.syncDrafts() });
+          const parked = drafts.get('model');
+          if (!signal.aborted && parked) {
+            const form = parked.record.step;
+            const resume = document.createElement('button');
+            resume.className = 'general-link resume-provider';
+            resume.innerHTML = `<b>继续编辑</b><span>${esc(form.title)}${icon('back')}</span>`;
+            resume.onclick = () => show('model');
+            mount.prepend(resume);
+            mount.addEventListener('click', async event => {
+              const button = event.target.closest('[data-add-provider],[data-provider-edit],[data-provider-delete]');
+              if (!button || !drafts.has('model')) return;
+              event.stopPropagation();
+              if (form.id === button.dataset.providerEdit && !button.hasAttribute('data-provider-delete')) return show('model');
+              if (await confirmChange('放弃服务商草稿？', `继续操作会丢失「${form.title}」的未保存更改。`, '放弃更改', '返回') && !signal.aborted) {
+                discard('model');
+                resume.remove();
+                syncDrafts();
+                button.click();
+              }
+            }, {capture:true, signal});
+          }
           if (!signal.aborted) params.edit = undefined;
         },
-        ext(signal) { mountResources(pg, { api, desktop, store, nav, signal }); },
+        ext(signal) { return mountResources(pg, { api, desktop, store, nav, signal }); },
         async miku(signal) {
           const [own, profile] = await Promise.all([api('/own-time'), api('/persona')]);
           if (signal.aborted) return;
-          persona = profile;
-          const levels = [['off', '关'], ['low', '少'], ['normal', '正常']];
-          // A restarted window can still be connected to the previous backend.
-          const { dailyLimits = { normal: 3, low: 2 }, focusMinutes = 5 } = own;
-          pg.innerHTML = `<div class="fld"><div class="help-label"><label>自主活动</label>${helpIcon('自主活动说明',
-            `Miku 会自己找感兴趣的事做，比如上网阅读、创作或打磨已有作品。房间和桌宠的陪伴时长合并计算。每天从本地 05:00 起计，「正常」最多 ${dailyLimits.normal} 次，「少」最多 ${dailyLimits.low} 次。每组番茄钟累计专注满 ${focusMinutes} 分钟后也可能开始，计入当天次数。`)}</div>
-            <div class="seg" role="radiogroup" aria-label="自主活动">${levels.map(([value, name]) =>
-              `<button role="radio" aria-checked="${own.level === value}" data-own-time="${value}">${name}</button>`).join('')}</div>
-            <small>使用你的模型，可能产生费用。</small><small data-note class="bad" role="status"></small></div>
-            <div class="fld"><div class="fld-head"><label>她的档案</label>
-              ${persona.custom ? `<button class="ib" data-reset-persona aria-label="恢复默认档案">${icon('undo')}</button>` : ''}<button class="ib" data-edit-persona aria-label="编辑她的档案">${icon('edit')}</button></div>
-              <article class="doc md profile">${markdown(persona.text)}</article>
-              ${persona.active ? '' : '<small>改动在下次启动后台时生效。</small>'}</div>`;
+          const levels = [['off','关'], ['low','少'], ['normal','正常']];
+          const { dailyLimits = { normal:3, low:2 }, focusMinutes = 5 } = own;
+          pg.innerHTML = `<section class="general-section"><b>陪伴</b>
+            <div class="setting-row"><div class="help-label">自主活动${helpIcon('自主活动说明',
+              `Miku 会自己阅读、创作或打磨已有作品。房间和 fufu 的陪伴时长合并计算。每天从本地 05:00 起计，「正常」最多 ${dailyLimits.normal} 次，「少」最多 ${dailyLimits.low} 次。每组番茄钟累计专注满 ${focusMinutes} 分钟后也可能开始，计入当天次数。`)}</div>
+              <div class="seg" role="radiogroup" aria-label="自主活动">${levels.map(([value, name]) =>
+                `<button role="radio" aria-checked="${own.level === value}" data-own-time="${value}">${name}</button>`).join('')}</div></div>
+            <small>使用你的模型，可能产生费用。</small><div data-note role="status"></div></section>
+            <section class="general-section"><b>人格</b>
+              ${detailLink('profile', drafts.has('profile') ? '有草稿' : profile.custom ? '自定义' : '默认')}
+              ${profile.active ? '' : restartHint}</section>`;
         },
-        async me(signal) {
+        async profile(signal) {
+          const profile = await api('/persona');
+          if (signal.aborted) return;
+          record = profile;
+          pg.innerHTML = `<div class="general-line"><b>${profile.custom ? '自定义档案' : '默认档案'}</b>
+            ${profile.custom ? `<button class="ib" data-reset-persona aria-label="恢复默认档案">${icon('undo')}</button>` : ''}
+            <button class="b2" data-edit-persona aria-label="编辑她的档案">${icon('edit')}编辑</button></div>
+            ${profile.active ? '' : restartHint}
+            <div data-note role="status"></div><article class="doc md profile">${markdown(profile.text)}</article>`;
+        },
+        me(signal) {
+          pg.innerHTML = `<section class="general-section"><b>个人资料</b>
+            <div class="setting-row">我的头像<div class="avatar-row">
+              ${hasAvatar() ? `<button class="ib" data-clear-avatar aria-label="恢复默认头像">${icon('undo')}</button>` : ''}
+              <button class="avatar-pick" data-pick-avatar aria-label="更换头像"><span class="av you"></span><span class="avatar-tip">更换</span></button>
+            </div></div>
+            <input type="file" accept="image/*" data-avatar-file hidden><div data-note role="status"></div></section>
+            <section class="general-section"><b>记录与记忆</b>
+              ${detailLink('activity')}${detailLink('memory', drafts.has('memory') ? '有草稿' : '')}</section>`;
+          if (focus && desktop.pomodoro) {
+            const today = pg.querySelector('[data-detail=activity] span span');
+            const update = ms => { today.textContent = '今日专注 ' + focusDuration(ms); };
+            update(focus.todayMs);
+            const off = desktop.pomodoro.onState(({state}) => { if (state) update(state.todayMs); });
+            signal.addEventListener('abort', off, {once:true});
+          }
+          if (!drafts.has('memory')) {
+            const count = pg.querySelector('[data-detail=memory] span span');
+            void api('/about-you').then(({text}) => {
+              if (!signal.aborted) count.textContent = remembered(text).length + ' 条';
+            }).catch(() => {}); // Keep the entry usable if its summary is unavailable.
+          }
+        },
+        activity(signal) {
+          pg.innerHTML = '<div class="activity-calendar"></div>';
+          activityCalendar(pg.firstElementChild, { api, focus, signal });
+        },
+        async memory(signal) {
           const loaded = await api('/about-you');
           if (signal.aborted) return;
-          aboutYou = loaded.text;
-          const lines = remembered(aboutYou);
-          pg.innerHTML = `<div class="fld"><label>我的头像</label>
-            <div class="avatar-row"><button class="avatar-pick" data-pick-avatar aria-label="更换头像"><span class="av you"></span><span class="avatar-tip">更换</span></button>
-            ${hasAvatar() ? `<button class="ib" data-clear-avatar aria-label="恢复默认头像">${icon('undo')}</button>` : ''}</div>
-            <input type="file" accept="image/*" data-avatar-file hidden><div data-note role="status"></div></div>
-            <div class="activity-calendar"></div>
-            <div class="fld"><div class="fld-head"><label>她记得的关于你</label>${aboutYou.trim() ? `<button class="ib" data-edit-about aria-label="编辑全部记忆">${icon('edit')}</button>` : ''}</div>
-              ${lines.length ? `<ul class="memory-list">${lines.map(line => `<li><span>${esc(line.text)}</span><button class="ib danger" data-forget="${line.at}" aria-label="删除该条记忆">${icon('trash')}</button></li>`).join('')}</ul>`
-                : '<p class="from">她还没记下什么。聊得多了，她会记下关于你的事，这里都看得到。</p>'}</div>`;
-          activityCalendar(pg.querySelector('.activity-calendar'), { api, focus, signal });
+          record = { text:loaded.text };
+          const lines = remembered(record.text);
+          pg.innerHTML = `<div class="general-line"><b>她记得的关于你</b>
+              <button class="b2" data-edit-about aria-label="${lines.length ? '编辑全部记忆' : '添加记忆'}">
+                ${lines.length ? icon('edit') + '编辑' : icon('plus') + '添加记忆'}</button></div>
+            <div data-note role="status"></div>
+            ${lines.length ? `<ul class="memory-list">${lines.map(line => `<li><span>${esc(line.text)}</span><button class="ib danger" data-forget="${line.at}" aria-label="删除该条记忆">${icon('trash')}</button></li>`).join('')}</ul>`
+              : '<p class="from">还没有记忆。可以写下希望 Miku 记住的偏好。</p>'}`;
+          if (undo && undo.after === record.text) {
+            pg.insertAdjacentHTML('afterbegin', '<div class="memory-undo" role="status">已删除一条记忆<button class="b2" data-undo-memory>撤销</button></div>');
+          } else clearUndo();
         },
         async pet(signal) {
           const pet=await desktop.pet.settings();
           if (signal.aborted) return;
-          pg.innerHTML = `<section class="general-section"><b>Fufu 桌宠</b>
-              <label class="sw"><div><b>启用桌宠</b><span>切换到其他应用、最小化或收进托盘时出现。全屏和演示时自动隐藏。</span></div>
-                <input type="checkbox" role="switch" class="toggle" data-pet="petEnabled"></label>
-              <div class="pet-options" hidden>
+          pg.innerHTML = `<section class="general-section"><b>显示</b>
+            <label class="sw"><div><b>启用 fufu</b><span>切出房间时出现，全屏时也保持置顶。</span></div>
+              <input type="checkbox" role="switch" class="toggle" data-pet="petEnabled"></label>
+            <div data-note role="status"></div></section>
+            <div class="pet-options" hidden>
+              <section class="general-section"><b>大小与预览</b>
                 <div class="general-line pet-size">
-                  <label class="rng"><span>桌宠大小</span><input type="range" min="50" max="200" step="1" data-pet-scale><span></span></label>
+                  <label class="rng"><span>大小</span><input type="range" min="50" max="200" step="1" data-pet-scale><span></span></label>
                   <button type="button" class="text-action" data-pet-reset>重置</button>
                 </div>
-                <div class="pet-stage"><canvas class="pet-sample" tabindex="0" aria-label="试用 Fufu，点击后按键或移动鼠标"></canvas></div>
-                <small>在房间窗口内移动鼠标即可试用。摸摸 Fufu，或点一下预览再按键。</small>
-                <label class="sw"><div><b>全局键鼠联动</b><span>桌宠显示时，其他应用里的输入也会触发动作，包括输入密码时。只有小键盘上的键会亮起，不保存或上传。</span></div>
+                <div class="pet-stage"><canvas class="pet-sample" tabindex="0" aria-label="试用 fufu，点击后按键或移动鼠标"></canvas></div>
+                <small>摸摸 fufu，或点一下预览再按键。</small>
+              </section>
+              <section class="general-section"><b>互动与消息</b>
+                <label class="sw"><div><b>全局键鼠联动</b><span>fufu 可见时，其他应用的输入也会触发动作，包括输入密码时。只有小键盘上的键会亮起，不保存或上传输入。</span></div>
                   <input type="checkbox" role="switch" class="toggle" data-pet="petInput"></label>
-                <label class="sw"><div><b>气泡显示消息正文</b><span>显示最新一条原文。关闭后只显示信封和未读数。</span></div>
+                <label class="sw"><div><b>气泡显示消息正文</b><span>关闭后只显示信封和未读数。</span></div>
                   <input type="checkbox" role="switch" class="toggle" data-pet="petPreview"></label>
                 <small data-pet-error role="status" hidden></small>
-              </div>
-            </section><div data-note role="status"></div>`;
+              </section>
+            </div>`;
           const sample=pg.querySelector('.pet-sample'), group=pg.querySelector('.pet-options');
           const controls=pg.querySelectorAll('[data-pet]');
           const note=pg.querySelector('[data-pet-error]');
@@ -161,8 +364,8 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
             for (const control of controls) control.checked=next[fields[control.dataset.pet]];
             group.hidden=!next.enabled;
             note.hidden=!next.unavailable;
-            note.textContent=next.unavailable==='guard'
-              ? '无法检测全屏状态，桌宠已隐藏。请检查 Python 环境后重新启用桌宠。'
+            note.textContent=next.unavailable==='window'
+              ? 'fufu 暂时无法显示，请稍后重新启用。'
               : next.unavailable ? '全局键鼠联动不可用。仍可摸头和查看来信。' : '';
             if (!next.enabled) { dispose?.(); dispose=undefined; }
             else if (!dispose) void import('../pet/sample.js').then(({petSample})=>{
@@ -171,8 +374,9 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
             });
           }
           const set=(key,value)=>desktop.prefs.set({[key]:value}).catch(()=>{
+            if (signal.aborted) return;
             refresh(current);
-            feedback(pg.querySelector('[data-note]'),'无法保存桌宠设置。','bad');
+            feedback(pg.querySelector('[data-note]'),'无法保存 fufu 设置。','bad');
           });
           for (const control of controls) control.onchange=()=>set(control.dataset.pet,control.checked);
           scale.oninput=()=>previewSize(scale.valueAsNumber);
@@ -193,36 +397,51 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
           if (signal.aborted) return;
           muteAway ??= !!prefs.muteAway;
           const volume = Math.round(music.volume() * 100);
-          pg.innerHTML = `<section class="general-section"><b>显示</b><div class="settings-actions display-mode"><span>显示模式</span>
-              <div class="seg" role="group" aria-label="显示模式"><button data-screen="window">窗口</button><button data-screen="full">全屏</button></div>
-              <small>F11</small></div>
-            <div class="settings-actions display-mode"><span>渲染分辨率</span>
-              <div class="seg" role="group" aria-label="渲染分辨率"><button data-resolution="auto">自动</button><button data-resolution="1080p">1080p</button><button data-resolution="2k">2K</button></div>
-              ${helpIcon('渲染分辨率说明', '按窗口实际像素渲染。自动在接近 2K 时提高上限。1080p 和 2K 分别以 1920×1080 和 2560×1440 为上限。')}</div></section>
-            <section class="general-section"><b>声音</b>
-            <label class="rng"><span>音量</span><input type="range" min="0" max="100" value="${volume}" style="--progress:${volume}%" data-volume><span>${volume}</span></label>
-            <label class="sw"><div><b>失去焦点时静音</b><span>最小化或隐藏到托盘时也静音，保留番茄钟提醒</span></div>
-              <input type="checkbox" role="switch" class="toggle" data-mute-away ${muteAway ? 'checked' : ''}></label></section>
-            <section class="general-section"><div class="general-line"><b>歌单</b>${helpIcon('音乐文件夹说明')}
-              <button class="text-action" data-folder>${icon('plus')} 添加歌单</button></div>
-              <div data-playlists></div>
-              <small data-music-error class="warn" role="status" hidden></small></section>
-            <section class="general-section"><b>数据</b>
-            <div class="fld"><div class="help-label"><label for="settings-data-folder">数据位置</label>${helpIcon('数据位置说明', '对话、记忆、月笔记和任务记录都存放在这里。')}</div>
-              <div class="row settings-path"><input id="settings-data-folder" readonly value="${esc(info.dataDir)}"><button class="ib" data-open-data aria-label="打开数据文件夹">${icon('folder')}</button></div>
-              <div class="settings-actions"><button class="b2" data-maintain="backup">备份数据</button>
-                ${info.canMove ? '<button class="b2" data-maintain="move">迁移数据</button>' : '<small>位置由 MIKU_HOME 指定</small>'}</div></div>
-            <div data-note role="status"></div></section>
-            <section class="general-section"><b>使用引导</b>
-              <button class="general-link" data-tour>房间引导<span>重新查看 ${icon('back')}</span></button>
-              <button class="general-link" data-result-tour>成果引导<span>重新查看 ${icon('back')}</span></button>
-              <small role="status" data-tour-status hidden>下次打开任务成果时，会再带你看一遍。</small></section>
-            <section class="general-section"><div class="general-line"><b>Days with Miku</b><small>${esc(info.version)}</small></div>
-              ${info.update ? '<div class="general-line" data-release></div>' : ''}
-              <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku/releases/latest">更新说明${icon('ext')}</button>
-              <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku">源代码${icon('ext')}</button></section>`;
+          pg.innerHTML = `<section class="general-section"><b>画面</b>
+            <div class="setting-row"><div class="help-label">显示模式<kbd>F11</kbd></div>
+              <div class="seg" role="group" aria-label="显示模式"><button data-screen="window">窗口</button><button data-screen="full">全屏</button></div></div>
+            <div class="setting-row"><div class="help-label">渲染分辨率${helpIcon('渲染分辨率说明', '按窗口实际像素渲染。自动在接近 2K 时提高上限。1080p 和 2K 分别以 1920×1080 和 2560×1440 为上限。')}</div>
+              <div class="seg" role="group" aria-label="渲染分辨率"><button data-resolution="auto">自动</button><button data-resolution="1080p">1080p</button><button data-resolution="2k">2K</button></div></div>
+          </section>
+          <section class="general-section"><b>声音</b>
+            <label class="rng"><span>音量</span><input type="range" min="0" max="100" value="${volume}" style="--progress:${volume}%" data-volume><span>${volume}%</span></label>
+            <label class="sw"><div><b>失去焦点时静音</b><span>最小化或隐藏到托盘时也静音，保留番茄钟提醒。</span></div>
+              <input type="checkbox" role="switch" class="toggle" data-mute-away ${muteAway ? 'checked' : ''}></label>
+            ${detailLink('playlists')}
+          </section><div data-note role="status"></div>`;
           for (const b of pg.querySelectorAll('[data-resolution]'))
             b.setAttribute('aria-pressed', String(b.dataset.resolution === (prefs.resolution ?? 'auto')));
+          const slider = pg.querySelector('[data-volume]');
+          let pendingVolume, previewing = false;
+          function showVolume(control, percent) {
+            control.value = percent;
+            control.style.setProperty('--progress', percent + '%');
+            control.nextElementSibling.textContent = percent + '%';
+          }
+          function commitVolume() {
+            clearTimeout(pendingVolume);
+            pendingVolume = undefined;
+            previewing = false;
+            void music.saveVolume().catch(() => {
+              const current = el.querySelector('.set [data-volume]');
+              if (!current) return;
+              showVolume(current, Math.round(music.volume() * 100));
+              feedback(current.closest('.pg').querySelector('[data-note]'), '音量未能保存，已恢复上次的音量。', 'bad');
+            });
+          }
+          slider.oninput = () => {
+            clearTimeout(pendingVolume);
+            if (!previewing) feedback(pg.querySelector('[data-note]'), '');
+            previewing = true;
+            showVolume(slider, slider.valueAsNumber);
+            music.setVolume(slider.valueAsNumber / 100);
+          };
+          // Dragging commits on release. Combine consecutive keyboard steps.
+          slider.onchange = () => {
+            clearTimeout(pendingVolume);
+            pendingVolume = setTimeout(commitVolume, 250);
+          };
+          signal.addEventListener('abort', () => { if (previewing) commitVolume(); }, {once:true});
           const mute = pg.querySelector('[data-mute-away]');
           mute.onchange = () => {
             void desktop.prefs.set({ muteAway: mute.checked }).catch(() => {
@@ -231,18 +450,53 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
               feedback(pg.querySelector('[data-note]'), '无法保存静音设置，请检查配置目录权限。', 'bad');
             });
           };
-          pg.dataset.dir = info.dataDir;
           const modes = pg.querySelectorAll('[data-screen]');
           const displayMode = active => modes.forEach(button =>
             button.setAttribute('aria-pressed', String((button.dataset.screen === 'full') === active)));
           displayMode(info.fullScreen);
           signal.addEventListener('abort', desktop.app.onFullScreen(displayMode), { once: true });
-          if (info.update) {
-            const root = pg.querySelector('[data-release]');
-            renderUpdate(root, info.update);
-            const stop = desktop.app.onUpdate(update => renderUpdate(root, update));
-            signal.addEventListener('abort', stop, { once: true });
-          }
+          const count = pg.querySelector('[data-detail=playlists] span span');
+          const unsubscribe = music.subscribe(({playlists}) => {
+            const text = playlists.length + ' 个歌单';
+            if (count.textContent !== text) count.textContent = text;
+          });
+          signal.addEventListener('abort', unsubscribe, {once:true});
+        },
+        async data(signal) {
+          const info = await desktop.app.info();
+          if (signal.aborted) return;
+          pg.dataset.dir = info.dataDir;
+          pg.innerHTML = `<section class="general-section"><b>本地数据</b>
+            <div class="fld"><div class="help-label"><label for="settings-data-folder">数据位置</label>${helpIcon('数据位置说明', '对话、记忆、月笔记和任务记录都存放在这里。')}</div>
+              <div class="row settings-path"><input id="settings-data-folder" readonly value="${esc(info.dataDir)}"><button class="ib" data-open-data aria-label="打开数据文件夹">${icon('folder')}</button></div></div>
+          </section>
+          <section class="general-section"><b>备份与迁移</b>
+            <div class="setting-row">备份数据<button class="b2" data-maintain="backup">备份</button></div>
+            ${info.canMove ? '<div class="setting-row">迁移数据<button class="b2" data-maintain="move">迁移</button></div>' : '<small>数据位置由 MIKU_HOME 指定。</small>'}
+            <div data-note role="status"></div></section>`;
+        },
+        async help(signal) {
+          const info = await desktop.app.info();
+          if (signal.aborted) return;
+          pg.innerHTML = `<section class="general-section"><b>版本与更新</b>
+            <div class="setting-row">Days with Miku<small>${esc(info.version)}</small></div>
+            ${info.update ? '<div class="general-line" data-release></div>' : ''}
+            <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku/releases/latest">更新说明${icon('ext')}</button>
+            <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku">源代码${icon('ext')}</button>
+          </section>
+          <section class="general-section"><b>使用引导</b>
+            <button class="general-link" data-tour>房间引导<span>重新查看 ${icon('back')}</span></button>
+            <button class="general-link" data-result-tour>成果引导<span>重新查看 ${icon('back')}</span></button>
+            <small role="status" data-tour-status hidden>下次打开任务成果时，会再带你看一遍。</small>
+          </section><div data-note role="status"></div>`;
+          if (info.update) updates(pg.querySelector('[data-release]'), signal);
+        },
+        playlists(signal) {
+          pg.innerHTML = `<section class="general-section"><div class="general-line"><b>本地歌单</b>${helpIcon('音乐文件夹说明')}
+              <button class="text-action" data-folder>${icon('plus')} 添加歌单</button></div>
+              <div data-playlists></div>
+              <small data-music-error class="warn" role="status" hidden></small>
+              <div data-note role="status"></div></section>`;
           const list = pg.querySelector('[data-playlists]'), help = pg.querySelector('[aria-label="音乐文件夹说明"]');
           const error = pg.querySelector('[data-music-error]');
           let last;
@@ -286,14 +540,19 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
           pg.querySelector('[data-tour-status]').hidden = false;
           return;
         }
-        if (t.dataset.page) return t.dataset.page !== page && show(t.dataset.page);
+        if (t.dataset.page) {
+          const next = t.dataset.page;
+          const draft = [...drafts.keys()].find(key => section(key) === next);
+          return next !== page && show(draft ?? next);
+        }
+        if (t.dataset.detail) return show(t.dataset.detail);
         // A reply that arrives after the user moved to another page must not pull them back.
         const at = view, owner = page, targetPage = t.closest('.long-edit') ?? pg;
-        const current = () => !at.signal.aborted && (view === at || drafts.get(owner)?.view === at);
+        // Only a retained draft keeps its signal alive across navigation.
+        const current = () => !at.signal.aborted;
         const saved = () => {
-          if (view === at) return show(owner);
-          drafts.delete(owner);
-          at.abort();
+          if (drafts.delete(owner)) at.abort();
+          return active?.refreshSaved(owner);
         };
         const note = (text, tone = 'bad') => {
           const target = targetPage.querySelector('[data-note]');
@@ -304,7 +563,8 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
           if (t.dataset.resolution) {
             await desktop.prefs.set({ resolution: t.dataset.resolution });
             resolution(t.dataset.resolution);
-            for (const b of pg.querySelectorAll('[data-resolution]')) b.setAttribute('aria-pressed', String(b === t));
+            for (const b of pg.querySelectorAll('[data-resolution]'))
+              b.setAttribute('aria-pressed', String(b.dataset.resolution === t.dataset.resolution));
             return;
           }
           const album = t.closest('[data-album]');
@@ -326,17 +586,21 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
               const trigger = album.querySelector('[data-album-menu]');
               label.before(input);
               label.hidden = true;
-              const close = () => { input.remove(); label.hidden = false; };
+              const finish = save => {
+                input.onblur = null;
+                input.remove();
+                label.hidden = false;
+                if (save && input.value.trim() && input.value !== label.textContent)
+                  void desktop.music.edit('rename', folder, input.value).catch(error => { if (current()) note(error.message); });
+              };
               input.onkeydown = e => {
-                if (e.isComposing) return;
-                if (e.key === 'Escape') { e.stopPropagation(); input.onblur = null; close(); trigger.focus(); }
-                if (e.key === 'Enter') { e.preventDefault(); trigger.focus(); }
+                if (e.isComposing || !['Enter','Escape'].includes(e.key)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                finish(e.key === 'Enter');
+                trigger.focus();
               };
-              input.onblur = () => {
-                close();
-                if (input.value.trim() && input.value !== album.querySelector('.album-title').textContent)
-                  void desktop.music.edit('rename', folder, input.value).catch(error => note(error.message));
-              };
+              input.onblur = () => finish(true);
               input.focus(); input.select();
             } else if (t.hasAttribute('data-remove-album')) {
               const selected = music.state().folder === folder;
@@ -351,19 +615,16 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
             if (t.getAttribute('aria-pressed') !== 'true') await desktop.app.setFullScreen(t.dataset.screen === 'full');
             return;
           }
-          if (t.dataset.maintain || t.dataset.update) {
+          if (t.dataset.maintain) {
             const maintenance = t.dataset.maintain;
-            if (maintenance && maintenance !== 'backup' && drafts.size)
+            if (maintenance !== 'backup' && drafts.size)
               return note('请先保存或取消其他设置页里的编辑草稿。');
             t.disabled = true;
             try {
               note('', '');
-              if (maintenance) {
-                if (maintenance === 'backup') note('正在准备备份…', '');
-                const result = await desktop.app.maintain(maintenance);
-                if (current() && !result) note('', '');
-                if (result && current()) note(result, 'ok');
-              } else await desktop.app.update(t.dataset.update);
+              if (maintenance === 'backup') note('正在准备备份…', '');
+              const result = await desktop.app.maintain(maintenance);
+              if (current()) note(result || '', result ? 'ok' : '');
             } finally { t.disabled = false; }
             return;
           }
@@ -376,53 +637,89 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
               return;
             } finally { levels.forEach(b => { b.disabled = false; }); }
           }
-          if (t.hasAttribute('data-edit-persona')) return editor(persona.text, 'persona');
-          if (t.hasAttribute('data-edit-about')) return editor(aboutYou, 'about');
+          if (t.hasAttribute('data-edit-persona')) return editor(record.text, 'persona');
+          if (t.hasAttribute('data-edit-about')) return editor(record.text, 'about');
           if (t.hasAttribute('data-long-cancel')) return show(page);
+          if (t.hasAttribute('data-long-save') && !editing()) return show(page);
           if (t.hasAttribute('data-long-save') && pg.dataset.editing === 'persona') {
             const draft = pg.querySelector('[data-long]'), text = draft.value;
             t.disabled = true;
+            const profile = record;
             try { await api('/persona', { text }); }
             finally { t.disabled = false; }
             if (current()) {
-              persona.text = text;
               if (draft.value === text) return saved();
+              profile.text = text;
+              active?.syncDrafts();
               note('已保存提交的内容。草稿还有修改，可以继续保存。', 'ok');
             }
             return;
           }
           if (t.hasAttribute('data-reset-persona')) {
             t.disabled = true;
-            try { await api('/persona', { reset: true }); return current() && show('miku'); }
+            try {
+              if (!await confirmChange('恢复默认档案？', '当前自定义档案将被删除，无法撤销。', '恢复默认档案', '取消') || !current()) return;
+              await api('/persona', { reset:true });
+              if (current()) return show('profile');
+            }
             finally { t.disabled = false; }
           }
-          if (t.dataset.forget !== undefined || t.hasAttribute('data-long-save')) {
-            const draft = pg.querySelector('[data-long]');
-            const expected = aboutYou;
-            const text = draft ? draft.value : expected.split(/(?<=\n)/).filter((_, i) => i !== Number(t.dataset.forget)).join('');
+          if (t.hasAttribute('data-forget') || t.hasAttribute('data-undo-memory')) {
+            if (changingMemory) return;
+            const restoring = t.hasAttribute('data-undo-memory');
+            if (restoring && !undo) return;
+            const expected = record.text;
+            const text = restoring ? undo.before : expected.split(/(?<=\n)/).filter((_, i) => i !== Number(t.dataset.forget)).join('');
+            changingMemory = true;
             t.disabled = true;
+            positions.set('memory', pg.scrollTop);
+            try {
+              await api('/about-you', { text, expected });
+              if (!current()) return;
+              clearUndo();
+              if (!restoring) {
+                undo = { before:expected, after:text };
+                undoTimer = setTimeout(clearUndo, 6000);
+              }
+              return show('memory');
+            } catch (error) {
+              const latest = await api('/about-you').catch(() => null);
+              if (!current()) return;
+              if (!latest || latest.text === expected) throw error;
+              clearUndo();
+              await show('memory');
+              if (page === 'memory') note(restoring ? '记忆已更新，未覆盖新内容。' : '记忆已更新，未删除。请重新选择。');
+            } finally { changingMemory = false; t.disabled = false; }
+            return;
+          }
+          if (t.hasAttribute('data-long-save')) {
+            const draft = pg.querySelector('[data-long]');
+            const memory = record, expected = memory.text, text = draft.value;
+            t.disabled = true;
+            t.setAttribute('aria-busy', 'true');
             try {
               await api('/about-you', { text, expected });
             } catch (error) {
               const latest = await api('/about-you').catch(() => null);
               if (!current()) return;
               if (!latest || latest.text === expected) { t.disabled = false; throw error; }
-              if (!draft) {
-                await show('me');
-                if (page === 'me') note('手记有更新，未删除。请在最新内容里重新选择。');
-                return;
-              }
-              aboutYou = latest.text;
+              memory.text = latest.text;
               if (!targetPage.querySelector('[data-latest]')) draft.insertAdjacentHTML('beforebegin',
                 '<label>最新内容（只读）</label><textarea data-latest readonly></textarea><label>你的草稿</label>');
-              targetPage.querySelector('[data-latest]').value = aboutYou;
-              note('手记有更新。已保留草稿，请核对并修改后再保存。');
-              draft.addEventListener('input', () => { t.disabled = false; }, { once: true });
+              targetPage.querySelector('[data-latest]').value = memory.text;
+              note('记忆已更新。已保留草稿，请核对并修改后再保存。');
+              active?.syncDrafts();
               draft.focus();
               return;
-            }
+            } finally { t.removeAttribute('aria-busy'); }
             if (!current()) return;
-            if (draft && draft.value !== text) { aboutYou = text; t.disabled = false; return; }
+            if (draft.value !== text) {
+              memory.text = text;
+              draft.oninput();
+              active?.syncDrafts();
+              note('已保存提交的内容。草稿还有修改，可以继续保存。', 'ok');
+              return;
+            }
             return saved();
           }
           if (t.hasAttribute('data-folder')) {
@@ -440,6 +737,7 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
         }
       };
       el.onchange = event => {
+        if (page === 'model') syncDrafts();
         if (event.target.matches('[data-avatar-file]')) {
           const file = event.target.files?.[0];
           const { signal } = view;
@@ -449,24 +747,29 @@ export function settingsPanel({ api, desktop, music, models, store, focus, resol
           });
         }
       };
-      el.oninput = event => {
-        if (event.target.matches('[data-volume]')) {
-          const value = +event.target.value / 100;
-          event.target.style.setProperty('--progress', event.target.value + '%');
-          event.target.nextElementSibling.textContent = event.target.value;
-          music.setVolume(value);
-        }
+      el.oninput = () => {
+        if (pg.dataset.editing || page === 'model') syncDrafts();
       };
 
       // What she remembers can change while the page is open; an open editor is left alone.
       const unsubscribe = store.subscribe((_state, events = []) => {
-        if (page === 'me' && !pg.querySelector('[data-long]') && events.some(event => event.type === 'about-you')) void show('me');
+        if (page === 'memory' && !changingMemory && !pg.querySelector('[data-long]') && events.some(event => event.type === 'about-you')) void show('memory');
       });
-      void show(page);
+      active = {
+        dirtySection, back, syncNavigation, syncDrafts,
+        // A resource detail may have replaced and remounted the panel during the save.
+        refreshSaved(owner) {
+          if (page === owner || page === section(owner)) return show(page);
+        },
+      };
+      syncNavigation();
+      if (label(params.page)) void show(params.page);
       return () => {
+        clearUndo();
+        resize.disconnect();
+        if (page) positions.set(page, pg.scrollTop);
         view?.abort();
-        for (const draft of drafts.values()) draft.view.abort();
-        drafts.clear();
+        active = undefined;
         unsubscribe();
         el.onclick = el.oninput = el.onchange = null;
       };

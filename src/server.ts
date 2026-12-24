@@ -73,10 +73,12 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   const historySignal = new AbortController();
   let activityHistory: Promise<void> | undefined;
   const resources = new PiResources(config, skillsChanged => work.resourcesChanged(skillsChanged), factory instanceof PiFactory && factory.webAccess);
+  let runningPersona: string;
   try {
+    runningPersona = readFileSync(config.personaPath, 'utf8');
     work = new WorkService({
       dataDir: config.dataDir,
-      personalMemory:true, persona:readFileSync(config.personaPath, 'utf8'),
+      personalMemory:true, persona:runningPersona,
       companionPrompt: loadCompanionPrompt(config.personaPath), factory, maxWorkers: config.maxWorkers,
       defaultModel: () => configuredModel(config),
       skillInterval: config.skills?.creation_nudge_interval,
@@ -490,7 +492,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   function persona() {
     const custom = resolve(config.dataDir, 'persona.md');
     const path = existsSync(custom) ? custom : config.defaultPersonaPath;
-    return { text: readFileSync(path, 'utf8'), custom: existsSync(custom), active: config.personaPath === path };
+    const text = readFileSync(path, 'utf8');
+    return { text, custom: existsSync(custom), active: text === runningPersona };
   }
 
   function messageContext(value: unknown): MessageContext | undefined {

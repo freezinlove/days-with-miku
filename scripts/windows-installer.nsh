@@ -15,6 +15,10 @@
       RoomSetup::Page /NOUNLOAD "0" "$mui.DirectoryPage.Directory"
     FunctionEnd
     Function RoomProgress
+      ${If} ${isUpdated}
+        SendMessage $HWNDPARENT 0x8003 0 0
+        SetAutoClose true
+      ${EndIf}
       RoomSetup::Page /NOUNLOAD "1" "0"
     FunctionEnd
     Function RoomFinish
@@ -67,6 +71,14 @@
       ${EndIf}
       ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
     FunctionEnd
+    # v0.1.0 also passes --updated. Silent installs already handle --force-run.
+    Function .onInstSuccess
+      ${If} ${isUpdated}
+      ${AndIfNot} ${Silent}
+        Call StartApp
+      ${EndIf}
+    FunctionEnd
+    !insertmacro skipPageIfUpdated
     !define MUI_FINISHPAGE_RUN
     !define MUI_FINISHPAGE_RUN_FUNCTION StartApp
     !define MUI_PAGE_CUSTOMFUNCTION_SHOW RoomFinish
@@ -82,6 +94,23 @@
     SendMessage $HWNDPARENT 0x8001 0 0
   !macroend
 !endif
+
+!macro customUnInstall
+  # NSIS also runs the old uninstaller to replace an existing installation.
+  ${IfNot} ${isUpdated}
+    Push $0
+    StrCpy $0 "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+    Delete "$0\installer.exe"
+    Delete "$0\current.blockmap"
+    Delete "$0\pending\*Days-with-Miku-Setup-*-x64.exe"
+    Delete "$0\pending\current.blockmap"
+    Delete "$0\pending\update-info.json"
+    RMDir "$0\pending"
+    RMDir "$0"
+    ClearErrors
+    Pop $0
+  ${EndIf}
+!macroend
 
 !macro customCheckAppRunning
   Push $0

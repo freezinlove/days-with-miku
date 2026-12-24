@@ -37,6 +37,7 @@
   --text-body:  clamp(14px, 24 * var(--ui-unit), 26px);
   --text-chat:  clamp(16px, 28 * var(--ui-unit), 30px);
   --text-title: clamp(18px, 32 * var(--ui-unit), 36px);
+  --text-section: calc((var(--text-body) + var(--text-title)) / 2);
   --text-clock: max(20px, 2.32rem);
   --weight-regular: 400;
   --weight-medium: 500;
@@ -75,6 +76,7 @@
   --menu-padding: var(--space-2);
   --menu-radius: calc(var(--radius-popover) - var(--menu-padding));
   --menu-row: clamp(34px, 56 * var(--ui-unit), 60px);
+  --settings-row: clamp(44px, 72 * var(--ui-unit), 81px);
   --row-inset: var(--space-4);
   --row-gap: var(--space-1);
   --switch-width: var(--control-min);
@@ -86,6 +88,8 @@
 
   /* Dark controls over the room. */
   --night: #0d1220;
+  --avatar-bg: #2a3352;
+  --scrim: color-mix(in srgb, var(--night) 55%, transparent);
   --ink: #ece5d6;
   --muted: #a3a9bf;
   --faint: #727a96;
@@ -121,9 +125,12 @@
   --teal: #3aa597;
   --teal-ink: #21685e;
   --teal-light: #a8eae4;
+  --teal-selected: color-mix(in srgb, var(--teal) 13%, transparent);
   --amber: #e0a14a;
+  --amber-ink: #7d5413;
   --amber-selected: rgb(224 161 74 / .16);
   --rose: #a33f42;
+  --rose-selected: color-mix(in srgb, var(--rose) 9%, transparent);
   --rose-light: #f0a2a3;
   --green: #276943;
   /* Activity heat map, from a recorded zero to the highest level. */
@@ -132,6 +139,8 @@
   --activity-mid: #69cabe;
   --activity-high: #2ab5ab;
   --activity-max: #0b827e;
+  --activity-highlight: color-mix(in srgb, var(--activity-high) 65%, var(--paper-2));
+  --activity-highlight-soft: color-mix(in srgb, var(--activity-high) 18%, var(--activity-zero));
   --shadow-panel: 0 1.4rem 3rem -1rem rgb(0 0 0 / .40);
   --shadow-popover: 0 .35rem 1.4rem rgb(0 0 0 / .32);
   --focus-ring: 2px solid var(--teal-ink);

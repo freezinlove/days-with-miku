@@ -15,6 +15,19 @@ import { stepsFromMessages, toolDetail } from '../src/harness/steps.js';
 import type { RunRecord, TaskRecord } from '../src/work/index.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
+test('the active persona reflects the text loaded at startup even when the path is unchanged', async () => {
+  const tmp = temporary(), dir = tmp.dir('state');
+  writeFileSync(resolve(dir, 'persona.md'), '自定义档案', 'utf8');
+  const app = await startServer(loadConfig(dir), new ControlledFactory());
+  const persona = (text?: string) => request<{active:boolean}>(dir, '/persona', text ? {text} : undefined);
+  try {
+    assert.equal((await persona()).active, true);
+    assert.equal((await persona('改过的档案')).active, false);
+    assert.equal((await persona()).active, false);
+    assert.equal((await persona('自定义档案')).active, true);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
 test('tool use becomes display steps; only successful write/edit calls list changed files', async () => {
   const call = (id: string, name: string, args: Record<string, unknown>) => ({ type: 'toolCall', id, name, arguments: args });
   const result = (id: string, isError = false, text = 'ok') => ({ role: 'toolResult', toolCallId: id, isError, content: [{ type: 'text', text }] });

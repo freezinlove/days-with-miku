@@ -767,7 +767,7 @@ test('a visible pet earns time and allows outreach, hiding both starts a real ab
     f.tick();
     await f.finishMain('画了一只猫。');
     assert.equal(f.work.snapshot().runs.at(-1)?.trigger, 'outreach');
-    assert.match(f.factory.inputs.at(-1)!.text, /消息会送到桌宠/);
+    assert.match(f.factory.inputs.at(-1)!.text, /消息会送到 fufu/);
     assert.match(f.factory.inputs.at(-1)!.text, /画了猫/);
     f.work.reportPresence('away');
     f.tick(3 * hour);
@@ -781,7 +781,7 @@ test('a visible pet earns time and allows outreach, hiding both starts a real ab
   } finally { await f.close(); }
 });
 
-test('eight hours with Fufu count towards activities and still earn a contextual room greeting', async () => {
+test('eight hours with fufu count towards activities and still earn a contextual room greeting', async () => {
   const f = life();
   try {
     f.work.setOwnTimeLevel('low'); // First threshold at three hours with this fixture's draw.
@@ -799,7 +799,7 @@ test('eight hours with Fufu count towards activities and still earn a contextual
     f.tick();
     await f.finishMain('回到房间啦。');
     assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'greeting').length, 2);
-    assert.match(f.factory.inputs.at(-1)!.text, /离开房间8 小时.*8 小时.*通过桌宠陪着/);
+    assert.match(f.factory.inputs.at(-1)!.text, /离开房间8 小时.*8 小时.*通过 fufu 陪着/);
     f.work.reportPresence('here');
     f.tick();
     assert.equal(f.work.snapshot().runs.filter(r => r.trigger === 'greeting').length, 2);

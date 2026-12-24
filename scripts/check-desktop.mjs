@@ -79,6 +79,17 @@ app.once('browser-window-created', async (_event, window) => {
     }
     await new Promise(resolve => window.webContents.once('did-finish-load', resolve));
     const page = window.webContents;
+    const welcome = process.argv.includes('--welcome');
+    if (welcome) {
+      assert.ok(await page.executeJavaScript(`(() => {
+        const stars = document.querySelector('#loading .loading-stars');
+        const box = stars.getBoundingClientRect();
+        const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        return stars.checkVisibility() && Math.abs(box.x + box.width / 2 - innerWidth / 2) < 1 &&
+          Math.abs(box.y + box.height / 2 - innerHeight / 2) < 1 &&
+          stars.getAnimations({subtree:true}).length === (reduced ? 0 : 3);
+      })()`), '启动时星光应居中，并遵守减少动态效果设置');
+    }
     if (perf) await page.executeJavaScript(`(()=>{
       const data={raf:[],observedDraws:[],marks:{}};let last,frame;
       function tick(now){data.raf.push(now);const count=window.mikuCheck?.frames();
@@ -105,9 +116,16 @@ app.once('browser-window-created', async (_event, window) => {
     stage = '初见与无模型启动';
     if (await page.executeJavaScript("!document.querySelector('#ws').hidden")) throw Error('启动时不应打开设置');
     if (!window.isVisible()) window.showInactive();
-    const welcome = process.argv.includes('--welcome');
+    if (process.argv.includes('--updates')) {
+      stage = '开场更新通知、下载和重启确认';
+      const { checkUpdateNotice } = await import('./check-desktop-updates.mjs');
+      await checkUpdateNotice(window, capture);
+      code = 0;
+      return;
+    }
     if (!welcome) await page.executeJavaScript("localStorage.setItem('room-tour','done');document.querySelector('#curtain[open]')?.click()");
     else {
+      assert.equal(await page.executeJavaScript("document.querySelector('#loading').getAnimations({subtree:true}).length"), 0);
       await page.executeJavaScript(`(() => {
         let pickup = false, typing = false, bubble = false, prematureUI = false;
         let lastDraw, lastTime, handoffGap = 0;
@@ -117,7 +135,8 @@ app.once('browser-window-created', async (_event, window) => {
           if (frame !== lastDraw) {
             const now = performance.now();
             if (!document.querySelector('#stream .say')) {
-              prematureUI ||= getComputedStyle(document.querySelector('#ui')).visibility !== 'hidden';
+              prematureUI ||= getComputedStyle(document.querySelector('#ui')).visibility !== 'hidden' ||
+                getComputedStyle(document.querySelector('#vig'), '::after').opacity !== '0';
             }
             if (lastTime && ((pose.action === 'startup-greeting' && pose.frame >= 302) ||
               pose.action === 'seated-idle' || (pose.action === 'idle-to-phone' && pose.frame < 30)))
@@ -126,7 +145,7 @@ app.once('browser-window-created', async (_event, window) => {
             lastTime = now;
           }
           pickup ||= pose.action === 'idle-to-phone';
-          bubble ||= pose.bubble;
+          bubble ||= pose.bubble || !!document.querySelector('#stage .message-bubble');
           if (!document.getElementById('chat-peek').hidden || document.querySelector('#stream .say')) {
             window.firstMessagePose = { ...pose, pickup, typing, bubble, prematureUI, handoffGap };
             return;
@@ -161,7 +180,7 @@ app.once('browser-window-created', async (_event, window) => {
       const { checkVoices } = await import('./check-desktop-voices.mjs');
       await checkVoices(window, capture);
     } else if (petCheck) {
-      stage = 'Fufu 桌宠、按键与来信';
+      stage = 'fufu、按键与来信';
       await petCheck.checkPet(window, capture, advancePetClock);
     } else if (process.argv.includes('--room')) {
       stage = '轻触、聊天、画质、静音、托盘和备份';
