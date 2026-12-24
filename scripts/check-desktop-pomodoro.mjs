@@ -104,6 +104,11 @@ export async function checkPomodoroFlow(window, shot = async () => {}, realInput
     await shot('focus-controls-dimmed');
     await pointer('mouseMove', '.focus-dial');
     await a.until('!(' + dimmed + ')');
+    // Chromium only paints keyboard focus in the foreground. Focusing the
+    // window also resets the idle timer, so do it before waiting for dimming.
+    window.focus();
+    page.focus();
+    await a.until('document.hasFocus()');
     await pointer('mouseMove', '#stage');
     await a.until(dimmed);
     page.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });

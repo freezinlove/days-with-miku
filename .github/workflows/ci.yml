@@ -1,0 +1,67 @@
+name: Windows checks
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Identify dependency and installer changes
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: |
+          $files = git diff --name-only HEAD^1 HEAD
+          if ($LASTEXITCODE) { throw 'Cannot read PR base' }
+          if ($files -match '^package(-lock)?\.json$') { 'deps=true' >> $env:GITHUB_OUTPUT }
+          if ($files -match '^([.]github/workflows/|scripts/.*(windows|installer)|desktop/|scene-assets.lock.json)') { 'pack=true' >> $env:GITHUB_OUTPUT }
+      - run: npm ci
+      - name: Compare locked dependencies and offline model catalogs
+        if: steps.scope.outputs.deps == 'true'
+        run: |
+          $old = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'previous-deps')
+          foreach ($name in 'package.json', 'package-lock.json') {
+            git show "HEAD^1:$name" > (Join-Path $old.FullName $name)
+            if ($LASTEXITCODE) { throw 'Missing previous manifest' }
+          }
+          npm ci --prefix $old.FullName --ignore-scripts --omit=dev --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'Cannot load previous dependencies' }
+          node scripts/check-dependencies.mjs $old.FullName
+      - run: npm run check
+      - run: npm run build
+      - run: npm run test:all
+      - name: Verify Windows package and installer
+        if: github.event_name != 'pull_request' || steps.scope.outputs.deps == 'true' || steps.scope.outputs.pack == 'true'
+        run: |
+          node scripts/package-windows.mjs
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          npm run pack:check
+          if ($LASTEXITCODE) { throw 'Installed tree failed' }
+          ./node_modules/.bin/electron.cmd scripts/check-windows-update.mjs
+          if ($LASTEXITCODE) { throw 'Updater failed' }
+          ./scripts/check-windows-install.ps1
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: windows-x64
+          if-no-files-found: error
+          path: |
+            release/Days-with-Miku-Setup-*-x64.exe
+            release/Days-with-Miku-Setup-*-x64.exe.blockmap
+            release/latest.yml
+            release/SHA256SUMS.txt
