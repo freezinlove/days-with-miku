@@ -236,8 +236,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await visible('[data-forget]');
   assert.equal((await service('/about-you')).text, '在周末画画。');
   await click('#ws [data-nav=back]');
-  await visible('[data-detail=activity]');
-  await click('[data-detail=activity]');
+  await visible('[data-pick-avatar]');
   await visible('.activity-grid');
   assert.ok(await read(`(() => {
     const buttons = [...document.querySelectorAll('.activity-controls > button, .activity-modes button')];
@@ -248,7 +247,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   try {
     page.setZoomFactor(1.25);
     await wait(300);
-    assert.ok(await read(`['.set .pg', '.activity-overview', '.activity-controls'].every(selector => {
+    assert.ok(await read(`['.set .pg', '.activity-heading', '.activity-controls'].every(selector => {
       const el = document.querySelector(selector);
       return el.scrollWidth <= el.clientWidth + 1;
     })`), '125% 缩放下设置页无横向溢出');
@@ -257,8 +256,8 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await click('.activity-metric');
   await visible('[data-metric=both]');
   await click('[data-metric=both]');
-  assert.equal(await read('document.querySelectorAll(".activity-calendar [data-help]:not([hidden])").length'), 3);
-  await shot('05-activity-1600');
+  assert.equal(await read('document.querySelectorAll(".activity-chart .activity-summary [data-help]").length'), 3);
+  await wait(400); await shot('05-activity-1600');
   await tab('help', '[data-tour]');
   await visible('[data-result-tour]');
   await shot('help-1600');
@@ -294,7 +293,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
         press('Escape');
         await visible('.set nav');
         await shot('categories-125');
-        for (const [name, selector] of [['model','[data-add-provider]'], ['ext','[data-res]'], ['miku','[data-detail=profile]'], ['me','[data-detail=activity]'], ['data','[data-open-data]'], ['help','[data-tour]'], ['general','[data-detail=playlists]']]) {
+        for (const [name, selector] of [['model','[data-add-provider]'], ['ext','[data-res]'], ['miku','[data-detail=profile]'], ['me','.activity-grid'], ['data','[data-open-data]'], ['help','[data-tour]'], ['general','[data-detail=playlists]']]) {
           await tab(name, selector);
           await wait(200);
           assert.ok(await read(`['.set','.set nav','.set .pg'].every(selector => {
@@ -531,6 +530,7 @@ async function checkPendingSettings() {
   let finish, expected, memory = '- 旧记忆';
   const delay = () => new Promise(resolve => { finish = resolve; });
   const panel = settingsPanel({
+    focus: { active:()=>false, subscribe:()=>noop },
     api: async (key, body) => {
       if (key === '/desktop-providers') return { supportsModelDirectory:true, native:[], relays:[
         { id:'test', name:'测试', api:'openai-completions', baseUrl:'http://localhost', hasKey:true, models:['test'] },

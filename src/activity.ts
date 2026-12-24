@@ -55,7 +55,8 @@ export class Activity {
     const today = localDay(this.now());
     if (!Number.isInteger(year) || year < 1 || year > Number(today.slice(0, 4))) throw Error('统计年份无效');
     const prefix = String(year).padStart(4, '0'), from = prefix + '-01-01', through = prefix + '-12-31';
-    const tokenSince = String(this.db.prepare('SELECT day FROM token_coverage').get()!.day);
+    const coverage = this.db.prepare('SELECT day, (SELECT min(day) FROM token_response) AS first FROM token_coverage').get()!;
+    const tokenSince = String(coverage.day);
     const days: ActivityYear['days'] = {};
     for (const row of this.focus.focusByDay(from, through)) days[row.day] = { focusMs: row.ms };
     for (const row of this.db.prepare(`
@@ -69,6 +70,7 @@ export class Activity {
     const together = this.work.companionTime(from, through);
     for (const [day, ms] of Object.entries(together.days)) (days[day] ??= {}).togetherMs = ms;
     return { year, today, days, focusSince: this.focus.focusSince(), tokenSince,
+      firstTokenDay: coverage.first ? String(coverage.first) : undefined,
       togetherSince: together.since, togetherTotalMs: together.totalMs };
   }
 

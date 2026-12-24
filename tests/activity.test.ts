@@ -11,13 +11,13 @@ import { Presence } from '../src/work/presence.js';
 import { WorkStore } from '../src/work/store.js';
 import type { ActivityYear, DiaryPage } from '../src/protocol.js';
 import { backfillUsage } from '../src/harness/usage.js';
-import { activityLayout, activityWeeks, focusDuration } from '../web/ui/activity.js';
+import { atMidnight, activityDuration, activityLayout, activityWeeks, focusDuration, halfYear, monthOffset } from '../web/ui/activity.js';
 import { ControlledFactory, temporary } from './helpers.js';
 
 const minute = 60_000;
 test('the calendar fits whole physical squares with one pitch for every row and column', () => {
   for (const width of [318, 351.25, 433, 500, 900, 1471]) {
-    for (const columns of [52, 53, 54]) for (const ratio of [1, 1.25, 1.5, 1.75, 2]) {
+    for (const columns of [22, 26, 27, 28, 52, 53, 54]) for (const ratio of [1, 1.25, 1.5, 1.75, 2]) {
       const grid = activityLayout(width, columns, ratio);
       assert(grid.width <= width, 'the last column must fit');
       const pitch = grid.step * ratio;
@@ -156,6 +156,7 @@ test('historical backfill uses the persisted completion date and skips copies an
     assert.equal(before, at);
     const scan = () => backfillUsage(sessions, before!, batch => activity.recordBatch(batch), new AbortController().signal);
     await scan(); await scan();
+    assert.equal(activity.year(2026).firstTokenDay,'2026-12-14');
     assert.deepEqual(activity.year(2026).days, { '2026-12-14': { tokens: 240, incomplete: true } });
     activity.finishHistory();
     assert.equal(activity.historyBefore(), undefined);
@@ -217,6 +218,75 @@ test('the current week is last in every view, including on Mondays and when the 
     assert.equal(end.weeks.at(-1)?.to, '2026-12-31');
     assert.equal(end.total, 20);
   }
+});
+
+test('six-month windows cross New Year, reset totals and never count dates from the next page', () => {
+  const year = (year:number): ActivityYear => ({
+    year, today:'2027-01-04',focusSince:'2026-01-01',tokenSince:'2026-01-01',togetherSince:'2026-01-01',
+    togetherTotalMs:0, days:{'2026-01-01':{focusMs:minute},'2026-06-30':{focusMs:3*minute},
+      '2026-07-01':{focusMs:4*minute},'2026-12-31':{focusMs:6*minute},'2027-01-01':{focusMs:2*minute}}
+  });
+  assert.equal(monthOffset('2027-01',-6),'2026-07');
+  const plot = halfYear([year(2026),year(2027)], '2027-01','focus','total');
+  assert.deepEqual(plot.months,['2026-08','2026-09','2026-10','2026-11','2026-12','2027-01']);
+  assert.equal(plot.total,8*minute);
+  assert.equal(plot.weeks.find(w=>w.to==='2026-12-31')?.value,14*minute);
+  assert.equal(plot.weeks.at(-1)?.value,2*minute);
+  const previous = halfYear([year(2026)],'2026-06','focus','total');
+  assert.equal(previous.weeks.at(-1)?.value,4*minute);
+  assert.equal(previous.weeks.at(-1)?.to,'2026-06-30');
+  const later = halfYear([year(2026)],'2026-12','focus','week');
+  assert.equal(later.weeks[0]?.value,4*minute);
+  assert.equal(previous.total+later.total,14*minute);
+});
+
+test('sparse metrics use minimum scales and weekly heights follow their values', () => {
+  const data:ActivityYear={year:2026,today:'2026-12-25',focusSince:'2026-01-01',tokenSince:'2026-01-01',
+    togetherSince:'2026-01-01',togetherTotalMs:0,days:{'2026-12-25':{focusMs:25*minute,togetherMs:122*minute,tokens:541342}}};
+  for(const key of ['focus','token','together']) for(const mode of ['week','total']) {
+    const weeks=halfYear([data],'2026-12',key,mode).weeks;
+    assert.equal(weeks.at(-2)?.height,0);
+    assert.ok(weeks.at(-1)!.height>0 && weeks.at(-1)!.height<7);
+  }
+  data.days['2026-12-12']={focusMs:420*minute};
+  data.days['2026-12-18']={focusMs:120*minute};
+  assert.deepEqual(halfYear([data],'2026-12','focus','week').weeks.slice(-3).map(w=>w.height),[7,2,1]);
+});
+
+test('local midnight updates the open calendar, including after sleep and on New Year', t => {
+  const midnight = new Date(2027,0,1).getTime();
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:midnight-100});
+  const window = new EventTarget(), document = new EventTarget();
+  Object.assign(globalThis, {window,document});
+  let count = 0;
+  const stop = atMidnight(()=>count++);
+  try {
+    t.mock.timers.tick(99);
+    assert.equal(count,0);
+    t.mock.timers.tick(11);
+    assert.equal(count,1);
+    t.mock.timers.setTime(new Date(2027,0,2,9).getTime());
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(count,2);
+    t.mock.timers.setTime(new Date(2027,0,3,9).getTime());
+    document.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(count,3);
+  } finally {
+    stop();
+    Reflect.deleteProperty(globalThis,'window');
+    Reflect.deleteProperty(globalThis,'document');
+  }
+});
+
+test('calendar displays whole minutes without changing the diary timer', () => {
+  assert.equal(activityDuration(0), '0 分钟');
+  assert.equal(activityDuration(1), '不足 1 分钟');
+  assert.equal(activityDuration(59999), '不足 1 分钟');
+  assert.equal(activityDuration(60000), '1 分钟');
+  assert.equal(activityDuration(3600000), '1 小时');
+  assert.equal(activityDuration(5192391), '1 小时 26 分钟');
+  assert.equal(focusDuration(32000), '32 秒');
 });
 
 test('January 1 has one current column even with no activity, and whole hours omit zero minutes',()=>{

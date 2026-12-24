@@ -87,6 +87,8 @@ export interface ActivityYear {
   today: string;
   focusSince: string;
   tokenSince: string;
+  /** Backfilled records can predate complete usage tracking. */
+  firstTokenDay?: string;
   togetherSince: string;
   togetherTotalMs: number;
   days: Record<string, { focusMs?: number; togetherMs?: number; tokens?: number; incomplete?: boolean }>;

@@ -7,7 +7,7 @@ import { connectionForm } from './connections.js';
 import { mountResources } from './resources.js';
 import { replayResultTour } from './result-tour.js';
 import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
-import { activityCalendar, focusDuration } from './activity.js';
+import { activityCalendar } from './activity.js';
 import { helpIcon } from './tooltips.js';
 
 const memoryLimit = 1500;
@@ -44,7 +44,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
   ];
   const details = {
     playlists: ['general', '管理歌单'], profile: ['miku', '她的档案'],
-    activity: ['me', '活动日历'], memory: ['me', '管理记忆'],
+    memory: ['me', '管理记忆'],
   };
   // A resource detail temporarily replaces the settings panel. Keep drafts only
   // for this visit, including provider forms that hold unsaved credentials.
@@ -284,25 +284,16 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               <button class="avatar-pick" data-pick-avatar aria-label="更换头像"><span class="av you"></span><span class="avatar-tip">更换</span></button>
             </div></div>
             <input type="file" accept="image/*" data-avatar-file hidden><div data-note role="status"></div></section>
-            <section class="general-section"><b>记录与记忆</b>
-              ${detailLink('activity')}${detailLink('memory', drafts.has('memory') ? '有草稿' : '')}</section>`;
-          if (focus && desktop.pomodoro) {
-            const today = pg.querySelector('[data-detail=activity] span span');
-            const update = ms => { today.textContent = '今日专注 ' + focusDuration(ms); };
-            update(focus.todayMs);
-            const off = desktop.pomodoro.onState(({state}) => { if (state) update(state.todayMs); });
-            signal.addEventListener('abort', off, {once:true});
-          }
+            <section class="general-section"><div class="activity-calendar"></div></section>
+            <section class="general-section"><b>个人记忆</b>
+              ${detailLink('memory', drafts.has('memory') ? '有草稿' : '')}</section>`;
+          activityCalendar(pg.querySelector('.activity-calendar'), { api, focus, signal });
           if (!drafts.has('memory')) {
             const count = pg.querySelector('[data-detail=memory] span span');
             void api('/about-you').then(({text}) => {
               if (!signal.aborted) count.textContent = remembered(text).length + ' 条';
             }).catch(() => {}); // Keep the entry usable if its summary is unavailable.
           }
-        },
-        activity(signal) {
-          pg.innerHTML = '<div class="activity-calendar"></div>';
-          activityCalendar(pg.firstElementChild, { api, focus, signal });
         },
         async memory(signal) {
           const loaded = await api('/about-you');
