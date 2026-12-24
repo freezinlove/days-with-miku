@@ -7,16 +7,26 @@ import { modelDirectory, modelDirectoryFields } from './model-directory.js';
 import { helpIcon } from './tooltips.js';
 import { feedback } from './settings-feedback.js';
 
-const common = ['deepseek', 'moonshotai-cn', 'qwen-token-plan-cn', 'qwen-token-plan-individual-cn',
-  'zai-coding-cn', 'minimax-cn', 'xiaomi', 'xiaomi-token-plan-cn'];
 const compatible = { 'openai-completions': 'OpenAI 兼容', 'anthropic-messages': 'Anthropic 兼容' };
+// The first eight available entries are visible. Unlisted SDK providers follow alphabetically.
 const providerLabels = new Map([
-  ['moonshotai-cn', 'Kimi（国内）'], ['moonshotai','Kimi（国际）'], ['kimi-coding','Kimi 编程套餐'],
-  ['qwen-token-plan-cn','千问 Token Plan（国内）'], ['qwen-token-plan-individual-cn','千问个人版（国内）'],
-  ['qwen-token-plan','千问 Token Plan（国际）'], ['qwen-token-plan-individual','千问个人版（国际）'],
-  ['zai-coding-cn','智谱 Coding（国内）'], ['minimax-cn','MiniMax（国内）'],
-  ['xiaomi','小米 MiMo'], ['xiaomi-token-plan-cn','小米 Token Plan（国内）'],
-  ['openai-codex','OpenAI Codex（账号登录）'], ['google','Google Gemini'],
+  ['openai-codex', 'Codex（账号登录）'], ['deepseek', 'DeepSeek'],
+  ['moonshotai-cn', 'Kimi（国内）'], ['qwen-token-plan-individual-cn', '千问 Token Plan（国内个人版）'],
+  ['zai-coding-cn', '智谱 Coding（国内）'], ['minimax-cn', 'MiniMax（国内）'],
+  ['anthropic', 'Anthropic Claude'], ['google', 'Google Gemini'],
+
+  ['openai', 'OpenAI'], ['openrouter', 'OpenRouter'],
+  ['xiaomi', '小米 MiMo（按量付费）'], ['xiaomi-token-plan-cn', '小米 Token Plan（国内）'],
+  ['qwen-token-plan-cn', '千问 Token Plan（国内团队版）'], ['kimi-coding', 'Kimi 编程套餐'],
+  ['github-copilot', 'GitHub Copilot'], ['google-ai-ultra', 'Google AI Ultra（账号登录）'],
+  ['xai', 'xAI Grok'], ['ant-ling', '蚂蚁百灵（Ant Ling）'],
+  ['moonshotai', 'Kimi（国际）'], ['minimax', 'MiniMax（国际）'],
+  ['zai', '智谱 Coding（国际 Z.AI）'],
+  ['qwen-token-plan-individual', '千问 Token Plan（国际个人版）'],
+  ['qwen-token-plan', '千问 Token Plan（国际团队版）'],
+  ['xiaomi-token-plan-sgp', '小米 Token Plan（新加坡）'],
+  ['xiaomi-token-plan-ams', '小米 Token Plan（阿姆斯特丹）'],
+  ['azure', 'Azure OpenAI'],
 ]);
 
 function cloudFields(p) {
@@ -57,7 +67,16 @@ export function connectModel(dialog, options) {
 }
 
 export async function connectionForm(pg, { api, desktop, models, edit, signal, dialog, onStep, onDraft }) {
-  let providers = await api('/desktop-providers');
+  const readProviders = async () => {
+    const data = await api('/desktop-providers');
+    for (const p of data.native ?? []) {
+      p.originalName = p.name;
+      p.name = providerLabels.get(p.id) ?? p.name;
+    }
+    return data;
+  };
+  let providers = await readProviders();
+  const nativeName = id => providers.native.find(p => p.id === id)?.name;
   if (signal.aborted) return;
   if (!providers.supportsModelDirectory) {
     pg.textContent = '当前后台不支持新版模型设置。请等任务结束后重启后台，再打开模型设置。';
@@ -93,7 +112,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     }
   };
   const $ = s => pg.querySelector(s);
-  const reload = async () => { [providers] = await Promise.all([api('/desktop-providers'), models.refresh()]); };
+  const reload = async () => { [providers] = await Promise.all([readProviders(), models.refresh()]); };
   const pinned = '已创建的工作（包括排队中和之后续做的工作）仍会使用原来的模型。';
   function impact(provider, keep = []) {
     const { companion, worker } = models.get();
@@ -305,7 +324,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       busyRow('delete');
       try {
         const plan = await api('/connections/removal', { provider: p.id });
-        if (!current() || !await confirmRemoval(row, plan)) return;
+        if (!current() || !await confirmRemoval(row, { ...plan, name: p.name })) return;
         const result = await api('/connections/delete', { provider: p.id, sharedAuth: plan.sharedAuth });
         if (!current()) return;
         await reload();
@@ -358,7 +377,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     const chosen = models.find(effective);
     const label = effective && !chosen ? '需重新选择 · ' + (follows ? '跟 Miku 一样' : effective.id)
       : follows ? '跟 Miku 一样' + (chosen ? ' · ' + chosen.id : '') : chosen?.id ?? '请选择模型';
-    const providerName = data.groups.find(group => group.provider === effective?.provider)?.name;
+    const providerName = nativeName(effective?.provider) ?? data.groups.find(group => group.provider === effective?.provider)?.name;
     const fullLabel = [providerName, label].filter(Boolean).join(' · ');
     if (!row.firstElementChild) row.innerHTML = `<details class="combo"><summary><span></span></summary><div class="menu combo-pop">
       <input type="search" placeholder="搜索模型" aria-label="搜索模型"><div class="combo-list"></div></div></details>
@@ -390,10 +409,11 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       const fragment = document.createDocumentFragment();
       if (role === 'worker' && !needle) fragment.append(item('跟 Miku 一样', follows, () => pick(undefined, slot.thinking)));
       for (const group of data.groups) {
-        const shown = group.models.filter(m => [group.name, group.provider, m.id, m.name].join(' ').toLowerCase().includes(needle));
+        const name = nativeName(group.provider) ?? group.name;
+        const shown = group.models.filter(m => [name, group.name, group.provider, m.id, m.name].join(' ').toLowerCase().includes(needle));
         if (!shown.length) continue;
         const heading = document.createElement('small');
-        heading.textContent = group.name;
+        heading.textContent = name;
         fragment.append(heading);
         for (const m of shown) {
           const button = item(m.id, !follows && same(m, slot.model), () => pick(m, slot.thinking), m.available ? '' : '需要 API Key');
@@ -459,12 +479,13 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
 
   function chooser() {
     const known = new Map(providers.native.map(p => [p.id, p]));
-    const first = common.map(id => known.get(id)).filter(Boolean);
-    const rest = providers.native.filter(p => !common.includes(p.id)).sort((left, right) => left.name.localeCompare(right.name));
-    const card = (p, kind) => `<button type="button" data-${kind}="${esc(p.id)}"><strong title="${esc(p.name)}">${esc(providerLabels.get(p.id) ?? p.name)}</strong>${p.configured ? '<span>' + credentialsLabel(p) + '</span>' : p.removed && p.external ? '<span>外部凭据仍可用</span>' : ''}</button>`;
+    const ordered = [...providerLabels.keys()].map(id => known.get(id)).filter(Boolean);
+    ordered.push(...providers.native.filter(p => !providerLabels.has(p.id)).sort((a, b) => a.name.localeCompare(b.name)));
+    const first = ordered.slice(0, 8), rest = ordered.slice(8);
+    const card = (p, kind) => `<button type="button" data-${kind}="${esc(p.id)}"><strong title="${esc(p.originalName ?? p.name)}">${esc(p.name)}</strong>${p.configured ? '<span>' + credentialsLabel(p) + '</span>' : p.removed && p.external ? '<span>外部凭据仍可用</span>' : ''}</button>`;
     const available = dialog ? models.get().groups.flatMap(g => g.models.filter(m => m.available).map(m => ({ provider: g.provider, id: m.id }))) : [];
     replace(`<div class="provider-chooser">
-      ${available.length ? `<form class="connection-form"><div class="fld"><label>已有连接<select>${selectedContent}${available.map((m,i) => option(i, m.provider+' / '+m.id)).join('')}</select></label></div>
+      ${available.length ? `<form class="connection-form"><div class="fld"><label>已有连接<select>${selectedContent}${available.map((m,i) => option(i, (nativeName(m.provider) ?? m.provider)+' / '+m.id)).join('')}</select></label></div>
         ${testAction('测试并使用')}<div data-note role="status"></div></form>` : ''}
       <div class="provider-choices">${first.map(provider => card(provider, 'native')).join('')}</div>
       ${rest.length ? `<details class="more-providers"><summary class="b2 setting-expand">更多服务商${icon('back')}</summary><div class="provider-choices">${rest.map(p => card(p, 'native')).join('')}</div></details>` : ''}
@@ -563,7 +584,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     const keyId = dialog ? 'connect-key' : 'preset-key';
     const placeholder = p.hasKey ? '留空沿用已有密钥' : p.external ? '留空使用外部凭据'
       : p.sharedAuth === 'api_key' ? '留空使用 Pi 共享密钥' : p.sharedAuth === 'oauth' ? '留空使用已登录的账号' : '从服务商控制台复制 API Key';
-    const track = editor(providerLabels.get(p.id) ?? p.name, `
+    const track = editor(p.name, `
       <div class="fld provider-auth">
         ${key ? `<label for="${keyId}">API Key</label>` : ''}
         ${login ? `<button type="button" class="b2" data-oauth>${icon('reply')}${key ? '或用账号登录' : '用账号登录'}</button>` : ''}

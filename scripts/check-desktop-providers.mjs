@@ -76,7 +76,7 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
       await wait(70);
     }
   }
-  const selector = '.provider-row:has(button[aria-label^="检测 Qwen Token Plan"])';
+  const selector = '.provider-row:has([data-provider-edit="qwen-token-plan"])';
   const row = 'document.querySelector(' + JSON.stringify(selector) + ')';
   const apply = (path, data) => request(dir, path, data);
   await apply('/connections/preset', { provider, apiKey: key });
@@ -88,6 +88,7 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   await until('!!' + row, '官方服务商操作行');
   assert.equal(await read('document.querySelectorAll("[data-provider-check]").length'), 2);
   const initial = await read(row + '.textContent');
+  assert.match(initial, /千问 Token Plan（国际团队版）/);
   assert.match(initial, /尚未检测/);
   const toggle = selector + ' [data-provider-check]';
   const bounds = '(() => { const r = document.querySelector(".provider-check:popover-open").getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()';
