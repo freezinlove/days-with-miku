@@ -83,6 +83,7 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
     models: ['fixture-relay'], apiKey: 'local-relay-fixture-key' });
   await apply('/desktop-model', { role: 'companion', provider, id });
   await click('[data-open=settings]');
+  await click('[data-page=model]');
   await until('!!' + row, '官方服务商操作行');
   assert.equal(await read('document.querySelectorAll("[data-provider-check]").length'), 2);
   const initial = await read(row + '.textContent');

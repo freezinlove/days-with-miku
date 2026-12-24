@@ -50,11 +50,11 @@ function setupTray(icon) {
     tray.on('click', showWindow);
     trayMenu = Menu.buildFromTemplate([
       { label: '打开 Days with Miku', click: showWindow },
-      { label:'Fufu 桌宠', submenu:[
-        { id:'pet-enabled', label:'启用桌宠', type:'checkbox', checked:pet.status().enabled,
+      { label:'fufu', submenu:[
+        { id:'pet-enabled', label:'启用 fufu', type:'checkbox', checked:pet.status().enabled,
           click:item=>{
             try { savePrefs({petEnabled:item.checked}); }
-            catch { item.checked=!item.checked; dialog.showErrorBox('无法保存桌宠设置','请检查桌面配置目录是否可写。'); }
+            catch { item.checked=!item.checked; dialog.showErrorBox('无法保存 fufu 设置','请检查桌面配置目录是否可写。'); }
           } },
         { label:'暂停键鼠联动', id:'pet-pause', enabled:pet.status().input,
           click:()=>pet.disableInput() },

@@ -117,7 +117,7 @@ export function mountResources(pg, { api, desktop, store, nav, signal }) {
   }, { signal });
   const unsubscribe = store.subscribe((_state, events = []) => { if (events.some(live)) void load(); });
   signal.addEventListener('abort', unsubscribe);
-  void load();
+  return load();
 }
 
 const pickRow = skill => `<label class="res-pick"><input type="checkbox" value="${esc(skill.path)}" ${skill.exists ? '' : 'checked'}>

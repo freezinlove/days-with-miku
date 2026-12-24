@@ -118,7 +118,7 @@ body:is(.away,.ui-hidden,:has(#tour[open])) .control-tip{display:none}
 .li.done .nm{color:var(--paper-mid)}
 .si{width:var(--icon-md);height:var(--icon-md);display:flex;align-items:center;justify-content:center;color:var(--paper-faint)}
 .si.wait::before{content:"";width:.75rem;height:.75rem;border-radius:50%;background:var(--amber)}
-.spin{width:1.2rem;height:1.2rem;border-radius:50%;border:.18rem solid rgba(58,165,151,.25);border-top-color:var(--teal);display:inline-block;flex:none;animation:sp 1s linear infinite}
+.spin{width:var(--icon-md);height:var(--icon-md);border-radius:50%;border:.18rem solid var(--teal-selected);border-top-color:var(--teal);display:inline-block;flex:none;animation:sp 1s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
 .more{margin-top:auto;border-top:1px solid var(--paper-line);padding:var(--space-4) var(--space-10);display:flex;justify-content:space-between;color:var(--paper-faint);font-size:var(--text-meta);cursor:pointer;width:100%}
 .more:hover{color:var(--paper-ink)}

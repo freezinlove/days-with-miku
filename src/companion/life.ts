@@ -112,7 +112,7 @@ export function environmentLine(f: EnvironmentFacts) {
   if (f.occasion && f.occasion !== 'outreach') return '（现在是' + time + '。）';
   const parts = ['现在 ' + time];
   if (f.introduction) parts.push('初次见面时我已经发过：' + f.introduction.replace(/\s*\n+\s*/g, ' '));
-  parts.push(f.here ? '对方在' : f.petVisible ? '房间已收起，消息会送到桌宠，对方可能在忙'
+  parts.push(f.here ? '对方在' : f.petVisible ? '房间已收起，消息会送到 fufu，对方可能在忙'
     : f.lastHere ? `对方 ${duration(f.now.getTime() - f.lastHere.getTime())}前还在，现在不在` : '对方现在不在');
   if (f.focus) parts.push(focusLine(f.focus));
   if (f.listening) {
@@ -277,7 +277,7 @@ export function outreachInput(input: { environment: string; item?: OwnTimeItem; 
 /** Greetings and focus nodes never carry an item; items wait until she is free (outreach). */
 export function greetingInput(input: { environment: string; awayMs: number; firstToday: boolean; petMs: number }) {
   const when = input.petMs
-    ? `对方离开房间${duration(input.awayMs)}，其中有${duration(input.petMs)}是我通过桌宠陪着的。现在回到房间了。顺着最近的对话自然欢迎他回来，别把离开房间当成失去联系，也别报时长。`
+    ? `对方离开房间${duration(input.awayMs)}，其中有${duration(input.petMs)}是我通过 fufu 陪着的。现在回到房间了。顺着最近的对话自然欢迎他回来，别把离开房间当成失去联系，也别报时长。`
     : input.firstToday && input.awayMs < 3 * 3_600_000
     ? '我们已经认识，今天刚碰面。我先打个招呼，带点这个时段的气氛和我见到他的心情。'
     : '对方离开了' + (input.awayMs >= 86400000 ? '至少一整天' : '几个小时') + '，刚回来。顺着分别的长短和此刻的心情欢迎他回来，不追问去向或埋怨对方。';

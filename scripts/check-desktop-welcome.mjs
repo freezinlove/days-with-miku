@@ -544,6 +544,7 @@ export async function checkWelcome(window, capture) {
     // The two entry points use the same control sizes at the same viewport.
     window.setContentSize(...size);
     await click('[data-open=settings]');
+    await click('[data-page=model]');
     await until('!!document.querySelector("#ws [data-add-provider]")');
     await click('#ws [data-add-provider]');
     await click('#ws .more-providers summary');

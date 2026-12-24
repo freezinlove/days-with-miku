@@ -180,7 +180,7 @@ app.once('browser-window-created', async (_event, window) => {
       const { checkVoices } = await import('./check-desktop-voices.mjs');
       await checkVoices(window, capture);
     } else if (petCheck) {
-      stage = 'Fufu 桌宠、按键与来信';
+      stage = 'fufu、按键与来信';
       await petCheck.checkPet(window, capture, advancePetClock);
     } else if (process.argv.includes('--room')) {
       stage = '轻触、聊天、画质、静音、托盘和备份';

@@ -52,7 +52,8 @@ export function modelDirectory(form, { api, draft, initial = [], presets = [], s
   }
   function draw(reset = false) {
     const value = input.value.trim(), needle = value.toLowerCase();
-    const ids = new Set([...sorted, ...known.keys(), ...selected, ...manual]);
+    // A previously saved manual ID must remain selectable after unchecking it.
+    const ids = new Set([...sorted, ...baseline, ...selected, ...manual]);
     visible = [...ids].filter(id => [id, known.get(id)?.name, remote.get(id)?.name]
       .some(text => text?.toLowerCase().includes(needle))).map(id => remote.get(id) ?? { id });
     clear.hidden = !input.value;
@@ -241,6 +242,7 @@ export function modelDirectory(form, { api, draft, initial = [], presets = [], s
   return {
     refreshAccess: () => schedule(),
     ids: () => [...selected],
+    changed: () => selected.size !== initial.length || initial.some(id => !selected.has(id)),
     // Omission lets the backend discover limits for a manually entered relay ID.
     catalog: () => refreshed ? [...selected].map(id => remote.get(id)).filter(Boolean) : undefined,
     requireSelection() {

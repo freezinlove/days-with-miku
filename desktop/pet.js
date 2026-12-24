@@ -195,8 +195,8 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
       sendLetter();
       if (!config.input) return;
       if (!prefs().petInputHint && Notification.isSupported()) {
-        const hint=new Notification({title:'Fufu 已开启全局键鼠联动',silent:true,
-          body:'桌宠可见时，输入密码也会触发动作。不会保存或上传输入。右键 Fufu 可暂停联动。'});
+        const hint=new Notification({title:'fufu 已开启全局键鼠联动',silent:true,
+          body:'fufu 可见时，输入密码也会触发动作。不会保存或上传输入。右键 fufu 可暂停联动。'});
         hint.once('show',()=>update({petInputHint:true}));
         hint.show();
       }
@@ -235,7 +235,7 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
     sync();
   }
   function update(values) {
-    try { save(values); } catch { console.warn('无法保存桌宠偏好'); }
+    try { save(values); } catch { console.warn('无法保存 fufu 偏好'); }
   }
   function disableInput() {
     // Stopping input must not depend on a successful preferences write.

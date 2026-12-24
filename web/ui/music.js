@@ -18,7 +18,7 @@ export function trackFrom(file, tags) {
 export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const row = document.getElementById('music');
   const audio = new Audio();
-  let volume = .5, playlists = [];
+  let volume = .5, savedVolume = .5, playlists = [];
   const output = sounds.output, context = output.context;
   const ducking = context.createGain();
   ducking.connect(sounds.musicOutput);
@@ -34,6 +34,22 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   desktop.pomodoro.onChime(chime);
   const playingPreviews = new Set();
   const applyVolume = () => { audio.volume = volume * (playingPreviews.size ? .15 : 1); };
+  function setVolume(value) {
+    volume = value;
+    applyVolume();
+    onVolume?.();
+  }
+  async function saveVolume() {
+    const next = volume;
+    try {
+      await desktop.prefs.set({ volume:next });
+      savedVolume = next;
+    } catch (error) {
+      if (volume !== next) return;
+      setVolume(savedVolume);
+      throw error;
+    }
+  }
   let tracks = [], index = -1, folder = '', playableFolder = '', unavailable = false;
   let wantsPlayback = true, request = 0, initialized;
   const listeners = new Set(), failed = new Set();
@@ -112,9 +128,8 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   async function reload() {
     const ticket = ++request;
     initialized ??= desktop.prefs.get().then(prefs => {
-      volume = prefs.volume ?? .5;
-      onVolume();
-      applyVolume();
+      savedVolume = prefs.volume ?? .5;
+      setVolume(savedVolume);
       return prefs.track;
     });
     const [listing, remembered] = await Promise.all([desktop.music.list(), initialized]);
@@ -229,6 +244,6 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       if (playing) playingPreviews.add(source); else playingPreviews.delete(source);
       applyVolume();
     },
-    setVolume(value) { volume = value; applyVolume(); onVolume?.(); void desktop.prefs.set({ volume: value }); },
+    setVolume, saveVolume,
   };
 }

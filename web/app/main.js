@@ -121,6 +121,7 @@ async function start() {
   let focus = null;
   const idle = focusIdle(store), activityListeners = new Set();
   const activityFocus = {
+    todayMs: 0,
     active: () => focus?.kind === 'work' && !focus.paused,
     subscribe(listener) { activityListeners.add(listener); return () => activityListeners.delete(listener); },
   };
@@ -145,6 +146,7 @@ async function start() {
     return true;
   }
   const pomodoro = createPomodoro({ desktop: desktop.pomodoro, previewSound: () => music.chime('rest'), onState: (state, update) => {
+    activityFocus.todayMs = state.todayMs;
     const phase = state?.phase;
     if (update.action === 'start') openingRun = update.opening;
     if (focusPhase && (phase?.id !== focus?.id || phase?.paused && !focus?.paused)) {
@@ -172,7 +174,7 @@ async function start() {
   const diary = diaryPanel({ api, store, focus: activityFocus });
   const settings = settingsPanel({ api, desktop, music, models, store,
     resolution: value => stage?.setResolution(value), focus: activityFocus,
-    showTour: () => { nav.close(); chat.collapse(); tour?.replay(); },
+    showTour: async () => { if (await nav.close()) { chat.collapse(); tour?.replay(); } },
     updates: (root, signal) => updates.mount(root, signal),
   });
   const nav = createPanel({
@@ -246,8 +248,8 @@ async function start() {
     skillDot();
   }
   // From her link: open the list, then the candidate, so back lands on the list.
-  function openSkill(id) {
-    if (nav.current()?.kind !== 'skills') nav.open('skills', {}, { replace: true });
+  async function openSkill(id) {
+    if (nav.current()?.kind !== 'skills' && !await nav.open('skills', {}, { replace: true })) return;
     const item = candidates.find(c => c.id === id);
     nav.open('skill', item?.status === 'applied' && !item.name.includes(', ') ? {name:item.name} : {id});
   }
@@ -282,10 +284,10 @@ async function start() {
 
   // ---- shots ----
   let shot = 'main', choosingMusic = false;
-  function openCrt(tab = 'radio', gameId) {
+  async function openCrt(tab = 'radio', gameId) {
     if (!crt || tour.blocksCrt() || blockDistraction()) return;
+    if (!await nav.close()) return;
     choosingMusic = true;
-    nav.close();
     crt.show(tab, gameId);
     direct();
     if (tab === 'games') void refreshBoard();
@@ -372,7 +374,7 @@ async function start() {
     if (document.body.classList.contains('ui-hidden')) return hideUi(false);
     if (document.querySelector('.cm.open, :popover-open')) return;
     if (pomodoro.collapse(true)) return;
-    if (nav.current()) return ['task', 'skill', 'resource', 'resourceAdd'].includes(nav.current().kind) ? nav.back() : nav.close();
+    if (nav.current()) return ['task', 'skill', 'settings', 'resource', 'resourceAdd'].includes(nav.current().kind) ? nav.back() : nav.close();
     if (shot === 'crt') return leaveCrt();
   });
 

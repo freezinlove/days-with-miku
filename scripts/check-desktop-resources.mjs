@@ -159,7 +159,9 @@ export async function checkResourcesFlow(window, profile, capture = async () => 
         store: { subscribe(handler) { notify = handler; return () => {}; } },
         signal: controller.signal,
       };
-      const close = detail ? resourcePanel(options).render(root, { id: 'fixture' }) : mountResources(root, options);
+      let close;
+      if (detail) close = resourcePanel(options).render(root, { id: 'fixture' });
+      else void mountResources(root, options);
       notify({}, [{ type: 'snapshot' }]);
       notify({}, [{ type: 'resources' }]);
       const response = name => {

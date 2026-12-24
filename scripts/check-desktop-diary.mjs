@@ -198,6 +198,7 @@ async function checkActivity(window, shot, { read, until, click, query }) {
   window.setContentSize(1600, 900);
   await click('[data-open=settings]');
   await click('[data-page=me]');
+  await click('[data-detail=activity]');
   await until("document.querySelectorAll('.activity-chart').length===1 && !!document.querySelector('.activity-chart.focus')");
   await until("mikuCheck.scene().camera.target==='portrait' && mikuCheck.scene().camera.arrived && Number(getComputedStyle(document.querySelector('#ws')).opacity)===1");
   assert.deepEqual(await read('[innerWidth,innerHeight]'), [1600, 900]);
@@ -279,10 +280,7 @@ async function checkActivity(window, shot, { read, until, click, query }) {
   assert.equal(await read(query(selectMetric) + '.textContent.trim()'), '专注时间');
   assert.equal(await pressed('day'), 'true');
   assert.equal(await read(query('[data-year="1"]') + '.disabled'), true);
-  await read(`window.activityNeighbors = [
-    document.querySelector('.activity-calendar').previousElementSibling,
-    document.querySelector('.activity-calendar').nextElementSibling,
-  ]`);
+  await read('window.activityRoot = document.querySelector(".activity-calendar"); void 0');
   await capture('focus-1600');
   await checkGrid();
   const zoom = window.webContents.getZoomFactor();
@@ -320,7 +318,7 @@ async function checkActivity(window, shot, { read, until, click, query }) {
   await click(selectMetric);
   await until(menuOpen);
   const outside = await read(`(() => {
-    const r = document.querySelector('.set .pg label').getBoundingClientRect();
+    const r = document.querySelector('#ws .wh .tb').getBoundingClientRect();
     return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
   })()`);
   for (const type of ['mouseDown', 'mouseUp']) window.webContents.sendInputEvent({ type, ...outside, button: 'left', clickCount: 1 });
@@ -363,9 +361,8 @@ async function checkActivity(window, shot, { read, until, click, query }) {
     }
   }
   assert.ok(await read(`(() => {
-    const root = document.querySelector('.activity-calendar'), [avatar, memory] = window.activityNeighbors;
-    return root.previousElementSibling === avatar && root.nextElementSibling === memory &&
-      !!avatar.querySelector('[data-pick-avatar]') && memory.textContent.includes('她记得的关于你');
+    return document.querySelector('.activity-calendar') === window.activityRoot &&
+      !document.querySelector('[data-pick-avatar],.memory-list');
   })()`));
 
   window.setContentSize(2560, 1440);

@@ -144,7 +144,7 @@ export function activityCalendar(root, { api, focus, signal }) {
       recent = '今天 ' + focusDuration(data.days[data.today]?.togetherMs ?? 0) + '，本月 ' + focusDuration(ms) +
         '，今年 ' + focusDuration(plot.total) + '。';
     }
-    return recent + '自 ' + data.togetherSince + ' 起统计。房间或桌宠可见时计入陪伴，重叠只算一次。' + partial;
+    return recent + '自 ' + data.togetherSince + ' 起统计。房间或 fufu 可见时计入陪伴，重叠只算一次。' + partial;
   }
   const items = [...menu.querySelectorAll('[data-metric]')];
   let tipAnchor, columns = 0;
