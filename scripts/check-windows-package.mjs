@@ -4,8 +4,9 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import ts from 'typescript';
 import { request } from '../dist/client.js';
 
 const root = resolve(process.argv[2] ?? 'release/win-unpacked');
@@ -34,11 +35,31 @@ for (const dir of ['scene/voice/clips', 'web/media/voice/ja/audio']) {
 assert.deepEqual(readdirSync(join(app, 'scene-assets')), [lock.bundle]);
 for (const name of Object.keys(lock.files)) assert.ok(existsSync(join(app, 'scene-assets', lock.bundle, name)), name);
 for (const module of ['three/examples/jsm/loaders/GLTFLoader.js', 'three/examples/jsm/utils/BufferGeometryUtils.js',
-  'three/build/three.module.js', 'three/build/three.core.js', '@fontsource/noto-sans-sc/400.css',
+  'three/build/three.module.js', 'three/build/three.core.js',
   '@videojs/cdn/video-neutral.js', '@videojs/cdn/audio-neutral.js', '@videojs/cdn/locales/zh-CN.js',
   'pdfjs-dist/build/pdf.worker.min.mjs', '@highlightjs/cdn-assets/es/highlight.min.js', 'papaparse/papaparse.min.js'])
   assert.ok(existsSync(join(app, 'node_modules', module)), module);
+const modules = join(app, 'node_modules');
+for (const name of ['@fontsource/noto-sans-sc', '@highlightjs/cdn-assets', '@videojs/cdn']) {
+  assert.ok(readFileSync(join(modules, name, 'LICENSE')).equals(readFileSync(join('node_modules', name, 'LICENSE'))), name);
+}
+const fonts = join(modules, '@fontsource/noto-sans-sc');
+for (const css of ['400.css', '500.css']) {
+  for (const [, file] of readFileSync(join(fonts, css), 'utf8').matchAll(/url\(([^)]+)\)/g)) {
+    assert.ok(existsSync(join(fonts, file)), '缺少字体文件：' + file);
+  }
+}
+for (const file of readdirSync(modules, { recursive: true })) {
+  assert.doesNotMatch(file, /\.(?:[cm]?js\.map|d\.[cm]?ts(?:\.map)?)$/);
+  if (!file.startsWith(join('@videojs', 'cdn') + sep) || !file.endsWith('.js')) continue;
+  const code = readFileSync(join(modules, file), 'utf8');
+  for (const { fileName } of ts.preProcessFile(code, true, true).importedFiles) {
+    assert.ok(existsSync(join(modules, dirname(file), fileName)), file + ' 缺少依赖：' + fileName);
+  }
+}
 for (const name of ['.git', '.miku', 'docs', 'tests', 'src', 'node_modules/electron-builder', 'node_modules/electron',
+  'node_modules/@fontsource/noto-sans-sc/700.css', 'node_modules/@videojs/cdn/video-neutral.dev.js',
+  'node_modules/@highlightjs/cdn-assets/highlight.js',
   'web/ui/voice-test.js', 'web/ui/voice-test.css'])
   assert.ok(!existsSync(join(app, name)), name);
 assert.ok(JSON.parse(execFileSync(python, ['-I', '-B', '-S', join(app, 'vendor/hermes-skills/bridge.py')],
