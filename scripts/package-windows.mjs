@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join, posix, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { build, Platform, Arch } from 'electron-builder';
 import { buildBlockMap } from 'app-builder-lib/out/targets/blockmap/blockmap.js';
 import ts from 'typescript';
@@ -60,7 +60,8 @@ await build({
   config: {
     appId: 'freezinlove.DaysWithMiku',
     directories: { output: 'release' },
-    electronDist: resolve('node_modules/electron/dist'),
+    // Electron 45 installs its binary lazily, including on a fresh CI runner.
+    electronDist: dirname((await import('electron')).default),
     asar: false, npmRebuild: false,
     files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/pet-input.py',
       '!node_modules/**/*.{js.map,mjs.map,cjs.map,d.ts.map,d.mts.map,d.cts.map,d.mts,d.cts}',
