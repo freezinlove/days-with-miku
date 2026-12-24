@@ -41,21 +41,21 @@
     "croner": "11.0.1",
     "diff": "8.0.4",
     "electron-updater": "6.8.11",
-    "papaparse": "5.7.1",
+    "papaparse": "5.7.2",
     "parse5": "8.1.1",
     "pdfjs-dist": "6.5.438",
     "pi-web-access": "0.49.0",
     "pi-web-access-legacy": "npm:pi-web-access@0.48.0",
     "three": "0.172.0",
     "typebox": "1.3.27",
-    "yaml": "2.9.0"
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@napi-rs/canvas": "1.2.1",
     "@types/node": "24.19.2",
     "electron": "45.8.2",
     "electron-builder": "26.18.0",
-    "tsx": "4.23.15",
+    "tsx": "4.23.16",
     "typescript": "6.0.3"
   },
   "overrides": {
