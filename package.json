@@ -27,6 +27,7 @@
     "perf:scene": "node scripts/scene-performance.mjs",
     "pack:win": "npm run build && node scripts/package-windows.mjs",
     "pack:check": "node scripts/check-windows-package.mjs",
+    "release:draft": "node scripts/draft-windows-release.mjs",
     "desktop": "npm run build && electron desktop/main.js"
   },
   "dependencies": {

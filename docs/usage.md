@@ -26,7 +26,14 @@
 
 「备份数据」和「迁移数据」会先请求后台安全退出，在所选本机目录下创建新文件夹，核验数据并修正副本里的内部路径。备份后重新启动后台；迁移成功后切换登记并重启应用，原目录不会自动删除。保留副本直到核对聊天、手记、模型、任务及附件。外部项目和外部凭据不会搬走；头像、窗口偏好和缓存属于 Electron 用户配置，不在这份备份中。备份包含隐私数据和可能的凭据，务必妥善保护。若登记位置不可用，启动时可重新检查或重新定位已有数据；手动搬走的目录可能需要额外空间来生成恢复副本。卸载默认保留私人目录。
 
-开发者在 Windows x64 上安装 Visual Studio 的「使用 C++ 的桌面开发」工具（含 x86 编译器和 Windows SDK），再运行 `npm ci`、`npm run pack:win`、`npm run pack:check`。编译器仅用于构建 NSIS 安装界面，用户不需要安装。可用 `npm run desktop:check -- --settings --unpacked` 检查发行文件里的界面。修改 package.json 和锁文件版本后，用匹配的 `vX.Y.Z` 标签触发 Windows 构建和 Release 草稿；普通分支推送不发布。审核并发布草稿后，客户端才可发现新版本。不要将私有仓库令牌写进客户端。
+### 本机构建和发布 Windows 版
+
+GitHub 托管代码和发行文件。推送分支、创建 PR 或推送标签都不会启动远端测试、构建或发布。
+
+1. 开发者在 Windows x64 上安装 Visual Studio 的「使用 C++ 的桌面开发」工具（含 x86 编译器和 Windows SDK）。编译器仅用于构建 NSIS 安装界面，用户不需要安装。
+2. 同步更新 package.json 和锁文件版本，在本机运行 `npm ci`、`npm run check`、`npm run build`、`npm run test:all` 和 `npm run scene:check`。
+3. 本机运行 `npm run pack:win`、`npm run pack:check`，再用 `npm run desktop:check -- --settings --unpacked` 验收打包界面，用 `./node_modules/.bin/electron.cmd scripts/check-windows-update.mjs` 检查更新。安装和卸载脚本 `scripts/check-windows-install.ps1` 仅在本机干净的 Windows Sandbox 中运行，避免覆盖日常安装。
+4. 运行 `npm run release:draft -- --dry-run` 核对本地版本、更新清单和校验和。验收通过后，将对应提交的 `vX.Y.Z` 标签推送到 GitHub。用已登录的 GitHub CLI 运行 `npm run release:draft`，只把 `release/` 下对应的安装包、`.blockmap`、`latest.yml` 和 `SHA256SUMS.txt` 上传到发行草稿。确认版本和附件后手动发布，客户端才可发现更新。不要将私有仓库令牌写进客户端。
 
 ### 终端初始化与数据位置
 
@@ -504,11 +511,11 @@ HTTP 仅监听 127.0.0.1，要求本机连接令牌并拒绝带 Origin 的浏览
 
 Dependabot 每周检查 npm 更新，普通版本冷静期七天。Pi 的三个直接包一起审，低风险补丁合成一组。Electron、打包器、更新器、联网扩展分别验证。Three.js、TypeScript、TypeBox 和 diff 随各自的兼容基线手动评估。安全提醒单独处理，不自动合并或强制更新整个依赖树。
 
-1. 每个 PR 使用锁文件干净安装，运行类型和边界检查、构建和完整离线回归。改动依赖时，CI 还对比旧锁和新锁的包版本、内置聊天模型、协议、地址、认证方式和能力。`node scripts/check-dependencies.mjs <已安装旧依赖的目录>` 可以在本机复现。该目录只需旧版的两个 npm 清单和用 `npm ci --omit=dev --ignore-scripts` 安装的依赖。目录对比不读取个人连接，不发送测试请求。
+1. 提交前在本机运行相关检查。改动依赖时，用锁文件干净安装并运行完整离线回归，再执行 `node scripts/check-dependencies.mjs <已安装旧依赖的目录>`，对比包版本、内置聊天模型、协议、地址、认证方式和能力。旧目录只需旧版的两个 npm 清单和用 `npm ci --omit=dev --ignore-scripts` 安装的依赖。目录对比不读取个人连接，不发送测试请求。
 2. Pi 升级时核对 `src/harness/native.ts` 的适配入口和精确版本，先查上游公开接口，再跑 `tests/pi-compat.test.ts`、`tests/parity.test.ts` 和连接、权限专项。`tests/provider-routes.test.ts` 离线检查各服务商的登录入口和 API Key 请求路径。构建后用 `npm run desktop:check -- --providers` 检查设置页的服务商表单和检测提示。不要为了匹配上游模板改写人格、委托、进度或复盘指令。实际模型与付费接口只在有授权的隔离环境中验收，不在 PR 里提供密钥。
 3. 新增模型可随目录发布。地址、区域、协议、认证或能力变化需要对照。旧 ID 消失时，查看 `shared/pi-legacy-models.json`。它以服务商和模型 ID 为键，来源是旧版 Pi 内置目录。仅补录兼容所需的非敏感参数，核实新目录仍有同协议和可信地址，禁止存放密钥、用户配置和请求头。若上游停服，必须保留用户选择并给出恢复入口。保留自定义中转、OAuth、Azure 和无模型清单旧用户的测试。
 4. 升级 `pi-web-access` 时检查默认搜索、正文解析、旧配置和自主活动边界。兼容包只服务仍依赖已移除提供商的配置，包括自动回退。上游原生支持恢复或旧配置完成迁移后，再移除对应分支。`overrides` 限于已验证的依赖链。Pi 和更新器固定的 semver、联网扩展的 HTML 解析栈及 Windows 构建工具的 tar、minimatch、semver 在上游允许安全版本后，应移除覆盖并重新检查 `npm ls --all`、`npm audit`、`npm run pack:win` 和 `npm run pack:check`。
-5. 改动依赖或安装逻辑的 PR 复用 Windows 发行构建与安装验收。发版前用隔离数据测试最近正式版升级、旧任务续做、全新安装和下一次更新。验证失败时撤回对应变更和锁文件，保留用户数据。PR 不创建发行版。
+5. 改动依赖或安装逻辑时，在本机按上面的 Windows 发行步骤构建和验收。发版前用隔离数据测试最近正式版升级、旧任务续做、全新安装和下一次更新。验证失败时撤回对应变更和锁文件，保留用户数据。
 
 ### 房间性能与画面对照
 

@@ -1,7 +1,7 @@
 // Compare an installed base lock and the PR in separate processes: Pi has global
-// registries. Only public catalog metadata belongs in a CI summary.
+// registries. Report only public catalog metadata.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -52,7 +52,5 @@ if (process.argv[3] === '--snapshot') {
     lines.push('### 待检查的旧模型 ID', '', ...missing.map(key => '    ' + key), '');
     process.exitCode = 1;
   }
-  const summary = lines.join('\n');
-  console.log(summary);
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+  console.log(lines.join('\n'));
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { VERSION } from '@earendil-works/pi-coding-agent';
@@ -68,14 +68,6 @@ test('wire requests preserve the companion persona and worker instructions witho
     assert.deepEqual(commands(main.tools), [...shared, 'task_start','task_send','task_stop','task_status',
       'task_schedule','chat_search','arcade_scores','skill_review'].sort());
     assert.deepEqual(commands(worker.tools), [...shared, 'skills_list','skill_view','skill_manage','work_deliver'].sort());
-    if (process.env.GITHUB_STEP_SUMMARY) {
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
-        '### Pi ' + VERSION + ' 离线请求检查', '',
-        '人格、职责、模型身份与 Worker 分工断言通过。', '',
-        '- Miku · ' + main.tools.join(', '),
-        '- Worker · ' + worker.tools.join(', '), '',
-      ].join('\n'));
-    }
   } finally { await work.close(); await f.close(); }
 });
 
