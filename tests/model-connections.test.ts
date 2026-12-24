@@ -8,7 +8,8 @@ import { loadConfig, type AppConfig } from '../src/config.js';
 import { desktopProviders, savePresetKey, bookPath, connectionKey, discoverDraft, readBook, recordModelTest, saveConnection } from '../src/model-connections.js';
 import { ConnectionChecks } from '../src/connection-checks.js';
 import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
-import { registerConnections } from '../src/harness/models.js';
+import { registerConnections, restoreSelections } from '../src/harness/models.js';
+import legacy from '../shared/pi-legacy-models.json' with { type: 'json' };
 import { PiSessionFactory } from '../src/harness/pi.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
@@ -31,6 +32,51 @@ function runtime(config: AppConfig) {
   return ModelRuntime.create({ authPath: join(config.dataDir, 'pi', 'auth.json'), modelsPath: join(config.dataDir, 'pi', 'models.json'),
     modelsStorePath: join(config.dataDir, 'pi', 'model-catalog.json'), allowModelNetwork: false, refreshOnCreate: false });
 }
+
+test('v0.1.0 model references resolve only on demand without changing current routes', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const models = await runtime(config);
+  try {
+    const selections = Object.keys(legacy).map(key => {
+      const slash = key.indexOf('/');
+      return { provider: key.slice(0, slash), id: key.slice(slash + 1) };
+    });
+    const before = models.getModels();
+    const example = { provider: 'openrouter', id: 'anthropic/claude-sonnet-4.5:batch' };
+    assert.ok(!models.getModel(example.provider, example.id));
+    restoreSelections(models, [example, example]);
+    assert.equal(models.getModels().length, before.length + 1);
+    restoreSelections(models, selections);
+    for (const { provider, id } of selections) {
+      const model = models.getModel(provider, id);
+      assert.ok(model, provider + '/' + id);
+      assert.ok(before.some(m => m.provider === provider && m.api === model.api && m.baseUrl === model.baseUrl));
+    }
+    for (const m of before) assert.deepEqual(models.getModel(m.provider, m.id), m);
+  } finally { await models.dispose(); tmp.cleanup(); }
+});
+
+test('saved presets and slot-only IDs survive a catalog change without rewriting the connection book', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  const path = bookPath(config.dataDir);
+  const google = { provider: 'google', id: 'gemini-3.1-flash-lite-preview' };
+  const router = { provider: 'openrouter', id: 'anthropic/claude-sonnet-4.5:batch' };
+  const contents = JSON.stringify({ connections: [], credentials: {
+    google: { apiKeyFile: 'fixture-key' }, openrouter: { apiKeyFile: 'fixture-key' },
+  }, presets: { google: { models: [google.id], overrides: [{ id: google.id, maxTokens: 2222 }] } } });
+  writeFileSync(path, contents);
+  writeFileSync(join(config.dataDir, 'fixture-key'), 'fake-only');
+  const factory = new PiFactory(config);
+  try {
+    const names = async (slots: typeof google[]) => (await factory.getModels(undefined, slots)).models.map(m => m.provider + '/' + m.id);
+    const initial = await names([]);
+    assert.ok(initial.includes('google/' + google.id));
+    assert.ok(!initial.includes('openrouter/' + router.id));
+    assert.ok((await names([router])).includes('openrouter/' + router.id));
+    assert.equal((await factory.modelEndpoint(router))?.baseUrl, 'https://openrouter.ai/api/v1');
+    assert.equal(readFileSync(path, 'utf8'), contents);
+  } finally { await factory.close(); tmp.cleanup(); }
+});
 
 test('context and output limits parse one decimal K/M representation', () => {
   for (const [input, value] of [[' 128K ', 128000], ['1.5m', 1500000], ['0.001K', 1], ['0012', 12], ['', undefined]] as const) {
@@ -227,9 +273,9 @@ test('native Qwen discovery enables only the selected new ID across tests, tool 
   try {
     const presets = new Map((await factory.getModelPresets()).map(p => [p.id, p.directory]));
     for (const name of ['qwen-token-plan', 'qwen-token-plan-individual', 'qwen-token-plan-cn']) {
-      const region = name.endsWith('-cn') ? 'cn-beijing' : 'ap-southeast-1';
+      const domain = name.endsWith('-cn') ? 'qianwenaiapi.com' : 'qwencloudapi.com';
       assert.deepEqual(presets.get(name), { api: 'openai-completions', enumerable: true,
-        baseUrl: 'https://token-plan.' + region + '.maas.aliyuncs.com/compatible-mode/v1' });
+        baseUrl: 'https://token-plan.maas.' + domain + '/compatible-mode/v1' });
     }
     assert.equal(presets.get('openai')?.api, 'openai-responses');
     assert.equal(presets.get('anthropic')?.api, 'anthropic-messages');

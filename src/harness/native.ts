@@ -34,10 +34,10 @@ export const webAccessExtension: InlineExtension = {
   },
 };
 
-// Pi 1.5.2's CLI bootstrap and file preprocessing are not public SDK exports.
+// Pi's CLI bootstrap and file preprocessing are not public SDK exports.
 // Keep this version-bound compatibility seam here; never fork those implementations.
 function piBase() {
-  if (VERSION !== '1.5.2') throw new Error(`Pi ${VERSION} 尚未通过 CLI 对照验收；请更新 harness/native.ts 的兼容检查。`);
+  if (VERSION !== '1.11.0') throw new Error(`Pi ${VERSION} 尚未通过 CLI 对照验收；请更新 harness/native.ts 的兼容检查。`);
   return import.meta.resolve('@earendil-works/pi-coding-agent');
 }
 

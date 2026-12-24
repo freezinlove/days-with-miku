@@ -93,7 +93,7 @@ export interface ExecutionFactory {
   backfillUsage?(before: number, emit: (batch: readonly ModelUsage[]) => void, signal: AbortSignal): Promise<void>;
   /** Close all live sessions, including idle tool connections, on backend shutdown. */
   close(): void | Promise<void>;
-  getModels?(currentThinking?: string): Promise<ModelCatalog>;
+  getModels?(currentThinking?: string, selected?: ModelSelection[]): Promise<ModelCatalog>;
   testModel?(selection: ModelSelection, candidate?: ConnectionCandidate): Promise<void>;
   modelEndpoint?(selection: ModelSelection): Promise<{ baseUrl: string; api: string } | undefined>;
   getLoginProviders?(): Promise<LoginProvider[]>;

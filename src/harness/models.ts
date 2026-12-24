@@ -4,10 +4,36 @@ import type { CredentialStore, ApiKeyCredential } from '@earendil-works/pi-ai';
 import { piCredentials } from './native.js';
 import { readBook, connectionKey, cloudEnvironment } from '../model-connections.js';
 import { isDeepStrictEqual } from 'node:util';
-import type { ModelPreset } from './index.js';
+import type { ModelPreset, ModelSelection } from './index.js';
 import type { ModelOverride } from '../protocol.js';
+import legacy from '../../shared/pi-legacy-models.json' with { type: 'json' };
 
 type PiModel = NonNullable<ReturnType<ModelRuntime['getModel']>>;
+
+// Only restore IDs actually referenced by a saved selection. The data contains
+// the removed chat entries from the v0.1.0 catalog, never credentials or code.
+// Reuse the provider's native transport (including Azure and OAuth). A new
+// endpoint requires review, even when a provider still has the same name.
+export function restoreSelections(runtime: ModelRuntime, selections: readonly ModelSelection[]) {
+  const additions = new Map<string, Map<string, PiModel>>();
+  for (const { provider, id } of selections) {
+    const key = provider + '/' + id;
+    if (!Object.hasOwn(legacy, key) || runtime.getModel(provider, id) || runtime.getRegisteredProviderConfig(provider)) continue;
+    const saved = legacy[key as keyof typeof legacy];
+    const peer = runtime.getModels(provider).find(m => m.api === saved.api && m.baseUrl === saved.baseUrl);
+    if (!peer || runtime.getAllModels(provider).some(m => m.id === id)) continue;
+    const group = additions.get(provider) ?? new Map<string, PiModel>();
+    group.set(id, { ...saved, type: 'chat', provider, id, name: id, headers: peer.headers } as PiModel);
+    additions.set(provider, group);
+  }
+  for (const [id, models] of additions) {
+    const original = runtime.getProvider(id)!;
+    runtime.registerNativeProvider({ ...original,
+      getModels: () => [...original.getModels(), ...models.values()],
+      getAllModels: () => [...(original.getAllModels?.() ?? original.getModels()), ...models.values()],
+    });
+  }
+}
 const capabilities = (m: PiModel) => ({ input: [...m.input].sort(), reasoning: m.reasoning, contextWindow: m.contextWindow, maxTokens: m.maxTokens });
 const agrees = (candidates: PiModel[]) => {
   const first = candidates[0];
@@ -103,7 +129,11 @@ export async function cloudCredentials(path: string, config: AppConfig, book: Re
 
 export async function registerConnections(runtime: ModelRuntime, config: AppConfig, book = readBook(config)) {
   const relays = new Set(book.connections.map(c => c.id));
+  // Don't use old IDs restored for a different connection to infer relay capabilities.
   const byId = indexModels(runtime, relays);
+  restoreSelections(runtime, Object.entries(book.presets ?? {}).flatMap(([provider, entry]) =>
+    relays.has(provider) || book.removedPresets?.includes(provider) ? [] :
+      [...entry.models ?? [], ...entry.retired ?? []].map(id => ({ provider, id }))));
   const catalogModel = (api: string, id: string) => byId.get(id)?.find(model => model.api === api);
   for (const id of Object.keys(book.credentials)) {
     if (relays.has(id) || book.presets?.[id]?.cloud || !runtime.getProvider(id)) continue;

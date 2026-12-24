@@ -76,6 +76,8 @@ README 封面与页尾插画使用 [Krea 2 Turbo](https://huggingface.co/krea/Kr
 
 ## Windows 安装版
 
+`shared/pi-legacy-models.json` 的模型参数摘自 [Pi 1.5.2](https://github.com/earendil-works/pi/tree/v1.5.2) 的内置目录，仅保留旧连接所需的差异数据。Copyright (c) 2025 Mario Zechner，适用上文 MIT License 的许可及免责条款，见[原许可](https://github.com/earendil-works/pi/blob/v1.5.2/LICENSE)。Pi 使用的 [quickjs-wasi](https://github.com/vercel-labs/quickjs-wasi) 采用 MIT 许可，完整声明随模块分发。
+
 安装版内置 [Python 3.13.12 Windows 嵌入式发行版（64 位）](https://www.python.org/downloads/release/python-31312/)，用于 Skill 扫描和编辑。许可与版权声明见安装目录中的 `resources/python/LICENSE.txt`。
 
 ## 通过 npm 安装的直接依赖

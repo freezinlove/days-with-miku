@@ -766,7 +766,7 @@ export class WorkService {
   async models(sessionId: string) {
     const session = this.getSession(sessionId);
     if (!this.options.factory.getModels) throw new Error('当前执行器不提供模型选择');
-    const catalog = await this.options.factory.getModels(session.thinking);
+    const catalog = await this.options.factory.getModels(session.thinking, session.model ? [session.model] : []);
     return { ...catalog, selected: this.getSession(sessionId).model ?? catalog.defaultModel };
   }
 
@@ -782,7 +782,9 @@ export class WorkService {
   }
 
   async desktopModels(providers: DesktopProviders): Promise<DesktopModels> {
-    const catalog = await this.options.factory.getModels?.();
+    const main = this.getSession(this.companionId);
+    const slots = [main.model, main.newWorkerModel?.model].filter((m): m is ModelSelection => !!m);
+    const catalog = await this.options.factory.getModels?.(undefined, slots);
     const available = new Map<string, Map<string, DesktopModels['groups'][number]['models'][number]>>();
     for (const model of catalog?.models ?? []) {
       if (!available.has(model.provider)) available.set(model.provider, new Map());
@@ -798,11 +800,19 @@ export class WorkService {
     for (const relay of providers.relays) add(relay.id, relay.name, relay.models.map(id => ({ id, name: id })));
     for (const preset of providers.native) {
       if (preset.removed) available.delete(preset.id);
-      else if (preset.configured || available.has(preset.id)) add(preset.id, preset.name, preset.models);
+      else if (preset.configured || available.has(preset.id)) {
+        // A v0.1.0 slot can reference a model without a saved provider list.
+        const models = [...preset.models];
+        for (const slot of slots) {
+          if (slot.provider === preset.id && !preset.selected && !models.some(m => m.id === slot.id))
+            models.push({ id: slot.id, name: slot.id });
+        }
+        add(preset.id, preset.name, models);
+      }
     }
     for (const [provider, models] of available) groups.push({ provider, name: provider, models: [...models.values()] });
     // Report the level each slot will actually run with, so clients never guess defaults or clamping.
-    const main = this.getSession(this.companionId), companion = main.model ?? catalog?.defaultModel;
+    const companion = main.model ?? catalog?.defaultModel;
     const level = (selection: ModelSelection | undefined, wanted: string) => {
       const levels = groups.find(g => g.provider === selection?.provider)?.models.find(m => m.id === selection?.id)?.levels;
       return levels?.length ? clampModelThinking(levels, wanted) : wanted;

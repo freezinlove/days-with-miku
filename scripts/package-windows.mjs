@@ -67,7 +67,7 @@ await build({
       ...webModules.map(([name]) => '!node_modules/' + name + '/**/*'),
       'desktop/miku.ico', ...compiled, ...inputs,
       'web/app/attention.js', 'web/director/pet.js', 'web/pet/*.js', 'web/pet/index.html', 'web/pet/pet.css', 'web/pet/keys.json',
-      'personas/miku.md', 'shared/stickers.json', 'scripts/shell-job.py',
+      'personas/miku.md', 'shared/stickers.json', 'shared/pi-legacy-models.json', 'scripts/shell-job.py',
       'LICENSE', 'THIRD_PARTY_NOTICES.md', 'scene-assets.lock.json', ...Object.keys(assets).map(name => 'scene-assets/' + bundle + '/' + name)],
     extraResources: [
       { from: runtime, to: 'python' },

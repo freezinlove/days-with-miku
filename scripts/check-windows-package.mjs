@@ -40,6 +40,8 @@ for (const module of ['three/examples/jsm/loaders/GLTFLoader.js', 'three/example
   'pdfjs-dist/build/pdf.worker.min.mjs', '@highlightjs/cdn-assets/es/highlight.min.js', 'papaparse/papaparse.min.js'])
   assert.ok(existsSync(join(app, 'node_modules', module)), module);
 const modules = join(app, 'node_modules');
+for (const file of ['shared/pi-legacy-models.json', 'node_modules/quickjs-wasi/quickjs.wasm'])
+  assert.ok(existsSync(join(app, file)), file);
 for (const name of ['@fontsource/noto-sans-sc', '@highlightjs/cdn-assets', '@videojs/cdn']) {
   assert.ok(readFileSync(join(modules, name, 'LICENSE')).equals(readFileSync(join('node_modules', name, 'LICENSE'))), name);
 }
