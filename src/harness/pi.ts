@@ -405,8 +405,9 @@ export class PiSessionFactory implements ExecutionFactory {
   }
 
   /** Pi's own providers and their known models, for choosing a preset connection. */
-  async getModelPresets() {
+  async getModelPresets(selected: ModelSelection[] = []) {
     const runtime = await this.getRuntime();
+    restoreSelections(runtime, selected);
     const stored = await (await piCredentials(resolve(this.config.dataDir, 'pi', 'auth.json'))).list();
     const credentials = new Map(stored.map(({ providerId, type }) => [providerId, type]));
     const available = new Set(runtime.getAvailableSnapshot().map(m => m.provider));
@@ -414,7 +415,15 @@ export class PiSessionFactory implements ExecutionFactory {
       const status = runtime.getProviderAuthStatus(p.id);
       const external = status.source === 'environment' ? 'environment'
         : status.source === 'models_json_key' || status.source === 'models_json_command' || status.source === 'fallback' ? 'file' : undefined;
-      return { ...p, authenticated: status.configured || available.has(p.id), sharedAuth: credentials.get(p.id), external };
+      // A v0.1.0 slot may be the only reference to an ID. Don't expose other
+      // restored IDs from archived workers or turn the slot into a saved list.
+      let models = p.models;
+      for (const { provider, id } of selected) {
+        if (provider !== p.id || models.some(m => m.id === id)) continue;
+        const model = runtime.getModel(provider, id);
+        if (model) models = [...models, { id, name: model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens }];
+      }
+      return { ...p, models, authenticated: status.configured || available.has(p.id), sharedAuth: credentials.get(p.id), external };
     });
   }
 

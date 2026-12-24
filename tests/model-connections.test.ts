@@ -8,7 +8,7 @@ import { loadConfig, type AppConfig } from '../src/config.js';
 import { desktopProviders, savePresetKey, bookPath, connectionKey, discoverDraft, readBook, recordModelTest, saveConnection } from '../src/model-connections.js';
 import { ConnectionChecks } from '../src/connection-checks.js';
 import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
-import { registerConnections, restoreSelections } from '../src/harness/models.js';
+import { configureModel, registerConnections, restoreSelections } from '../src/harness/models.js';
 import legacy from '../shared/pi-legacy-models.json' with { type: 'json' };
 import { PiSessionFactory } from '../src/harness/pi.js';
 import { startServer } from '../src/server.js';
@@ -68,6 +68,78 @@ test('Azure model overrides keep the native cloud transport even for legacy IDs'
     assert.equal(models.getModel('azure', id)?.baseUrl, '');
     assert.equal(models.getProvider('azure')?.stream, native.stream);
   } finally { await models.dispose(); tmp.cleanup(); }
+});
+
+test('retired direct models keep the configured URL and their original capabilities', async t => {
+  const tmp = temporary(), dir = tmp.dir('state');
+  writeFileSync(join(dir, 'fixture-key'), 'test-only');
+  writeFileSync(bookPath(dir), JSON.stringify({ connections: [], credentials: { google: { apiKeyFile: 'fixture-key' } } }));
+  const baseUrl = 'https://fixture.invalid/gateway', hosts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    hosts.push(new URL(new Request(input, init).url).hostname);
+    return Response.json({ error: { message: 'invalid_api_key' } }, { status: 401 });
+  });
+  try {
+    for (const [original, id, api] of [
+      ['google', 'gemini-3.1-flash-lite-preview', 'google-generative-ai'],
+      ['openai', 'o3-mini', 'openai-responses'], ['anthropic', 'claude-sonnet-4-5', 'anthropic-messages'],
+    ] as const) for (const provider of [original, 'custom-' + original]) {
+      const model = { provider, model: id, api, baseUrl, apiKeyFile: 'fixture-key' };
+      const config = { ...loadConfig(dir), model };
+      const factory = new PiFactory(config);
+      try {
+        assert.deepEqual(await factory.modelEndpoint({ provider, id }), { baseUrl, api });
+        const preset = legacy[(original + '/' + id) as keyof typeof legacy];
+        const models = await runtime(config);
+        try {
+          configureModel(models, model);
+          await registerConnections(models, config);
+          const registered = models.getModel(provider, id)!;
+          for (const field of ['contextWindow', 'maxTokens', 'reasoning', 'input'] as const)
+            assert.deepEqual(registered[field], preset[field], provider + '/' + field);
+        } finally { await models.dispose(); }
+        await assert.rejects(factory.testModel({ provider, id }), /401|invalid_api_key/);
+        assert.deepEqual(hosts.splice(0), ['fixture.invalid']);
+      } finally { await factory.close(); }
+    }
+  } finally { tmp.cleanup(); }
+});
+
+test('inherited v0.1.0 slots survive unrelated overrides and remain testable from provider settings', async t => {
+  const tmp = temporary(), dir = tmp.dir('state'), config = loadConfig(dir);
+  const provider = 'google', ids = ['gemini-3.1-flash-lite-preview', 'gemini-2.5-computer-use-preview-10-2025'];
+  const slots = ids.map(id => ({ provider, id }));
+  const factory = new PiFactory(config);
+  await savePresetKey(config, factory, { provider, apiKey: 'test-only' });
+  let app = await startServer(config, factory);
+  try {
+    const old = await desktopProviders(config, factory, slots);
+    await app.work.selectDesktopModel({ role: 'companion', ...slots[0] }, old);
+    await app.work.selectDesktopModel({ role: 'worker', ...slots[1] }, old);
+    const other = old.native.find(p => p.id === provider)!.models.find(m => !ids.includes(m.id))!.id;
+    await request(dir, '/connections/preset', { provider, overrides: [{ id: other, maxTokens: 1024 }] });
+    await app.close();
+    app = await startServer(config);
+    const service = (await request<DesktopProviders>(dir, '/desktop-providers')).native.find(p => p.id === provider)!;
+    const desktop = await request<DesktopModels>(dir, '/desktop-models');
+    const listed = desktop.groups.find(p => p.provider === provider)!.models;
+    assert.deepEqual([desktop.companion.model, desktop.worker.model], slots);
+    const local = globalThis.fetch, sent: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(new Request(input, init).url);
+      if (url.hostname === '127.0.0.1') return local(input, init);
+      sent.push(url.pathname);
+      return Response.json({ error: { message: 'invalid_api_key' } }, { status: 401 });
+    });
+    for (const id of ids) {
+      assert.equal(service.models.filter(m => m.id === id).length, 1);
+      assert.ok(listed.find(m => m.id === id)?.available);
+      await assert.rejects(request(dir, '/desktop-model/test', { provider, id }), /401/);
+      await assert.rejects(request(dir, '/connections/preset', { provider, testModel: id }), /401/);
+      assert.equal(sent.splice(0).filter(path => path.includes(id)).length, 2);
+    }
+    assert.equal(readBook(config).presets?.[provider]?.models, undefined);
+  } finally { await app.close(); tmp.cleanup(); }
 });
 
 test('saved presets and slot-only IDs survive a catalog change without rewriting the connection book', async () => {

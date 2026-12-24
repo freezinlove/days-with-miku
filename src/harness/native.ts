@@ -15,17 +15,27 @@ const defaultWebSearch = {
 };
 
 // 0.49 removed these built-ins. Keep the pre-upgrade extension only for
-// explicit legacy routes. Never translate keys or send them to another service.
+// routes that still use them. Never translate keys or send them to another service.
 const removedSearch = new Set(['serper', 'serpapi', 'serply', 'searchapi', 'serpbase', 'autom', 'cloro',
   'xcrawl', 'serpdive', 'search1api', 'outcrawl', 'sofya', 'specstream', 'brightdata']);
 export function needsLegacyWeb(config: {
   provider?: unknown; searchProvider?: unknown; searchRouting?: { providers?: unknown };
   webSearch?: { allowedProviders?: unknown }; fetchRouting?: { providers?: unknown };
   customSearchProviders?: object; customFetchProviders?: object;
-}) {
-  const search = [config?.provider, config?.searchProvider, config?.searchRouting?.providers, config?.webSearch?.allowedProviders].flat();
-  return search.some(id => typeof id === 'string' && removedSearch.has(id) && !Object.hasOwn(config.customSearchProviders ?? {}, id)) ||
-    [config?.fetchRouting?.providers].flat().some(id => (id === 'specstream' || id === 'search1api') &&
+  search1apiApiKey?: unknown; serpdiveApiKey?: unknown;
+}, env: NodeJS.ProcessEnv = process.env) {
+  const normalize = (id: unknown) => typeof id === 'string' ? id.trim().toLowerCase() : undefined;
+  const provider = config?.searchProvider ?? config?.provider;
+  const search = [config?.provider, config?.searchProvider, config?.searchRouting?.providers, config?.webSearch?.allowedProviders].flat().map(normalize);
+  // 0.48 also tried these two services automatically. A fixed routing list
+  // (including Miku's default) or allowlist takes unused keys out of scope.
+  if (!config?.webSearch?.allowedProviders && (normalize(provider) === 'auto' || normalize(provider) === 'all' ||
+      (provider == null && !config?.searchRouting))) {
+    if (config?.search1apiApiKey || env.SEARCH1API_KEY) search.push('search1api');
+    if (config?.serpdiveApiKey || env.SERPDIVE_API_KEY) search.push('serpdive');
+  }
+  return search.some(id => typeof id === 'string' && removedSearch.has(id) && !Object.hasOwn(config?.customSearchProviders ?? {}, id)) ||
+    [config?.fetchRouting?.providers].flat().map(normalize).some(id => (id === 'specstream' || id === 'search1api') &&
       !Object.hasOwn(config.customFetchProviders ?? {}, id));
 }
 

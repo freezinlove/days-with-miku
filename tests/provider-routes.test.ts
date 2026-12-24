@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { BedrockRuntimeClient, type ConverseStreamCommand } from '@aws-sdk/client-bedrock-runtime';
 import { loadConfig } from '../src/config.js';
 import { PiFactory } from '../src/harness/index.js';
-import { readBook, savePresetKey } from '../src/model-connections.js';
+import { bookPath, readBook, savePresetKey } from '../src/model-connections.js';
 import { temporary } from './helpers.js';
 
 // Let Pi construct the actual requests. Only replace transport, never require accounts or bill a model.
@@ -23,8 +24,13 @@ test('every API key preset dispatches a model test on each distinct native route
     return Response.json({ error: { message: 'invalid_api_key' } }, { status: 401 });
   });
   try {
+    // modelEndpoint reads the saved cloud target. Without it both Azure APIs
+    // resolve to undefined and only the first protocol is exercised.
+    const book = { connections: [], credentials: {}, presets };
+    writeFileSync(bookPath(config.dataDir), JSON.stringify(book));
     const providers = await factory.getModelPresets();
     const logins = await factory.getLoginProviders();
+    const azurePaths = new Set<string>();
     assert.ok(providers.some(p => p.id === 'google-ai-ultra' && p.methods.includes('oauth')));
     for (const { id: provider, methods, models } of providers) {
       assert.ok(methods.length && models.length, provider);
@@ -33,20 +39,27 @@ test('every API key preset dispatches a model test on each distinct native route
       const seen = new Set<string>();
       for (const { id } of models) {
         const selection = { provider, id };
-        const route = JSON.stringify(await factory.modelEndpoint(selection) ?? null);
+        const endpoint = await factory.modelEndpoint(selection);
+        assert.ok(endpoint, provider);
+        const route = JSON.stringify(endpoint);
         if (seen.has(route)) continue;
         seen.add(route);
         const label = provider + '/' + id;
         requests.length = 0;
-        await assert.rejects(factory.testModel(selection, { apiKey, book: { connections: [], credentials: {}, presets } }),
+        await assert.rejects(factory.testModel(selection, { apiKey, book }),
           /401|invalid_api_key/, label);
         assert.equal(requests.length, 1, label);
         const request = requests[0]!, url = new URL(request.url);
         assert.equal(request.method, 'POST', label);
+        if (provider === 'azure') {
+          assert.equal(url.hostname, 'fixture-office.openai.azure.com');
+          azurePaths.add(url.pathname);
+        }
         assert.ok([...request.headers.values()].some(v => v.includes(apiKey)) || url.searchParams.get('key') === apiKey, label);
         assert.ok((await request.text()).includes(id) || decodeURIComponent(url.pathname).includes(id), label);
       }
     }
+    assert.deepEqual(azurePaths, new Set(['/openai/v1/responses', '/openai/v1/chat/completions']));
   } finally { await factory.close(); tmp.cleanup(); }
 });
 
@@ -67,7 +80,16 @@ test('Bedrock checked save and retest use the AWS transport, bearer token and ca
     ] };
   });
   try {
-    for (const [region, id] of [['us-east-1', 'amazon.nova-2-lite-v1:0'], ['eu-central-1', 'eu.amazon.nova-2-lite-v1:0']] as const) {
+    const preset = (await factory.getModelPresets()).find(p => p.id === provider)!;
+    const regions = new Map<string, string>();
+    for (const { id } of preset.models) {
+      const endpoint = await factory.modelEndpoint({ provider, id });
+      const region = endpoint?.baseUrl.match(/^https:\/\/bedrock-runtime\.([\w-]+)\.amazonaws\.com$/)?.[1];
+      assert.ok(region, id);
+      if (!regions.has(region)) regions.set(region, id);
+    }
+    assert.ok(regions.has('us-east-1') && regions.has('eu-central-1'));
+    for (const [region, id] of regions) {
       await savePresetKey(config, factory, { provider, apiKey, models: [id], testModel: id });
       assert.equal(readBook(config).presets?.[provider]?.tested, id);
       await factory.testModel({ provider, id });

@@ -218,6 +218,14 @@ test('removed web routes keep their old implementation unless replaced explicitl
   assert.ok(needsLegacyWeb({webSearch:{allowedProviders:['exa','serpapi']}}));
   assert.ok(needsLegacyWeb({fetchRouting:{providers:['specstream']}}));
   assert.ok(!needsLegacyWeb({provider:'serper',customSearchProviders:{serper:{}}}));
+  assert.ok(needsLegacyWeb({ provider: 'auto', search1apiApiKey: 'fixture' }));
+  assert.ok(needsLegacyWeb({ serpdiveApiKey: 'fixture' }));
+  assert.ok(needsLegacyWeb({ searchProvider: 'all' }, { SEARCH1API_KEY: 'fixture' }));
+  assert.ok(needsLegacyWeb({}, { SERPDIVE_API_KEY: 'fixture' }));
+  assert.ok(!needsLegacyWeb({ searchRouting: { providers: ['exa', 'parallel-mcp'] } }, { SEARCH1API_KEY: 'fixture' }));
+  assert.ok(!needsLegacyWeb({ provider: 'exa', search1apiApiKey: 'fixture' }));
+  assert.ok(!needsLegacyWeb({ webSearch: { allowedProviders: ['exa'] }, serpdiveApiKey: 'fixture' }));
+  assert.ok(!needsLegacyWeb({ customSearchProviders: { search1api: {} }, search1apiApiKey: 'fixture' }, {}));
 });
 
 test('Pi studio tool hooks reject disallowed file targets and block bash only after a successful web result', async t => {

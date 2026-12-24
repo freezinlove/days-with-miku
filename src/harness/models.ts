@@ -10,6 +10,12 @@ import legacy from '../../shared/pi-legacy-models.json' with { type: 'json' };
 
 type PiModel = NonNullable<ReturnType<ModelRuntime['getModel']>>;
 
+function legacyModel(provider: string, id: string): PiModel | undefined {
+  const key = provider + '/' + id;
+  if (!Object.hasOwn(legacy, key)) return;
+  return { ...legacy[key as keyof typeof legacy], type: 'chat', provider, id, name: id } as PiModel;
+}
+
 // Only restore IDs actually referenced by a saved selection. The data contains
 // the removed chat entries from the v0.1.0 catalog, never credentials or code.
 // Reuse the provider's native transport (including Azure and OAuth). A new
@@ -17,16 +23,23 @@ type PiModel = NonNullable<ReturnType<ModelRuntime['getModel']>>;
 export function restoreSelections(runtime: ModelRuntime, selections: readonly ModelSelection[]) {
   const additions = new Map<string, Map<string, PiModel>>();
   for (const { provider, id } of selections) {
-    const key = provider + '/' + id;
-    if (!Object.hasOwn(legacy, key) || runtime.getModel(provider, id) || runtime.getRegisteredProviderConfig(provider)) continue;
-    const saved = legacy[key as keyof typeof legacy];
+    const saved = legacyModel(provider, id);
+    if (!saved || runtime.getModel(provider, id)) continue;
+    // Model-only overrides keep native routing. Don't extend a custom transport.
+    const registration = runtime.getRegisteredProviderConfig(provider);
+    if (registration && Object.keys(registration).some(field => field !== 'models')) continue;
     const peer = runtime.getModels(provider).find(m => m.api === saved.api && m.baseUrl === saved.baseUrl);
     if (!peer || runtime.getAllModels(provider).some(m => m.id === id)) continue;
     const group = additions.get(provider) ?? new Map<string, PiModel>();
-    group.set(id, { ...saved, type: 'chat', provider, id, name: id, headers: peer.headers } as PiModel);
+    group.set(id, { ...saved, headers: peer.headers });
     additions.set(provider, group);
   }
   for (const [id, models] of additions) {
+    const overrides = runtime.getRegisteredProviderConfig(id)?.models;
+    if (overrides) {
+      runtime.registerProvider(id, { models: [...overrides, ...models.values()] });
+      continue;
+    }
     const original = runtime.getProvider(id)!;
     runtime.registerNativeProvider({ ...original,
       getModels: () => [...original.getModels(), ...models.values()],
@@ -39,6 +52,19 @@ const agrees = (candidates: PiModel[]) => {
   const first = candidates[0];
   return first && candidates.every(m => isDeepStrictEqual(capabilities(m), capabilities(first))) ? first : undefined;
 };
+
+// Relay names need not match the upstream provider. Only infer capabilities
+// when the old catalog agrees, without inheriting URLs, headers or prices.
+function legacySource(id: string, api?: string) {
+  const candidates: PiModel[] = [];
+  for (const key of Object.keys(legacy)) {
+    const slash = key.indexOf('/');
+    if (key.slice(slash + 1) !== id) continue;
+    const model = legacyModel(key.slice(0, slash), id)!;
+    if (!api || model.api === api) candidates.push(model);
+  }
+  return agrees(candidates);
+}
 
 const enumerablePresets = new Set([
   'openai', 'anthropic', 'deepseek', 'moonshotai-cn', 'moonshotai',
@@ -72,10 +98,11 @@ const limits = (override: ModelOverride | undefined, source: Partial<ModelOverri
 function describe(config: ModelConfig, existing: PiModel | undefined, source: PiModel | undefined) {
   const input = config.input ?? source?.input, reasoning = config.reasoning ?? source?.reasoning;
   const contextWindow = config.contextWindow ?? source?.contextWindow, maxTokens = config.maxTokens ?? source?.maxTokens;
-  if (!input || reasoning === undefined || !contextWindow || !maxTokens || maxTokens > contextWindow) return;
+  if (!input || reasoning === undefined || !contextWindow || !maxTokens) return;
   const api = config.api ?? existing?.api ?? 'openai-completions';
   return { ...existing, id: config.model, name: existing?.name ?? config.model, api, baseUrl: config.baseUrl!,
-    input, reasoning, contextWindow, maxTokens, thinkingLevelMap: source?.api === api ? source.thinkingLevelMap : undefined,
+    input, reasoning, contextWindow, maxTokens: Math.min(contextWindow, maxTokens),
+    thinkingLevelMap: source?.api === api ? source.thinkingLevelMap : undefined,
     cost: existing?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 }
 
@@ -93,8 +120,11 @@ export function configureModel(runtime: ModelRuntime, config: ModelConfig): void
   if (!config.baseUrl) return;
   const url = new URL(config.baseUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('模型 baseUrl 必须为不含凭据的 HTTP(S) 地址');
-  const existing = runtime.getModel(config.provider, config.model);
-  const model = describe(config, existing, existing ?? agrees(runtime.getModels().filter(m => m.id === config.model)));
+  // Resolve the exact ID before looking at other providers. A custom endpoint
+  // must be registered with its own URL even if Pi dropped the original ID.
+  const existing = runtime.getModel(config.provider, config.model) ?? legacyModel(config.provider, config.model);
+  const matches = existing ? [] : runtime.getModels().filter(m => m.id === config.model);
+  const model = describe(config, existing, existing ?? (matches.length ? agrees(matches) : legacySource(config.model)));
   if (!model) return;
   runtime.registerProvider(config.provider, { baseUrl: config.baseUrl, api: model.api,
     authHeader: existing ? runtime.getCompatibilityRequestConfig(existing).authHeader : model.api !== 'anthropic-messages',
@@ -146,7 +176,9 @@ export async function registerConnections(runtime: ModelRuntime, config: AppConf
     const models = [...new Set([...c.models, ...c.retired ?? []])].map(id => {
       const m = overrides.get(id);
       const existing = c.legacy ? runtime.getModel(c.id, id) : undefined;
-      const source = existing ?? catalogModel(c.api, id) ?? (id.includes('/') ? catalogModel(c.api, id.split('/').at(-1)!) : undefined);
+      const shortId = id.includes('/') ? id.split('/').at(-1) : undefined;
+      const source = existing ?? catalogModel(c.api, id) ?? (shortId ? catalogModel(c.api, shortId) : undefined)
+        ?? legacySource(id, c.api) ?? (shortId ? legacySource(shortId, c.api) : undefined);
       const remote = Object.hasOwn(c.metadata ?? {}, id) ? c.metadata?.[id] : undefined;
       const contextWindow = m?.contextWindow ?? source?.contextWindow ?? remote?.contextWindow ?? 272000;
       const maxTokens = Math.min(contextWindow, m?.maxTokens ?? source?.maxTokens ?? remote?.maxTokens ?? 32000);

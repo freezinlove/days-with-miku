@@ -93,8 +93,8 @@ export function visibleConnections(config: AppConfig): DesktopProviders['relays'
   }));
 }
 
-export async function desktopProviders(config: AppConfig, factory: ExecutionFactory): Promise<DesktopProviders> {
-  const presets = await factory.getModelPresets?.() ?? [];
+export async function desktopProviders(config: AppConfig, factory: ExecutionFactory, slots?: ModelSelection[]): Promise<DesktopProviders> {
+  const presets = await factory.getModelPresets?.(slots) ?? [];
   const book = readBook(config);
   const native = presets.map(p => {
     const saved = Object.hasOwn(book.presets ?? {}, p.id) ? book.presets?.[p.id] : undefined;
@@ -365,9 +365,9 @@ function cloudDefaults(provider: string, shared: boolean) {
     return shared || !!(process.env.CLOUDFLARE_ACCOUNT_ID && (provider === 'cloudflare-workers-ai' || process.env.CLOUDFLARE_GATEWAY_ID));
 }
 
-export async function savePresetKey(config: AppConfig, factory: ExecutionFactory, input: PresetSaveRequest) {
+export async function savePresetKey(config: AppConfig, factory: ExecutionFactory, input: PresetSaveRequest, slots?: ModelSelection[]) {
   const provider = required(input.provider, '提供商');
-  const preset = (await factory.getModelPresets?.())?.find(p => p.id === provider);
+  const preset = (await factory.getModelPresets?.(slots))?.find(p => p.id === provider);
   if (!preset) throw Error('未知的 Pi 提供商');
   const book = readBook(config);
   const key = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';

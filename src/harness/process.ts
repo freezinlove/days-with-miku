@@ -222,6 +222,6 @@ export class PiFactory implements ExecutionFactory {
   readChat(ref: string) { return this.catalog.readChat(ref); }
   readEntries(ref: string, displayWorkUpdates?: boolean) { return this.catalog.readEntries(ref, displayWorkUpdates); }
   readSteps(...args: Parameters<NonNullable<ExecutionFactory['readSteps']>>) { return this.catalog.readSteps(...args); }
-  getModelPresets() { return this.catalog.getModelPresets(); }
+  getModelPresets(selected?: ModelSelection[]) { return this.catalog.getModelPresets(selected); }
   presetDirectoryKey(provider: string) { return this.catalog.presetDirectoryKey(provider); }
 }

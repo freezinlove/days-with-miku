@@ -97,7 +97,7 @@ export interface ExecutionFactory {
   testModel?(selection: ModelSelection, candidate?: ConnectionCandidate): Promise<void>;
   modelEndpoint?(selection: ModelSelection): Promise<{ baseUrl: string; api: string } | undefined>;
   getLoginProviders?(): Promise<LoginProvider[]>;
-  getModelPresets?(): Promise<ModelPreset[]>;
+  getModelPresets?(selected?: ModelSelection[]): Promise<ModelPreset[]>;
   presetDirectoryKey?(provider: string): Promise<string | undefined>;
   login?(provider: string, method: 'api_key' | 'oauth', interaction: {
     ask(request: Omit<Interaction, 'id'>, signal?: AbortSignal): Promise<InteractionAnswer>;
