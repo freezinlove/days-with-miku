@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { ExecutionFactory, Interaction, InteractionAnswer } from './index.js';
+import type { ExecutionFactory, Interaction, InteractionAnswer, LoginLink } from './index.js';
 
 export interface LoginState {
   status: 'idle' | 'running' | 'done' | 'failed'; provider?: string; flowId?: string;
   request?: Interaction; messages: string[]; error?: string;
+  link?: LoginLink;
 }
 
 // One global authentication flow. Credentials stay in Pi's shared credential store.
@@ -21,7 +22,10 @@ export class PiAccounts {
     if (!this.factory.login) throw new Error('当前执行器不支持登录');
     this.abort = new AbortController(); this.state = { status: 'running', provider, flowId: randomUUID(), messages: [] };
     this.pending = this.factory.login(provider, method, { signal: this.abort.signal,
-      notify: text => { this.state.messages = [...this.state.messages, text]; },
+      notify: (text, link) => {
+        this.state.messages = [...this.state.messages, text];
+        if (link) this.state.link = link;
+      },
       ask: (request, signal) => new Promise(resolve => {
         const id = randomUUID();
         const finish = (value?: InteractionAnswer) => {
@@ -36,7 +40,7 @@ export class PiAccounts {
       }),
     }).then(async () => { await this.onLogin?.(provider); this.state.status = 'done'; })
       .catch(error => { this.state.status = 'failed'; this.state.error = this.formatError(error); })
-      .finally(() => { this.state.request = undefined; this.reply = undefined; });
+      .finally(() => { this.state.request = undefined; this.state.link = undefined; this.reply = undefined; });
     return this.snapshot();
   }
   answer(id: string, value: InteractionAnswer) {

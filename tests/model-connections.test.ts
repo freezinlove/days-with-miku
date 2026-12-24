@@ -174,11 +174,14 @@ test('context and output limits parse one decimal K/M representation', () => {
 test('account login passes a persistent installation UUID, hides callback notices and rejects Anthropic OAuth', async t => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state'));
   const messages: string[] = [], ids: string[] = [];
-  const ui = {signal:new AbortController().signal, ask:async ()=>'browser', notify:(line:string)=>messages.push(line)};
+  const links: LoginState['link'][] = [];
+  const ui = {signal:new AbortController().signal, ask:async ()=>'browser',
+    notify(line:string, link?:LoginState['link']) { messages.push(line); links.push(link); }};
   t.mock.method(ModelRuntime.prototype, 'login', async (...args:Parameters<ModelRuntime['login']>) => {
     ids.push(args[3]?.getDeviceId?.() ?? '');
     args[2].notify({type:'progress',message:'Listening for OAuth callback on http://127.0.0.1:5000'});
     args[2].notify({type:'auth_url',url:'https://example.com/login'});
+    args[2].notify({type:'device_code',verificationUri:'https://example.com/login',userCode:'DEMO'});
   });
   try {
     for (let i=0;i<2;i++) {
@@ -193,7 +196,8 @@ test('account login passes a persistent installation UUID, hides callback notice
     }
     assert.match(ids[0]!,/^[a-f0-9-]{36}$/);
     assert.deepEqual(ids,[ids[0],ids[0]]);
-    assert.equal(messages.length,2);
+    assert.equal(messages.length,4);
+    assert.deepEqual(links.slice(0,2), [{url:'https://example.com/login'}, {url:'https://example.com/login',code:'DEMO'}]);
     assert.ok(messages.every(m=>m.includes('https://example.com/login') && !m.includes('127.0.0.1')));
   } finally { tmp.cleanup(); }
 });
@@ -629,6 +633,40 @@ test('removal protects the active model and a queued turn on the newly chosen pr
     await work.wait(session);
     assert.equal(work.getRun(queued.runId!).status, 'returned');
   } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('dual authentication tests the chosen mode before saving and keeps the previous key', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state')), provider = 'openrouter';
+  const factory: ExecutionFactory = new ControlledFactory();
+  let signedIn = false;
+  factory.getModelPresets = async () => [{ id: provider, name: provider, methods: ['api_key','oauth'],
+    authenticated: signedIn, sharedAuth: signedIn ? 'oauth' : undefined,
+    models: [{id:'chat',name:'chat',contextWindow:8192,maxTokens:1024}] }];
+  const saved = async () => (await desktopProviders(config, factory)).native[0]!;
+  const account = { provider, authMethod: 'oauth' as const, testModel: 'chat' };
+  try {
+    await savePresetKey(config, factory, { provider, models:['chat'], apiKey:'fixture-key' });
+    await assert.rejects(savePresetKey(config, factory, account), /登录/);
+    signedIn = true;
+    factory.testModel = async () => { throw Error('HTTP 401'); };
+    await assert.rejects(savePresetKey(config, factory, account));
+    assert.ok(!(await saved()).preferAccount);
+    const modes: boolean[] = [];
+    factory.testModel = async (_, candidate) => {
+      const models = await runtime(config);
+      try {
+        await registerConnections(models, config, candidate!.book);
+        modes.push(models.getProviderAuthStatus(provider).source === 'runtime');
+      } finally { await models.dispose(); }
+    };
+    await savePresetKey(config, factory, account);
+    assert.equal((await saved()).preferAccount, true);
+    assert.equal(connectionKey(config, readBook(config), provider), 'fixture-key');
+    await savePresetKey(config, factory, { ...account, authMethod:'api_key' });
+    assert.deepEqual(modes, [false, true]);
+    assert.ok(!(await saved()).preferAccount);
+    assert.deepEqual((await saved()).selected, ['chat']);
+  } finally { tmp.cleanup(); }
 });
 
 test('chat wizard adds a model without replacing the saved list, worker choice or capability overrides', async () => {

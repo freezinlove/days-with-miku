@@ -37,7 +37,7 @@ export interface DesktopProviders {
   native: (ProviderChecks & {
     id: string; name: string; methods: ('oauth' | 'api_key')[];
     cloud?: CloudTarget; cloudDefaults?: boolean;
-    hasKey: boolean; authenticated: boolean; configured: boolean; removed?: boolean;
+    hasKey: boolean; authenticated: boolean; configured: boolean; removed?: boolean; preferAccount?: boolean;
     sharedAuth?: 'oauth' | 'api_key'; external?: 'environment' | 'file';
     models: { id: string; name: string }[]; overrides: ModelOverride[];
     selected?: string[]; presets?: { id: string; name: string }[]; canDiscover?: boolean; canAddModel?: boolean;
@@ -54,6 +54,7 @@ export interface RelaySaveRequest {
 }
 /** POST /connections/preset, or /connections/test-and-save with testModel. */
 export interface PresetSaveRequest {
+  authMethod?: 'oauth' | 'api_key';
   cloud?: CloudTarget;
   provider: string; apiKey?: string; models?: string[]; overrides?: ModelOverride[]; testModel?: string; catalog?: CatalogModel[];
   /** The chat wizard adds its choice without replacing other clients' selections. */
@@ -61,7 +62,7 @@ export interface PresetSaveRequest {
 }
 export interface RelayDiscoverRequest { id?: string; api: RelayApi; baseUrl: string; apiKey?: string; includeMetadata?: boolean }
 /** POST /connections/discover only reads the directory. */
-export type DiscoverRequest = RelayDiscoverRequest | { provider: string; apiKey?: string };
+export type DiscoverRequest = RelayDiscoverRequest | Pick<PresetSaveRequest, 'provider' | 'apiKey' | 'authMethod'>;
 export interface DiscoverResult { ids: string[]; models?: CatalogModel[]; unavailable?: string }
 
 export interface PomodoroSettings {

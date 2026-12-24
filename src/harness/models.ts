@@ -166,7 +166,7 @@ export async function registerConnections(runtime: ModelRuntime, config: AppConf
       [...entry.models ?? [], ...entry.retired ?? [], ...entry.overrides.map(m => m.id)].map(id => ({ provider, id }))));
   const catalogModel = (api: string, id: string) => byId.get(id)?.find(model => model.api === api);
   for (const id of Object.keys(book.credentials)) {
-    if (relays.has(id) || book.presets?.[id]?.cloud || !runtime.getProvider(id)) continue;
+    if (relays.has(id) || book.presets?.[id]?.cloud || book.presets?.[id]?.preferAccount || !runtime.getProvider(id)) continue;
     const key = connectionKey(config, book, id);
     if (key) await runtime.setRuntimeApiKey(id, key);
   }

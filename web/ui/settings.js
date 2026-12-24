@@ -116,7 +116,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         pg.hidden = !page;
         up.hidden = !page || (!compact && !details[page] && !step);
         up.setAttribute('aria-label', step ? '返回模型设置' : details[page] ? '返回' + label(owner) : '返回设置');
-        title.textContent = step ? step.title : details[page]?.[1] ?? (compact && page ? label(page) : '设置');
+        title.title = title.textContent = step ? step.title : details[page]?.[1] ?? (compact && page ? label(page) : '设置');
         for (const button of menu.children) {
           button.setAttribute('aria-current', button.dataset.page === owner ? 'page' : 'false');
         }

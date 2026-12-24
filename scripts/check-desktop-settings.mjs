@@ -151,6 +151,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await shot('09-delete-hover-1600');
   await click('[data-provider-edit]');
   await visible('[data-directory-fetch]');
+  await click('[data-picked]');
   await read(`${query('[data-model]')}.value='filter';
     ${query('[data-model]')}.dispatchEvent(new Event('input',{bubbles:true}))`);
   assert.equal(await read("!!document.querySelector('[data-page=model][data-draft]')"), false, '搜索不改变设置');

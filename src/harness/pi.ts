@@ -315,7 +315,8 @@ export class PiSessionFactory implements ExecutionFactory {
     const configured = configuredModel(config);
     if (configured && !config.model.baseUrl) restoreSelections(runtime, [configured]);
     configureModel(runtime, config.model);
-    if (key && !book.presets?.[config.model.provider]?.cloud && (!config.model.baseUrl || runtime.getModel(config.model.provider, config.model.model))) {
+    const preset = book.presets?.[config.model.provider];
+    if (key && !preset?.cloud && !preset?.preferAccount && (!config.model.baseUrl || runtime.getModel(config.model.provider, config.model.model))) {
       await runtime.setRuntimeApiKey(config.model.provider, key);
     }
     const relays = new Set(book.connections.map(c => c.id));
@@ -453,8 +454,9 @@ export class PiSessionFactory implements ExecutionFactory {
           return answer;
         },
         notify: event => {
-          if (event.type === 'auth_url') ui.notify('请在浏览器中完成登录。\n' + event.url);
-          else if (event.type === 'device_code') ui.notify(event.verificationUri + '\n验证码：' + event.userCode);
+          if (event.type === 'auth_url') ui.notify('请在浏览器中完成登录。\n' + event.url, { url: event.url });
+          else if (event.type === 'device_code') ui.notify(event.verificationUri + '\n验证码：' + event.userCode,
+            { url: event.verificationUri, code: event.userCode });
           else if (!oauth) ui.notify(event.message + (event.type === 'info' ? (event.links ?? []).map(link => '\n' + link.url).join('') : ''));
           else if (event.type === 'progress' && !/listening for/i.test(event.message)) ui.notify('正在确认授权，请稍候…');
         },

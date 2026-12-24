@@ -2,31 +2,32 @@
 import { modelLimit } from '../../dist/model-limits.js';
 import { escapeHtml as esc } from './markdown.js';
 import { icon } from './panel.js';
-import { thinkingLabels } from './models.js';
+import { orderedModels, thinkingLabels } from './models.js';
 import { modelDirectory, modelDirectoryFields } from './model-directory.js';
+import { accountFields, bindAccount } from './provider-login.js';
 import { helpIcon } from './tooltips.js';
 import { feedback } from './settings-feedback.js';
 
 const compatible = { 'openai-completions': 'OpenAI 兼容', 'anthropic-messages': 'Anthropic 兼容' };
 // The first eight available entries are visible. Unlisted SDK providers follow alphabetically.
 const providerLabels = new Map([
-  ['openai-codex', 'Codex（账号登录）'], ['deepseek', 'DeepSeek'],
+  ['openai-codex', 'Codex'], ['deepseek', 'DeepSeek'],
   ['moonshotai-cn', 'Kimi（国内）'], ['qwen-token-plan-individual-cn', '千问 Token Plan（国内个人版）'],
   ['zai-coding-cn', '智谱 Coding（国内）'], ['minimax-cn', 'MiniMax（国内）'],
   ['anthropic', 'Anthropic Claude'], ['google', 'Google Gemini'],
 
   ['openai', 'OpenAI'], ['openrouter', 'OpenRouter'],
-  ['xiaomi', '小米 MiMo（按量付费）'], ['xiaomi-token-plan-cn', '小米 Token Plan（国内）'],
-  ['qwen-token-plan-cn', '千问 Token Plan（国内团队版）'], ['kimi-coding', 'Kimi 编程套餐'],
-  ['github-copilot', 'GitHub Copilot'], ['google-ai-ultra', 'Google AI Ultra（账号登录）'],
-  ['xai', 'xAI Grok'], ['ant-ling', '蚂蚁百灵（Ant Ling）'],
-  ['moonshotai', 'Kimi（国际）'], ['minimax', 'MiniMax（国际）'],
-  ['zai', '智谱 Coding（国际 Z.AI）'],
+  ['google-ai-ultra', 'Google AI Ultra'], ['google-vertex', 'Google Vertex AI'],
+  ['github-copilot', 'GitHub Copilot'], ['xai', 'xAI Grok'],
+  ['moonshotai', 'Kimi（国际）'], ['kimi-coding', 'Kimi Coding'],
+  ['qwen-token-plan-cn', '千问 Token Plan（国内团队版）'],
   ['qwen-token-plan-individual', '千问 Token Plan（国际个人版）'],
   ['qwen-token-plan', '千问 Token Plan（国际团队版）'],
+  ['zai', '智谱 Coding（国际）'], ['minimax', 'MiniMax（国际）'],
+  ['xiaomi', '小米 MiMo'], ['xiaomi-token-plan-cn', '小米 Token Plan（国内）'],
   ['xiaomi-token-plan-sgp', '小米 Token Plan（新加坡）'],
   ['xiaomi-token-plan-ams', '小米 Token Plan（阿姆斯特丹）'],
-  ['azure', 'Azure OpenAI'],
+  ['ant-ling', '蚂蚁百灵'], ['azure', 'Azure OpenAI'],
 ]);
 
 function cloudFields(p) {
@@ -92,7 +93,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
   signal.addEventListener('abort', () => {
     for (const fn of cleanup) fn();
     if (dialog) {
-      title.textContent = heading;
+      title.title = title.textContent = heading;
       back.hidden = true;
       back.disabled = false;
       back.onclick = null;
@@ -107,7 +108,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     scroller.scrollTop = 0;
     pg.innerHTML = html;
     if (dialog) {
-      title.textContent = name || heading;
+      title.title = title.textContent = name || heading;
       back.hidden = !name;
     }
   };
@@ -144,7 +145,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
         </div>
         <div class="provider-check" id="provider-check-${index}" popover aria-label="检测 ${esc(p.name)}"></div>
       </div>`).join('')
-        : '<p class="from">还没有服务商。添加一个，填上 API Key 就能用。</p>'}</div>
+        : '<p class="from">还没有服务商，点击「添加服务商」开始配置。</p>'}</div>
       </div>`);
     const renderSlots = () => {
       for (const slot of pg.querySelectorAll('.slot')) renderSlot(slot.querySelector('[data-slot]'), slot.dataset.role);
@@ -163,7 +164,8 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
   }
 
   function credentialsLabel(p) {
-    return p.sharedAuth === 'oauth' && !p.hasKey ? '已登录' : p.hasKey || p.authenticated ? '已配置' : '待配置';
+    if (p.preferAccount && p.sharedAuth !== 'oauth') return '需要登录';
+    return p.sharedAuth === 'oauth' && (!p.hasKey || p.preferAccount) ? '已登录' : p.hasKey || p.authenticated ? '已配置' : '待配置';
   }
 
   function networkStatus({ state, httpStatus: code, message }) {
@@ -179,7 +181,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
   }
 
   function checkModel(p) {
-    const choices = p.models.map(m => typeof m === 'string' ? m : m.id);
+    const choices = orderedModels(p.models.map(m => typeof m === 'string' ? m : m.id));
     const { companion, worker } = models.get();
     const selected = [companion.model, worker.model].filter(m => m?.provider === p.id).map(m => m.id);
     const available = choices.find(id => models.find({ provider: p.id, id })?.available);
@@ -228,23 +230,23 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       if (!result) return '';
       if (result.state === 'unavailable') return `<p>${esc(result.message)}</p>`;
       if (result.state === 'unreachable') return failure(result);
-      return `<p>${esc(networkStatus(result).text)}</p>
-        <small>网络检测不携带凭据。请用下方的模型测试确认能否调用。</small>
-        <details><summary class="b2 setting-expand">检测详情${icon('back')}</summary>
+      return `<details><summary class="b2 setting-expand">${esc(networkStatus(result).text)}${icon('back')}</summary>
           <p>HTTP ${esc(result.httpStatus)} · ${esc(result.ms)} ms</p></details>`;
     };
-    const failure = result => `<p class="bad">${result.httpStatus ? 'HTTP ' + result.httpStatus + ' · ' : ''}${esc(result.message)}</p>${details(result)}`;
-    const details = result => result.detail
-      ? `<details><summary class="b2 setting-expand">错误详情${icon('back')}</summary><pre>${esc(result.detail)}</pre><button type="button" class="ib" data-copy aria-label="复制检测错误">${icon('copy')}</button> <small data-copy-status role="status"></small></details>` : '';
+    const failure = (result, prefix = '') => `<p class="bad">${prefix}${esc(result.message)}</p>` +
+      (result.detail || result.httpStatus ? `<details><summary class="b2 setting-expand">错误详情${icon('back')}</summary>
+        <pre>${esc([result.httpStatus && 'HTTP ' + result.httpStatus, result.detail].filter(Boolean).join('\\n'))}</pre>
+        <button type="button" class="ib" data-copy aria-label="复制检测错误">${icon('copy')}</button> <small data-copy-status role="status"></small></details>` : '');
     const modelResult = () => {
       const result = p.modelCheck;
-      if (result?.id !== select.value) return p.tested === select.value ? `<p>上次测试通过 · ${esc(p.tested)}</p>` : '';
-      return `<p class="provider-result ${result.ok ? 'ok' : 'bad'}">${icon(result.ok ? 'check' : 'x')}${result.ok ? '模型调用正常' : '模型调用失败'}</p>
-        <p>${esc(result.id)} · ${result.ms} ms · ${esc(new Date(result.at).toLocaleTimeString('zh-CN'))}</p>
-        ${result.ok ? '' : failure(result) + `<button type="button" class="ib" data-fix aria-label="编辑服务商配置">${icon('edit')}</button>`}`;
+      if (result?.id !== select.value) return p.tested === select.value ? '<p>上次测试通过</p>' : '';
+      if (!result.ok) return failure(result, '模型调用失败 · ');
+      return `<p class="provider-result ok">${icon('check')}模型调用正常 · ${result.ms} ms</p>`;
     };
     const drawResults = () => {
-      test.textContent = p.modelCheck?.id === select.value && !p.modelCheck.ok ? '重新测试' : '测试';
+      const failed = p.modelCheck?.id === select.value && !p.modelCheck.ok;
+      test.textContent = failed ? '重新测试' : '测试';
+      find('[data-fix]').hidden = !failed;
       for (const [name, markup] of [['network', networkResult()], ['model', modelResult()]]) {
         const output = find('[data-' + name + '-result]');
         output.innerHTML = markup;
@@ -257,24 +259,27 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
             status.textContent = '已复制';
           } catch { status.textContent = '复制失败'; }
         };
-        const fix = output.querySelector('[data-fix]');
-        if (fix) fix.onclick = () => { if (!pending) openProvider(p.id, p.modelCheck.id); };
       }
     };
     const choices = checkModel(p)[0];
-    panel.innerHTML = `<b>检测服务</b>
+    panel.innerHTML = `<div class="provider-check-line"><b>连接检测</b>
+        <button type="button" class="ib" data-close-check aria-label="关闭检测">${icon('x')}</button></div>
       <div class="provider-check-line"><div class="help-label"><strong>网络连通性</strong>${helpIcon('网络连通性说明', '检查服务地址能否访问。模型和凭据的权限可通过下方的模型测试确认。')}</div>
         <button type="button" class="b2" data-network autofocus>检测</button></div>
       <div data-network-result aria-live="polite"></div>
-      <div class="provider-check-line"><strong>模型可用性</strong></div>
-      <label class="fld"><select aria-label="测试模型">${optionsFor(choices)}</select></label>
-      <div class="provider-check-line"><small>发送一次测试请求，可能计费</small>
-        <button type="button" class="b2" data-model>测试</button></div>
-      <div data-model-result aria-live="polite"></div><div data-check-note role="status"></div>`;
+      <label class="fld">测试模型<select aria-label="测试模型">${optionsFor(choices)}</select></label>
+      <div data-model-result aria-live="polite"></div><div data-check-note role="status"></div>
+      <small>发送一次测试请求，可能计费</small>
+      <div class="provider-check-line"><button type="button" class="b2" data-fix hidden>编辑配置</button>
+        <button type="button" class="b1" data-model>测试</button></div>`;
+    find('[data-close-check]').onclick = () => panel.hidePopover();
+    find('[data-fix]').onclick = () => { if (!pending) openProvider(p.id, p.modelCheck.id); };
     const select = panel.querySelector('select'), network = find('[data-network]'), test = find('[data-model]');
     const run = async kind => {
       if (pending || !select.value) return;
       busyRow(kind);
+      const trigger = kind === 'network' ? network : test;
+      trigger.setAttribute('aria-busy', 'true');
       const note = find('[data-check-note]');
       feedback(note, '检测中…');
       find(`[data-${kind}-result]`).replaceChildren();
@@ -297,6 +302,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       } catch (error) { if (current()) feedback(note, error.message, 'bad'); }
       finally {
         if (current()) {
+          trigger.removeAttribute('aria-busy');
           busyRow('');
           network.disabled = test.disabled = select.disabled = false;
           if (fix) fix.disabled = false;
@@ -376,9 +382,9 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     const effective = follows ? data.companion.model : slot.model;
     const chosen = models.find(effective);
     const label = effective && !chosen ? '需重新选择 · ' + (follows ? '跟 Miku 一样' : effective.id)
-      : follows ? '跟 Miku 一样' + (chosen ? ' · ' + chosen.id : '') : chosen?.id ?? '请选择模型';
+      : follows ? '跟 Miku 一样' : chosen?.id ?? '请选择模型';
     const providerName = nativeName(effective?.provider) ?? data.groups.find(group => group.provider === effective?.provider)?.name;
-    const fullLabel = [providerName, label].filter(Boolean).join(' · ');
+    const fullLabel = [providerName, follows && chosen ? chosen.id : label].filter(Boolean).join(' · ');
     if (!row.firstElementChild) row.innerHTML = `<details class="combo"><summary><span></span></summary><div class="menu combo-pop">
       <input type="search" placeholder="搜索模型" aria-label="搜索模型"><div class="combo-list"></div></div></details>
       <div class="think" data-thinking hidden><span>思考</span><div class="seg" role="radiogroup" aria-label="思考强度"></div></div>`;
@@ -386,7 +392,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     const summary = combo.querySelector('summary');
     summary.title = fullLabel;
     summary.setAttribute('aria-label', fullLabel);
-    summary.firstElementChild.textContent = label;
+    summary.firstElementChild.textContent = follows || !chosen ? label : fullLabel;
     const status = $('[data-slot-note]');
     const pick = async (model, thinking) => {
       if (row.inert) return;
@@ -466,7 +472,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
   function item(text, pressed, onClick, hint = '') {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = text;
+    button.title = button.textContent = text;
     button.setAttribute('aria-pressed', String(pressed));
     if (hint) { const span = document.createElement('span'); span.textContent = hint; button.append(span); }
     button.onclick = onClick;
@@ -482,16 +488,52 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     const ordered = [...providerLabels.keys()].map(id => known.get(id)).filter(Boolean);
     ordered.push(...providers.native.filter(p => !providerLabels.has(p.id)).sort((a, b) => a.name.localeCompare(b.name)));
     const first = ordered.slice(0, 8), rest = ordered.slice(8);
-    const card = (p, kind) => `<button type="button" data-${kind}="${esc(p.id)}"><strong title="${esc(p.originalName ?? p.name)}">${esc(p.name)}</strong>${p.configured ? '<span>' + credentialsLabel(p) + '</span>' : p.removed && p.external ? '<span>外部凭据仍可用</span>' : ''}</button>`;
+    const card = (p, kind) => {
+      const oauth = p.methods?.includes('oauth');
+      const method = oauth ? (p.methods.includes('api_key') ? 'API/账号登录' : '账号登录')
+        : kind === 'relay' || p.methods?.includes('api_key') ? 'API' : '外部凭据';
+      const status = p.configured
+        ? `<span class="provider-configured" role="img" aria-label="已配置" title="已配置">${icon('check')}</span>`
+        : `<span>${method}</span>`;
+      return `<button type="button" data-${kind}="${esc(p.id)}"><strong title="${esc(p.originalName ?? p.name)}">${esc(p.name)}</strong>${status}${icon('back')}</button>`;
+    };
     const available = dialog ? models.get().groups.flatMap(g => g.models.filter(m => m.available).map(m => ({ provider: g.provider, id: m.id }))) : [];
     replace(`<div class="provider-chooser">
       ${available.length ? `<form class="connection-form"><div class="fld"><label>已有连接<select>${selectedContent}${available.map((m,i) => option(i, (nativeName(m.provider) ?? m.provider)+' / '+m.id)).join('')}</select></label></div>
         ${testAction('测试并使用')}<div data-note role="status"></div></form>` : ''}
+      <div class="fld"><input type="search" data-provider-search aria-label="搜索服务商" placeholder="搜索服务商"></div>
       <div class="provider-choices">${first.map(provider => card(provider, 'native')).join('')}</div>
       ${rest.length ? `<details class="more-providers"><summary class="b2 setting-expand">更多服务商${icon('back')}</summary><div class="provider-choices">${rest.map(p => card(p, 'native')).join('')}</div></details>` : ''}
       <p class="from">中转站或自建服务</p>
       <div class="provider-choices">${Object.entries(compatible).map(([api, name]) => card({ id: api, name }, 'relay')).join('')}</div>
     </div>`);
+    const search = $('[data-provider-search]'), more = $('.more-providers');
+    const groups = [...pg.querySelectorAll('.provider-choices')];
+    const empty = document.createElement('p');
+    empty.textContent = '没有匹配的服务商';
+    empty.hidden = true;
+    $('.provider-chooser').append(empty);
+    let expanded;
+    search.oninput = () => {
+      const needle = search.value.trim().toLowerCase().replaceAll('z.ai', 'zai');
+      if (more) {
+        if (needle && expanded === undefined) expanded = more.open;
+        more.open = needle ? true : expanded ?? more.open;
+        more.querySelector('summary').hidden = !!needle;
+        if (!needle) expanded = undefined;
+      }
+      for (const group of groups) {
+        for (const button of group.children) {
+          const text = [button.dataset.native, button.dataset.relay, button.firstElementChild.title, button.firstElementChild.textContent,
+            button.dataset.relay && '中转站 自建服务'].join(' ').toLowerCase();
+          button.hidden = !text.includes(needle);
+        }
+        group.hidden = !group.querySelector('button:not([hidden])');
+        if (group.parentElement === more) more.hidden = group.hidden;
+        if (group.previousElementSibling?.matches('.from')) group.previousElementSibling.hidden = group.hidden;
+      }
+      empty.hidden = groups.some(group => !group.hidden);
+    };
     if (!dialog) onStep?.('添加服务商', () => { home(); $('[data-add-provider]').focus({preventScroll:true}); });
     if (available.length) $('form').onsubmit = event => {
       event.preventDefault();
@@ -547,9 +589,10 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     replace(`<form class="connection-form">
       ${fields}
       ${dialog ? testAction('测试并保存') : `<div class="connection-submit">
-        <div class="fld" hidden><label for="settings-test-model">测试模型</label><select id="settings-test-model" data-test-model></select></div>
-        <div class="connection-actions"><button type="submit" class="b1">测试并保存</button><button type="submit" class="b2" data-save-only>仅保存</button><button type="button" class="b2" data-cancel>取消</button></div>
-        </div>`}
+        <div class="fld" hidden><label for="settings-test-model">测试模型</label><select id="settings-test-model" data-test-model></select>
+          <small>仅测试此模型，保存全部已选模型。</small></div>
+        </div>
+        <div class="connection-actions"><button type="submit" class="b1">测试并保存</button><button type="submit" class="b2" data-save-only>仅保存</button><button type="button" class="b2" data-cancel>取消</button></div>`}
       <div data-note role="status"></div></form>`, name);
     $('form').addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 && event.target.matches('input')) event.preventDefault();
@@ -565,8 +608,10 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       const form = $('form');
       const fields = [...form.querySelectorAll('[data-name],[data-endpoint],[data-cloud],[data-secret]')];
       const protocol = $('[data-protocol]'), original = protocol?.value;
+      const method = () => form.querySelector('[data-auth-method][aria-pressed=true]')?.dataset.authMethod;
+      const originalMethod = method();
       const dirty = () => fields.some(f => f.value !== f.defaultValue) || protocol?.value !== original ||
-        directory.changed() || overrides.changed(directory.ids());
+        method() !== originalMethod || directory.changed() || overrides.changed(directory.ids());
       onStep(name, adding ? chooser : $('[data-cancel]').onclick, dirty, id);
     };
   }
@@ -581,15 +626,19 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       const previous = [...choices, p.tested, ...p.overrides.map(entry => entry.id)].find(id => p.models.some(model => model.id === id));
       if (previous) initial.push(previous);
     }
+    const dual = key && login;
+    let account = dual && (!!p.preferAccount || (p.sharedAuth === 'oauth' && !p.hasKey));
     const keyId = dialog ? 'connect-key' : 'preset-key';
-    const placeholder = p.hasKey ? '留空沿用已有密钥' : p.external ? '留空使用外部凭据'
-      : p.sharedAuth === 'api_key' ? '留空使用 Pi 共享密钥' : p.sharedAuth === 'oauth' ? '留空使用已登录的账号' : '从服务商控制台复制 API Key';
+    const placeholder = p.hasKey ? '输入新密钥可更换，留空沿用' : p.external ? '留空使用外部凭据'
+      : p.sharedAuth === 'api_key' ? '留空使用 Pi 共享密钥' : '从服务商控制台复制 API Key';
     const track = editor(p.name, `
       <div class="fld provider-auth">
-        ${key ? `<label for="${keyId}">API Key</label>` : ''}
-        ${login ? `<button type="button" class="b2" data-oauth>${icon('reply')}${key ? '或用账号登录' : '用账号登录'}</button>` : ''}
-        ${key ? `<input id="${keyId}" data-secret type="password" autocomplete="off" placeholder="${placeholder}">` : ''}
-        ${login ? '<div data-auth-flow></div>' : ''}
+        ${dual ? `<div class="seg" role="group" aria-label="连接方式">
+          <button type="button" data-auth-method="api_key">API Key</button>
+          <button type="button" data-auth-method="oauth">账号登录</button></div>` : ''}
+        ${key ? `<label data-key-field for="${keyId}">API Key${p.hasKey ? ' · 已配置' : ''}
+          <input id="${keyId}" data-secret type="password" autocomplete="off" placeholder="${placeholder}"></label>` : ''}
+        ${login ? accountFields(p) : ''}
       </div>
       ${cloudFields(p)}
       ${!key && !login && !p.authenticated ? '<small>此服务商需要外部凭据，请先在 Pi 或环境变量中配置。</small>' : ''}
@@ -602,32 +651,55 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       const fields = [...form.querySelectorAll('[data-cloud]')];
       const cloud = fields.length && (p.cloud || !p.cloudDefaults || fields.some(el => el.value.trim()))
         ? Object.fromEntries(fields.map(el => [el.dataset.cloud,el.value.trim()])) : undefined;
-      return { provider:p.id, apiKey:form.querySelector('[data-secret]')?.value.trim() ?? '', cloud };
+      return { provider:p.id, authMethod: dual ? (account ? 'oauth' : 'api_key') : undefined,
+        apiKey:account ? '' : form.querySelector('[data-secret]')?.value.trim() ?? '', cloud };
     };
+    const methods = form.querySelectorAll('[data-auth-method]');
+    function showMethod() {
+      for (const button of methods) button.setAttribute('aria-pressed', String(account === (button.dataset.authMethod === 'oauth')));
+      form.querySelector('[data-key-field]').hidden = account;
+      form.querySelector('.account-login').hidden = !account;
+      form.classList.toggle('login-required', account && p.sharedAuth !== 'oauth');
+    }
+    if (dual) {
+      showMethod();
+      if (account) form.querySelector('[data-oauth]').focus({ preventScroll:true });
+    }
     const directory = modelDirectory(form, { api, draft, signal, cancelDiscovery: desktop?.cancelDiscovery, initial: dialog ? initial.slice(0, 1) : initial,
       presets: p.presets ?? p.models, single: !!dialog, hasKey: p.hasKey || p.external || p.sharedAuth === 'api_key',
       canDiscover: p.canDiscover, canAddModel: p.canAddModel,
-      accountOnly: () => p.sharedAuth === 'oauth' && !p.hasKey,
-      onChange(ids) {
+      accountOnly: () => account || (!key && p.sharedAuth === 'oauth'),
+      onChange(ids, metadata) {
         const warning = !dialog && p.configured && impact(p.id, ids);
         $('[data-model-impact]').textContent = warning ? '保存后，' + warning + pinned : '';
-        overrides?.setIds(ids);
+        overrides?.setIds(orderedModels(ids, metadata));
         onDraft?.();
       },
     });
     track(directory, overrides, p.id);
-    let flowId, left = false;
-    const cancel = () => {
-      if (flowId) void api('/auth/cancel', { flowId }).catch(() => {});
-      flowId = undefined;
+    for (const button of methods) button.onclick = () => {
+      if (button.getAttribute('aria-pressed') === 'true') return;
+      account = button.dataset.authMethod === 'oauth';
+      showMethod();
+      note('', '');
+      directory.refreshAccess();
+      onDraft?.();
     };
-    cleanup.push(() => { left = true; cancel(); });
+    if (login) cleanup.push(bindAccount(form, p, api, desktop, note, async () => {
+      await reload();
+      if (!form.isConnected || signal.aborted) return;
+      p = providers.native.find(item => item.id === p.id) ?? p;
+      directory.refreshAccess();
+      return account && p.hasKey;
+    }));
     form.onsubmit = event => {
       event.preventDefault();
       const ids = directory.ids();
       if (!ids.length) return directory.requireSelection();
-      if (!draft().apiKey && !p.authenticated && !p.hasKey && !p.sharedAuth && !p.external && !p.configured) {
-        note(!key ? '请先完成账号登录。' : login ? '请填写 API Key 或完成账号登录。' : '请填写 API Key。');
+      if (account && p.sharedAuth !== 'oauth') return note('请先完成账号登录。');
+      const hasCredentials = p.hasKey || p.external || p.sharedAuth === 'api_key' || (!dual && (p.authenticated || p.sharedAuth || p.configured));
+      if (!account && !draft().apiKey && !hasCredentials) {
+        note(key ? '请填写 API Key。' : '请先完成账号登录。');
         form.querySelector('[data-secret], [data-oauth]')?.focus();
         return;
       }
@@ -638,78 +710,8 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
         const testId = overrides?.testId() ?? ids[0];
         await saveAndTest(note, body, p.id,
           event.submitter?.hasAttribute('data-save-only') ? undefined : testId);
-      });
+      }, event.submitter);
     };
-    const oauth = form.querySelector('[data-oauth]');
-    // The login flow may ask questions inside this form, so the form stays interactive.
-    if (oauth) oauth.onclick = async () => {
-      oauth.disabled = true;
-      const flow = form.querySelector('[data-auth-flow]');
-      flow.textContent = '正在启动登录…';
-      note('', '');
-      const submit = form.querySelectorAll('[type=submit]');
-      submit.forEach(button => { button.disabled = true; });
-      try {
-        const login = await api('/auth/login', { provider: p.id, method: 'oauth' });
-        flowId = login.flowId;
-        if (left) return cancel();
-        let previous = '';
-        while (!left) {
-          const state = await api('/auth'), signature = JSON.stringify(state);
-          if (left) return;
-          if (state.flowId !== flowId) { flowId = undefined; flow.replaceChildren(); return note('登录会话已结束，请重新登录。'); }
-          if (signature !== previous) { previous = signature; renderAuth(flow, state, note); }
-          if (state.status !== 'running') {
-            flowId = undefined;
-            flow.replaceChildren();
-            if (state.error) { feedback(flow, state.error, 'bad'); break; }
-            await reload();
-            if (left) return;
-            p = providers.native.find(item => item.id === p.id) ?? p;
-            const secret = form.querySelector('[data-secret]');
-            if (secret && !p.hasKey) secret.placeholder = '留空使用已登录的账号';
-            directory.refreshAccess();
-            feedback(flow, p.hasKey || secret?.value.trim() ? '登录成功，当前仍优先使用 API Key。' : '登录成功，请选择模型。', 'ok');
-            break;
-          }
-          await new Promise(resolve => setTimeout(resolve, 450));
-        }
-      } catch (error) { cancel(); if (!left) { flow.replaceChildren(); note(error.message); } }
-      finally { oauth.disabled = false; submit.forEach(button => { button.disabled = false; }); }
-    };
-  }
-
-  function renderAuth(flow, state, note) {
-    flow.replaceChildren();
-    const seen = new Set();
-    for (const line of state.messages) {
-      const url = line.match(/https:\/\/[^\s]+/)?.[0];
-      if (/listening for .*callback/i.test(line) || seen.has(line)) continue;
-      seen.add(line);
-      const text = line.replace(/https?:\/\/[^\s]+/g, '').trim();
-      if (text) { const message = document.createElement('p'); message.textContent = text; flow.append(message); }
-      if (url) {
-        const button = document.createElement('button');
-        button.type = 'button'; button.className = 'b2'; button.innerHTML = icon('ext') + '打开登录网页';
-        button.onclick = () => void desktop.shell.open(url).catch(() => note('无法打开浏览器，请检查系统默认浏览器设置。'));
-        flow.append(button);
-      }
-    }
-    if (!state.request) return;
-    const prompt = state.request, input = document.createElement(prompt.options ? 'select' : 'input');
-    input.setAttribute('aria-label', prompt.title);
-    if (prompt.options) input.innerHTML = selectedContent + prompt.options.map(o => option(o.value, o.label)).join('');
-    else { input.type = prompt.secret ? 'password' : 'text'; input.placeholder = prompt.title; }
-    const send = document.createElement('button'); send.type = 'button'; send.className = 'b2'; send.textContent = '确认';
-    send.onclick = async () => {
-      send.disabled = true;
-      try { await api('/auth/answer', { id: prompt.id, value: input.value }); }
-      catch (error) { send.disabled = false; note(error.message); }
-    };
-    if (!prompt.options) input.onkeydown = event => {
-      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); send.click(); }
-    };
-    flow.append(input, send);
   }
 
   function relayEditor(p, focusModel) {
@@ -719,7 +721,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       ${selectedContent}${option('openai-completions', dialog ? 'Chat Completions' : 'Chat Completions（大多数服务）', p.api !== 'openai-responses')}${option('openai-responses', 'Responses', p.api === 'openai-responses')}</select></label></div>` : '';
     const track = editor(editing ? p.name : compatible[p.api], `
       <div class="fld"><label>接口地址<input required data-endpoint value="${esc(p.baseUrl ?? '')}" placeholder="${openai ? 'https://…/v1' : 'https://…'}" spellcheck="false"></label></div>
-      <div class="fld"><label>API Key<input data-secret type="password" autocomplete="off" placeholder="${p.hasKey ? '留空沿用已有密钥' : '粘贴服务商提供的密钥'}"></label></div>
+      <div class="fld"><label>API Key${p.hasKey ? ' · 已配置' : ''}<input data-secret type="password" autocomplete="off" placeholder="${p.hasKey ? '输入新密钥可更换，留空沿用' : '粘贴服务商提供的密钥'}"></label></div>
       ${modelDirectoryFields}
       ${dialog ? format : `<div class="fld"><label>名称<input data-name value="${esc(p.name ?? '')}" placeholder="留空按地址自动命名"></label></div>
         ${advanced(ids, focusModel, format)}`}`);
@@ -731,10 +733,10 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
 
     const directory = modelDirectory(form, { api, draft, signal, cancelDiscovery: desktop?.cancelDiscovery, initial: dialog ? ids.slice(0, 1) : ids, single: !!dialog,
       hasKey: p.hasKey,
-      onChange(ids) {
+      onChange(ids, metadata) {
         const warning = editing && impact(p.id, ids);
         $('[data-model-impact]').textContent = warning ? '保存后，' + warning + pinned : '';
-        overrides?.setIds(ids);
+        overrides?.setIds(orderedModels(ids, metadata));
         onDraft?.();
       },
     });
@@ -746,7 +748,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       if (!ids.length) return directory.requireSelection();
       void busy(form, note, () => saveAndTest(note, {
         ...draft(), name: $('[data-name]')?.value.trim(), models: ids, catalog: directory.catalog(), overrides: overrides?.read().filter(o => ids.includes(o.id)),
-      }, p.id, event.submitter?.hasAttribute('data-save-only') ? undefined : overrides?.testId() ?? ids[0], p));
+      }, p.id, event.submitter?.hasAttribute('data-save-only') ? undefined : overrides?.testId() ?? ids[0], p), event.submitter);
     };
   }
 
@@ -850,20 +852,23 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     };
   }
 
-  async function busy(form, note, fn) {
+  async function busy(form, note, fn, button = form.querySelector('[type=submit]')) {
     if (form.inert) return;
     const previous = document.activeElement;
     note('', '');
     form.inert = true;
+    button?.setAttribute('aria-busy', 'true');
     if (back) back.disabled = true;
     try { await fn(); }
     catch (error) { if (!form.querySelector('[aria-invalid=true]')) note(error.message); }
     finally {
       form.inert = false;
+      button?.removeAttribute('aria-busy');
       if (back && !signal.aborted) back.disabled = false;
       if (form.isConnected && !signal.aborted) {
         const invalid = form.querySelector('[aria-invalid=true]');
         if (invalid) invalid.focus({ preventScroll: true });
+        else if (form.querySelector('[data-note].bad')) form.querySelector('[data-note]').scrollIntoView({ block:'nearest' });
         else if (form.contains(previous) && document.activeElement === document.body) previous.focus({ preventScroll: true });
       }
     }

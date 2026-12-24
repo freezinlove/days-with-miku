@@ -24,7 +24,7 @@ export async function prepareProviderFixture(dir) {
       }
       if (secret === 'Bearer rejected-directory') { res.writeHead(401).end(); return; }
       const rows = Array.from({ length: 150 }, (_, i) => ({ id: 'fixture-list-' + String((page - 1) * 150 + i).padStart(3, '0') }));
-      if (page === 2 && ++pagesReturned >= 2) rows.push({ id: 'just-added' });
+      if (page === 2 && ++pagesReturned >= 2) rows.push({ id: 'just-added', created: 1760000000 });
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(page === 1 ? { data: [{ id }, { id: second }, ...rows], next: '?page=2' }
         : { data: [...rows, { id: longId, context_window: 128000, created: 1750000000, display_name: '最新测试模型' }] }));
@@ -55,6 +55,18 @@ export async function prepareProviderFixture(dir) {
 export async function checkProviderFlow(window, dir, fixture, capture) {
   const page = window.webContents;
   const read = expression => page.executeJavaScript(expression, true);
+  const order = await read(`(async () => {
+    const {orderedModels} = await import('./ui/models.js');
+    const ids = ['gpt-5.9','other','gpt-5.10','gpt-6.3','kimi-k2.6','kimi-k3.1-pro'];
+    return [orderedModels(ids), orderedModels(ids, new Map([
+      ['gpt-6.3', {incompatible:true}], ['other',{created:10}], ['gpt-5.9',{created:20}]
+    ]))];
+  })()`);
+  const snapshots = ['deepseek-v4.1-flash-1017','deepseek-v4.1-flash','deepseek-v4.1-flash-1214','deepseek-v4.1-flash-0731'];
+  assert.deepEqual(await read(`import('./ui/models.js').then(m => m.orderedModels(${JSON.stringify(snapshots)}))`),
+    [snapshots[1], snapshots[2], snapshots[0], snapshots[3]]);
+  assert.deepEqual(order[0], ['gpt-6.3','other','gpt-5.10','gpt-5.9','kimi-k3.1-pro','kimi-k2.6']);
+  assert.deepEqual(order[1], ['gpt-5.9','other','gpt-5.10','kimi-k3.1-pro','kimi-k2.6','gpt-6.3']);
   const click = selector => read('document.querySelector(' + JSON.stringify(selector) + ').click()');
   const focus = selector => read('document.querySelector(' + JSON.stringify(selector) + ').focus()');
   await read("Object.defineProperty(navigator.clipboard, 'writeText', {value: value => { window.providerClipboard = value; return Promise.resolve(); }})");
@@ -87,6 +99,16 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   await click('[data-page=model]');
   await until('!!' + row, '官方服务商操作行');
   assert.equal(await read('document.querySelectorAll("[data-provider-check]").length'), 2);
+  await click('[data-add-provider]');
+  await click('.more-providers summary');
+  assert.ok(await read(`document.querySelector('[data-native=qwen-token-plan] .provider-configured[aria-label=已配置] use')?.getAttribute('href') === '#check'`));
+  if (capture) {
+    await read(`document.querySelector('[data-native=qwen-token-plan]').scrollIntoView({block:'center'})`);
+    await wait(300);
+    await capture('provider-groups');
+  }
+  await click('[data-nav=back]');
+  await until('!!' + row, '返回服务商列表');
   const initial = await read(row + '.textContent');
   assert.match(initial, /千问 Token Plan（国际团队版）/);
   assert.match(initial, /尚未检测/);
@@ -121,6 +143,7 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   assert.equal(await read('document.querySelector(".provider-check:popover-open select").value'), id);
   await press('Space');
   await until(row + '.querySelector("[data-provider-status]").textContent.includes("检测中")', '检测中');
+  assert.ok(await read(row + '.querySelector("[data-network]").getAttribute("aria-busy")==="true"'));
   const network = row + '.querySelector("[data-network-result]")';
   const status = row + '.querySelector("[data-provider-status]")';
   await until(network + '.innerText.includes("尚未验证授权")', '未携带凭据的网络检测');
@@ -192,8 +215,11 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   assert.equal(unchanged.selected, undefined, '未修改模型选择时，不能把完整目录变成固定名单');
   assert.deepEqual(unchanged.models.map(model => model.id), inherited);
   await click(edit);
+  assert.ok(await read('document.querySelector(".model-picker").hidden'));
+  await click('[data-picked]');
   await setSecret('slow-directory');
   await click('[data-directory-fetch]');
+  assert.ok(await read('document.querySelector("[data-directory-fetch]").getAttribute("aria-busy")==="true"'));
   await setSecret('rejected-directory');
   await click('[data-directory-fetch]');
   await until('document.querySelector("[data-directory-status]").textContent.includes("401")', '目录鉴权错误');
@@ -206,12 +232,15 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   assert.doesNotMatch(await read("document.querySelector('.model-directory-list').textContent"), /stale-result/);
   const firstId = `document.querySelector('${list} .model-directory-id').textContent`;
   assert.equal(await read(firstId), longId);
-  assert.ok(await read('!document.querySelector("[data-directory-toggle],[data-directory-copy],[data-directory-selected]")'));
+  assert.ok(await read('document.querySelector("[data-confirm-models]").checkVisibility()'));
   await capture?.('providers-list-960');
   await read(`(() => {const input = document.querySelector('[data-model]'); input.value='最新测试模型';input.dispatchEvent(new Event('input'));})()`);
   assert.equal(await read(`document.querySelector('${list}').children.length`), 1);
   assert.equal(await read(firstId), longId);
   await focus('[data-model]');
+  await press('Enter');
+  assert.ok(await read(`document.querySelector('${list} [aria-selected=true]').textContent === ${JSON.stringify(longId)}`));
+  await press('Enter');
   await press('Down');
   assert.equal(await read(`document.activeElement.matches('${list}')`), true);
   await click('[data-directory-clear]');
@@ -232,6 +261,15 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   await click('[data-directory-fetch]');
   await until(`${firstId} === 'just-added'`, '手动刷新新增模型');
   assert.equal(await read("document.querySelectorAll('.model-directory-row[aria-selected=true]').length"), inherited.length + 1);
+  await click('[data-clear-selection]');
+  assert.ok(await read("document.querySelector('[data-confirm-models]').disabled"));
+  await click('[data-clear-selection]');
+  await click('[data-only]');
+  assert.equal(await read("document.querySelectorAll('.model-directory-row').length"), inherited.length + 1);
+  await click('[data-confirm-models]');
+  assert.ok(await read('document.querySelector(".model-picker").hidden && document.activeElement.matches("[data-picked]")'));
+  assert.equal((await preset()).selected, undefined, '确认选择不提前保存');
+  await capture?.('providers-confirmed-960');
   await click('.advanced summary');
   await read(`for (const select of document.querySelectorAll('[data-override-model],[data-test-model]')) {
     select.value=${JSON.stringify(longId)};select.dispatchEvent(new Event('change'));
@@ -264,8 +302,14 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   await press('Enter');
   assert.ok(await read(`!document.querySelector('.connection-form').inert && !document.querySelector('.connection-form [data-note]').textContent`));
   assert.equal(fixture.calls.length, beforeEnter, '修改参数回车不能触发模型测试');
-  await click('.connection-form [type=submit]');
+  assert.ok(await read(`(() => {
+    const button=document.querySelector('.connection-form [type=submit]');
+    const width=button.offsetWidth;
+    button.click();
+    return button.getAttribute('aria-busy')==='true' && button.offsetWidth===width;
+  })()`));
   await until(`document.querySelector('.connection-form [data-note].bad')?.textContent.includes('401')`, '草稿检测失败');
+  assert.ok(await read('!document.querySelector(".connection-form [type=submit]").hasAttribute("aria-busy")'));
   assert.equal(fixture.calls.at(-1).id, longId, '测试并保存调用明确选择的模型');
   assert.ok(await read(fits));
   assert.ok(!await read(`document.querySelector('.connection-form [data-note]').textContent.includes(${JSON.stringify(key)})`));
@@ -275,12 +319,16 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   await until('!!' + row, '取消目录草稿');
   assert.ok(!(await apply('/desktop-providers')).native.find(p => p.id === provider).models.some(m => m.id === longId));
   await click(edit);
+  await click('[data-picked]');
   await until('document.querySelectorAll(".model-directory-row").length>=303', '重新打开自动获取目录');
   await focus(list);
   await press('End');
   await press('Home');
+  assert.equal(await read(firstId), 'just-added');
+  await press('Down');
   await press('Space');
   await read(`[...document.querySelectorAll('.model-directory-row')].find(r=>r.textContent===${JSON.stringify(second)}).click()`);
+  await click('[data-confirm-models]');
   await click('[data-save-only]');
   await until('!!' + row, '保存已选模型');
   const selected = [...inherited.filter(model => model !== second), longId];
@@ -326,12 +374,24 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   await capture?.('providers-removed-960');
 
   // Exercise every catalog entry at minimum size without starting a real login.
-  for (const preset of (await apply('/desktop-providers')).native) {
+  const presets = (await apply('/desktop-providers')).native;
+  for (const preset of presets) {
     await click('[data-add-provider]');
     await click('.more-providers summary');
     const entry = '[data-native="' + preset.id + '"]';
     assert.ok(await read('document.querySelector(' + JSON.stringify(entry) + ')?.checkVisibility()'), preset.id);
+    if (!preset.configured) {
+      const label = preset.methods.includes('oauth') ? (preset.methods.includes('api_key') ? 'API/账号登录' : '账号登录') : 'API';
+      assert.equal(await read('document.querySelector(' + JSON.stringify(entry + ' span') + ').textContent'), label, preset.id);
+    }
     await click(entry);
+    if (preset.id === 'openai-codex') {
+      assert.ok(await read('!document.querySelector(".model-directory").checkVisibility()'));
+      if (capture) {
+        await wait(300);
+        await capture('codex-login-960');
+      }
+    }
     const fields = await read(`(() => {
       const form = document.querySelector('form.connection-form'), page = form.closest('.pg');
       return { key: !!form.querySelector('[data-secret]'), login: !!form.querySelector('[data-oauth]'),
@@ -341,4 +401,40 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
       models: preset.models.length, fits: true }, preset.id);
     await click('[data-cancel]');
   }
+  // Exercise the real login controls without opening a browser or touching credentials.
+  const logins = presets.filter(p => p.methods.includes('oauth')).map(p => p.id);
+  const results = await read(`(async () => {
+    const { bindAccount, accountFields } = await import('./ui/provider-login.js');
+    const run = async (id, alternate) => {
+      const form = document.createElement('form'), p = { id };
+      form.innerHTML = accountFields(p) + '<input data-model>';
+      const device = id === 'radius' ? 'device-code' : 'device_code';
+      let request = ['openai-codex','radius'].includes(id)
+        ? { id:'choice', options:[{value:'browser'},{value:device}] }
+        : id === 'github-copilot' ? { id:'domain', kind:'input' } : undefined;
+      const answers = [], opened = [];
+      let reads = 0, completed = 0;
+      const api = async (path, data) => {
+        if (path === '/auth/login') return { flowId:id };
+        if (path === '/auth/answer') { answers.push(data.value); request = undefined; return; }
+        if (path !== '/auth') throw Error(path);
+        if (request) return { flowId:id, status:'running', request, messages:[] };
+        const code = alternate || ['github-copilot','xai','meta','kimi-coding'].includes(id) ? 'DEMO' : undefined;
+        return { flowId:id, status:++reads > 2 ? 'done' : 'running', link:{url:'https://example.com/login',code},
+          messages:['https://example.com/not-login'], request:reads===2 && !code ? {id:'manual',title:'回调',secret:true} : undefined };
+      };
+      const cleanup = bindAccount(form,p,api,{ shell:{ open:async url=>opened.push(url) } },()=>{},async()=>{completed++});
+      await form.querySelector(alternate ? '[data-alternate]' : '[data-oauth]').onclick();
+      cleanup();
+      return {id,alternate,answers,opened,completed};
+    };
+    return Promise.all([...(${JSON.stringify(logins)}).map(id=>run(id,false)),run('openai-codex',true),run('radius',true)]);
+  })()`);
+  for (const {id,alternate,answers,opened,completed} of results) {
+    assert.deepEqual(opened,['https://example.com/login'],id);
+    assert.equal(completed,1,id);
+    assert.deepEqual(answers, id === 'github-copilot' ? [''] : ['radius','openai-codex'].includes(id)
+      ? [alternate ? (id === 'radius' ? 'device-code' : 'device_code') : 'browser'] : [],id);
+  }
+  console.log('模拟账号授权通过', logins.join(', '));
 }

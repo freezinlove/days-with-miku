@@ -368,11 +368,13 @@ export async function checkWelcome(window, capture) {
       input.value='custom-model'; input.dispatchEvent(new Event('input'));
       const state = () => [pick('[data-add-model]').hidden,pick('[data-directory-fetch]').hidden];
       const before=state();
+      pick('[data-auth-method=oauth]').click();
       await pick('[data-oauth]').onclick();
       const account=state();
+      pick('[data-auth-method=api_key]').click();
       key.value='fixture'; key.dispatchEvent(new Event('input',{bubbles:true}));
       const keyed=state();
-      key.value=''; key.dispatchEvent(new Event('input',{bubbles:true}));
+      pick('[data-auth-method=oauth]').click();
       return [before,account,keyed,state()];
     } finally { ctrl.abort(); dialog.close(); pg.replaceChildren(); }
   })()`);
@@ -384,12 +386,23 @@ export async function checkWelcome(window, capture) {
     ['openai-codex','deepseek','moonshotai-cn','qwen-token-plan-individual-cn','zai-coding-cn','minimax-cn','anthropic','google']);
   assert.equal(await read(chooser + '.querySelectorAll("[data-relay]").length'), 2);
   assert.ok(await read('document.querySelector("#connection [data-back]").hidden'));
+  const searchFor = value => read(`(() => {
+    const field = document.querySelector('#connection [data-provider-search]');
+    field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input'));
+    return [...document.querySelectorAll('#connection [data-native]')].filter(b=>b.checkVisibility()).map(b=>b.dataset.native);
+  })()`);
+  assert.deepEqual(await searchFor('openrouter'), ['openrouter']);
+  assert.deepEqual(await searchFor('Z.AI'), ['zai-coding-cn','zai']);
+  assert.deepEqual(await searchFor('Moonshot'), ['moonshotai-cn','moonshotai']);
+  assert.equal((await searchFor('')).length, 8);
   await wait(300); await capture('connection');
   await click('#connection [data-native=openai-codex]');
   assert.ok(await read('!!document.querySelector("#connection [data-oauth]") && !document.querySelector("#connection [data-secret]")'));
+  await capture('codex-login');
   await click('#connection [data-back]');
   await click('#connection [data-native=deepseek]');
   await click('#connection .model-directory-row');
+  assert.ok(await read('document.querySelector("#connection .model-picker").hidden && document.querySelector("#connection [data-picked]").textContent.includes("deepseek")'));
   await wait(200);
   await capture('deepseek-selected');
   await click('#connection [data-back]');
@@ -402,7 +415,11 @@ export async function checkWelcome(window, capture) {
   const size = window.getContentSize();
   const initialForm = await formMetrics();
   assert.deepEqual(initialForm[0], initialForm[1], '首次连接的输入框和主操作应对齐');
-  await capture('preset');
+  assert.ok(await read('document.querySelector("#connection [data-auth-method=api_key]").getAttribute("aria-pressed")==="true"'));
+  await wait(300); await capture('preset');
+  await click('#connection [data-auth-method=oauth]');
+  await wait(300); await capture('preset-account');
+  assert.ok(await read('!document.querySelector("#connection [data-secret]").checkVisibility() && document.querySelector("#connection [data-oauth]").checkVisibility()'));
   await click('#connection [data-back]');
   await click('#connection [data-relay=anthropic-messages]');
   assert.ok(await read('!!document.querySelector("#connection [data-endpoint]")'));

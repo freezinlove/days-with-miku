@@ -11,6 +11,7 @@ const relayApis: readonly RelayApi[] = ['openai-completions', 'openai-responses'
 type ModelLimits = Omit<ModelOverride, 'id'>;
 interface ModelChoices { overrides: ModelOverride[]; tested?: string }
 interface PresetChoices extends ModelChoices {
+  preferAccount?: boolean;
   cloud?: CloudTarget;
   models?: string[]; retired?: string[]; metadata?: Record<string, ModelLimits>;
 }
@@ -111,7 +112,8 @@ export async function desktopProviders(config: AppConfig, factory: ExecutionFact
       cloud: saved?.cloud, cloudDefaults: cloudDefaults(p.id, p.sharedAuth === 'api_key' && !hasKey),
       canDiscover: !!p.directory?.enumerable, canAddModel: !!p.directory,
       configured: !removed && (!!saved || hasKey || authenticated || !!p.sharedAuth), removed, hasKey, authenticated,
-      external, sharedAuth: p.sharedAuth, overrides: publicOverrides(saved?.overrides ?? []), tested: saved?.tested };
+      external, sharedAuth: p.sharedAuth, preferAccount: saved?.preferAccount,
+      overrides: publicOverrides(saved?.overrides ?? []), tested: saved?.tested };
   });
   return { supportsModelDirectory: true, native, relays: visibleConnections(config) };
 }
@@ -249,9 +251,11 @@ export async function discoverDraft(config: AppConfig, input: DiscoverRequest, f
     return { ids: [], unavailable: '该服务商没有可用的目录接口。可从 Pi 预设选择或手动添加。' };
   }
   const newKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
-  if (native && !newKey && preset?.sharedAuth === 'oauth' && !book.credentials[input.provider])
+  const savedKey = native && connectionKey(config, book, input.provider);
+  if (native && !newKey && (input.authMethod === 'oauth' || (input.authMethod !== 'api_key' && book.presets?.[input.provider]?.preferAccount)
+      || (preset?.sharedAuth === 'oauth' && !savedKey)))
     return { ids: [], unavailable: '此登录方式没有可用的目录接口。可从 Pi 预设选择，或填写 API Key。' };
-  const key = native ? newKey || await factory?.presetDirectoryKey?.(input.provider) : 'key' in route ? route.key : undefined;
+  const key = native ? newKey || savedKey || await factory?.presetDirectoryKey?.(input.provider) : 'key' in route ? route.key : undefined;
   if (!key) throw Error('请填写用于获取目录的 API Key，或检查已保存的凭据');
   try {
     const result = await discover(route, key, true, preset?.nonChat, cancel);
@@ -373,6 +377,12 @@ export async function savePresetKey(config: AppConfig, factory: ExecutionFactory
   const key = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
   if (key && !preset.methods.includes('api_key')) throw Error('此服务商只支持账号登录。');
   const previous = book.presets?.[provider];
+  const method = input.authMethod;
+  if (method !== undefined && !preset.methods.includes(method)) throw Error('此服务商不支持所选连接方式。');
+  if (method === 'oauth' && (key || preset.sharedAuth !== 'oauth')) throw Error('请先完成账号登录。');
+  if (method === 'api_key' && !key && !connectionKey(config, book, provider) &&
+      (preset.sharedAuth === 'oauth' || (!preset.external && preset.sharedAuth !== 'api_key'))) throw Error('请填写 API Key。');
+  const preferAccount = method === 'oauth' || (!method && !key && previous?.preferAccount) || undefined;
   const cloud = cloudTarget(provider, input.cloud ?? previous?.cloud);
   if (!cloud && cloudDefaults(provider, preset.sharedAuth === 'api_key' && !key && !book.credentials[provider]) === false)
     throw Error(provider === 'azure' ? '请填写 Azure 资源名称。' : '请填写 Cloudflare 账户 ID。');
@@ -393,18 +403,18 @@ export async function savePresetKey(config: AppConfig, factory: ExecutionFactory
   if (selected?.some(id => preset.nonChat?.includes(id))) throw Error('所选目录包含当前接口不支持的模型');
   if (selected?.some(id => !known.includes(id) && !previous?.models?.includes(id) && !previous?.retired?.includes(id))) {
     if (!preset.directory) throw Error('此服务商缺少新模型所需的协议或接口地址。请选择 Pi 预设。');
-    if (!key && preset.sharedAuth === 'oauth' && !book.credentials[provider])
+    if (preferAccount || (!key && preset.sharedAuth === 'oauth' && !book.credentials[provider]))
       throw Error('此登录方式无法配置新的模型 ID。请选择 Pi 预设，或提供服务商 API Key。');
   }
-  if (input.overrides !== undefined || input.models !== undefined || input.cloud !== undefined) {
+  if (input.overrides !== undefined || input.models !== undefined || input.cloud !== undefined || preferAccount !== previous?.preferAccount) {
     const retired = selected && [...new Set([...previous?.retired ?? [], ...previous?.models ?? [],
       ...previous?.overrides.map(model => model.id) ?? []])].filter(id => !selected.includes(id));
     const overrides = input.overrides === undefined ? previous?.overrides ?? [] : [
       ...(previous?.overrides ?? []).filter(model => retired?.includes(model.id)), ...overridesFor(input.overrides, selected ?? known),
     ];
-    book.presets = { ...book.presets, [provider]: { cloud, models: selected, retired, overrides,
+    book.presets = { ...book.presets, [provider]: { cloud, models: selected, retired, overrides, preferAccount,
       metadata: catalogFor(input.catalog, selected ?? known, previous?.metadata),
-      tested: !key && input.overrides === undefined && previous?.tested && (selected ?? known).includes(previous.tested) ? previous.tested : undefined } };
+      tested: !key && preferAccount === previous?.preferAccount && input.overrides === undefined && previous?.tested && (selected ?? known).includes(previous.tested) ? previous.tested : undefined } };
   } else if (key && Object.hasOwn(book.presets ?? {}, provider)) {
     delete book.presets![provider]!.tested;
   }

@@ -27,6 +27,7 @@ export interface SessionDetails {
   entries: { id: string; parentId: string | null; role: string; text: string }[];
 }
 export interface LoginProvider { id: string; name: string; methods: ('api_key' | 'oauth')[]; }
+export interface LoginLink { url: string; code?: string }
 
 export interface AppTool {
   name: string;
@@ -101,7 +102,7 @@ export interface ExecutionFactory {
   presetDirectoryKey?(provider: string): Promise<string | undefined>;
   login?(provider: string, method: 'api_key' | 'oauth', interaction: {
     ask(request: Omit<Interaction, 'id'>, signal?: AbortSignal): Promise<InteractionAnswer>;
-    notify(text: string): void; signal: AbortSignal;
+    notify(text: string, link?: LoginLink): void; signal: AbortSignal;
   }): Promise<void>;
   logout?(provider: string): Promise<void>;
   stop?(id: string): Promise<void>;

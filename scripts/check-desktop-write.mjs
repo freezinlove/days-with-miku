@@ -175,8 +175,9 @@ export async function checkDesktopWrite(window, profile, capture) {
       await read(`${workerChoice(choice)}.click()`);
       await until(() => read(`${summary('worker')} === '${expected}'`), expected);
     };
-    await chooseWorker('spare', 'spare');
+    await chooseWorker('spare', 'Local write check · spare');
     await click('[data-provider-edit]');
+    await click('[data-picked]');
     await read("[...document.querySelectorAll('.model-directory-row')].find(row=>row.textContent==='spare').click()");
     const impact = await read("document.querySelector('[data-model-impact]').textContent");
     assert.match(impact, /工作用的模型需重新选择/);
@@ -184,7 +185,7 @@ export async function checkDesktopWrite(window, profile, capture) {
     await saveService();
     assert.match(await read(summary('worker')), /需重新选择/);
     assert.equal(await read("document.querySelector('#input').disabled"), false, '仅工作模型失效，聊天可用');
-    await chooseWorker('跟 Miku 一样', '跟 Miku 一样 · writer');
+    await chooseWorker('跟 Miku 一样', '跟 Miku 一样');
     await click('[data-provider-delete]');
     await until(() => read('!!document.querySelector(".provider-removal[open]")'), 'relay removal confirmation');
     const warning = await read('document.querySelector(".provider-removal").textContent');
@@ -200,8 +201,8 @@ export async function checkDesktopWrite(window, profile, capture) {
     const writerButton = `[...document.querySelectorAll('[data-role=companion] .combo-list button')].find(b => b.textContent === 'writer')`;
     await until(() => read(`!!(${writerButton})`), 'model in settings');
     await read(`${writerButton}.click()`);
-    await until(() => read("document.querySelector('[data-role=companion] summary').textContent==='writer' && !document.querySelector('#input').disabled"), 'selected model');
-    assert.match(await read("document.querySelector('[data-role=worker] summary').textContent"), /^跟 Miku 一样 · writer$/);
+    await until(() => read("document.querySelector('[data-role=companion] summary').textContent.endsWith(' · writer') && !document.querySelector('#input').disabled"), 'selected model');
+    assert.match(await read("document.querySelector('[data-role=worker] summary').textContent"), /^跟 Miku 一样$/);
     assert.equal(await read("!!document.querySelector('#model-dock')"), false, '聊天区不再有模型入口');
     await click('[data-nav=close]');
     const send = async message => read(`document.querySelector('#input').value=${JSON.stringify(message)}; document.querySelector('#send-btn').click()`);
