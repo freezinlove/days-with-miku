@@ -11,6 +11,7 @@ const longId = 'zz-fixture-long-model-' + 'catalog-name-'.repeat(10);
 
 export async function prepareProviderFixture(dir) {
   const calls = [];
+  const probe = { status: 401 };
   let pagesReturned = 0;
   const relay = createServer(async (req, res) => {
     if (req.method === 'GET') {
@@ -32,7 +33,7 @@ export async function prepareProviderFixture(dir) {
     if (req.method === 'HEAD') {
       calls.push({ method: req.method, hasAuth: !!req.headers.authorization });
       await wait(250);
-      res.writeHead(401).end();
+      res.writeHead(probe.status).end();
       return;
     }
     const chunks = [];
@@ -48,7 +49,7 @@ export async function prepareProviderFixture(dir) {
     baseUrl, api: 'openai-completions', models: [id, second].map(id => ({ id,
       input: ['text'], reasoning: false, contextWindow: 65536, maxTokens: 2048 })),
   } } }));
-  return { baseUrl, calls, close() { relay.closeAllConnections(); relay.close(); } };
+  return { baseUrl, calls, probe, close() { relay.closeAllConnections(); relay.close(); } };
 }
 
 export async function checkProviderFlow(window, dir, fixture, capture) {
@@ -119,8 +120,22 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   assert.equal(await read('document.querySelector(".provider-check:popover-open select").value'), id);
   await press('Space');
   await until(row + '.querySelector("[data-provider-status]").textContent.includes("检测中")', '检测中');
-  await until(row + '.querySelector("[data-network-result]").textContent.includes("HTTP 401")', 'HTTP 可达结果');
-  assert.deepEqual(fixture.calls.filter(call => call.method === 'HEAD'), [{ method: 'HEAD', hasAuth: false }]);
+  const network = row + '.querySelector("[data-network-result]")';
+  const status = row + '.querySelector("[data-provider-status]")';
+  await until(network + '.innerText.includes("尚未验证授权")', '未携带凭据的网络检测');
+  assert.doesNotMatch(await read(network + '.innerText'), /HTTP|密钥无效/);
+  assert.doesNotMatch(await read(status + '.textContent'), /HTTP|测试失败|测试通过/);
+  await focus('.provider-check:popover-open [data-network-result] summary');
+  await press('Enter');
+  assert.match(await read(network + '.innerText'), /HTTP 401 · \d+ ms/);
+  for (const [code, label] of [[204, '地址可达'], [302, '跳转'], [403, '未验证授权'], [404, '未验证接口'],
+    [405, '未验证接口'], [429, '请求受限'], [503, '服务暂时异常']]) {
+    fixture.probe.status = code;
+    await click('.provider-check:popover-open [data-network]');
+    await until(network + '.textContent.includes("HTTP ' + code + '")', '网络检测 ' + code);
+    assert.ok((await read(status + '.textContent')).includes(label));
+  }
+  assert.ok(fixture.calls.every(call => call.method === 'HEAD' && !call.hasAuth));
   await read(`(() => { const select = document.querySelector('.provider-check:popover-open select');
     select.value = ${JSON.stringify(second)}; select.dispatchEvent(new Event('change')); })()`);
   await click('.provider-check:popover-open [data-model]');
@@ -128,6 +143,10 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   assert.match(await read(row + '.querySelector("[data-provider-status]").textContent'), /测试失败/);
   assert.doesNotMatch(await read(row + '.querySelector("[data-provider-status]").textContent'), /尚未检测|地址可达/);
   assert.ok(fixture.calls.some(call => call.method === 'POST' && call.id === second));
+  fixture.probe.status = 204;
+  await click('.provider-check:popover-open [data-network]');
+  await until(network + '.innerText.includes("地址可达")', '测试后再次检测网络');
+  assert.match(await read(status + '.textContent'), /测试失败/);
   assert.equal(await read(row + '.textContent.includes(' + JSON.stringify(key) + ')'), false);
   await capture?.('providers-desktop-1600');
   await click('.provider-check:popover-open [data-model-result] summary');
@@ -304,4 +323,21 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
   assert.match(await read('document.querySelector("[data-role=worker] summary").textContent'), /需重新选择/);
   assert.equal(await read('document.querySelectorAll("[data-provider-delete]").length'), 1);
   await capture?.('providers-removed-960');
+
+  // Exercise every catalog entry at minimum size without starting a real login.
+  for (const preset of (await apply('/desktop-providers')).native) {
+    await click('[data-add-provider]');
+    await click('.more-providers summary');
+    const entry = '[data-native="' + preset.id + '"]';
+    assert.ok(await read('document.querySelector(' + JSON.stringify(entry) + ')?.checkVisibility()'), preset.id);
+    await click(entry);
+    const fields = await read(`(() => {
+      const form = document.querySelector('form.connection-form'), page = form.closest('.pg');
+      return { key: !!form.querySelector('[data-secret]'), login: !!form.querySelector('[data-oauth]'),
+        models: form.querySelectorAll('.model-directory-row').length, fits: page.scrollWidth <= page.clientWidth };
+    })()`);
+    assert.deepEqual(fields, { key: preset.methods.includes('api_key'), login: preset.methods.includes('oauth'),
+      models: preset.models.length, fits: true }, preset.id);
+    await click('[data-cancel]');
+  }
 }

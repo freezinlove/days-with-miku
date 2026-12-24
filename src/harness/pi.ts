@@ -371,8 +371,8 @@ export class PiSessionFactory implements ExecutionFactory {
       }
       const reply = await runtime.complete(model, { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] },
         { maxTokens: Math.min(model.maxTokens, model.api === 'openai-responses' ? 16 : 8), maxRetries: 0, signal, onResponse: response => { httpStatus = response.status; },
-          // Google's SDK rejects a custom fetch before dispatch. Keep redirect protection for other protocols.
-          fetch: model.api === 'google-generative-ai' || model.api === 'google-vertex' ? undefined
+          // Google's and Bedrock's transports reject custom fetch before dispatch.
+          fetch: model.api === 'google-generative-ai' || model.api === 'google-vertex' || model.api === 'bedrock-converse-stream' ? undefined
             : (input, init) => fetch(input, { ...init, redirect: 'error' }) });
       this.recordResponse(reply);
       if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw Error(reply.errorMessage || '模型测试失败');

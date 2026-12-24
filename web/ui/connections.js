@@ -147,12 +147,16 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     return p.sharedAuth === 'oauth' && !p.hasKey ? '已登录' : p.hasKey || p.authenticated ? '已配置' : '待配置';
   }
 
-  function networkLabel(result) {
-    if (!result) return '尚未检测';
-    if (result.state === 'unavailable') return '地址无法确定';
-    if (result.state === 'unreachable') return '无法连接';
-    if (result.httpStatus >= 400) return '服务有响应 · HTTP ' + result.httpStatus + ' · 未验证模型';
-    return (result.state === 'slow' ? '响应较慢' : '地址可达') + ' · ' + result.ms + ' ms · HTTP ' + result.httpStatus;
+  function networkStatus({ state, httpStatus: code, message }) {
+    if (state === 'unavailable') return { text: '无法确定服务地址' };
+    if (state === 'unreachable') return { text: message, tone: 'failed' };
+    // The probe sends no credentials. A response alone cannot establish model access.
+    if (code >= 500) return { text: '服务暂时异常', tone: 'slow' };
+    if (code === 429) return { text: '服务有响应，请求受限', tone: 'slow' };
+    if (code === 401 || code === 403) return { text: '服务有响应，尚未验证授权' };
+    if (code >= 400) return { text: '服务有响应，尚未验证接口' };
+    if (code >= 300) return { text: '服务地址发生跳转', tone: 'slow' };
+    return state === 'slow' ? { text: '响应较慢', tone: 'slow' } : { text: '服务地址可达', tone: 'ready' };
   }
 
   function checkModel(p) {
@@ -189,13 +193,11 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     cleanup.push(stopPositioning);
     const renderStatus = () => {
       const { network, modelCheck, tested } = p;
-      const model = modelCheck ? (modelCheck.ok ? '测试通过' : '测试失败') + ' · ' + modelCheck.id
-        : tested ? '测试通过 · ' + tested : '';
-      const tone = modelCheck ? modelCheck.ok ? 'ready' : 'failed'
-        : tested ? 'ready' : network && !(network.httpStatus >= 400) ? { reachable: 'ready', slow: 'slow', unreachable: 'failed' }[network.state] ?? '' : '';
-      const text = pending === 'network' || pending === 'model' ? '检测中…'
-        : model || (network ? networkLabel(network) : [credentialsLabel(p), '尚未检测'].filter(Boolean).join(' · '));
-      status.innerHTML = `<span><i class="provider-dot ${pending === 'network' || pending === 'model' ? 'loading' : tone}"></i>${esc(text)}</span>`;
+      const { text, tone = '' } = pending === 'network' || pending === 'model' ? { text: '检测中…', tone: 'loading' }
+        : modelCheck && !modelCheck.ok ? { text: '测试失败 · ' + modelCheck.id, tone: 'failed' }
+        : modelCheck || tested ? { text: '测试通过 · ' + (modelCheck?.id ?? tested), tone: 'ready' }
+        : network ? networkStatus(network) : { text: credentialsLabel(p) + ' · 尚未检测' };
+      status.innerHTML = `<span><i class="provider-dot ${tone}"></i>${esc(text)}</span>`;
     };
     const busyRow = kind => {
       pending = kind;
@@ -205,8 +207,12 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     const networkResult = () => {
       const result = p.network;
       if (!result) return '';
-      if (result.state === 'unreachable' || result.state === 'unavailable') return failure(result);
-      return `<p>${esc(networkLabel(result))}<br>网络检测不验证密钥和模型权限，请用下方的模型测试确认。</p>`;
+      if (result.state === 'unavailable') return `<p>${esc(result.message)}</p>`;
+      if (result.state === 'unreachable') return failure(result);
+      return `<p>${esc(networkStatus(result).text)}</p>
+        <small>网络检测不携带凭据。请用下方的模型测试确认能否调用。</small>
+        <details><summary class="b2 setting-expand">检测详情${icon('back')}</summary>
+          <p>HTTP ${esc(result.httpStatus)} · ${esc(result.ms)} ms</p></details>`;
     };
     const failure = result => `<p class="bad">${result.httpStatus ? 'HTTP ' + result.httpStatus + ' · ' : ''}${esc(result.message)}</p>${details(result)}`;
     const details = result => result.detail
