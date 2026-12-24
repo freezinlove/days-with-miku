@@ -7,6 +7,7 @@ import { createEditTool } from '@earendil-works/pi-coding-agent';
 import { loadConfig } from '../src/config.js';
 import { startServer } from '../src/server.js';
 import { request } from '../src/client.js';
+import { groupSteps } from '../web/ui/task-progress.js';
 import { createStore } from '../web/app/store.js';
 import { updateRunPreview } from '../src/preview.js';
 import { companionTools, contextMessage } from '../src/companion/index.js';
@@ -51,6 +52,35 @@ test('tool use becomes display steps; only successful write/edit calls list chan
   assert.equal(toolDetail({ url: 'https://example.com' }), 'https://example.com');
   assert.deepEqual((await stepsFromMessages([{ role: 'assistant', content: [call('pending', 'write', { path: 'pending.txt', content: 'x' })] }])).changes, []);
   assert.equal(toolDetail(undefined), '');
+});
+
+test('task captions use visible preambles only, preserve IDs and keep grouped references in order', async () => {
+  const read = (id: string) => ({type:'toolCall',name:'read',id,arguments:{path:id+'.csv'}});
+  const done = (id:string) => ({role:'toolResult',toolCallId:id,isError:id==='d'});
+  const {steps} = await stepsFromMessages([
+    {role:'assistant',content:[{type:'thinking',thinking:'private'}, {type:'text',text:'先检查 `a.csv`。'},read('a'),read('b')]},
+    done('b'),done('a'),
+    {role:'assistant',content:[{type:'text',text:'检查另一个文件。token=hidden'},read('c'),read('d'),read('e')]},
+    done('c'),done('d'),done('e'),
+    {role:'assistant',content:[{type:'text',text:'最终结果'}]},
+  ]);
+  assert.equal(steps[0]?.caption,'先检查 `a.csv`。');
+  assert.equal(steps[1]?.caption,undefined);
+  assert.doesNotMatch(JSON.stringify(steps), /private|hidden|最终结果/);
+  assert.deepEqual(groupSteps(steps,[]).map(block=>block.map(s=>s.index)), [[0,1],[2],[3],[4]]);
+});
+
+test('parallel output remains scoped to each call and is not duplicated on history refresh', () => {
+  const start = {type:'tool-start',name:'bash',runId:'r',callId:'a',caption:'检查两份数据。'};
+  let preview = updateRunPreview(undefined,start);
+  preview = updateRunPreview(preview,{...start,callId:'b',caption:undefined});
+  preview = updateRunPreview(preview,{type:'tool-update',runId:'r',callId:'a',text:'x'.repeat(15000)});
+  assert.equal(preview?.calls?.[0]?.output?.length,12000);
+  assert.equal(preview?.calls?.[1]?.output,undefined);
+  assert.equal(groupSteps([{tool:'bash',callId:'a',detail:'one'}],preview!.calls!).length,2);
+  preview = updateRunPreview(preview,{type:'tool-end',runId:'r',callId:'b',name:'bash'});
+  assert.deepEqual(preview?.calls?.map(s=>s.callId),['a']);
+  assert.equal(preview?.caption,start.caption);
 });
 
 test('a write preview agrees with Pi for simultaneous edits and falls back to evidence on divergence', async t => {

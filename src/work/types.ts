@@ -128,6 +128,8 @@ export interface WorkEvent {
   after?: number;
   name?: string;
   progress?: string;
+  callId?: string;
+  caption?: string;
   /** Tool argument summary for display (path, command…). */
   detail?: string;
   isError?: boolean;

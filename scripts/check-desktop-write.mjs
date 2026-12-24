@@ -17,6 +17,50 @@ function answer(response, value, sequence) {
   response.end('data: [DONE]\n\n');
 }
 
+// Exercise the real task renderer at a narrow width without a model request.
+async function checkTaskProgress(read) {
+  const result = await read(`(async () => {
+    const { taskPanel, rowHtml } = await import('./ui/tasks.js');
+    const panel = document.createElement('section');
+    panel.style.cssText = 'position:fixed;display:flex;flex-direction:column;width:330px;height:270px;inset:0';
+    document.body.append(panel);
+    const task = {id:'job', sessionId:'work', runId:'one', title:'测试', run:{status:'running',startedAt:new Date().toISOString()}};
+    const history = ['a','b','c'].map(id => ({tool:'read',detail:id+'.csv',callId:id,isError:false}));
+    history[0].caption = '检查三份表格';
+    history.push({tool:'bash',detail:'test',isError:true,output:'检查失败'});
+    const preview = {caption:'正在检查输出',calls:[{tool:'bash',detail:'node check',callId:'live',output:'start'}]};
+    let notify, quoted;
+    const store = {task:()=>task,state:{},preview:()=>preview,subscribe:fn=>{notify=type=>fn(null,[{sessionId:'work',runId:'one',type}]);return ()=>{}}};
+    const chat = {context:()=>quoted,onContextChange:()=>()=>{},reference:ref=>{quoted=ref},focus(){}};
+    const dispose = taskPanel({store,chat,api:async()=>({steps:history,changes:[]})}).render(panel,{id:'job'},{});
+    const frame = () => new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const pick = s=>panel.querySelector(s);
+    try {
+      await frame();
+      const wb = pick('.wb');
+      const caption = rowHtml(task,preview).includes(preview.caption);
+      pick('.step-group summary').click();
+      pick('[data-quote="1"]').click();
+      pick('.now summary').click();
+      notify('status');
+      const retained = pick('.step-group').open && !pick('.now details').open && !!pick('.st.quoted');
+      pick('.now summary').click();
+      wb.scrollTop = 0;
+      await frame();
+      for(let i=0;i<100;i++) {preview.calls[0].output='line '+i;notify('tool-update')}
+      await frame();
+      const paused = wb.scrollTop === 0 && !pick('.steps-latest').hidden;
+      const stream = pick('[data-stream]').textContent;
+      pick('.steps-latest').click();
+      const bottom = wb.scrollHeight - wb.scrollTop - wb.clientHeight < 3;
+      preview.calls = []; preview.activity = '正在重试 1/3'; notify('status');
+      return {caption, step:quoted.step, retained, paused, stream, bottom, retry:pick('.step-state').textContent, error:pick('.step-error').textContent,
+        fits:wb.scrollWidth <= wb.clientWidth + 1};
+    } finally { dispose(); panel.remove(); }
+  })()`);
+  assert.deepEqual(result,{caption:true,step:1,retained:true,paused:true,stream:'line 99',bottom:true,retry:'正在重试 1/3',error:'检查失败',fits:true});
+}
+
 export async function checkDesktopWrite(window, profile, capture) {
   const dir = process.env.MIKU_HOME, page = window.webContents;
   const read = expression => page.executeJavaScript(expression);
@@ -250,6 +294,7 @@ export async function checkDesktopWrite(window, profile, capture) {
     await until(() => read("getComputedStyle(document.querySelector('#ws')).opacity==='1' && mikuCheck.scene().camera.arrived"), '方案面板淡入完成');
     await capture('corrected-plan');
     await click('#ws [data-nav=close]');
+    await checkTaskProgress(read);
     await send(first);
     await until(() => existsSync(file) && readFileSync(file, 'utf8') === 'first', 'first written to disk');
     const before = await request(dir, '/snapshot');

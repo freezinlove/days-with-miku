@@ -2,7 +2,7 @@
 // Display truncation here never reaches model inputs.
 import { createEditTool } from '@earendil-works/pi-coding-agent';
 
-export interface ToolStep { tool: string; detail: string; isError?: boolean; output?: string; }
+export interface ToolStep { callId?: string; caption?: string; tool: string; detail: string; isError?: boolean; output?: string; }
 export interface FileChange { path: string; kind: 'write' | 'edit'; edits?: { oldText: string; newText: string }[]; content?: string; diff?: string; }
 export interface SessionSteps { steps: ToolStep[]; changes: FileChange[]; }
 
@@ -31,6 +31,20 @@ export function toolDetail(args: unknown): string {
 }
 
 interface Part { type: string; id?: string; name?: string; arguments?: Record<string, unknown>; text?: string; }
+// A visible preamble belongs to the first call, not to every parallel sibling.
+export function taskCaption(parts: Part[], callId: string | undefined) {
+  const first = parts.findIndex(part => part.type === 'toolCall');
+  if (first < 1 || parts[first]?.id !== callId) return;
+  const text = parts.slice(0, first).filter(part => part.type === 'text').map(part => part.text).join('\n').trim();
+  if (!text || text.includes('```')) return;
+  return clip(taskDisplayText(text), 1200);
+}
+
+export function taskDisplayText(text: string) {
+  return text.replace(/(Bearer\s+|(?:api[-_ ]?key|password|token|secret|密码|密钥|令牌)["']?\s*[:=：]\s*["']?)[^\s"',;]+/gi, '$1[已隐藏]')
+    .replace(/\b(?:sk-|ghp_|github_pat_)[\w-]{12,}/g, '[已隐藏]');
+}
+
 interface Message { role: string; content?: unknown; toolCallId?: string; isError?: boolean; details?: { diff?: unknown }; }
 type Edit = { oldText: string; newText: string };
 
@@ -59,7 +73,10 @@ export async function stepsFromMessages(messages: Message[], resultPath: (path: 
       for (const part of message.content as Part[]) {
         if (part.type !== 'toolCall' || !part.name) continue;
         const args = part.arguments ?? {};
-        const step: ToolStep = { tool: part.name, detail: toolDetail(args) };
+        const step: ToolStep = { tool: part.name, detail: taskDisplayText(toolDetail(args)) };
+        if (part.id) step.callId = part.id;
+        const caption = taskCaption(message.content, part.id);
+        if (caption) step.caption = caption;
         steps.push(step);
         if (part.id) byCall.set(part.id, step);
         const path = typeof args.path === 'string' ? args.path : undefined;
@@ -76,7 +93,11 @@ export async function stepsFromMessages(messages: Message[], resultPath: (path: 
       const text = Array.isArray(message.content) ? (message.content as Part[]).filter(part => part.type === 'text').map(part => part.text ?? '').join('\n') : '';
       step.isError = Boolean(message.isError);
       if (step.tool === 'edit' && typeof message.details?.diff === 'string') editDiffs.set(step, message.details.diff);
-      if (text) step.output = clip(text, 2000);
+      if (text) {
+        const tail = step.tool === 'bash' || step.tool === 'powershell';
+        const safe = taskDisplayText(text);
+        step.output = tail && safe.length > 2000 ? '…' + safe.slice(-1999) : clip(safe, 2000);
+      }
     }
   }
   // Only a matching successful tool result confirms a change. A later edit of a written file updates its content.

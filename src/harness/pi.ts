@@ -9,14 +9,14 @@ import {
 import type { TSchema } from 'typebox';
 import { PersonalNotes } from '../companion/index.js';
 import type { AppConfig } from '../config.js';
-import { readApiKey, redactError } from '../config.js';
+import { modelRedactor, readApiKey, redactError } from '../config.js';
 import type { ChatEntry, ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, ModelPreset, ModelUsage } from './index.js';
 import { piCredentials, piNative, webAccessExtension, webAccessId } from './native.js';
 import { configurePiDirectory } from './resources.js';
 import { cloudCredentials, configureModel, presetDirectory, registerConnections, restoreSelections } from './models.js';
 import { cloudEnvironment, bookPath, connectionKey, modelRemoved, readBook, requireActiveModel, type ConnectionCandidate } from '../model-connections.js';
 import { getSupportedThinkingLevels, clampThinkingLevel, type AssistantMessage, type ModelThinkingLevel, type Usage } from '@earendil-works/pi-ai';
-import { progressLine, stepsFromMessages, toolDetail } from './steps.js';
+import { progressLine, stepsFromMessages, taskCaption, taskDisplayText, toolDetail } from './steps.js';
 import { readSession } from './history.js';
 import { knownTokens } from './usage.js';
 import { compressImages, media } from './media.js';
@@ -752,6 +752,7 @@ export class PiSessionFactory implements ExecutionFactory {
         onError: error => notice(`扩展错误：${error.error}`, 'error'),
       });
     } catch (error) { await dispose(); throw error; }
+    const worker = options.tools?.some(tool => tool.name === 'work_deliver');
     const toolText = (result: unknown) => {
       const content = (result as { content?: unknown } | null)?.content;
       if (!Array.isArray(content)) return '';
@@ -841,11 +842,15 @@ export class PiSessionFactory implements ExecutionFactory {
             ? native.resolveToolPath(event.args.path, options.cwd) : undefined;
           // Use only visible text in the same assistant message as this tool call.
           const parts = lastAssistant?.content;
-          const progress = (options.ownTime || options.tools?.some(tool => tool.name === 'work_deliver')) &&
+          const progress = (options.ownTime || worker) &&
             parts?.some(part => part.type === 'toolCall' && part.id === event.toolCallId)
             ? progressLine(parts.filter(part => part.type === 'text').map(part => part.text).join('\n')) : undefined;
+          const caption = worker && parts && taskCaption(parts, event.toolCallId);
+          const detail = ownPath ?? toolDetail(event.args);
+          const redact = worker && modelRedactor(this.config, this.apiKey);
           emit({ type: 'tool-start', name: event.toolName, ...(progress && { progress }),
-            detail: ownPath ?? toolDetail(event.args), ...(options.ownTime && { callId: event.toolCallId }) });
+            ...(caption && redact && { caption: redact(caption) }),
+            detail: redact ? redact(taskDisplayText(detail)) : detail, ...((worker || options.ownTime) && { callId: event.toolCallId }) });
         }
         else {
           const skillPath = skillReads.get(event.toolCallId);
@@ -854,11 +859,13 @@ export class PiSessionFactory implements ExecutionFactory {
           const text = toolText(event.result);
           const writtenPath = writes.get(event.toolCallId);
           writes.delete(event.toolCallId);
-          emit({ type: 'tool-end', name: event.toolName, text, ...(!event.isError && writtenPath && { writtenPath }), isError: event.isError, ...(options.ownTime && { callId: event.toolCallId }) });
+          emit({ type: 'tool-end', name: event.toolName, text, ...(!event.isError && writtenPath && { writtenPath }), isError: event.isError, ...((worker || options.ownTime) && { callId: event.toolCallId }) });
           if (event.isError) notice(`${event.toolName}：${text}`, 'error');
         }
       } else if (event.type === 'tool_execution_update') {
-        emit({ type: 'tool-update', name: event.toolName, text: toolText(event.partialResult) });
+        const text = toolText(event.partialResult);
+        emit({ type: 'tool-update', name: event.toolName, text: worker ? taskDisplayText(text) : text,
+          ...(worker && { callId: event.toolCallId }) });
       } else if (event.type === 'auto_retry_start') {
         emit({ type: 'status', text: `模型请求重试 ${event.attempt}/${event.maxAttempts}，等待 ${Math.ceil(event.delayMs / 1000)} 秒` });
         notice(event.errorMessage, 'warning');
@@ -1093,13 +1100,20 @@ export class PiSessionFactory implements ExecutionFactory {
     const cwd = manager.getHeader()?.cwd;
     const entries = options?.range ? turnEntries(manager, options.range) : manager.getEntries();
     const messages = entries.flatMap(entry => entry.type === 'message' ? [entry.message as Parameters<typeof stepsFromMessages>[0][number]] : []);
-    if (!cwd) return stepsFromMessages(messages);
     const { resolveToolPath } = await piNative();
-    return stepsFromMessages(messages, rawPath => {
+    const trace = await stepsFromMessages(messages, rawPath => {
+      if (!cwd) return rawPath;
       const file = resolveToolPath(rawPath, cwd);
       const local = relative(cwd, file);
       const outside = local === '..' || local.startsWith('..' + sep) || isAbsolute(local);
       return (outside ? file : local).split(sep).join('/');
     });
+    const redact = modelRedactor(this.config, this.apiKey);
+    for (const step of trace.steps) {
+      if (step.caption) step.caption = redact(step.caption);
+      step.detail = redact(step.detail);
+      if (step.output) step.output = redact(step.output);
+    }
+    return trace;
   }
 }

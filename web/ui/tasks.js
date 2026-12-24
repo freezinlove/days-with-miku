@@ -4,11 +4,10 @@ import { escapeHtml as esc, markdown } from './markdown.js';
 import { chatFilePath, documentMarkdown, resolveHere } from './chat.js';
 import { showResult } from './results.js';
 import { changesHtml, expandWrittenFile, fileTab, openTaskResult, resultHeader } from './result-tabs.js';
+import { operation, taskProgress } from './task-progress.js';
 import { header, icon, rerender } from './panel.js';
 
 const live = new Set(['queued', 'running']);
-const verbs = { read: '读取', write: '写入', edit: '修改', bash: '运行', powershell: '运行', grep: '搜索', find: '查找', ls: '列出' };
-const stepIcon = { read: 'file', write: 'edit', edit: 'edit', bash: 'term', powershell: 'term', grep: 'search', find: 'search', ls: 'folder' };
 const taskDate = ({run}) => new Date(run.endedAt || run.startedAt || run.queuedAt);
 const pad = n => String(n).padStart(2,'0');
 function timeHtml(at, status, now) {
@@ -21,9 +20,11 @@ function timeHtml(at, status, now) {
 }
 export function rowHtml(task, preview, at = taskDate(task), now = new Date()) {
   const status = task.run.status, running = live.has(status);
+  const current = preview?.calls?.at(-1);
+  const tool = current?.tool ?? (preview?.calls ? undefined : preview?.tool);
   const si = running ? '<span class="si"><span class="spin"></span></span>'
     : status === 'returned' ? `<span class="si">${icon('check')}</span>` : `<span class="si stopped">${icon('stop')}</span>`;
-  const detail = task.run.stopError && running ? '停止失败' : running ? (task.run.stopRequested ? '正在停止…' : status === 'queued' ? '排队中' : preview?.tool ? `${verbs[preview.tool] || preview.tool} ${preview.toolDetail || ''}` : '在想')
+  const detail = task.run.stopError && running ? '停止失败' : running ? (task.run.stopRequested ? '正在停止…' : status === 'queued' ? '排队中' : preview?.caption || preview?.activity || (tool ? operation(tool, current?.detail ?? preview.toolDetail) : '思考中…'))
     : status === 'returned' ? '已返回' : status === 'failed' ? '未能完成' : status === 'stopped' ? '已停止' : '已中断';
   return `<button class="li ${running ? '' : 'done'}" data-task="${esc(task.id)}">${si}<div><div class="nm">${esc(task.title)}</div><div class="mt">${esc(detail.trim())}</div></div>${timeHtml(at,status,now)}</button>`;
 }
@@ -54,7 +55,7 @@ export function tasksPanel({ store }) {
       };
       const refresh = () => rerender(el, draw);
       const stop = store.subscribe((_state, events) => {
-        if (events.some(e => e.type === 'snapshot' || e.task || e.type === 'tool-start' || e.type === 'tool-end')) refresh();
+        if (events.some(e => e.type === 'snapshot' || e.task || e.type === 'tool-start' || e.type === 'tool-end' || e.type === 'status')) refresh();
       });
       const timer = setInterval(refresh, 30_000);
       return () => { stop(); clearInterval(timer); el.onclick = null; };
@@ -74,7 +75,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
       el.replaceChildren(surface);
       let active, deliveryRunId, initialized = false, changesVisible = Boolean(params.changes);
       let steps = { steps: [], changes: [] }, loaded = false, mode = null, closed = false, request = 0;
-      let detachResult, displayedRun, stoppingRun, runningHeader, rows = [];
+      let detachResult, displayedRun, stoppingRun, runningHeader, progress, outputFrame;
       // A running task may finish on screen without the user opening its files.
       let requested = true;
       const tabSize = new ResizeObserver(() => {
@@ -116,13 +117,6 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
           }
         }
       };
-      function stepRow(step, i, now) {
-        const verb = verbs[step.tool] || step.tool;
-        return `<div class="st ${now ? 'now' : ''}"><span class="k">${now ? '<span class="spin"></span>' : icon(stepIcon[step.tool] || 'term')}</span>
-          <span class="lb"><b>${esc(verb)}</b> <span>${esc(step.detail)}</span>${step.isError ? ' · 出错' : ''}</span>
-          ${now ? '' : `<button class="ib txt q" data-quote="${i}">${icon('quote')}引用</button>`}
-          ${step.output && (step.isError || step.tool === 'bash' || step.tool === 'powershell') ? `<div class="out">${esc(step.output.split('\n').slice(-6).join('\n'))}</div>` : ''}</div>`;
-      }
       function draw() {
         const task = currentTask();
         if (!task) { surface.innerHTML = header({ title: '任务', back: true }) + '<div class="wb"><div class="empty">找不到这件任务</div></div>'; return; }
@@ -134,34 +128,22 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
           const preview = store.preview(task.runId);
           if (task.run.stopError) stoppingRun = undefined;
           const stopping = task.run.stopRequested || stoppingRun === task.runId;
-          const top = header({ title: task.title, back: true, spin: true, sub: stopping ? '正在停止…' : task.run.stopError ? esc('停止失败：' + task.run.stopError) : '',
+          const top = header({ title: task.title, back: true, sub: task.run.stopError ? esc('停止失败：' + task.run.stopError) : '',
             right: `<button class="ib txt stop" data-stop="${esc(task.runId)}">${icon('stop')}${stopping ? '强制停止' : '停下'}</button>` });
-          if (mode !== 'running' || !surface.querySelector('.steps')) {
-            surface.innerHTML = top + '<div class="wb"><div class="steps"></div></div>';
-            rows = [];
+          if (mode !== 'running' || displayedRun !== task.runId || !surface.querySelector('.steps')) {
+            surface.innerHTML = top + '<div class="wb"></div>';
+            progress = taskProgress(surface.querySelector('.wb'), el);
           } else if (top !== runningHeader) surface.querySelector('.wh').outerHTML = top;
+          if (top !== runningHeader || mode !== 'running') surface.querySelector('.wh .tb b').title = task.title;
           runningHeader = top;
           displayedRun = task.runId;
-          const wb = surface.querySelector('.wb'), list = wb.querySelector('.steps');
-          const atEnd = wb.scrollHeight - wb.scrollTop - wb.clientHeight < 40;
-          const next = steps.steps.map((step, i) => stepRow(step, i));
-          if (preview?.tool) next.push(stepRow({ tool: preview.tool, detail: preview.toolDetail || '' }, next.length, true));
-          if (!stopping && status === 'queued') next.push('<p class="stopped-note">排队中，前面的工作做完就开始。</p>');
-          next.forEach((html,i) => {
-            if (rows[i] === html) return;
-            if (list.children[i]) list.children[i].outerHTML = html;
-            else list.insertAdjacentHTML('beforeend', html);
-          });
-          while (list.childElementCount > next.length) list.lastElementChild.remove();
-          rows = next;
+          progress.draw(steps.steps, preview, stopping ? '正在停止…' : status === 'queued' ? '排队中，前面的工作做完就开始。' : '');
           syncReference();
-          const selection = getSelection();
-          if (atEnd && !el.querySelector('.quote, .pop') && (selection.isCollapsed || !wb.contains(selection.anchorNode)))
-            wb.scrollTop = wb.scrollHeight;
           mode = 'running'; return;
         }
         if (mode === 'result' && displayedRun === task.runId && el.querySelector('[data-result]')) return;
         displayedRun = task.runId;
+        progress = undefined;
         mode = 'result';
         remember();
         if (!loaded) {
@@ -315,8 +297,14 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
       fetchSteps();
       const stop = store.subscribe((_state, events) => {
         const task = currentTask();
+        if (progress && !outputFrame && events.some(e => e.type === 'tool-update' && e.runId === task?.runId)) {
+          outputFrame = requestAnimationFrame(() => {
+            outputFrame = undefined;
+            if (displayedRun === task.runId) progress?.stream(store.preview(task.runId));
+          });
+        }
         const relevant = events.filter(e => e.type === 'snapshot' || (e.sessionId === task?.sessionId &&
-          ['task','run','tool-start','tool-end'].includes(e.type)));
+          ['task','run','tool-start','tool-end','status'].includes(e.type)));
         if (!relevant.length) return;
         const changed = displayedRun !== task?.runId || relevant.some(e => e.type === 'snapshot' || e.type === 'tool-end');
         const finished = task && !live.has(task.run.status);
@@ -332,9 +320,9 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
         const ended = finished && (updatedFile || mode === 'running' || displayedRun !== task.runId);
         if (ended) { remember(); mode = null; loaded = false; draw(); }
         if (ended || changed) void fetchSteps();
-        if (task && (!finished || mode === 'running')) draw();
+        if (task && (!finished || mode === 'running') && !relevant.every(e => e.type === 'tool-end')) draw();
       });
-      return () => { closed = true; delete params.openDelivery; remember(); stopContext(); stop(); el.onclick = el.onmouseup = null; CSS.highlights?.delete('miku-quote'); };
+      return () => { closed = true; cancelAnimationFrame(outputFrame); delete params.openDelivery; remember(); stopContext(); stop(); el.onclick = el.onmouseup = null; CSS.highlights?.delete('miku-quote'); };
     },
   };
 }
@@ -347,7 +335,7 @@ function quoteSelection(el,prepare) {
     if (event.target.closest?.('.pop') || el.querySelector('.cm.quote')) return;
     const selection = getSelection(), text = selection.toString().trim();
     el.querySelector('.pop')?.remove();
-    const source = selection.anchorNode?.parentElement?.closest('.doc, pre, .out, .result-table');
+    const source = selection.anchorNode?.parentElement?.closest('.doc, pre, .out, .step-caption, .step-error, .result-table');
     if (!text || !source || !el.contains(source)) return;
     const onAdd = prepare(text,source);
     const range = selection.getRangeAt(0).cloneRange();

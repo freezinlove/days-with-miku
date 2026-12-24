@@ -4,6 +4,8 @@ export interface RunPreview {
   text: string;
   after?: number;
   progress?: string;
+  caption?: string;
+  calls?: { callId: string; tool: string; detail: string; caption?: string; output?: string }[];
   stepSeq?: number;
   tool?: string;
   toolDetail?: string;
@@ -18,7 +20,7 @@ export interface RunPreview {
 
 // Both the backend snapshot and client cache use this pure projection.
 export function updateRunPreview(current: RunPreview | undefined, event: {
-  type: string; runId?: string; progress?: string; seq?: number; text?: string; name?: string; detail?: string; isError?: boolean; after?: number;
+  type: string; runId?: string; callId?: string; caption?: string; progress?: string; seq?: number; text?: string; name?: string; detail?: string; isError?: boolean; after?: number;
 }): RunPreview | undefined {
   if (!event.runId || !['text', 'text-end', 'next-reply', 'tool-start', 'tool-update', 'tool-end', 'status'].includes(event.type)) return current;
   const preview: RunPreview = current ? { ...current } : { runId: event.runId, text: '' };
@@ -33,6 +35,18 @@ export function updateRunPreview(current: RunPreview | undefined, event: {
   } else if (event.type === 'status') preview.activity = event.text;
   else {
     preview.outputName = event.name;
+    if (event.caption) preview.caption = event.caption;
+    if (event.callId) {
+      const calls = preview.calls ?? [];
+      const index = calls.findIndex(call => call.callId === event.callId);
+      if (event.type === 'tool-start' && index < 0) {
+        preview.calls = [...calls, { callId:event.callId, tool:event.name ?? '', detail:event.detail ?? '', caption:event.caption }];
+      } else if (index >= 0 && event.type === 'tool-end') {
+        preview.calls = calls.filter((_, i) => i !== index);
+      } else if (index >= 0 && event.type === 'tool-update') {
+        preview.calls = calls.map((call, i) => i === index ? { ...call, output:event.text?.slice(-12000) } : call);
+      }
+    }
     if (event.type === 'tool-start') {
       // Once a run has a caption, only another caption changes its display priority.
       if (event.progress || !preview.progress) {

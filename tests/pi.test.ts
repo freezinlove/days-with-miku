@@ -32,6 +32,9 @@ test('worker progress reaches the live event and snapshot, then clears before th
     const task = work.delegate('测试','查看曲目',f.cwd);
     await work.wait(task.sessionId);
     assert.deepEqual(observed,[[preamble,preamble,true]]);
+    const step = (await work.taskSteps(task.id)).steps[0]!;
+    assert.equal(step.caption,preamble);
+    assert.ok(step.callId);
     assert.equal(work.getRun(task.runId).result,'最终报告');
     assert.ok(!work.snapshot().previews.some(p=>p.runId === task.runId));
   } finally { await work.close(); await f.close(); }

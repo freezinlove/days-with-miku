@@ -122,11 +122,18 @@ export function rememberModelKeys(dir: string, keys: string[]) {
 }
 
 export function redactError(error: unknown, config: AppConfig, activeKey?: string): string {
-  let text = error instanceof Error ? error.message : String(error);
+  return modelRedactor(config, activeKey)(error instanceof Error ? error.message : String(error));
+}
+
+// Read credentials once when projecting a whole task history.
+export function modelRedactor(config: AppConfig, activeKey?: string) {
   let key: string | undefined;
   try { key = readApiKey(config); } catch { /* A missing/unreadable credential must not mask the original error. */ }
-  for (const secret of [key, activeKey, ...(connectionKeys.get(config.dataDir) ?? [])]) if (secret) text = text.split(secret).join('[redacted]');
-  return text.replace(/(Bearer\s+)\S+/gi, '$1[redacted]');
+  const keys = new Set([key, activeKey, ...(connectionKeys.get(config.dataDir) ?? [])]);
+  return (text: string) => {
+    for (const secret of keys) if (secret) text = text.split(secret).join('[redacted]');
+    return text.replace(/(Bearer\s+)\S+/gi, '$1[redacted]');
+  };
 }
 
 export function saveSkillWriteApproval(dataDir: string, writeApproval: boolean): void {
