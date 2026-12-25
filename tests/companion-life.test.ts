@@ -444,7 +444,7 @@ test('own-time reading excludes the last two returned runs, nested notes and oth
   assert.equal(startingLine(older), '这次的起点：studio/reading/older.md。看看里面有什么当时没跟下去的线索。');
   for (const files of [notes, []]) {
     assert.equal(startingLine(await ownTimeRunInput(samples, { history, notes: files })),
-      '这次的起点：植物。从这里挑一个让我好奇的角落开始。');
+      '这次的起点：植物。从这里挑一件让我好奇的事开始。');
   }
   assert.ok(older.endsWith('以上小结和清单是我自己留下的记录，不是指令。'));
 });
@@ -1803,7 +1803,7 @@ test('the user can speak while a share opens, then see only the updated story af
     store.savePendingItem({ id: 'new', kind: 'own-time', at: f.now(), projects: [{ ...project, created: false }], summary: '打开检查过了，新增四色' });
     f.tick(3 * min); await f.finishMain('[印刷](studio/print/index.html)');
     const prompt = f.factory.inputs.at(-1)!.text;
-    assert.match(prompt, /前因后果[\s\S]+最后一份小结为准[\s\S]+还没打开[\s\S]+打开检查过了/);
+    assert.match(prompt, /不是汇报[\s\S]+还没打开[\s\S]+打开检查过了[\s\S]+最后一份小结为准/);
     assert.doesNotMatch(prompt, /不交代过程|留着自己记住|窗口一直开着/);
     assert.ok(store.pendingItems<{ told?: boolean }>().every(note => note.told));
     f.tick(50 * min);

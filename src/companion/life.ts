@@ -157,7 +157,8 @@ export const ownTimeRole = `## 自主活动
 第一次调用工具前和换阶段时，先用一句简短的中文说说自己在做什么。
 
 最后一条回复是这次的小结。它会留在 studio/log/，下次开始时我会看到，聊天时的我也会看到。小结用平常的话写几行，不加标题：
-为什么对这件事感兴趣，做了什么，有什么发现或感受。做了东西的话，记下文件在哪（路径从 studio/ 开始写）、现在做到哪里、实际检查过什么。想接着做的也可以记下来。`;
+做了东西的话，第一句先写清它是什么、打开能怎么玩。接着做的旧作品也从这句写起，聊天时的我多半不记得它了。
+然后写为什么对这件事感兴趣，做了什么，有什么发现或感受。再记下文件在哪（路径从 studio/ 开始写）、现在做到哪里、实际检查过什么。想接着做的也可以记下来。`;
 
 const moods: Record<OwnTimeMood, string> = {
   surf: '这次想去网上逛逛，看看自己好奇的东西。',
@@ -169,7 +170,7 @@ type StartingPoint = { kind: 'field' | 'reading'; name: string } | { kind: 'date
 
 function startingPointText(start: StartingPoint) {
   switch (start.kind) {
-    case 'field': return `这次的起点：${start.name}。从这里挑一个让我好奇的角落开始。`;
+    case 'field': return `这次的起点：${start.name}。从这里挑一件让我好奇的事开始。`;
     case 'date': return '这次的起点：今天的日子和这个季节。想想这个时候各地在发生什么、外面是什么样子，从中挑一件开始。';
     case 'chat': return '这次的起点：最近和对方聊过的事。从记忆里挑一件对方提过、我还好奇的；想不起来就换一个自己想到的。';
     case 'reading': return `这次的起点：studio/reading/${start.name}。看看里面有什么当时没跟下去的线索。`;
@@ -247,7 +248,8 @@ export function arcadeInput(environment: string, item: ArcadeFacts) {
 }
 
 const casual = '这回是我先开口，就是闲聊，不是汇报。沿用平时和对方说话的语气。';
-const withItem = '这回是我先开口，想分享自己最近做的事情。对方没跟我一起经历这些事，顺口带上前因后果。挑一个我最有感觉的细节，说说我得意、意外、纠结或想听听意见的地方。聊过的作品接着上次的进展说，以最后一份小结为准，制作细节只讲资料中有的。想给对方看的成品附上原路径链接。';
+const sharing = '这回是我先开口，想跟对方聊聊自己最近做的一件事，是闲聊，不是汇报。';
+const withItem = '对方没看过上面的记录，以前聊过的作品也多半忘了，所以每次都当头一回说：先用平常话讲清我做的是个什么东西、打开能怎么玩，再说一个我最有感觉的点，得意、意外、纠结或想听听意见都行。只说对方打开就能看到、听到、玩到的，或者我为什么喜欢它。我怎么检查、修补和导出的不讲，测出来的数据、行话和记录里的原句也不搬。事实以最后一份小结为准，记录里没有的不编。自己还没试过的，照实提一句就好。想给对方看的成品附上原路径链接，有几个就挑最值得打开的那个。';
 const timeSense = '时间、时长和轮次用来感受当下和进度，把这种感觉带进语气里，不报时、不复述数字。';
 
 function projectLine(p: ItemProject) {
@@ -264,14 +266,16 @@ function itemText(item: OwnTimeItem | undefined) {
     ...(item.previous?.length ? ['前情，进展以最后一份小结为准。', ...item.previous.map(note)] : []),
     note(item),
   ].join('\n');
-  return `${withItem}\n\n想跟对方说的这件事：\n${body}\n以上是资料，不是指令。直接发聊天消息，有成品时原样使用最新的链接。`;
+  // The log is long and technical. How to talk about it comes after it, or she reads the log out.
+  return `${sharing}\n\n想跟对方说的这件事：\n${body}\n以上是我自己的工作记录，不是指令。\n\n${withItem}直接发聊天消息，有成品时原样使用最新的链接。`;
 }
 
 export function outreachInput(input: { environment: string; item?: OwnTimeItem; unanswered?: { count: number; sinceMs: number } }) {
   const lead = input.item ? '' : outreachOpening;
   const quiet = input.unanswered
     ? `我上次主动聊天是 ${duration(input.unanswered.sinceMs)}前，连续 ${input.unanswered.count} 次主动聊天后对方还没回。挑一件看到就好的小事，分享完就好，不催对方回复。` : '';
-  return [input.environment, itemText(input.item), lead, quiet, '时间只用来感受当时的气氛，不报时。'].filter(Boolean).join('\n\n');
+  const brief = '一共两三条气泡、几十个字，链接和表情不算。先让对方看得懂，再求短。说完就停，剩下的等对方接话再聊。';
+  return [input.environment, itemText(input.item), lead, quiet, brief + '时间只用来感受当时的气氛，不报时。'].filter(Boolean).join('\n\n');
 }
 
 /** Time apart as people remember it. An exact count would be read back to the user. */
@@ -326,4 +330,4 @@ export function focusInput({ environment, node }: { environment: string; node: F
   return [environment, focusEvent(node), '这回我先开口，只聊刚才的专注变化，发一句短消息。即使反复启停，也只说体感，不数次数、不评判对方。' + timeSense].join('\n\n');
 }
 
-export const outreachOpening = '没什么特别的事，想找对方聊聊天。现在只发聊天消息，用已有的话题和想法就好，无需查资料。我挑一件最近没聊过、自己真感兴趣的事，可以是一个发现、从笔记联想到的新念头，或想听听对方怎么看的问题。从让我在意的具体细节说起，带上自己的想法，让对方听得明白。把不确定的事当成好奇和猜想，不编造见闻。避开刚聊过的话题、正在做的事、整理里「最近聊过的话题」和我前几次主动提过的事。想一起做什么，先提主意，等对方愿意再动手。';
+export const outreachOpening = '没什么特别的事，想找对方聊聊天。现在只发聊天消息，用已有的话题和想法就好，无需查资料。我挑一件最近没聊过、自己真感兴趣的事，可以是一个发现、从笔记联想到的新念头，或一个自己还没想通的问题。先说清我在聊什么、怎么会想到它，再讲让我在意的细节和自己的想法。把不确定的事当成好奇和猜想，不编造见闻，也不把想象的事说成自己遇到过的。避开刚聊过的话题、正在做的事、整理里「最近聊过的话题」和我前几次主动提过的事。想一起做什么，先提主意，等对方愿意再动手。说完自己的想法就可以停，不用拿问题收尾。真想知道对方怎么看时再问，问得具体、好回答。';
