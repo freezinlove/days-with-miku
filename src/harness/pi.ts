@@ -7,7 +7,7 @@ import {
   loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition, type ExtensionAPI, type ExtensionFactory, type InlineExtension,
 } from '@earendil-works/pi-coding-agent';
 import type { TSchema } from 'typebox';
-import { PersonalNotes } from '../companion/index.js';
+import { noteLimits, noteSize, PersonalNotes } from '../companion/index.js';
 import type { AppConfig } from '../config.js';
 import { modelRedactor, readApiKey, redactError } from '../config.js';
 import type { ChatEntry, ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, ModelPreset, ModelUsage } from './index.js';
@@ -84,8 +84,6 @@ function readOnlyNotes(cwd: string, dataDir: string, pathFor: (path: string, cwd
 function memoryFileTools(cwd: string, current: () => OpenOptions['aboutYou']) {
   const save = async (path: string, content: string) => {
     const file = relative(cwd, path);
-    if ((file === 'self.md' || file === 'about-you.md') && Array.from(content).length > 1500)
-      throw new Error(file + ' 超过 1500 字了，先删掉过时的再写。');
     if (file === 'about-you.md') {
       const note = current();
       if (note) {
@@ -101,7 +99,15 @@ function memoryFileTools(cwd: string, current: () => OpenOptions['aboutYou']) {
     createWriteToolDefinition(cwd, { operations: { mkdir: async path => { await mkdir(path, { recursive: true }); }, writeFile: save } }),
   ];
   // Overriding the operations must not activate a file tool disabled in Pi's settings.
-  return definitions.map(definition => ({ ...definition, defaultActive: false } as ToolDefinition));
+  return definitions.map(definition => ({ ...definition, defaultActive: false,
+    execute: async (...args: Parameters<ToolDefinition['execute']>) => {
+      const result = await (definition as unknown as ToolDefinition).execute(...args);
+      // The review guard only lets these two names through at the root of the notes folder.
+      const file = basename((args[1] as { path: string }).path) as keyof typeof noteLimits;
+      if (!(file in noteLimits)) return result;
+      const size = noteSize(file, await readFile(resolve(cwd, file), 'utf8'));
+      return { ...result, content: [...result.content, { type: 'text' as const, text: `${file} ${size}。` }] };
+    } } as ToolDefinition));
 }
 
 function studioGuard(studio: string, pathFor: (path: string, cwd: string) => string): ExtensionFactory {
@@ -140,6 +146,9 @@ function memoryReviewGuard(memory: string, pathFor: (path: string, cwd: string) 
           const path = pathFor(input.path, memory);
           if (toolName === 'write' && relative(memory,path).split(sep)[0] === 'journal' && allowed(memory,path))
             return { block:true, reason:'新增日记请用 journal_append，只提供正文。更正或遗忘已有记录请用 edit。' };
+          // She changes a little at a time: once the note has text, only its sentences can be edited.
+          if (toolName === 'write' && relative(memory,path) === 'self.md' && existsSync(path) && readFileSync(path,'utf8').trim())
+            return { block:true, reason:'self.md 已经写过了，不能整篇重写。请用 edit 只改这次受影响的句子。' };
           if (allowed(memory, path) &&
               relative(resolve(realpathSync(memory), relative(memory, path)), realToolPath(memory, path)) === '') return;
         }

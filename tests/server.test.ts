@@ -65,6 +65,11 @@ test('about-you HTTP reads missing and exact text, saves and clears before inval
     assert.deepEqual(await save('', latest), { text: '' });
     assert.deepEqual(await get(), { text: '' });
     assert.equal(readFileSync(note, 'utf8'), '');
+    // She may leave the note over the limit. The user can still shorten it, never lengthen it.
+    const long = '雨'.repeat(1510);
+    writeFileSync(note, long);
+    await assert.rejects(save(long + '雨', long), /1500/);
+    assert.deepEqual(await save(long.slice(5), long), { text: long.slice(5) });
   } finally { abort.abort(); await listening; await app.close(); tmp.cleanup(); }
 });
 
