@@ -22,6 +22,7 @@ test('the main snapshot includes the latest journal across months while own time
     mkdirSync(join(notes.dir,'journal'),{recursive:true});
     writeFileSync(join(notes.dir,'journal','2026-11.md'),'只在旧笔记里');
     writeFileSync(join(notes.dir,'self.md'),'我喜欢画窗子。');
+    assert.match(notes.reviewContext(new Date(2026,11,1)), /self\.md（现在 7 字，上限 1500 字）\n我喜欢画窗子。/);
     writeFileSync(join(notes.dir,'about-you.md'),'喜欢雨声。\n不喝咖啡。');
     const foreground = notes.context();
     assert.match(foreground,/我喜欢画窗子。/); assert.match(foreground,/about-you\.md\n喜欢雨声。\n不喝咖啡。/);
@@ -32,7 +33,7 @@ test('the main snapshot includes the latest journal across months while own time
     const review = notes.reviewContext(new Date(2026,11,1));
     assert.match(review,/今天：2026-12-01/); assert.match(review,/2026-11.md/); assert.doesNotMatch(review,/时间标题/);
     assert.match(review,/只在旧笔记里/);
-    assert.match(review,/about-you\.md\n喜欢雨声。\n不喝咖啡。/);
+    assert.match(review,/about-you\.md（现在 11 字，上限 1500 字）\n喜欢雨声。\n不喝咖啡。/);
     assert.match(contextSummaryPrompt, /事项或任务标题（taskId）[\s\S]*任务标题（taskId）/);
     assert.doesNotMatch(contextSummaryPrompt, /sessionId/);
   } finally { tmp.cleanup(); }
@@ -311,10 +312,10 @@ test('review edits existing months, prevents raw month writes and respects the a
       case 15:
         return answer(response,{name:'write',args:{path:'about-you.md',content:kept+'雨'}});
       case 16:
-        assert.match(latest,/超过 1500 字/);
-        return answer(response,{name:'edit',args:{path:'about-you.md',edits:[{oldText:'🌧',newText:'晴天'}]}});
+        assert.match(latest,/about-you\.md 现在 1501 字，上限 1500 字，超出 1 字/);
+        return answer(response,{name:'edit',args:{path:'about-you.md',edits:[{oldText:'🌧',newText:''}]}});
       case 17:
-        assert.match(latest,/超过 1500 字/);
+        assert.match(latest,/about-you\.md 现在 1500 字，上限 1500 字。/);
         return answer(response,'写好了。');
       default: return answer(response,'写好了。');
     }
@@ -328,7 +329,7 @@ test('review edits existing months, prevents raw month writes and respects the a
     const review=await factory.open({id:'private-review',cwd:f.cwd,memoryReview:true,projectContext:false,appendPrompt:reflectionPrompt,onEvent:()=>{}});
     assert.equal((await review.run(text)).text,'写好了。');
     assert.equal(step,17);
-    assert.equal(readFileSync(join(f.cwd,'about-you.md'),'utf8'),kept);
+    assert.equal(readFileSync(join(f.cwd,'about-you.md'),'utf8'),kept.replace('🌧','')+'雨');
     assert.deepEqual(f.requests[0]?.tools?.map((t:{function:{name:string}})=>t.function.name).sort(),['edit','read','write']);
     assert.equal(readFileSync(join(f.cwd,'self.md'),'utf8'),'我喜欢雨声。');
     assert.equal(readFileSync(join(f.cwd,'saved-journal','2026-12.md'),'utf8'),'十二月');
@@ -339,36 +340,36 @@ test('review edits existing months, prevents raw month writes and respects the a
   } finally { await factory.close(); await f.close(); }
 });
 
-test('memory review checks the final self.md size before native write and edit without truncation', async () => {
+test('memory review writes self.md once, then only edits it, and lets her trim it over the limit', async () => {
   const kept='雨'.repeat(1499)+'🌧';
   let step=0;
   const f=await fixture({},(packet,response)=>{
     const last=JSON.stringify(packet.messages.at(-1));
     const write=(content:string)=>answer(response,{name:'write',args:{path:'self.md',content}});
-    const edit=(newText:string)=>answer(response,{name:'edit',args:{path:'self.md',edits:[{oldText:'🌧',newText}]}});
+    const edit=(oldText:string,newText:string)=>answer(response,{name:'edit',args:{path:'self.md',edits:[{oldText,newText}]}});
     switch (++step) {
       case 1: return write(kept);
       case 2:
-        assert.equal(readFileSync(path,'utf8'),kept);
+        assert.match(last,/self\.md 现在 1500 字，上限 1500 字。/);
         return write(kept+'多');
       case 3:
-        assert.match(last,/self\.md 超过 1500 字/);
+        assert.match(last,/不能整篇重写/);
         assert.equal(readFileSync(path,'utf8'),kept);
-        return edit('晴天');
+        return edit('🌧','晴天');
       case 4:
-        assert.match(last,/self\.md 超过 1500 字/);
-        assert.equal(readFileSync(path,'utf8'),kept);
-        return edit('晴');
+        assert.match(last,/self\.md 现在 1501 字，上限 1500 字，超出 1 字/);
+        return edit('晴天','🌧');
       default: return answer(response,'回顾结束');
     }
   });
   const path=join(f.cwd,'self.md');
+  writeFileSync(path,'\n');
   const factory=new PiFactory(f.config);
   try {
     const review=await factory.open({id:'self-limit',cwd:f.cwd,memoryReview:true,projectContext:false,appendPrompt:reflectionPrompt,onEvent:()=>{}});
     await review.run('整理自述');
     assert.equal(step,5);
-    assert.equal(readFileSync(path,'utf8'),'雨'.repeat(1499)+'晴');
+    assert.equal(readFileSync(path,'utf8'),kept);
   } finally { await factory.close(); await f.close(); }
 });
 

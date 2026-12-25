@@ -10,7 +10,7 @@ import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillRevie
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
 export { verifyDataCopy } from './relocate.js';
-import { arcadeInput, companionRole, environmentLine, firstHello, focusInput, greetingInput, outreachInput, ownTimeRole, reflectionPrompt, taskEndPrefix, taskStatuses, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode } from '../companion/index.js';
+import { arcadeInput, companionRole, environmentLine, firstHello, focusInput, greetingInput, noteLimits, outreachInput, ownTimeRole, reflectionPrompt, taskEndPrefix, taskStatuses, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode } from '../companion/index.js';
 import { Arcade, type ArcadeStanding } from '../arcade.js';
 import { WorkMemory } from './personal-memory.js';
 import { batchNotice, noticeParts } from './notices.js';
@@ -741,14 +741,20 @@ export class WorkService {
   saveDiary(date:string, text:string, expected:string) { return this.memory.diary.save(date,text,expected); }
   commentDiary(reply:DiaryReply) { return this.memory.diary.comment(reply,'user'); }
   aboutYou() { return { text: this.memory.readAboutYou() }; }
+  /** The user's own edit. A note she left over the limit can still be shortened step by step. */
   saveAboutYou(text: string, expected: string) {
+    const size = Array.from(text).length, limit = noteLimits['about-you.md'];
+    if (size > limit && size >= Array.from(expected).length) throw new Error(`about-you.md 超过 ${limit} 字了，先删掉过时的再写。`);
+    return this.replaceAboutYou(text, expected);
+  }
+  private replaceAboutYou(text: string, expected: string) {
     if (!this.memory.writeAboutYou(text, expected)) return;
     this.emit({ type: 'about-you', sessionId: this.companionId });
     return { text };
   }
   private aboutYouWriter(text: string) {
     return { text, save: (next: string, expected: string) => {
-      if (!this.saveAboutYou(next, expected))
+      if (!this.replaceAboutYou(next, expected))
         throw new Error('about-you.md 已有更新。请先 read 重新读取全文，再根据最新内容局部修改，不要重写旧全文。');
     } };
   }

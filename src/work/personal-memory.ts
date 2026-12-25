@@ -38,7 +38,6 @@ export class WorkMemory {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; }
   }
   writeAboutYou(text: string, expected: string) {
-    if (Array.from(text).length > 1500) throw new Error('about-you.md 超过 1500 字了，先删掉过时的再写。');
     // All in-app writers finish here, with no yield between comparison and replacement.
     if (this.readAboutYou() !== expected) return false;
     replaceNote(join(this.notes.dir,'about-you.md'),text);
