@@ -53,17 +53,36 @@ app.whenReady().then(async()=>{
   await view("fufu.drag('start'); for(let i=0;i<64;i++) fufu.drag('move')");
   await until(()=>step>=65);
   checkBounds(-64);
+  // A display change cancels the drag and returns to the saved position.
   screen.emit('display-metrics-changed');
   screen.getCursorScreenPoint=()=>({x:310,y:310});
   await view("fufu.drag('move'); fufu.drag('end')");
-  checkBounds(-64);
+  checkBounds(0);
+  assert.equal(saved.length,20);
+  // Squeeze into a temporary small screen, then restore through each display event.
+  const matching=screen.getDisplayMatching;
+  const small={x:workArea.x,y:workArea.y,width:300,height:300};
+  for (const event of ['display-metrics-changed','display-added']) {
+    screen.getDisplayMatching=()=>({bounds:small,workArea:small});
+    screen.emit('display-removed');
+    assert(win.getBounds().x<start.x-20,'小屏幕应挤压 fufu');
+    screen.getDisplayMatching=matching;
+    screen.emit(event);
+    checkBounds(0);
+  }
+  // Growing against the left edge clamps. Shrinking must return to the same edge.
+  prefs.petPosition={...start,x:workArea.x};
+  pet.configure({...prefs,petScale:200});
+  assert(win.getBounds().width>start.width+100);
+  pet.configure(prefs);
+  assert(Math.abs(win.getBounds().x-workArea.x)<=2,'贴边缩放后应回到原位');
   assert.equal(saved.length,20);
   pet.letter('2','preview');
   await until(()=>view("!document.querySelector('#mail').hidden"));
   room.webContents.forcefullyCrashRenderer();
   await until(()=>view("document.querySelector('#mail').hidden && !document.querySelector('.current').textContent"));
   assert.equal(await view("document.querySelector('#count b').textContent"),'2');
-  console.log(scaleFactor*100+'% 拖动、显示器变化、反复缩放与松手、房间崩溃清除正文通过');
+  console.log(scaleFactor*100+'% 拖动、显示器变化与恢复、贴边及反复缩放、松手、房间崩溃清除正文通过');
   app.exit(0);
 }).catch(error=>{
   console.error(error);

@@ -234,7 +234,7 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
     const previous=config;
     config=prefsForPet(next);
     if (previous.enabled===config.enabled && previous.input===config.input && previous.preview===config.preview) {
-      if (pet && previous.scale!==config.scale) resize(petBounds);
+      if (pet && previous.scale!==config.scale) resize(next.petPosition);
       sendSettings();
       return;
     }
@@ -267,8 +267,10 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
   powerMonitor.on('unlock-screen',()=>{ locked=false; sync(); });
   powerMonitor.on('suspend',()=>{ asleep=true; sync(); });
   powerMonitor.on('resume',()=>{ asleep=false; sync(); });
-  for (const event of ['display-removed','display-metrics-changed']) screen.on(event,()=>{
-    if (pet) resize(petBounds);
+  // Only a drag or reset changes the saved position. Derive every other layout from it,
+  // so a temporary display change or edge clamp never becomes the new home.
+  for (const event of ['display-added','display-removed','display-metrics-changed']) screen.on(event,()=>{
+    if (pet) resize(prefs().petPosition);
   });
   function listen(name,fn) {
     ipcMain.on(name,(event,value)=>{
@@ -303,7 +305,7 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
       {label:'打开 Days with Miku',click:()=>openRoom(false)},
       {label:'调整大小',submenu:[...new Set([...scales,config.scale])].sort((a,b)=>a-b).map(scale=>({
         label:scale+'%',type:'radio',checked:scale===config.scale,click:()=>{
-          if (pet && scale!==config.scale) update({petScale:scale,petPosition:position(petBounds,scale).bounds});
+          if (scale!==config.scale) update({petScale:scale});
         },
       }))},
       {label:'暂停键鼠联动',enabled:config.input,click:disableInput},
