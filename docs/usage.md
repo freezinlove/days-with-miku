@@ -513,7 +513,7 @@ HTTP 仅监听 127.0.0.1，要求本机连接令牌并拒绝带 Origin 的浏览
 
 在 Windows 运行 `npm run desktop:check`，通过本地模拟模型检查桌面委托、文件写入和同一任务的后续修改。该检查不评估真实模型的回答质量。
 
-`npm run desktop:check -- --pet` 检查 fufu 试用、窗口切换、全屏置顶与焦点、组合键、来信与未读同步、点击回房和锁屏。检查在隔离数据目录里使用模拟键鼠帧和本地模拟模型，推进后台测试时钟触发日常来信，不开启系统输入采集。Windows 可运行 `python -I -B -S desktop/pet-input.py --check` 单独测试输入注册，注册后即退出。
+`npm run desktop:check -- --pet` 检查 fufu 试用、窗口切换、全屏置顶与焦点、组合键、来信与未读同步、点击回房和锁屏。验收还会启动独立的 Electron 测试窗口，在 125%、150%、175% 显示缩放下反复拖动和调整大小，模拟显示器配置变化，并让测试房间页面崩溃以检查正文清除和未读数保留。检查在隔离数据目录里使用模拟键鼠帧和本地模拟模型，推进后台测试时钟触发日常来信，不开启系统输入采集。Windows 可运行 `python -I -B -S desktop/pet-input.py --check` 单独测试输入注册，注册后即退出。
 
 运行 `npm run desktop:check -- --voices` 检查正式界面的问候、轻触和专注触发。运行 `npm run desktop:check -- --voice-playback` 逐条检查 54 组语音和面部叠加。详见[语音验证说明](../scene/voice/README.md#验证)和[接入指南](../scene/voice/integration-guide.md)。
 
