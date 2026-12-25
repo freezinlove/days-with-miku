@@ -388,7 +388,7 @@ export class WorkService {
       for (const row of updates) this.store.saveLife('arcade-seen:' + row.game, row.version);
     });
     const environment = environmentLine({
-      now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
+      now: new Date(now), metAt: active && new Date(this.getSession(this.companionId).createdAt), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
       petVisible: this.presence.petVisible,
       focus: focus?.phase && { ...focus.phase, rounds: focus.settings.rounds, rest: this.focusRest },
       occasion, listening: song && { ...song, file: line(song.file), title: line(song.title), artist: song.artist && line(song.artist) },
@@ -521,7 +521,7 @@ export class WorkService {
           const share = this.outreach.next(this.now());
           if (share?.id !== next?.id) return;
           active.share = share;
-          return outreachInput({ environment, item: share?.item, unanswered: this.outreach.unanswered(this.now()) });
+          return outreachInput({ environment, feeling: (this.options.random ?? Math.random)() < 0.5, item: share?.item, unanswered: this.outreach.unanswered(this.now()) });
         }, next?.id);
         return;
       }
