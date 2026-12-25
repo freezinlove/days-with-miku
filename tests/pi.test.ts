@@ -203,7 +203,9 @@ test('Pi catalog and session model selection change the real wire request while 
     await backend.work.send(id, 'FIRST_MODEL_MESSAGE'); clock.tick(backend.work); await backend.work.wait(id);
     const ref = backend.work.getSession(id).ref;
     assert.equal(requests.at(-1)?.model, 'alpha');
-    // Host delegation instructions reach Pi even with a user-written persona.
+    // Host delegation instructions and her background reach Pi even with a user-written persona.
+    assert.ok(String(requests.at(-1)?.messages.find(message => message.role === 'system' || message.role === 'developer')?.content)
+      .includes(readFileSync(config.defaultBackgroundPath, 'utf8').trimEnd() + '\n\nCUSTOM_PERSONA_MARKER'));
     assert.match(JSON.stringify(requests.at(-1)?.messages), /CUSTOM_PERSONA_MARKER/);
     assert.match(JSON.stringify(requests.at(-1)?.messages), /## 工作.*## 陪伴.*CUSTOM_PERSONA_MARKER/);
     await request(config.dataDir, `/sessions/${id}/model`, { provider, id: 'beta' });
@@ -217,7 +219,7 @@ test('Pi catalog and session model selection change the real wire request while 
     assert.equal(requests.at(-1)?.model, 'beta');
     assert.match(JSON.stringify(requests.at(-1)?.messages), /FIRST_MODEL_MESSAGE/);
     const system = requests.at(-1)?.messages.find(message => message.role === 'system' || message.role === 'developer');
-    assert.ok(String(system?.content).replaceAll('\r\n', '\n').includes(loadCompanionPrompt(defaultPersonaPath).replaceAll('\r\n', '\n')));
+    assert.ok(String(system?.content).replaceAll('\r\n', '\n').includes(loadCompanionPrompt({ ...config, personaPath: defaultPersonaPath }).replaceAll('\r\n', '\n')));
     assert.equal(backend.work.getSession(id).ref, ref);
   } finally {
     await backend.close(); modelServer.closeAllConnections();
@@ -289,7 +291,7 @@ test('real Pi delegates, runs its write tool, isolates resources and restores it
   writeFileSync(join(config.dataDir, 'api-key'), 'local-test-key-not-a-secret');
   config.personaPath = join(tmp.root, 'custom-persona.md');
   writeFileSync(config.personaPath, 'MAIN_ONLY_PERSONA_MARKER\n我称呼对方为您，使用完整句子，保留句号。');
-  const companionPrompt = loadCompanionPrompt(config.personaPath);
+  const companionPrompt = loadCompanionPrompt(config);
   const factory = new PiFactory(config);
   let now = Date.now();
   let work = new WorkService({ dataDir: config.dataDir, companionPrompt, factory, now: () => now });

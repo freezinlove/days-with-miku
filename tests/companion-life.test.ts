@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 import { Arcade } from '../src/arcade.js';
 import { loadConfig } from '../src/config.js';
 import { request } from '../src/client.js';
-import { companionTools, environmentLine, type PendingItem } from '../src/companion/index.js';
+import { companionTools, environmentLine, greetingInput, type PendingItem } from '../src/companion/index.js';
 import { Pomodoro } from '../src/pomodoro.js';
 import { startServer } from '../src/server.js';
 import { WorkService, type WorkEvent } from '../src/work/index.js';
@@ -25,6 +25,13 @@ test('headphone gesture describes listening to music only during actual playback
   assert.match(environmentLine({...facts,listening:song}),/对方暂停在.*我正扶着耳机。/);
   assert.match(environmentLine({...facts,listening:{...song,playing:true}}),/我正扶着耳机听音乐/);
   assert.doesNotMatch(environmentLine(facts),/听音乐/);
+});
+
+test('a greeting says roughly how long the user was away, never an exact count', () => {
+  const day = 24 * hour;
+  for (const [awayMs, words] of [[5 * hour, '几个小时'], [day - 1, '几个小时'], [day, '一天多'], [2 * day, '两三天'], [4 * day, '好几天'],
+    [7 * day, '一个多星期'], [14 * day, '半个多月'], [30 * day, '一个多月'], [60 * day, '好几个月']] as const)
+    assert.ok(greetingInput({ environment:'', awayMs, firstToday:true, petMs:0 }).includes(`对方离开了${words}，刚回来`), words);
 });
 
 const model = { provider: 'fixture', id: 'fixture' };

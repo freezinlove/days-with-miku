@@ -21,6 +21,8 @@ export interface AppConfig {
   dataDir: string;
   personaPath: string;
   defaultPersonaPath: string;
+  backgroundPath: string;
+  defaultBackgroundPath: string;
   model: ModelConfig;
   maxWorkers: number;
   skills?: { creation_nudge_interval: number; write_approval: boolean };
@@ -92,12 +94,14 @@ export function loadConfig(dataDir?: string): AppConfig {
   }
   if (model.reasoning !== undefined && typeof model.reasoning !== 'boolean') throw new Error('model.reasoning 必须为布尔值');
   if (model.input !== undefined && (!Array.isArray(model.input) || !model.input.length || model.input.some((value: unknown) => value !== 'text' && value !== 'image'))) throw new Error('model.input 必须为 text／image 数组');
+  const customBackground = resolve(dataDir, 'background.md'), defaultBackgroundPath = resolve(installationDir, 'personas/miku-background.md');
   return {
     dataDir,
     // A persona edited in the desktop settings lives with the user's data, not in the installation.
     personaPath: input.personaPath ? resolve(installationDir, input.personaPath)
       : existsSync(resolve(dataDir, 'persona.md')) ? resolve(dataDir, 'persona.md') : resolve(installationDir, 'personas/miku.md'),
     defaultPersonaPath: resolve(installationDir, 'personas/miku.md'),
+    backgroundPath: existsSync(customBackground) ? customBackground : defaultBackgroundPath, defaultBackgroundPath,
     model: { provider: '', model: '', ...model },
     maxWorkers, skills: { creation_nudge_interval: interval, write_approval: writeApproval }, auxiliary: { background_review: { enabled: background, provider: typeof review.provider === 'string' ? review.provider.trim() : undefined, model: typeof review.model === 'string' ? review.model.trim() : undefined, max_input_tokens: integer(review.max_input_tokens) } },
   };

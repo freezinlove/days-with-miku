@@ -3,7 +3,7 @@ import { basename, isAbsolute, sep } from 'node:path';
 import type { AppTool } from '../harness/index.js';
 import type { RunStatus, ScheduleRecord, WorkService } from '../work/index.js';
 import { arcadeStanding, duration, localTime } from './life.js';
-export { companionRole, loadCompanionPrompt } from './prompt.js';
+export { companionRole, loadCharacter, loadCompanionPrompt } from './prompt.js';
 export { firstHello, environmentLine, parseRoomAction, ownTimeRole, ownTimeInput, outreachInput, outreachOpening, arcadeInput, greetingInput, focusInput, stepText, localTime, duration,
   type EnvironmentFacts, type OwnTimeMood, type PendingItem, type ItemProject, type FocusNode } from './life.js';
 export { journalDay, journalEntry, journalSections } from './journal.js';

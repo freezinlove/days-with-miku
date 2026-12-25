@@ -109,7 +109,7 @@ function timeOfDay(date: Date) {
 /** One line at the end of her turn. Only for her; never shown or forwarded. */
 export function environmentLine(f: EnvironmentFacts) {
   const time = f.occasion ? timeOfDay(f.now) + '，星期' + weekdays[f.now.getDay()] : localTime(f.now);
-  if (f.occasion && f.occasion !== 'outreach') return '（现在是' + time + '。）';
+  if (f.occasion && f.occasion !== 'outreach') return '现在是' + time + '。';
   const parts = ['现在 ' + time];
   if (f.introduction) parts.push('初次见面时我已经发过：' + f.introduction.replace(/\s*\n+\s*/g, ' '));
   parts.push(f.here ? '对方在' : f.petVisible ? '房间已收起，消息会送到 fufu，对方可能在忙'
@@ -274,13 +274,25 @@ export function outreachInput(input: { environment: string; item?: OwnTimeItem; 
   return [input.environment, itemText(input.item), lead, quiet, '时间只用来感受当时的气氛，不报时。'].filter(Boolean).join('\n\n');
 }
 
+/** Time apart as people remember it. An exact count would be read back to the user. */
+function timeApart(ms: number) {
+  const days = ms / 86_400_000;
+  if (days < 1) return '几个小时';
+  if (days < 2) return '一天多';
+  if (days < 4) return '两三天';
+  if (days < 7) return '好几天';
+  if (days < 14) return '一个多星期';
+  if (days < 30) return '半个多月';
+  return days < 60 ? '一个多月' : '好几个月';
+}
+
 /** Greetings and focus nodes never carry an item; items wait until she is free (outreach). */
 export function greetingInput(input: { environment: string; awayMs: number; firstToday: boolean; petMs: number }) {
   const when = input.petMs
     ? `对方离开房间${duration(input.awayMs)}，其中有${duration(input.petMs)}是我通过 fufu 陪着的。现在回到房间了。顺着最近的对话自然欢迎他回来，别把离开房间当成失去联系，也别报时长。`
     : input.firstToday && input.awayMs < 3 * 3_600_000
     ? '我们已经认识，今天刚碰面。我先打个招呼，带点这个时段的气氛和我见到他的心情。'
-    : '对方离开了' + (input.awayMs >= 86400000 ? '至少一整天' : '几个小时') + '，刚回来。顺着分别的长短和此刻的心情欢迎他回来，不追问去向或埋怨对方。';
+    : '对方离开了' + timeApart(input.awayMs) + '，刚回来。顺着此刻的心情欢迎他回来，不追问去向或埋怨对方。';
   return [input.environment, when + '只发一句招呼就收住，作品和工作进展留到专门分享时再聊。', timeSense].join('\n\n');
 }
 
