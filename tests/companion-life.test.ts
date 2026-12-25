@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 import { Arcade } from '../src/arcade.js';
 import { loadConfig } from '../src/config.js';
 import { request } from '../src/client.js';
-import { companionTools, environmentLine, greetingInput, type PendingItem } from '../src/companion/index.js';
+import { companionTools, environmentLine, greetingInput, outreachInput, type PendingItem } from '../src/companion/index.js';
 import { Pomodoro } from '../src/pomodoro.js';
 import { startServer } from '../src/server.js';
 import { WorkService, type WorkEvent } from '../src/work/index.js';
@@ -1900,4 +1900,40 @@ test('the immediate focus run owns the opening, obsolete in-flight speech stays 
     assert.equal(f.work.getRun(id).status,'interrupted');
     assert.ok(!f.work.getRun(id).result);
   } finally { p.close(); await f.close(); }
+});
+
+test('a mood opening replaces the topic, and work to share still wins over it', () => {
+  const environment = '（现在 晚上，星期六。）';
+  const mood = outreachInput({ environment, feeling: true });
+  assert.match(mood, /只说我现在的心情/);
+  assert.doesNotMatch(mood, /从笔记联想到的新念头/);
+  assert.match(outreachInput({ environment }), /从笔记联想到的新念头/);
+  const quiet = outreachInput({ environment, feeling: true, unanswered: { count: 1, sinceMs: 3_600_000 } });
+  assert.match(quiet, /说完就好，不催对方回复/);
+  assert.doesNotMatch(quiet, /挑一件/);
+  const shared = outreachInput({ environment, feeling: true, item: { kind: 'own-time', at: new Date(), summary: '做了一个小网页' } });
+  assert.match(shared, /做了一个小网页/);
+  assert.doesNotMatch(shared, /只说我现在的心情/);
+});
+
+test('she is told roughly how long they have known each other, except in focus notes', () => {
+  const now = new Date(2026,11,26,20), day = 24 * hour;
+  const line = (days: number, occasion?: 'focus' | 'greeting' | 'outreach') => environmentLine({ now, here:true, petVisible:false,
+    metAt:new Date(now.getTime() - days * day), occasion });
+  for (const [days, text] of [[0,'刚认识'],[.9,'刚认识'],[1,'认识几天了'],[6.9,'认识几天了'],[7,'认识一阵子了'],[29.9,'认识一阵子了'],[30,'认识很久了']] as const)
+    for (const occasion of [undefined,'greeting','outreach'] as const) assert.match(line(days,occasion), new RegExp('我们' + text + '。'));
+  assert.doesNotMatch(line(5,'focus'), /认识/);
+  assert.doesNotMatch(environmentLine({ now, here:true, petVisible:false }), /认识/);
+});
+
+test('the time they have known each other follows the companion session across a restart', async () => {
+  const f = life();
+  try {
+    await f.say('你好呀');
+    assert.match(f.factory.environments.at(-1)!.text, /我们刚认识。/);
+    f.tick(5 * 24 * hour);
+    await f.restart();
+    await f.say('我又来啦');
+    assert.match(f.factory.environments.at(-1)!.text, /我们认识几天了。/);
+  } finally { await f.close(); }
 });
