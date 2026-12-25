@@ -29,7 +29,7 @@ test('the pinned Pi packages agree and their CLI adapters are callable', async (
 
 test('wire requests preserve the companion persona and worker instructions without mixing their tools', async () => {
   const f = await fixture({ defaultProjectTrust: 'never' }), clock = workClock();
-  const prompt = loadCompanionPrompt(f.config.personaPath);
+  const prompt = loadCompanionPrompt(f.config);
   const work = new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config, { webAccess: true }),
     companionPrompt: prompt, personalMemory: true, notifyCompanion: false, automaticSkillReviews: false, now: clock.now });
   work.setCompanionTools(companionTools(work));

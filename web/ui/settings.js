@@ -43,9 +43,11 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
     ['data', '数据管理', 'folder'], ['help', '帮助与更新', 'info'],
   ];
   const details = {
-    playlists: ['general', '管理歌单'], profile: ['miku', '她的档案'],
+    playlists: ['general', '管理歌单'], background: ['miku', '她的背景'], profile: ['miku', '她的档案'],
     memory: ['me', '管理记忆'],
   };
+  // Both texts share one page layout, editor and save flow.
+  const characterTexts = { background: ['/background', '背景'], profile: ['/persona', '档案'] };
   // A resource detail temporarily replaces the settings panel. Keep drafts only
   // for this visit, including provider forms that hold unsaved credentials.
   const drafts = new Map();
@@ -196,7 +198,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         const memory = save === 'about';
         pg.innerHTML = `<div class="long-edit">
           ${memory ? '<small>每行一条，可直接输入文字。</small>' : ''}
-          <textarea data-long aria-label="${memory ? '编辑记忆' : '编辑她的档案'}"></textarea>
+          <textarea data-long aria-label="${memory ? '编辑记忆' : '编辑' + details[page][1]}"></textarea>
           <div class="long-acts"><button class="b1" data-long-save>保存</button><button class="b2" data-long-cancel>取消</button>
             ${memory ? '<span data-count></span>' : ''}</div><div data-note role="status"></div></div>`;
         pg.dataset.editing = save;
@@ -215,7 +217,20 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         }
         field.focus();
       };
+      const characterView = key => async signal => {
+        const [route, name] = characterTexts[key];
+        const text = await api(route);
+        if (signal.aborted) return;
+        record = text;
+        pg.innerHTML = `<div class="general-line"><b>${text.custom ? '自定义' : '默认'}${name}</b>
+          ${text.custom ? `<button class="ib" data-reset-persona aria-label="恢复默认${name}">${icon('undo')}</button>` : ''}
+          <button class="b2" data-edit-persona aria-label="编辑${details[key][1]}">${icon('edit')}编辑</button></div>
+          ${text.active ? '' : restartHint}
+          <div data-note role="status"></div><article class="doc md profile">${markdown(text.text)}</article>`;
+      };
       const views = {
+        background: characterView('background'),
+        profile: characterView('profile'),
         async model(signal) {
           const mount = document.createElement('div');
           pg.replaceChildren(mount);
@@ -253,7 +268,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         },
         ext(signal) { return mountResources(pg, { api, desktop, store, nav, signal }); },
         async miku(signal) {
-          const [own, profile] = await Promise.all([api('/own-time'), api('/persona')]);
+          const [own, background, profile] = await Promise.all([api('/own-time'), api('/background'), api('/persona')]);
           if (signal.aborted) return;
           const levels = [['off','关'], ['low','少'], ['normal','正常']];
           const { dailyLimits = { normal:3, low:2 }, focusMinutes = 5 } = own;
@@ -264,18 +279,9 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
                 `<button role="radio" aria-checked="${own.level === value}" data-own-time="${value}">${name}</button>`).join('')}</div></div>
             <small>使用你的模型，可能产生费用。</small><div data-note role="status"></div></section>
             <section class="general-section"><b>人格</b>
+              ${detailLink('background', drafts.has('background') ? '有草稿' : background.custom ? '自定义' : '默认')}
               ${detailLink('profile', drafts.has('profile') ? '有草稿' : profile.custom ? '自定义' : '默认')}
-              ${profile.active ? '' : restartHint}</section>`;
-        },
-        async profile(signal) {
-          const profile = await api('/persona');
-          if (signal.aborted) return;
-          record = profile;
-          pg.innerHTML = `<div class="general-line"><b>${profile.custom ? '自定义档案' : '默认档案'}</b>
-            ${profile.custom ? `<button class="ib" data-reset-persona aria-label="恢复默认档案">${icon('undo')}</button>` : ''}
-            <button class="b2" data-edit-persona aria-label="编辑她的档案">${icon('edit')}编辑</button></div>
-            ${profile.active ? '' : restartHint}
-            <div data-note role="status"></div><article class="doc md profile">${markdown(profile.text)}</article>`;
+              ${background.active && profile.active ? '' : restartHint}</section>`;
         },
         me(signal) {
           pg.innerHTML = `<section class="general-section"><b>个人资料</b>
@@ -637,7 +643,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             const draft = pg.querySelector('[data-long]'), text = draft.value;
             t.disabled = true;
             const profile = record;
-            try { await api('/persona', { text }); }
+            try { await api(characterTexts[page][0], { text }); }
             finally { t.disabled = false; }
             if (current()) {
               if (draft.value === text) return saved();
@@ -648,11 +654,12 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             return;
           }
           if (t.hasAttribute('data-reset-persona')) {
+            const key = page, [route, name] = characterTexts[key];
             t.disabled = true;
             try {
-              if (!await confirmChange('恢复默认档案？', '当前自定义档案将被删除，无法撤销。', '恢复默认档案', '取消') || !current()) return;
-              await api('/persona', { reset:true });
-              if (current()) return show('profile');
+              if (!await confirmChange(`恢复默认${name}？`, `当前自定义${name}将被删除，无法撤销。`, `恢复默认${name}`, '取消') || !current()) return;
+              await api(route, { reset:true });
+              if (current()) return show(key);
             }
             finally { t.disabled = false; }
           }

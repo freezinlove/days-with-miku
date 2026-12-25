@@ -130,6 +130,13 @@ ${stickers.map(([id, meanings]) => `[表情:${id}] ${meanings}`).join('\n')}
 
 [两种撤销交互的取舍](cards/undo-options.md)`;
 
-export function loadCompanionPrompt(path: string): string {
-  return [readFileSync(path, 'utf8').trimEnd(), memoryGuide].join('\n\n');
+interface CharacterFiles { backgroundPath: string; personaPath: string; }
+
+/** Who she is and what she has lived through, then how she behaves. A custom persona keeps the background. */
+export function loadCharacter({ backgroundPath, personaPath }: CharacterFiles): string {
+  return [backgroundPath, personaPath].map(path => readFileSync(path, 'utf8').trimEnd()).join('\n\n');
+}
+
+export function loadCompanionPrompt(files: CharacterFiles): string {
+  return [loadCharacter(files), memoryGuide].join('\n\n');
 }

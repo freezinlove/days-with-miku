@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, readApiKey, redactError, type AppConfig } from './config.js';
-import { companionTools, contextMessage, loadCompanionPrompt, parseRoomAction, type MessageContext } from './companion/index.js';
+import { companionTools, contextMessage, loadCharacter, loadCompanionPrompt, parseRoomAction, type MessageContext } from './companion/index.js';
 import { configuredModel, PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
 import { WorkService } from './work/index.js';
 import { deleteConnection, desktopProviders, discoverDraft, providerAuthChanged, requireActiveModel, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
@@ -73,13 +73,18 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   const historySignal = new AbortController();
   let activityHistory: Promise<void> | undefined;
   const resources = new PiResources(config, skillsChanged => work.resourcesChanged(skillsChanged), factory instanceof PiFactory && factory.webAccess);
-  let runningPersona: string;
+  // The running companion keeps the texts it started with; an edit applies from the next backend start.
+  const characterTexts = {
+    '/background': { custom: resolve(config.dataDir, 'background.md'), fallback: config.defaultBackgroundPath, running: '' },
+    '/persona': { custom: resolve(config.dataDir, 'persona.md'), fallback: config.defaultPersonaPath, running: '' },
+  };
   try {
-    runningPersona = readFileSync(config.personaPath, 'utf8');
+    characterTexts['/background'].running = readFileSync(config.backgroundPath, 'utf8');
+    characterTexts['/persona'].running = readFileSync(config.personaPath, 'utf8');
     work = new WorkService({
       dataDir: config.dataDir,
-      personalMemory:true, persona:runningPersona,
-      companionPrompt: loadCompanionPrompt(config.personaPath), factory, maxWorkers: config.maxWorkers,
+      personalMemory:true, persona:loadCharacter(config),
+      companionPrompt: loadCompanionPrompt(config), factory, maxWorkers: config.maxWorkers,
       defaultModel: () => configuredModel(config),
       skillInterval: config.skills?.creation_nudge_interval,
       skillWriteApproval: config.skills?.write_approval,
@@ -168,7 +173,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'runs' && parts[1]) return json(response, 200, work.getRun(parts[1]));
       if (parts[0] === 'tasks' && parts[1] && parts[2] === 'steps') return json(response, 200, await work.taskSteps(parts[1], url.searchParams.get('runId') ?? undefined));
       if (parts[0] === 'tasks' && parts[1]) return json(response, 200, work.taskResult(parts[1]));
-      if (url.pathname === '/persona') return json(response, 200, persona());
+      if (url.pathname === '/persona' || url.pathname === '/background') return json(response, 200, characterText(url.pathname));
       if (url.pathname === '/diary') {
         const author = url.searchParams.get('diary');
         if (author !== 'miku' && author !== 'user') throw new Error('日记作者无效。');
@@ -474,11 +479,11 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 202, work.requestStop(parts[1]));
       }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'resume') return json(response, 202, await work.resume(parts[1]));
-      if (url.pathname === '/persona') {
-        const custom = resolve(config.dataDir, 'persona.md');
+      if (url.pathname === '/persona' || url.pathname === '/background') {
+        const { custom } = characterTexts[url.pathname];
         if (input.reset === true) { if (existsSync(custom)) unlinkSync(custom); }
         else writeFileSync(custom, text(input, 'text'), 'utf8');
-        return json(response, 200, persona());
+        return json(response, 200, characterText(url.pathname));
       }
       if (url.pathname === '/shutdown') {
         json(response, 202, { accepted: true });
@@ -489,12 +494,10 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     json(response, 404, { error: '接口不存在' });
   }
 
-  // The running companion keeps the persona it started with; an edit applies from the next backend start.
-  function persona() {
-    const custom = resolve(config.dataDir, 'persona.md');
-    const path = existsSync(custom) ? custom : config.defaultPersonaPath;
-    const text = readFileSync(path, 'utf8');
-    return { text, custom: existsSync(custom), active: text === runningPersona };
+  function characterText(route: keyof typeof characterTexts) {
+    const { custom, fallback, running } = characterTexts[route];
+    const text = readFileSync(existsSync(custom) ? custom : fallback, 'utf8');
+    return { text, custom: existsSync(custom), active: text === running };
   }
 
   function messageContext(value: unknown): MessageContext | undefined {

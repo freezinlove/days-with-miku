@@ -10,17 +10,18 @@ import { request } from '../src/client.js';
 import { groupSteps } from '../web/ui/task-progress.js';
 import { createStore } from '../web/app/store.js';
 import { updateRunPreview } from '../src/preview.js';
-import { companionTools, contextMessage } from '../src/companion/index.js';
+import { companionTools, contextMessage, loadCharacter, loadCompanionPrompt } from '../src/companion/index.js';
 import { PiFactory } from '../src/harness/index.js';
 import { stepsFromMessages, toolDetail } from '../src/harness/steps.js';
 import type { RunRecord, TaskRecord } from '../src/work/index.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
-test('the active persona reflects the text loaded at startup even when the path is unchanged', async () => {
+for (const [route, file] of [['/persona', 'persona.md'], ['/background', 'background.md']] as const)
+test(`the active text of ${route} reflects what was loaded at startup even when the path is unchanged`, async () => {
   const tmp = temporary(), dir = tmp.dir('state');
-  writeFileSync(resolve(dir, 'persona.md'), '自定义档案', 'utf8');
+  writeFileSync(resolve(dir, file), '自定义档案', 'utf8');
   const app = await startServer(loadConfig(dir), new ControlledFactory());
-  const persona = (text?: string) => request<{active:boolean}>(dir, '/persona', text ? {text} : undefined);
+  const persona = (text?: string) => request<{active:boolean}>(dir, route, text ? {text} : undefined);
   try {
     assert.equal((await persona()).active, true);
     assert.equal((await persona('改过的档案')).active, false);
@@ -228,5 +229,15 @@ test('desktop routes: task steps, message context, notification task ids and the
     assert.equal(loadConfig(config.dataDir).personaPath, resolve(config.dataDir, 'persona.md'));
     await request(config.dataDir, '/persona', { reset: true });
     assert.equal(existsSync(resolve(config.dataDir, 'persona.md')), false);
+
+    // The background follows the same contract and stays in place under a custom persona.
+    const background = await request<{ text: string; custom: boolean; active: boolean }>(config.dataDir, '/background');
+    assert.deepEqual([background.text, background.custom, background.active], [readFileSync(config.defaultBackgroundPath, 'utf8'), false, true]);
+    await request(config.dataDir, '/persona', { text: '自定义人格' });
+    assert.equal(loadCompanionPrompt(loadConfig(config.dataDir)).startsWith(background.text.trimEnd() + '\n\n自定义人格\n\n'), true);
+    await request(config.dataDir, '/background', { text: '自定义背景' });
+    assert.equal(loadCharacter(loadConfig(config.dataDir)), '自定义背景\n\n自定义人格');
+    await request(config.dataDir, '/background', { reset: true });
+    assert.equal(existsSync(resolve(config.dataDir, 'background.md')), false);
   } finally { await app.close(); tmp.cleanup(); }
 });
