@@ -158,27 +158,25 @@ img.sticker{width:6rem;height:6rem;object-fit:contain;border-radius:.7rem;backgr
 .sys b{color:var(--rose-light);font-weight:var(--weight-medium)}
 .sys a[data-href]{margin-inline-start:.35em;color:inherit;text-decoration:underline;text-underline-offset:.2rem;cursor:pointer}
 
-/* One message keeps its images, file rows and caption together. */
-.me .bub.with-attachments{width:22rem;max-width:100%;padding:var(--space-2);white-space:normal}
-.with-attachments .rf{padding:var(--space-2) var(--space-3) 0}
-.attachment-caption{padding:var(--space-2) var(--space-3);white-space:pre-wrap}
-.attachment-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-1);border-radius:var(--radius-popover);overflow:hidden}
-.attachment-grid.grid-1{grid-template-columns:minmax(0,1fr)}
-.attachment{position:relative;display:flex;align-items:center;gap:var(--space-3);width:100%;min-width:0;min-height:var(--hit-min);font-size:var(--text-body);line-height:var(--leading-tight);text-align:left;border-radius:var(--radius-control)}
+/* Keep the composer's thumbnail size when a message is sent. */
+.m .bub.with-attachments{max-width:min(100%,max(19rem,14em));padding:var(--space-3);white-space:normal}
+.her .attachment-grid .photo:focus-visible{outline-color:var(--paper-ink)}
+.with-attachments:has(.document,.marks){width:100%}
+.with-attachments .rf{padding-inline:var(--space-1)}
+.attachment-caption{padding:var(--space-2) var(--space-1) 0;white-space:pre-wrap}
+.attachment-grid,.attachment-slot{--thumb:max(3.9rem,48px)}
+.attachment-grid{display:flex;gap:var(--space-2)}
+.attachment{position:relative;display:flex;align-items:center;gap:var(--space-2);width:100%;min-width:0;min-height:var(--hit-min);font-size:var(--text-label);line-height:var(--leading-tight);text-align:left;border-radius:var(--radius-control)}
 .attachment:focus-visible,.attachment-rest summary:focus-visible{outline-offset:-3px;outline-color:var(--ink)}
 .attachment:hover,.attachment-rest summary:hover{background:var(--dark-hover)}
-.attachment-grid .attachment{border-radius:0;aspect-ratio:1.5}
-.grid-1 .attachment{aspect-ratio:1.55;max-height:30vh}
-.grid-2 .attachment{aspect-ratio:1}
-.grid-3 .attachment:first-child{grid-row:span 2;aspect-ratio:auto}
+.attachment-grid .photo{flex:none;width:var(--thumb);height:var(--thumb);overflow:hidden}
+.attachment-grid .photo:focus-visible{outline-offset:1px}
 .attachment-thumb{position:relative;display:grid;place-items:center;overflow:hidden;color:var(--muted);background:var(--night);border-radius:var(--radius-control);flex:none}
 .attachment-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.attachment-grid .attachment-thumb{position:absolute;inset:0;border-radius:0}
-.grid-1 img{object-fit:contain}
-.attachment-grid.grid-1 .attachment-thumb{background:var(--dark)}
-.attachment-extra,.attachment-grid .fallback .attachment-copy{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:var(--space-2);background:var(--scrim);color:var(--ink)}
-.attachment-extra{font-size:var(--text-title)}
-.photo:not(.fallback) .attachment-copy,.fallback:has(.attachment-extra) .attachment-copy{display:none}
+.photo .attachment-thumb{width:var(--thumb);height:var(--thumb)}
+.attachment-extra{position:absolute;inset:0;display:grid;place-items:center;background:var(--scrim);color:var(--ink);font:var(--font-quantity)}
+.photo:not(.fallback) .attachment-copy,.attachment-grid .attachment-copy{display:none}
+.attachment-grid .missing .attachment-thumb{color:var(--rose-light)}
 .attachment-type{flex:none;display:grid;place-items:center;min-width:var(--hit-min);min-height:var(--control-min);padding-inline:var(--space-1);font-size:var(--text-meta);font-weight:var(--weight-medium);background:var(--avatar-bg);border-radius:var(--radius-sm);clip-path:polygon(0 0,72% 0,100% 25%,100% 100%,0 100%)}
 .attachment-copy{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:var(--space-1);flex:1}
 .attachment-copy b{display:flex;align-items:baseline;gap:var(--space-2);min-width:0}
@@ -186,22 +184,22 @@ img.sticker{width:6rem;height:6rem;object-fit:contain;border-radius:.7rem;backgr
 .attachment-copy b span,.attachment-copy small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .attachment-copy small{color:var(--muted);font-size:var(--text-meta);min-height:1.35em}
 .attachment.missing small{color:var(--rose-light)}
-.attachment:not(.photo){padding:var(--space-3)}
+.with-attachments .attachment:not(.photo){padding:var(--space-2) var(--space-1)}
+.with-attachments .attachment-type{min-width:max(1.9rem,26px);min-height:var(--hit-min)}
+.with-attachments .attachment-copy{gap:0}
 .attachment>.i{width:var(--icon-sm);color:var(--muted);rotate:180deg}
-.attachment.marks .attachment-thumb{width:max(4.1rem,46px);height:var(--choice-min)}
+.attachment.marks .attachment-thumb{width:var(--hit-min);height:var(--hit-min)}
 .with-attachments>.attachment+.attachment,.with-attachments>.attachment-rest,.attachment-rest .attachment,.with-attachments>:is(.attachment,details)+.attachment-caption{border-top:1px solid var(--line);border-radius:0}
-.attachment-rest{font-size:var(--text-label)}
+.attachment-rest{font-size:var(--text-meta)}
 .attachment-rest summary{padding:var(--space-2);color:var(--muted);cursor:pointer;text-align:center;border-radius:var(--radius-control)}
 .attachment-rest ol{margin:var(--space-2);padding-inline-start:1.5em}
 .ctx:has(.attachment-strip){padding:var(--space-2) var(--space-4) 0}
 .attachment-strip{display:flex;gap:var(--space-3);min-width:0;overflow-x:auto;overscroll-behavior-x:contain;padding:var(--space-3) var(--space-2);scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
-.attachment-slot{position:relative;flex:none;color:var(--ink);--thumb:max(3.9rem,48px)}
-.attachment-slot .attachment{height:var(--thumb);width:auto;max-width:max(11rem,132px);font-size:var(--text-label);background:var(--dark-hover);gap:var(--space-2)}
+.attachment-slot{position:relative;flex:none;color:var(--ink)}
+.attachment-slot .attachment{height:var(--thumb);width:auto;max-width:max(11rem,132px);background:var(--dark-hover)}
 .attachment-slot .attachment:not(.photo){padding:var(--space-2) var(--space-4) var(--space-2) var(--space-2)}
-.attachment-slot .attachment-thumb{width:var(--thumb);height:var(--thumb)}
 .attachment-slot .fallback .attachment-copy{padding-inline-end:var(--space-4)}
 .attachment-slot .attachment.marks{max-width:max(14rem,185px);padding-inline-end:var(--space-6)}
-.attachment-slot .marks .attachment-thumb{width:var(--hit-min);height:var(--hit-min)}
 .remove-attachment{position:absolute;top:calc(var(--space-3) * -1);right:calc(var(--space-2) * -1);display:grid;place-items:center;width:var(--hit-min);height:var(--hit-min);border-radius:50%}
 .remove-attachment .i{width:max(1.3rem,19px);height:max(1.3rem,19px);padding:var(--space-1);border-radius:50%;background:var(--paper-2);color:var(--paper-ink);box-shadow:0 1px 4px #0005}
 .remove-attachment:hover .i{background:var(--paper);color:var(--rose)}
@@ -210,15 +208,9 @@ img.sticker{width:6rem;height:6rem;object-fit:contain;border-radius:.7rem;backgr
 .result-notes{margin:0;max-height:24vh;overflow:auto;flex:none;border-top:1px solid var(--paper-line-2);padding:var(--space-4) var(--space-6) var(--space-6) calc(2em + var(--space-4));white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .result-notes li+li{margin-top:var(--space-2)}
 .result-notes li::marker{color:var(--rose);font-weight:var(--weight-medium)}
-@media(max-height:580px){
-  .attachment-grid:is(.grid-3,.grid-4){grid-template-columns:repeat(4,minmax(0,1fr))}
-  .grid-3 .attachment:first-child{grid-row:auto}
-  .attachment-grid:is(.grid-3,.grid-4) .attachment{aspect-ratio:1}
-}
 @media(prefers-reduced-motion:no-preference){
   .attachment-thumb img{transition:transform var(--duration-normal) var(--ease-out)}
   .attachment:hover img{transform:scale(1.04)}
-.grid-1 .attachment:hover img{transform:none}
 }
 
 /* composer */
@@ -1272,6 +1264,9 @@ body.chat-full #pomodoro,body[data-shot=crt] #pomodoro{display:none}
 
 .result-title{align-self:center;padding-inline:var(--space-3)}
 .file-path{flex:1;min-width:0;padding-inline:var(--space-3);font-size:var(--text-label);color:var(--paper-mid);direction:rtl;text-align:left;unicode-bidi:plaintext}
+.file-path.web-source{direction:ltr;color:var(--teal-ink);text-decoration:none}
+.web-source:hover,.web-source:focus-visible{text-decoration:underline}
+.web-source .i{width:1em;height:1em;vertical-align:middle}
 
 .file-actions.missing button{visibility:hidden}
 .result-switch,.file-tools{display:flex;align-items:center;gap:var(--space-2);min-width:0}

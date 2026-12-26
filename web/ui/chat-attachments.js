@@ -54,7 +54,7 @@ function typeIcon(name) {
 function tile(item, index, draft, extra = 0) {
   const name = label(item), picture = photo(item), note = item.notes;
   const thumb = picture || note ? '<span class="attachment-thumb">' + icon('image') + '</span>' : typeIcon(name);
-  const title = name + (note ? ' · ' + note.length + ' 条批注' : '');
+  const title = name + (note ? ' · ' + note.length + ' 条批注' : '') + (extra ? '，另有 ' + extra + ' 张图片' : '');
   const heading = '<b><span>' + esc(name) + '</span>' + (note ? '<em>' + note.length + ' 条批注</em>' : '') + '</b>';
   const description = '<span class="attachment-copy">' + heading + '<small>' +
     (note ? esc(note[0]) : picture ? '' : '文件') + '</small></span>';
@@ -71,7 +71,7 @@ export function attachmentHtml(items, draft = false) {
     '<button class="remove-attachment" data-remove-attachment="' + i + '" aria-label="移除 ' +
     esc(label(item)) + (item.notes ? ' 的批注' : '') + '">' + icon('x') + '</button></div>').join('') + '</div>';
   const photos = items.filter(photo), rows = items.filter(item => !photo(item));
-  const grid = photos.length ? '<div class="attachment-grid grid-' + Math.min(photos.length,4) + '">' +
+  const grid = photos.length ? '<div class="attachment-grid">' +
     photos.slice(0,4).map((item,i) => tile(item,items.indexOf(item),false,i === 3 ? photos.length - 4 : 0)).join('') + '</div>' : '';
   const files = rows.map(item => tile(item,items.indexOf(item),false));
   return grid + files.slice(0,2).join('') + (files.length > 2 ?
@@ -109,6 +109,8 @@ export function attachmentViews(desktop, open, warn) {
     if (!file || info?.missing) {
       button.classList.add('missing');
       detail.textContent = item.notes ? '截图已失效，查看批注文字' : '原文件已找不到';
+      button.title += ' · ' + detail.textContent;
+      button.setAttribute('aria-label',button.title);
     } else if (!item.notes && info?.size !== undefined) detail.textContent = sizeText(info.size);
   }
   return {
@@ -123,7 +125,7 @@ export function attachmentViews(desktop, open, warn) {
     },
     async show(button) {
       const tabs = await Promise.all(groups.get(button).map(async item => ({
-        file:await item.file, label:label(item), notes:item.notes, position:{},
+        file:await item.file, label:label(item), notes:item.notes, source:item.source, position:{},
       })));
       if (!button.isConnected) return;
       const selected = tabs[Number(button.dataset.attachment)];

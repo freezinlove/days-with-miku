@@ -16,6 +16,7 @@
     "start": "node dist/server.js",
     "cli": "node dist/cli.js",
     "check": "tsc -p tsconfig.check.json && node scripts/check-boundaries.mjs",
+    "web:check": "node --import tsx scripts/check-web-network.mjs",
     "test": "tsx --test --test-force-exit tests/config.test.ts tests/work.test.ts",
     "test:all": "tsx --test tests/*.test.ts",
     "sim:day": "tsx --test tests/companion-day.test.ts",
@@ -89,5 +90,5 @@
       "minimatch@9": "11.0.22"
     }
   },
-  "main": "desktop/main.js"
+  "main": "desktop/entry.js"
 }

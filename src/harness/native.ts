@@ -4,6 +4,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { withWebNetwork } from './web-tools.js';
+import type { ShareTarget } from './web-images.js';
 
 export const webAccessName = 'web-access';
 export const webAccessId = `builtin:${webAccessName}`;
@@ -39,10 +41,10 @@ export function needsLegacyWeb(config: {
       !Object.hasOwn(config.customFetchProviders ?? {}, id));
 }
 
-export const webAccessExtension: InlineExtension = {
+export const webAccessExtension = {
   name: webAccessName, builtin: true,
   // The package reads PI_CODING_AGENT_DIR on import. Wait until Pi enables the factory.
-  factory: async pi => {
+  factory: async (pi, target?:ShareTarget) => {
     // Keep Pi's self-hosted search preference. Concurrent sessions must never replace a user file.
     const directory = process.env.PI_CODING_AGENT_DIR;
     if (directory && !process.env.SEARXNG_BASE_URL) {
@@ -60,9 +62,13 @@ export const webAccessExtension: InlineExtension = {
       catch { /* Missing or malformed settings are handled by the extension. */ }
     }
     const { default: factory } = legacy ? await import('pi-web-access-legacy/dist/index.js') : await import('pi-web-access/dist/index.js');
-    await factory(pi);
+    await factory(!legacy && directory && process.platform === 'win32' ? withWebNetwork(pi,directory,undefined,target) : pi);
   },
-};
+} satisfies InlineExtension;
+
+export function webExtension(target?:ShareTarget): InlineExtension {
+  return target ? {...webAccessExtension,factory:pi=>webAccessExtension.factory(pi,target)} : webAccessExtension;
+}
 
 // Pi's CLI bootstrap and file preprocessing are not public SDK exports.
 // Keep this version-bound compatibility seam here; never fork those implementations.

@@ -296,6 +296,14 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
           pending = shown.pending; more = shown.more || more;
         }
       }
+      if (!liveRun && !waiting && !more && run.status==='returned' && run.sharedPictures?.length) {
+        split ??= list.length;
+        const key=run.id+'/pictures';
+        const files=run.sharedPictures;
+        list.push({key,her:true,files,at:seenAt(key,Date.parse(run.endedAt)||started,history),
+          peek:files.length===1?'[图片]':'['+files.length+' 张图片]',
+          html:'<div class="av"></div><div class="bub with-attachments">'+attachmentHtml(files)+'</div>'});
+      }
       split ??= list.length;
       pacing ||= more;
       if (waiting || more) revealing = true;

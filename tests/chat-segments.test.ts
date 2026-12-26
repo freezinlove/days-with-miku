@@ -32,6 +32,7 @@ test('a mixed message retains all original paths, collapses long groups and esca
   const items = messageAttachments({attachments:files});
   const html = attachmentHtml(items);
   assert.equal(html.match(/class="attachment photo"/g)?.length,4);
+  assert.match(html,/aria-label="预览 d.webp，另有 1 张图片"/);
   assert.match(html,/\+1<\/span>/);
   assert.ok(html.includes('A&amp;B.pdf') && html.includes('&lt;script&gt;.txt') && !html.includes('<script>'));
   assert.match(html,/其余 1 个文件/);

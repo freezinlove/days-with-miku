@@ -47,7 +47,8 @@ const tabName = tab => tab.notes ? tab.label + ' · 批注' : tab.label || fileN
 export function resultHeader({tabs, active, files, changes, viewingChanges, taskTitle, cwd}) {
   const names = tabs.map(tabName);
   const items = tabs.map((tab,i) => {
-    const name = names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : tab.file;
+    const name = names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] :
+      tab.source ? names[i]+' ('+(i+1)+')' : tab.file;
     return `<div class="file-tab" data-current="${tab === active}" data-missing="${!!tab.missing}">
       <button data-tab="${i}" aria-current="${tab === active}" title="${esc(tab.file)}">${icon('file')}<span>${esc(name)}</span></button>
       ${button('data-close-tab="'+i+'" data-tip="关闭此标签"','关闭 '+esc(name),'x')}</div>`;
@@ -63,11 +64,15 @@ export function resultHeader({tabs, active, files, changes, viewingChanges, task
   const path = active && fileLocation(cwd,active.file);
   const parts = path?.split('/') || [];
   const name = parts.pop();
+  const source = local && active.source && URL.parse(active.source);
+  const location = source?.protocol==='https:' && !source.username && !source.password
+    ? `<a class="file-path web-source" href="#" data-href="${esc(source.href)}" title="${esc(source.href)}">来源 · ${esc(source.hostname)} ${icon('ext')}</a>`
+    : `<span class="file-path" title="${esc(path || '')}"><bdi>${parts.map(esc).join(' / ')}${parts.length ? ' / ' : ''}<strong>${esc(name || '')}</strong></bdi></span>`;
   return `<div class="result-bar">
     ${active && !active.id ? '' : button('data-back-to-tasks','返回任务列表','back')}
     <div class="result-switch">${picker}${changesTab}<div class="file-tabs">${items || (changes ? '' : '<span class="result-title">'+esc(taskTitle)+'</span>')}</div></div>
     ${button('data-nav="close"','关闭面板','x')}</div>` +
-    (path ? `<div class="file-actions"><span class="file-path" title="${esc(path)}"><bdi>${parts.map(esc).join(' / ')}${parts.length ? ' / ' : ''}<strong>${esc(name)}</strong></bdi></span>
+    (path ? `<div class="file-actions">${location}
       <div class="file-tools">
         ${button('data-retry-file','刷新当前文件','refresh')}
         ${button('data-file-open="lead"','用系统应用打开','ext')}
