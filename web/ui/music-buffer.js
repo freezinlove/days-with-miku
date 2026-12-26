@@ -43,8 +43,9 @@ export function musicBuffer(api, bind, create = () => new Audio()) {
       const plan = next;
       next = undefined;
       active = plan.id;
-      if (plan.loading) return plan.loading;
+      // The first preload may not have reached the point where it creates audio.
       const element = player(active);
+      if (plan.loading) return plan.loading;
       if (element.hasAttribute('src') && !element.error) return { buffered:true };
       if (element.error) clear();
     } else discard();

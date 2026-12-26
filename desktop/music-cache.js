@@ -29,7 +29,7 @@ export async function openMusicCache(directory, uid) {
   const dir = join(directory, 'netease', 'accounts', uid);
   const index = join(dir, 'playlists.json');
   const legacy = join(directory, 'netease-playlists.json');
-  const file = id => join(dir, 'playlist-' + id + '.json');
+  const file = ({id, alternate}) => join(dir, 'playlist-' + id + (alternate ? '.alt.json' : '.json'));
   let entries = [], loaded;
   const find = id => entries.find(a => a.id === id);
   async function saveIndex(next, check) {
@@ -38,10 +38,10 @@ export async function openMusicCache(directory, uid) {
     entries = next;
   }
   async function put(album, check) {
-    const { id, name, alias, updated, tracks } = album;
+    const { id, name, alias, updated, tracks, alternate = false } = album;
     await mkdir(dir, { recursive:true });
-    await saveFile(file(id), JSON.stringify({ id, tracks }), check);
-    return { id, name, alias, updated, count:tracks.length };
+    await saveFile(file(album), JSON.stringify({ id, tracks }), check);
+    return { id, name, alias, updated, count:tracks.length, alternate };
   }
 
   const store = { albums:() => entries, find, tracks, add, refresh, edit, clear };
@@ -71,7 +71,7 @@ export async function openMusicCache(directory, uid) {
     if (!entry) return;
     if (loaded?.id === id) return loaded.tracks;
     try {
-      const data = JSON.parse(await readFile(file(id), 'utf8'));
+      const data = JSON.parse(await readFile(file(entry), 'utf8'));
       if (data.id !== id || !validTracks(data.tracks) || data.tracks.length !== entry.count) return;
       if (entry === find(id)) loaded = data;
       return data.tracks;
@@ -88,16 +88,24 @@ export async function openMusicCache(directory, uid) {
       if (added.length) await saveIndex([...entries, ...added], check);
       return added.length;
     } catch (error) {
-      for (const a of added) await rm(file(a.id), { force:true }).catch(() => {});
+      for (const a of added) await rm(file(a), { force:true }).catch(() => {});
       throw error;
     }
   }
   async function refresh(album) {
     const current = find(album.id);
     if (!current) return;
-    const meta = await put({ ...album, alias:current.alias });
-    await saveIndex(entries.map(a => a === current ? meta : a));
+    // Write to the inactive file. A failed index swap must leave the last
+    // committed version readable, including across a crash or restart.
+    const meta = await put({ ...album, alias:current.alias, alternate:!current.alternate });
+    try {
+      await saveIndex(entries.map(a => a === current ? meta : a));
+    } catch (error) {
+      await rm(file(meta), { force:true }).catch(() => {});
+      throw error;
+    }
     if (loaded?.id === current.id) loaded = { id:current.id, tracks:album.tracks };
+    await rm(file(current), { force:true }).catch(() => {});
   }
   async function edit(id, alias) {
     const entry = find(id);
@@ -105,7 +113,7 @@ export async function openMusicCache(directory, uid) {
     if (alias) return saveIndex(entries.map(a => a === entry ? { ...a, alias } : a));
     await saveIndex(entries.filter(a => a !== entry));
     if (loaded?.id === id) loaded = undefined;
-    await rm(file(id), {force:true});
+    await rm(file(entry), {force:true}).catch(() => {});
   }
   async function clear() {
     entries = [];

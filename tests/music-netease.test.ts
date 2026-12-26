@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { temporary } from './helpers.js';
 import { neteaseLibrary, playlistId, readAlbum } from '../desktop/music-netease.js';
+import { openMusicCache } from '../desktop/music-cache.js';
 import { musicBuffer } from '../web/ui/music-buffer.js';
 import { streamMedia } from '../desktop/music-stream.js';
 
@@ -247,6 +248,52 @@ test('cancel during metadata backfill stops further batches and leaves the index
   await assert.rejects(operation,{name:'AbortError'});
   assert.ok(f.requests.filter(s=>s==='playlist_detail').length<=1);
   assert.deepEqual((await f.open()).summaries(),[]);
+});
+
+test('an interrupted index commit keeps the previous playlist readable on restart', async t => {
+  const tmp = temporary();
+  t.after(tmp.cleanup);
+  const open = () => openMusicCache(tmp.root,'7');
+  const cache = await open();
+  const one = {file:'netease-song:3',title:'Original',artist:'Guest'};
+  const album = {id:'10',name:'Original album',updated:1,tracks:[one]};
+  await cache.add([album], () => {});
+  const update = {...album, updated:2, tracks:[one,{...one,file:'netease-song:4'}]};
+  const blocked = join(tmp.root,'netease','accounts','7','playlists.json.tmp');
+  mkdirSync(blocked);
+  await assert.rejects(cache.refresh(update));
+  rmSync(blocked,{recursive:true});
+  const restored = await open();
+  assert.deepEqual(await restored.tracks('10'),album.tracks);
+  await restored.refresh(update);
+  assert.deepEqual(await (await open()).tracks('10'),update.tracks);
+  await restored.refresh(album);
+  assert.deepEqual(await (await open()).tracks('10'),album.tracks);
+});
+
+test('taking the first in-flight lookahead immediately exposes its bound player',async ()=>{
+  let release!: () => void;
+  const gate = new Promise<void>(done => { release = done; });
+  const requests:number[] = [];
+  const players:unknown[] = [];
+  const api = {async prepare(_folder:string, _file:string, id:number) {
+    requests.push(id);
+    await gate;
+    return {src:'/stream'};
+  }};
+  const buffer = musicBuffer(api,(el:unknown)=>players.push(el),()=>({
+    pause(){},load(){},removeAttribute(){},hasAttribute(){return false;},
+  }));
+  const warm = buffer.preload('list','next');
+  const incoming = buffer.take('list','next');
+  assert.ok(buffer.player);
+  assert.equal(buffer.player,players[1]);
+  buffer.discard();
+  release();
+  await warm;
+  assert.deepEqual(await incoming,{src:'/stream'});
+  assert.deepEqual(requests,[1]);
+  assert.equal(buffer.player,players[1]);
 });
 
 test('a failed prefetch is not reused when a user starts the track later',async ()=>{
