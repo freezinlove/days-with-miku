@@ -131,13 +131,20 @@ export async function checkNetease(win, capture) {
       const before = layout();
       const original = title.textContent;
       try {
+        const range = document.createRange();
+        for (const quote of ['’','‘']) {
+          title.textContent='Don'+quote+'t';
+          range.setStart(title.firstChild,3);
+          range.setEnd(title.firstChild,4);
+          if (range.getBoundingClientRect().width >= parseFloat(getComputedStyle(title).fontSize)*.5) return false;
+        }
         title.textContent='雨';
         if (before!==layout() || title.scrollWidth>title.clientWidth) return false;
         title.textContent='夜晚的路灯与漫长的夏日'.repeat(8);
         return before===layout() && title.clientWidth===title.parentElement.clientWidth &&
           title.scrollWidth>title.clientWidth && getComputedStyle(title).textOverflow==='ellipsis';
       } finally { title.textContent=original; }
-    })()`), '右上角只有曲名，宽度固定，溢出显示省略号');
+    })()`), '右上角只有曲名，弯撇号使用窄字形，宽度固定，溢出显示省略号');
   }
   await click('[data-open=settings]');
   await until("!!document.querySelector('[data-page=playlists]')");
