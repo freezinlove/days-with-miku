@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { temporary } from './helpers.js';
 import { neteaseLibrary, playlistId, readAlbum } from '../desktop/music-netease.js';
+import { musicBuffer } from '../web/ui/music-buffer.js';
 import { streamMedia } from '../desktop/music-stream.js';
 
 test('accept share text, preserve playlist IDs and refuse off-site redirects before following them', async () => {
@@ -78,7 +79,7 @@ test('direct QR approval is visible before slow account verification and cancell
 test('QR cancellation, paginated library, restart, read-only aliases, denied streams and logout', async t => {
   const tmp = temporary();
   t.after(tmp.cleanup);
-  let pollCount = 0, streamCalls = 0, authExpired = false;
+  let pollCount = 0, streamCalls = 0, authExpired = false, time = 0;
   const api = { stop() {}, async call(method:string, args:Record<string,string> = {}) {
     switch (method) {
       case 'login_qr_key': return {body:{data:{unikey:'private-key'}}};
@@ -101,7 +102,7 @@ test('QR cancellation, paginated library, restart, read-only aliases, denied str
     }
     throw Error(method);
   }};
-  const open = () => neteaseLibrary({directory:tmp.root, safeStorage:storage, changed() {},api});
+  const open = () => neteaseLibrary({directory:tmp.root, safeStorage:storage, changed() {},api, now:()=>time});
   let cloud = await open();
   const first = await cloud.startLogin();
   cloud.cancel(first.serial);
@@ -117,27 +118,149 @@ test('QR cancellation, paginated library, restart, read-only aliases, denied str
   assert.deepEqual((await cloud.library()).map(a => [a.id,a.owned]),[['1',true],['2',false]]);
   assert.equal(await cloud.add(['1','1']),1);
   assert.equal(await cloud.add(['1']),0);
-  cloud.edit('netease:1','custom');
+  await cloud.edit('netease:1','custom');
   await cloud.refresh('netease:1');
   cloud = await open();
   assert.equal(cloud.status().signedIn,true);
   assert.equal(cloud.summaries()[0]?.name,'custom');
-  const listed = cloud.listing('netease:1');
+  const listed = await cloud.listing('netease:1');
   assert.doesNotMatch(JSON.stringify([listed,cloud.summaries(),cloud.status(),next]),/private|https:|MUSIC_U/);
-  for (const file of readdirSync(tmp.root)) assert.equal(readFileSync(join(tmp.root,file)).includes('private-cookie'),false);
+  for (const file of readdirSync(tmp.root,{recursive:true,encoding:'utf8'})) {
+    const path = join(tmp.root,file);
+    if (statSync(path).isFile()) assert.equal(readFileSync(path).includes('private-cookie'),false);
+  }
   assert.deepEqual(await cloud.media('netease:1','netease-song:100','audio'),{error:'unavailable'});
   assert.deepEqual(await cloud.media('netease:1','netease-song:42','audio'),{error:'trial'});
   assert.equal(streamCalls,1);
   await assert.rejects(cloud.media('netease:1','netease-song:42','audio'), /限制了请求/);
-  assert.equal(streamCalls,2);
+  assert.deepEqual(await cloud.media('netease:1','netease-song:42','audio'),{error:'limited'});
+  assert.equal(streamCalls,2,'cooldown must prevent immediate repeat requests');
+  time += 61000;
+  assert.deepEqual(await cloud.media('netease:1','netease-song:42','audio'),{error:'trial'});
+  assert.equal(streamCalls,3,'after cooldown use fresh eligibility');
   assert.equal(cloud.status().signedIn,true);
   authExpired=true;
   await assert.rejects(cloud.refresh('netease:1'),/过期/);
   assert.equal(cloud.status().expired,true);
-  assert.equal(cloud.listing('netease:1')?.tracks.length,1);
-  cloud.logout();
-  assert.deepEqual(readdirSync(tmp.root),[]);
+  assert.equal((await cloud.listing('netease:1'))?.tracks?.length,1);
+  await cloud.logout();
+  assert.equal(existsSync(join(tmp.root,'netease-session.bin')),false);
+  assert.equal(existsSync(join(tmp.root,'netease','accounts','8')),false);
   assert.equal((await open()).summaries().length,0);
+});
+
+function cacheFixture(directory:string) {
+  let uid = '7', blocked = false;
+  const notifications:boolean[] = [];
+  const requests:string[] = [];
+  const api = { stop(){}, async call(method:string, args:Record<string,string> = {}) {
+    requests.push(method);
+    if(method === 'login_qr_key') return {body:{data:{unikey:'mock'}}};
+    if(method === 'login_qr_create') return {body:{data:{qrimg:'mock'}}};
+    if(method === 'login_qr_check') return {body:{code:803}, cookie:['MUSIC_U=testing']};
+    if(method === 'login_status') return {body:{data:{profile:{userId:uid,nickname:'name'}}}};
+    if(blocked) return {body:{code:301}};
+    if(method === 'playlist_detail') return {body:{code:200,playlist:{
+      id:args.id,name:'album',trackCount:1,tracks:[{id:3,name:'song'}]}}};
+    throw Error(method);
+  }};
+  const open = () => neteaseLibrary({directory,safeStorage:storage,api,changed(){},
+    accountChanged(info:{signedIn:boolean}){notifications.push(info.signedIn);}});
+  async function login(cloud:Awaited<ReturnType<typeof open>>, id='7'){
+    uid=id;
+    const {serial}=await cloud.startLogin();
+    await cloud.poll(serial);
+    assert.equal(await cloud.poll(serial),'ok');
+  }
+  return {open,login,requests,notifications,expire(value:boolean){blocked=value;}};
+}
+
+test('a failed cache write cannot carry albums across account changes or restarts',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const f=cacheFixture(tmp.root);
+  const c=await f.open();
+  await f.login(c);
+  await c.add(['11']);
+  f.expire(true);
+  await assert.rejects(c.refresh('netease:11'),/过期/);
+  f.expire(false);
+  const denied=join(tmp.root,'netease-session.bin.tmp');
+  mkdirSync(denied);
+  await assert.rejects(f.login(c,'8'));
+  assert.equal(c.summaries()[0]?.folder,'netease:11','failed sign-in keeps original owner');
+  assert.equal(c.status().expired,true);
+  rmSync(denied,{recursive:true});
+  const broken=join(tmp.root,'netease-playlists.json.tmp');
+  mkdirSync(broken);
+  await f.login(c,'8');
+  assert.deepEqual(c.summaries(),[]);
+  assert.equal(await c.listing('netease:11'),undefined);
+  rmSync(broken,{recursive:true});
+  const target=join(tmp.root,'netease','accounts','8','playlists.json.tmp');
+  mkdirSync(target,{recursive:true});
+  await assert.rejects(c.add(['22']));
+  assert.deepEqual(c.summaries(),[]);
+  rmSync(target,{recursive:true});
+  await c.add(['22']);
+  const again=await f.open();
+  assert.deepEqual(again.summaries().map((a:{folder:string})=>a.folder),['netease:22']);
+  assert.deepEqual(f.notifications,[true,false,true]);
+});
+
+test('legacy migration, alias-only updates, and invalid tracks are isolated per playlist',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const f=cacheFixture(tmp.root);
+  await f.login(await f.open());
+  const old=join(tmp.root,'netease-playlists.json');
+  const base=join(tmp.root,'netease','accounts','7');
+  const album={id:'10',name:'before',alias:'mine',updated:Date.now(),
+    tracks:[{file:'netease-song:3',title:'Song',artist:'Guest',cover:''}]};
+  writeFileSync(old,JSON.stringify({uid:'7',albums:[album,{...album,id:'20'}]}));
+  let c=await f.open();
+  assert.equal(c.summaries()[0]?.name,'mine');
+  assert.equal((await c.listing('netease:10'))?.tracks?.[0]?.title,'Song');
+  const path=join(base,'playlist-10.json');
+  assert.equal(existsSync(old),false);
+  const mtime=statSync(path).mtimeMs;
+  await c.edit('netease:10','changed');
+  assert.equal(statSync(path).mtimeMs,mtime);
+  writeFileSync(path,JSON.stringify({...album,tracks:[null]}));
+  c=await f.open();
+  assert.equal((await c.listing('netease:10'))?.unavailable,true);
+  await c.refresh('netease:10');
+  assert.equal(c.summaries()[0]?.name,'changed');
+  assert.equal((await c.listing('netease:10'))?.tracks?.[0]?.title,'song');
+  assert.equal((await c.listing('netease:20'))?.tracks?.[0]?.title,'Song');
+});
+
+test('cancel during metadata backfill stops further batches and leaves the index unchanged',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const f=cacheFixture(tmp.root);
+  const c=await f.open();
+  await f.login(c);
+  const abort=new AbortController();
+  const operation=c.add(['10','20'],abort.signal);
+  abort.abort();
+  await assert.rejects(operation,{name:'AbortError'});
+  assert.ok(f.requests.filter(s=>s==='playlist_detail').length<=1);
+  assert.deepEqual((await f.open()).summaries(),[]);
+});
+
+test('a failed prefetch is not reused when a user starts the track later',async ()=>{
+  const calls:number[]=[];
+  const api={async prepare(_folder:string,_file:string,slot:number){
+    calls.push(slot);
+    return calls.length===1 ? {error:'limited'} : {src:'/verified'};
+  }};
+  const buffer=musicBuffer(api,()=>{},()=>({
+    pause(){},load(){},removeAttribute(){},hasAttribute(){return false;},
+  }));
+  await buffer.preload('album','one');
+  assert.deepEqual(await buffer.take('album','one'),{src:'/verified'});
+  assert.deepEqual(calls,[1,1]);
 });
 
 test('media bridge validates CDN redirects and MIME, only forwarding byte ranges', async () => {

@@ -23,6 +23,8 @@ export async function streamMedia(raw, request, kind, fetchMedia) {
       : /^audio\//.test(mime) || mime === 'application/octet-stream';
     if (!valid || ![200,206].includes(response.status)) {
       await response.body?.cancel();
+      if ([404,410,429].includes(response.status))
+        return new Response(null, { status:response.status === 429 ? 429 : 404 });
       break;
     }
     const out = new Headers({ 'Content-Type':mime, 'X-Content-Type-Options':'nosniff',

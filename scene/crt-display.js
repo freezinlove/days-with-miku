@@ -99,6 +99,10 @@ export function createCrtDisplay(c) {
     if (/^[A-Z0-9 ]+$/.test(s) && s.length * 8 <= max) eng(s, x, y, 8, '#adb3bc', align);
     else text(s, x, y, 11, '#adb3bc', align, max);
   }
+  function emptyMessage(online, unavailable) {
+    if (online) return unavailable ? '请在设置中刷新歌单' : '歌单里还没有歌';
+    return unavailable ? '音乐文件夹暂时无法读取' : '音乐文件夹里还没有歌';
+  }
   function cover({ tracks, index, playing, unavailable, online = false, artwork = null }, bins, elapsed) {
     const bg = c.createRadialGradient(172, 132, 26, 172, 142, 252);
     bg.addColorStop(0, '#263344');
@@ -108,7 +112,7 @@ export function createCrtDisplay(c) {
     const track = tracks[index];
     if (!track) {
       eng('MOONGATE FM', 192, 121, 13, mint, 'center');
-      text(online ? '歌单里还没有歌' : unavailable ? '音乐文件夹暂时无法读取' : '音乐文件夹里还没有歌', 192, 158, 14, dim, 'center');
+      text(emptyMessage(online, unavailable), 192, 158, 14, dim, 'center');
       return;
     }
     record(136, 144, 69, elapsed);
@@ -163,8 +167,8 @@ export function createCrtDisplay(c) {
   function playlist({ tracks, index, playing, unavailable, playlists = [], online = false, artwork = null }, scroll, hover, bins) {
     const current = tracks[index];
     if (!current) {
-      text(online ? '歌单里还没有歌' : unavailable ? '音乐文件夹暂时无法读取' : '音乐文件夹里还没有歌', 192, 136, 16, white, 'center');
-      text('可在设置里添加歌单', 192, 164, 12, dim, 'center');
+      text(emptyMessage(online, unavailable), 192, 136, 16, white, 'center');
+      if (!unavailable) text('可在设置里添加歌单', 192, 164, 12, dim, 'center');
       return;
     }
     jacket(18, 76, 125, index, artwork);

@@ -19,10 +19,11 @@ body.ui-hidden #ui>*{pointer-events:none}
 
 /* music row (no container) */
 .music{position:absolute;right:2.4rem;top:var(--music-top);inline-size:clamp(24em,26rem,30em);max-inline-size:54vw;display:flex;align-items:center;gap:1.5rem;color:var(--ink);text-shadow:0 1px 6px rgba(0,0,0,.6);user-select:none}
-.music .tt{flex:1;display:flex;min-width:0;align-items:baseline;gap:.7rem;font-size:var(--text-body)}
-.music .tt>*{min-inline-size:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.music .tt b{font-weight:var(--weight-medium)}
-.music .tt span{flex:none;max-inline-size:55%;color:var(--muted);font-size:var(--text-label)}
+.music .tt{flex:1;min-width:0;font-size:var(--text-body)}
+.music .tt b{display:block;font-weight:var(--weight-medium);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.music.connecting .pp .i{display:none}
+.music.connecting .pp::before{content:"";width:var(--icon-sm);height:var(--icon-sm);border:2px solid var(--muted);border-top-color:var(--ink);border-radius:50%}
+@media(prefers-reduced-motion:no-preference){.music.connecting .pp::before{animation:sp 1s linear infinite}}
 .music .ctl{display:flex;align-items:center;flex:none;gap:var(--space-3)}
 .music .ctl,.chat-close{color:rgba(236,229,214,.85)}
 .music .ctl button,.focus-strip button,.chat-close{display:grid;place-items:center;width:var(--hit-min);height:var(--hit-min);border-radius:50%}

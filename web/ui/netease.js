@@ -10,8 +10,7 @@ export function neteaseSettings(page, api, music, signal, onStep) {
   const home = [...page.children];
   let view, signedIn = false, scroll = 0, opener, noticeTimer;
 
-  async function account() {
-    const info = await api.account();
+  function setAccount(info) {
     if (signal.aborted) return;
     signedIn = info.signedIn;
     get('[data-account]').textContent = info.expired ? '登录已过期' : info.name;
@@ -20,10 +19,12 @@ export function neteaseSettings(page, api, music, signal, onStep) {
     logout.hidden = !info.name;
   }
   function report(error) { if (!signal.aborted) feedback(note, error.message, 'bad'); }
-  void account().catch(report);
-  signal.addEventListener('abort', music.subscribe(({ expired }) => {
-    if (expired) void account().catch(report);
-  }), { once:true });
+  let notified = false;
+  signal.addEventListener('abort', api.onAccount(info => {
+    notified = true;
+    setAccount(info);
+  }), {once:true});
+  void api.account().then(info => { if (!notified) setAccount(info); }).catch(report);
   signal.addEventListener('abort', () => {
     clearTimeout(noticeTimer);
     view?.abort();
@@ -122,7 +123,6 @@ export function neteaseSettings(page, api, music, signal, onStep) {
               serial = undefined;
               show('success', '登录成功');
               box.querySelector('[data-cancel]').textContent = '返回歌单';
-              void account().catch(report);
               const library = share ? undefined : loadLibrary();
               timer = setTimeout(() => {
                 if (!stale()) void choose(share, library);
@@ -178,17 +178,23 @@ export function neteaseSettings(page, api, music, signal, onStep) {
       add.disabled = search.disabled = true;
       if (list) list.inert = true;
       feedback(message, '正在读取完整曲目列表…');
+      const id = crypto.randomUUID();
+      const owner = view.signal;
+      const cancel = () => void api.cancelAdd(id);
+      owner.addEventListener('abort', cancel, {once:true});
       try {
-        const count = await api.add(chosen);
-        if (!box.isConnected) return;
-        back();
+        const count = await api.add(id, chosen);
+        owner.removeEventListener('abort', cancel);
+        if (count === null || signal.aborted) return;
+        if (box.isConnected) back();
+        else if (view) return;
         const summary = count ? `已添加 ${count} 个歌单。` : '这份歌单已在列表里。';
         feedback(note, summary);
         noticeTimer = setTimeout(() => { if (note.textContent === summary) feedback(note, ''); }, 3000);
       } catch (error) {
         if (box.isConnected) feedback(message, error.message, 'bad');
-        void account().catch(report);
       } finally {
+        owner.removeEventListener('abort', cancel);
         add.disabled = search.disabled = false;
         if (list) list.inert = false;
       }
@@ -211,7 +217,6 @@ export function neteaseSettings(page, api, music, signal, onStep) {
       search.oninput();
     } catch (error) {
       if (box.isConnected) feedback(message, error.message, 'bad');
-      void account().catch(report);
     }
   }
 
@@ -233,7 +238,6 @@ export function neteaseSettings(page, api, music, signal, onStep) {
         confirm.disabled = true;
         try {
           await api.logout();
-          await account();
           if (box.isConnected) { back(); login.focus(); }
         } catch (error) {
           feedback(box.querySelector('[data-note]'), error.message, 'bad');

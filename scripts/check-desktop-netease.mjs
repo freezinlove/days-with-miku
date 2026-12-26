@@ -14,10 +14,14 @@ export function installFixture() {
 
 let polls = 0, libraryStarted = false;
 const verify = Promise.withResolvers();
+let blockImport, waitForNext, expireAt, brokenSong, offlineSong;
+let preparingNext = false;
+const trackRequests = [];
 export function neteaseApi() {
   return {
     stop() {},
     async call(method, args) {
+      if (expireAt === method) return {body:{code:301}};
       switch (method) {
         case 'login_qr_key': return {body:{data:{unikey:'mock'}}};
         case 'login_qr_create': return {body:{data:{qrimg:'data:image/svg+xml,' +
@@ -31,14 +35,21 @@ export function neteaseApi() {
           return {body:{code:200, playlist:[{ id:10, name:'喜欢的音乐', trackCount:3, userId:7 },
           { id:11, name:'收藏的长歌单 · 用来检查窄窗口中歌单名称的截断', trackCount:3, userId:8 },
           ...Array.from({length:85}, (_,i) => ({ id:12+i, name:'测试歌单 ' + (i + 1), trackCount:1500, userId:7 }))]}};
-        case 'playlist_detail': return {body:{code:200, playlist:{ id:args.id, name:'喜欢的音乐',
+        case 'playlist_detail':
+          if (blockImport) await blockImport.promise;
+          return {body:{code:200, playlist:{ id:args.id, name:'喜欢的音乐',
           trackCount:3, trackIds:[{id:5},{id:6},{id:7}],tracks:[] }}};
         case 'song_detail': return {body:{code:200, songs:[5,6,7].map(id => ({
           id, name:id === 7 ? '长曲名测试 · 星空下的夏夜与远方的灯火（演奏版）' : '试听测试 ' + id, ar:[{ name:'测试歌手' }], al:{ picUrl:'https://fixture.music.126.net/cover' },
         }))}};
         case 'song_url_v1':
           assert.equal(args.crypto, 'weapi');
-          if (args.id === '7') await wait(600);
+          trackRequests.push(args.id);
+          if (args.id === '7') {
+            preparingNext = true;
+            if (waitForNext) await waitForNext.promise;
+            else await wait(600);
+          }
           return {body:{code:200,data:[{id:args.id,code:200,freeTrialInfo:args.id === '5' ? {} : null,
             url:'https://fixture.music.126.net/' + args.id}]}};
         default: throw Error('Unexpected method ' + method);
@@ -79,6 +90,8 @@ export async function checkNetease(win, capture) {
   session.fromPartition('miku-netease-media').protocol.handle('https', req => {
     const path = new URL(req.url).pathname;
     requests.push(path);
+    if (path === offlineSong) return new Response(null,{status:503});
+    if (path === brokenSong) return new Response('invalid',{headers:{'content-type':'audio/wav'}});
     if (path === '/cover') return new Response(null,{status:404});
     const range = req.headers.get('range');
     const start = Number(/bytes=(\d+)-/.exec(range)?.[1] ?? 0);
@@ -110,23 +123,21 @@ export async function checkNetease(win, capture) {
   async function checkPlayerWidth() {
     assert.ok(await read(`(() => {
       const row = document.getElementById('music');
-      const title = row.querySelector('.tt b'), artist = row.querySelector('.tt span');
+      const title = row.querySelector('.tt b');
+      if (row.querySelector('.tt span') || row.querySelector('.tt').textContent !== title.textContent) return false;
       const layout = () => [...row.querySelectorAll('.bar,.ctl button')].map(node => {
         const r = node.getBoundingClientRect(); return [r.left, r.right, r.width];
       }).flat().join(',');
       const before = layout();
-      const original = [title.textContent,artist.textContent,artist.hidden];
+      const original = title.textContent;
       try {
-        title.textContent='雨'; artist.hidden=true;
+        title.textContent='雨';
         if (before!==layout() || title.scrollWidth>title.clientWidth) return false;
         title.textContent='夜晚的路灯与漫长的夏日'.repeat(8);
-        artist.hidden=false; artist.textContent='测试歌手';
-        if (artist.scrollWidth > artist.clientWidth || title.scrollWidth <= title.clientWidth) return false;
-        artist.textContent='歌手 • 特别合作'.repeat(6);
-        return before===layout() && title.clientWidth>0 && title.scrollWidth>title.clientWidth &&
-          getComputedStyle(title).textOverflow==='ellipsis' && artist.scrollWidth>artist.clientWidth;
-      } finally { [title.textContent,artist.textContent,artist.hidden]=original; }
-    })()`), '曲名、歌手长短不能改变播放控件或进度条，溢出显示省略号');
+        return before===layout() && title.clientWidth===title.parentElement.clientWidth &&
+          title.scrollWidth>title.clientWidth && getComputedStyle(title).textOverflow==='ellipsis';
+      } finally { title.textContent=original; }
+    })()`), '右上角只有曲名，宽度固定，溢出显示省略号');
   }
   await click('[data-open=settings]');
   await until("!!document.querySelector('[data-page=playlists]')");
@@ -194,6 +205,19 @@ export async function checkNetease(win, capture) {
   })`));
   page.setZoomFactor(1);
   await wait(200);
+  blockImport = Promise.withResolvers();
+  await click('[data-add]');
+  await wait(100);
+  await click('.music-picker [data-cancel]');
+  await until("!document.querySelector('.music-picker')");
+  blockImport.resolve();
+  blockImport = undefined;
+  await wait(300);
+  assert.equal(await read('mikuCheck.music().playlists.length'),1,'取消导入不应提交');
+  await click('[data-add-menu]');
+  await click('[data-library]');
+  await until("!!document.querySelector('.cloud-albums input')");
+  await click('.cloud-albums input');
   await click('[data-add]');
   await until('mikuCheck.music().playlists.length === 2');
   await click('[data-album]:last-child [data-select-album]');
@@ -310,6 +334,74 @@ export async function checkNetease(win, capture) {
   await until("!!document.querySelector('[data-page=playlists]')");
   await click('[data-page=playlists]');
   await until("!!document.querySelector('[data-logout]')?.checkVisibility()");
+  const cloudRow = '[data-album]:last-child';
+  await click(cloudRow+' [data-album-menu]');
+  await click(cloudRow+' [data-rename]');
+  await read("document.querySelector('.album-name').value='未提交的名称'");
+  await read("miku.music.edit('refresh',mikuCheck.music().folder)");
+  await wait(200);
+  assert.equal(await read("document.activeElement.matches('.album-name') && document.activeElement.value"), '未提交的名称');
+  await read("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+
+  // Flush a refresh while a click is taking over a still-loading prefetch.
+  const playB = async () => {
+    await click('[data-album]:first-child [data-select-album]');
+    await until('!mikuCheck.music().online');
+    await click(cloudRow+' [data-select-album]');
+    await until('mikuCheck.music().online && mikuCheck.music().index===1 && testAudio.currentTime>.1');
+  };
+  preparingNext = false;
+  waitForNext = Promise.withResolvers();
+  await playB();
+  for (let i=0;i<100 && !preparingNext;i++) await wait(60);
+  assert.ok(preparingNext);
+  await click('[data-m=next]');
+  await until('mikuCheck.music().pending');
+  await read("miku.music.edit('refresh',mikuCheck.music().folder)");
+  await wait(200);
+  waitForNext.resolve();
+  waitForNext = undefined;
+  await until("mikuCheck.music().index===2 && testAudio.currentTime>2");
+  assert.equal(await read("fetch(testAudio.src,{headers:{Range:'bytes=10-'}}).then(r=>r.status)"),206);
+  assert.ok(await read("mikuCheck.music().tracks[2].artist==='测试歌手' && !document.querySelector('#music').textContent.includes('测试歌手')"));
+
+  await playB();
+  brokenSong='/7';
+  await click('[data-m=next]');
+  await until('mikuCheck.music().index===1 && mikuCheck.music().playing && !mikuCheck.music().playbackError');
+  brokenSong=undefined;
+  await playB();
+  offlineSong='/7';
+  const start=trackRequests.length;
+  await click('[data-m=next]');
+  await until('!!mikuCheck.music().playbackError');
+  assert.deepEqual(trackRequests.slice(start),['7','7'],'网络故障只重试当前歌曲一次');
+  offlineSong=undefined;
+  await click('[data-m=pp]');
+  await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
+
+  // Expiration is a separate account event, even if a local album is playing.
+  await click('[data-album]:first-child [data-select-album]');
+  await until('!mikuCheck.music().online');
+  expireAt='playlist_detail';
+  await read("miku.music.edit('refresh','netease:10').catch(()=>{})");
+  await until("document.querySelector('[data-login]').checkVisibility()");
+  async function reauthorize(){
+    expireAt=undefined;
+    await click('[data-login]');
+    await until("!!document.querySelector('.cloud-albums input')");
+    await click('.music-picker [data-cancel]');
+  }
+  await reauthorize();
+  await playB();
+  expireAt='song_url_v1';
+  await until("document.querySelector('[data-login]').checkVisibility()");
+  assert.ok(await read("mikuCheck.music().index===1 && mikuCheck.music().playing && testAudio.currentTime>=1.5"));
+  await click('[data-m=pp]');
+  const when=await read('testAudio.currentTime');
+  await reauthorize();
+  assert.ok(await read("mikuCheck.music().index===1 && !mikuCheck.music().playing"));
+  assert.equal(await read('testAudio.currentTime'),when);
   await click('[data-logout]');
   await until("!!document.querySelector('.music-logout')");
   await wait(200);

@@ -522,8 +522,9 @@ async function open() {
 app.whenReady().then(async () => {
   config = await startupConfig();
   if (!config) return app.quit();
-  music = await desktopMusic({ handle, prefs, savePrefs, bundled:join(root, 'music'), notify() {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('music:changed');
+  music = await desktopMusic({ handle, prefs, savePrefs, bundled:join(root, 'music'), notify(account) {
+    if (mainWindow && !mainWindow.isDestroyed())
+      mainWindow.webContents.send(account ? 'music:account-changed' : 'music:changed', account);
   } });
   serve();
   if (app.isPackaged && process.platform === 'win32') {

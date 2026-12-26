@@ -1,8 +1,8 @@
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile, rm } from 'node:fs/promises';
+import { openMusicCache, saveFile, validId } from './music-cache.js';
 import { join } from 'node:path';
 import { neteaseApi } from './netease-api.js';
 
-const validId = id => typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id);
 const networkError = '暂时连不上网易云音乐，请稍后重试。';
 const restricted = '网易云音乐暂时限制了请求，请稍后重试。';
 const expired = '网易云音乐登录已过期，请重新扫码。';
@@ -10,14 +10,8 @@ const playlistError = '无法完整读取歌单，请确认有权访问后重试
 const label = value => String(value ?? '').replace(/[\r\n\t]/g, ' ').slice(0, 200);
 const albumKey = id => 'netease:' + id;
 const songKey = id => 'netease-song:' + id;
-function save(path, bytes) {
-  const temp = path + '.tmp';
-  writeFileSync(temp, bytes, { mode: 0o600 });
-  renameSync(temp, path);
-}
-
 // Only follow NetEase share pages. A pasted link must never become a generic URL fetch.
-export async function playlistId(text, request = fetch) {
+export async function playlistId(text, request = fetch, signal) {
   if (validId(text)) return text;
   const raw = String(text).match(/https?:\/\/[^\s，。“”<>]+/i)?.[0];
   if (raw) {
@@ -32,7 +26,7 @@ export async function playlistId(text, request = fetch) {
         const id = path?.[1] ?? page.searchParams.get('id');
         if (path && validId(id)) return id;
       }
-      const response = await request(url, { redirect:'manual', credentials:'omit', signal:AbortSignal.timeout(8000) });
+      const response = await request(url, { redirect:'manual', credentials:'omit', signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) });
       await response.body?.cancel();
       const location = response.headers.get('location');
       if (!location) break;
@@ -67,30 +61,50 @@ export async function readAlbum(id, call) {
   return { id, name:label(playlist.name), tracks, updated:Date.now() };
 }
 
-export async function neteaseLibrary({ directory, safeStorage, changed, api = neteaseApi() }) {
-  const authPath = join(directory, 'netease-session.bin'), cachePath = join(directory, 'netease-playlists.json');
-  let account, challenge, albums = [], loginSerial = 0;
+export async function neteaseLibrary({ directory, safeStorage, changed, accountChanged = (_status, _switched) => {},
+  api = neteaseApi(), now = Date.now }) {
+  const authPath = join(directory, 'netease-session.bin');
+  let account, cache, challenge, loginSerial = 0, limitedUntil = 0;
   const refreshing = new Map();
-  try { account = JSON.parse((await safeStorage.decryptStringAsync(readFileSync(authPath))).result); } catch { /* first use */ }
-  if (account) {
-    try {
-      const saved = JSON.parse(readFileSync(cachePath, 'utf8'));
-      if (saved.uid === account.uid && Array.isArray(saved.albums))
-        albums = saved.albums.filter(a => validId(a?.id) && Array.isArray(a.tracks));
-    } catch { /* A missing cache must never block startup. */ }
+  try {
+    const saved = JSON.parse((await safeStorage.decryptStringAsync(await readFile(authPath))).result);
+    if (validId(saved?.uid)) {
+      cache = await openMusicCache(directory, saved.uid);
+      account = saved;
+    }
+  } catch { /* first use or unavailable OS key */ }
+
+  // Serialize file commits only. Do not queue network calls behind other requests.
+  let writing = Promise.resolve();
+  function commit(write) {
+    const result = writing.then(write);
+    writing = result.catch(() => {});
+    return result;
   }
-  function persist(next) {
-    save(cachePath, JSON.stringify({ uid:account.uid, albums:next }));
-    albums = next;
+  function publish(switched) {
+    refreshing.clear();
+    limitedUntil = 0;
+    accountChanged(status(), switched);
     changed();
   }
   async function setAccount(next, valid) {
     const bytes = await safeStorage.encryptStringAsync(JSON.stringify(next));
-    if (!valid()) return false;
-    save(authPath, bytes);
-    account = next;
-    refreshing.clear();
-    return true;
+    return commit(async () => {
+      if (!valid()) return false;
+      const switched = account?.uid !== next.uid;
+      const library = switched ? await openMusicCache(directory,next.uid) : cache;
+      if (!valid()) return false;
+      try {
+        await saveFile(authPath, bytes, () => { if (!valid()) throw Error(expired); });
+      } catch (error) {
+        if (!valid()) return false;
+        throw error;
+      }
+      account = next;
+      cache = library;
+      publish(switched);
+      return true;
+    });
   }
   function status() {
     return { name:account?.name ?? '', signedIn:!!account?.cookie, expired:!!account && !account.cookie };
@@ -132,34 +146,34 @@ export async function neteaseLibrary({ directory, safeStorage, changed, api = ne
     const profile = body.data?.profile;
     const uid = String(profile?.userId ?? body.data?.account?.id ?? '');
     if (!validId(uid)) throw Error('暂时无法确认网易云账号，请重试。');
-    const switched = account?.uid !== uid;
     if (!await setAccount({ uid, cookie:active.cookie, name:label(profile?.nickname) || '网易云用户' },
       () => challenge === active)) return 'expired';
-    challenge = undefined;
-    if (switched) persist([]);
-    else changed();
+    if (challenge === active) challenge = undefined;
     return 'ok';
   }
-  function logout() {
+  async function logout() {
     ++loginSerial;
     challenge = undefined;
     api.stop();
-    refreshing.clear();
-    rmSync(authPath, { force:true });
-    account = undefined;
-    albums = [];
-    try { rmSync(cachePath, { force:true }); } finally { changed(); }
+    await commit(async () => {
+      await rm(authPath, { force:true });
+      const previous = cache;
+      account = cache = undefined;
+      publish(true);
+      await previous?.clear();
+    });
   }
-  function session() {
+  function session(signal) {
     const owner = account;
     if (!owner?.cookie) throw Error(expired);
     return async (method, args) => {
+      signal?.throwIfAborted();
       if (account !== owner) throw Error(expired);
       const { body } = await api.call(method, { ...args, cookie:owner.cookie });
+      signal?.throwIfAborted();
       if (account !== owner) throw Error(expired);
       if ([301, 302, 401].includes(body.code)) {
         await setAccount({ uid:owner.uid, name:owner.name }, () => account === owner);
-        changed();
         throw Error(expired);
       }
       if ([-460, -462, 429].includes(body.code)) throw Object.assign(Error(restricted), { code:'limited' });
@@ -185,48 +199,67 @@ export async function neteaseLibrary({ directory, safeStorage, changed, api = ne
       offset += playlist.length;
     }
   }
-  const find = key => albums.find(a => albumKey(a.id) === key);
-  const summaries = () => albums.map(a => ({
-    source:'netease', folder:albumKey(a.id), name:a.alias || a.name, count:a.tracks.length, updated:a.updated,
+  const find = key => typeof key === 'string' && key.startsWith('netease:') && cache?.find(key.slice(8));
+  const summaries = () => (cache?.albums() ?? []).map(a => ({
+    source:'netease', folder:albumKey(a.id), name:a.alias || a.name, count:a.count,
   }));
-  async function add(ids) {
+  async function add(selection, signal) {
+    const owner = account, call = session(signal);
+    const ids = typeof selection === 'string' ? [await playlistId(selection,fetch,signal)] : selection;
     if (!Array.isArray(ids) || !ids.length || ids.some(id => !validId(id))) throw Error(playlistError);
-    const owner = account, call = session(), incoming = [];
+    const check = () => {
+      signal?.throwIfAborted();
+      if (owner !== account) throw Error(expired);
+    };
+    const incoming = [];
     for (const id of new Set(ids)) {
-      if (!find(albumKey(id))) incoming.push(await readAlbum(id, call));
+      check();
+      if (!cache.find(id)) incoming.push(await readAlbum(id, call));
     }
-    if (owner !== account) throw Error(expired);
-    const added = incoming.filter(a => !find(albumKey(a.id)));
-    if (added.length) persist([...albums, ...added]);
-    return added.length;
+    return commit(async () => {
+      check();
+      const added = await cache.add(incoming,check);
+      if (added) changed();
+      return added;
+    });
   }
   function refresh(key) {
     const old = find(key);
     if (!old) throw Error('歌单已移除。');
     if (!refreshing.has(key)) {
       const owner = account;
-      const job = readAlbum(old.id, session()).then(next => {
-        const current = find(key);
-        if (account === owner && current?.tracks === old.tracks)
-          persist(albums.map(a => a === current ? { ...next, alias:a.alias } : a));
-      }).finally(() => { if (refreshing.get(key) === job) refreshing.delete(key); });
+      const job = readAlbum(old.id, session()).then(next => commit(async () => {
+        if (owner !== account || !find(key) || refreshing.get(key) !== job) return;
+        await cache.refresh(next);
+        changed();
+      })).finally(() => { if (refreshing.get(key) === job) refreshing.delete(key); });
       refreshing.set(key, job);
     }
     return refreshing.get(key);
   }
   function edit(key, alias) {
-    if (alias) persist(albums.map(a => albumKey(a.id) === key ? { ...a, alias } : a));
-    else persist(albums.filter(a => albumKey(a.id) !== key));
+    const library = cache, entry = find(key);
+    return commit(async () => {
+      if (!entry || library !== cache) throw Error('歌单已变化，请重试。');
+      await library.edit(entry.id, alias);
+      if (!alias) refreshing.delete(key);
+      changed();
+    });
   }
-  function listing(key) {
-    const album = find(key);
+  async function listing(key) {
+    const album = find(key), library = cache;
     if (!album) return;
-    if (account?.cookie && Date.now() - album.updated > 1800000) void refresh(key).catch(() => {});
-    return { folder:key, updated:album.updated, tracks:album.tracks.map(({ cover, ...t }) =>
-      ({ ...t, cover:!!cover })), expired:!account?.cookie };
+    const rows = await library.tracks(album.id);
+    if (cache !== library || !find(key)) return;
+    if (account?.cookie && (!rows || !album.updated || Date.now() - album.updated > 1800000))
+      void refresh(key).catch(() => {});
+    return { folder:key, updated:album.updated, tracks:rows?.map(({ cover, ...t }) =>
+      ({ ...t, cover:!!cover })), expired:!account?.cookie, unavailable:!rows, source:'netease' };
   }
   async function media(key, file, kind) {
-    const track = find(key)?.tracks.find(t => t.file === file);
+    const entry = find(key), owner = account;
+    const track = entry && (await cache.tracks(entry.id))?.find(t => t.file === file);
+    if (owner !== account || !find(key)) return { error:'changed' };
     if (!track || track.blocked) return { error:'unavailable' };
     if (kind === 'cover') return { url:track.cover };
     if (!account?.cookie) return { error:'expired' };
@@ -234,12 +267,10 @@ export async function neteaseLibrary({ directory, safeStorage, changed, api = ne
     if (!validId(id)) return { error:'unavailable' };
     // Use the same web session as login_status and user_playlist. Never try
     // alternative accounts, channels or qualities when the platform declines.
-    const call = session();
-    const resolve = () => call('song_url_v1', { id, level:'standard', crypto:'weapi' });
-    const { data } = await resolve().catch(async error => {
-      if (error.code !== 'transient') throw error;
-      await new Promise(done => setTimeout(done, 350));
-      return resolve();
+    if (now() < limitedUntil) return { error:'limited' };
+    const { data } = await session()('song_url_v1', { id, level:'standard', crypto:'weapi' }).catch(error => {
+      if (error.code === 'limited' && account === owner) limitedUntil = now() + 60000;
+      throw error;
     });
     const item = data?.[0];
     if (item?.freeTrialInfo) return { error:'trial' };
