@@ -14,7 +14,8 @@ import { closePreview, openPreview, resultOpenPath, servePreview } from './previ
 import { desktopPomodoro } from './pomodoro.js';
 import { desktopPresence } from './presence.js';
 import { desktopPet } from './pet.js';
-import { isMusicFile, musicDirectory, musicTags, playlists } from './music-folder.js';
+import { isMusicFile } from './music-folder.js';
+import { desktopMusic } from './music-library.js';
 import { events, request, sendRoomAction, sendTyping } from '../dist/client.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -131,20 +132,7 @@ function savePrefs(value) {
   }
   return next;
 }
-const bundledMusic = join(root, 'music');
-const musicFolder = () => prefs().musicFolder || bundledMusic;
-let playableFolder, activeFiles = [], tags;
-
-function musicChanged() {
-  tags = undefined;
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('music:changed');
-}
-const music = musicDirectory(musicChanged);
-const albums = () => playlists(prefs(), bundledMusic);
-function migrateMusicFolder() {
-  const old = prefs();
-  if (old.musicFolder && !old.playlists) savePrefs({ playlists: playlists(old, bundledMusic).slice(1) });
-}
+let music;
 
 // A terminal may already have started a backend for this profile.
 async function ensureBackend() {
@@ -196,9 +184,10 @@ function serve() {
     const url = new URL(requestInfo.url);
     if (url.hostname !== 'app') return servePreview(requestInfo);
     const [mount, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    if (mount === 'netease') return music.serve(requestInfo, rest);
     const dir = ['/dist/preview.js', '/dist/model-limits.js'].includes(url.pathname) ? join(root, 'dist') :
       url.pathname === '/shared/stickers.json' ? join(root, 'shared') :
-      mount === 'music' ? playableFolder || musicFolder() : Object.hasOwn(base, mount) && base[mount];
+      mount === 'music' ? music.folder() : Object.hasOwn(base, mount) && base[mount];
     if (!dir) return new Response('not found', { status: 404 });
     const file = resolve(dir, rest.join('/') || 'index.html');
     if (!file.startsWith(resolve(dir) + sep)) return new Response('forbidden', { status: 403 });
@@ -267,50 +256,6 @@ handle('api:request', async (_event, path, body) => {
     if (error.message.includes('npm run cli')) throw Error('后台暂时无法连接，请稍后再试。');
     throw error;
   });
-});
-handle('music:list', async () => {
-  const folder = musicFolder();
-  const listing = await music.list(folder);
-  if (folder === musicFolder() && !listing.unavailable) {
-    playableFolder = folder;
-    activeFiles = listing.files;
-  }
-  return { ...listing, playlists: albums() };
-});
-handle('music:tags', (_event, folder) => {
-  if (folder !== playableFolder || folder !== musicFolder() || folder === bundledMusic) return [];
-  return tags ??= musicTags(folder, activeFiles);
-});
-handle('music:counts', async () => Promise.all(albums().map(async ({ folder }) =>
-  ({ folder, count: (await music.scan(folder)).files?.length }))));
-handle('music:choose', async event => {
-  const current = musicFolder();
-  const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), { properties: ['openDirectory'], defaultPath: current });
-  const folder = result.filePaths[0];
-  if (result.canceled || !folder) return;
-  const items = albums();
-  const next = playlists({ playlists: items, musicFolder: folder }, bundledMusic);
-  if (items.length === next.length) throw Error('这个文件夹已经在歌单里了。');
-  savePrefs({ playlists: next.slice(1) });
-  musicChanged();
-});
-handle('music:edit', async (_event, action, folder, name) => {
-  const items = albums();
-  const item = items.find(p => p.folder === folder);
-  if (!item) throw Error('歌单已变化，请重新选择。');
-  if (action === 'select') {
-    savePrefs({ musicFolder: item.bundled ? '' : folder, playlists: items.slice(1) });
-    music.select(folder);
-  } else {
-    if (item.bundled) throw Error('内置歌单不能修改。');
-    if (action === 'rename' && typeof name === 'string' && name.trim()) item.name = name.trim();
-    else if (action === 'remove') items.splice(items.indexOf(item), 1);
-    else throw Error('请填写歌单名称。');
-    const reset = action === 'remove' && folder === musicFolder();
-    savePrefs({ playlists: items.slice(1), ...(reset && { musicFolder: '' }) });
-    if (reset) music.select(bundledMusic);
-  }
-  musicChanged();
 });
 handle('files:pick', async event => {
   const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), { properties: ['openFile', 'multiSelections'] });
@@ -577,7 +522,9 @@ async function open() {
 app.whenReady().then(async () => {
   config = await startupConfig();
   if (!config) return app.quit();
-  migrateMusicFolder();
+  music = await desktopMusic({ handle, prefs, savePrefs, bundled:join(root, 'music'), notify() {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('music:changed');
+  } });
   serve();
   if (app.isPackaged && process.platform === 'win32') {
     app.setAppUserModelId('freezinlove.DaysWithMiku');

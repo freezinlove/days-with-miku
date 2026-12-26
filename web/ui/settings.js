@@ -8,6 +8,7 @@ import { mountResources } from './resources.js';
 import { replayResultTour } from './result-tour.js';
 import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
 import { activityCalendar } from './activity.js';
+import { neteaseSettings } from './netease.js';
 import { helpIcon } from './tooltips.js';
 
 const memoryLimit = 1500;
@@ -37,13 +38,13 @@ function confirmChange(title, detail, action, stay) {
 
 export function settingsPanel({ api, desktop, updates, music, models, store, focus, resolution, showTour }) {
   const pages = [
-    ['general', '画面与声音', 'tv'], ['miku', 'Miku', 'heart'],
+    ['general', '画面与声音', 'tv'], ['playlists', '歌单', 'music-note'], ['miku', 'Miku', 'heart'],
     ...(desktop.pet.supported ? [['pet', 'fufu', 'smile']] : []), ['me', '我', 'person'],
     ['model', '模型', 'box'], ['ext', '工具与扩展', 'plug'],
     ['data', '数据管理', 'folder'], ['help', '帮助与更新', 'info'],
   ];
   const details = {
-    playlists: ['general', '管理歌单'], profile: ['miku', '她的档案'],
+    profile: ['miku', '她的档案'],
     memory: ['me', '管理记忆'],
   };
   // A resource detail temporarily replaces the settings panel. Keep drafts only
@@ -398,7 +399,6 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             <label class="rng"><span>音量</span><input type="range" min="0" max="100" value="${volume}" style="--progress:${volume}%" data-volume><span>${volume}%</span></label>
             <label class="sw"><div><b>失去焦点时静音</b><span>最小化或隐藏到托盘时也静音，保留番茄钟提醒。</span></div>
               <input type="checkbox" role="switch" class="toggle" data-mute-away ${muteAway ? 'checked' : ''}></label>
-            ${detailLink('playlists')}
           </section><div data-note role="status"></div>`;
           for (const b of pg.querySelectorAll('[data-resolution]'))
             b.setAttribute('aria-pressed', String(b.dataset.resolution === (prefs.resolution ?? 'auto')));
@@ -446,12 +446,6 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             button.setAttribute('aria-pressed', String((button.dataset.screen === 'full') === active)));
           displayMode(info.fullScreen);
           signal.addEventListener('abort', desktop.app.onFullScreen(displayMode), { once: true });
-          const count = pg.querySelector('[data-detail=playlists] span span');
-          const unsubscribe = music.subscribe(({playlists}) => {
-            const text = playlists.length + ' 个歌单';
-            if (count.textContent !== text) count.textContent = text;
-          });
-          signal.addEventListener('abort', unsubscribe, {once:true});
         },
         async data(signal) {
           const info = await desktop.app.info();
@@ -484,42 +478,63 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           if (info.update) updates(pg.querySelector('[data-release]'), signal);
         },
         playlists(signal) {
-          pg.innerHTML = `<section class="general-section"><div class="general-line"><b>本地歌单</b>${helpIcon('音乐文件夹说明')}
-              <button class="text-action" data-folder>${icon('plus')} 添加歌单</button></div>
+          pg.innerHTML = `<section class="general-section music-prefs">
+              <div class="setting-row"><span>网易云音乐</span><div class="music-account"><small data-account></small>
+                <button class="text-action" data-login>扫码登录</button><button class="text-action" data-logout hidden>退出登录</button></div></div>
+              <div class="setting-row"><span>播放模式</span>
+                <div class="seg" role="group" aria-label="播放模式"><button data-playback-mode="order">顺序</button><button data-playback-mode="shuffle">随机</button><button data-playback-mode="repeat">单曲</button></div>
+              </div>
+            </section>
+            <section class="general-section music-shelf">
+              <div class="general-line"><b>我的歌单</b>${helpIcon('音乐文件夹说明')}
+                <button class="text-action" data-add-menu popovertarget="album-add">${icon('plus')}添加歌单</button></div>
+              <div class="menu album-menu" id="album-add" popover>
+                <button data-library>${icon('music-note')}从网易云选择</button>
+                <button data-share>${icon('copy')}粘贴歌单链接</button>
+                <button data-folder>${icon('folder')}本地文件夹</button>
+              </div>
               <div data-playlists></div>
               <small data-music-error class="warn" role="status" hidden></small>
               <div data-note role="status"></div></section>`;
+          neteaseSettings(pg, desktop.music, music, signal, confirmChange);
+          for (const button of pg.querySelectorAll('[data-playback-mode]'))
+            button.setAttribute('aria-pressed', String(button.dataset.playbackMode === music.state().playbackMode));
           const list = pg.querySelector('[data-playlists]'), help = pg.querySelector('[aria-label="音乐文件夹说明"]');
           const error = pg.querySelector('[data-music-error]');
           let last;
           const unsubscribe = music.subscribe(({ tracks, playlists, folder, unavailable }) => {
-            help.dataset.help = `一个文件夹对应一份歌单，在 CRT 上切换。当前歌单共有 ${tracks.length} 首歌曲。移除歌单不会删除文件。`;
+            help.dataset.help = `点名称播放，也可在 CRT 上切换。当前歌单共有 ${tracks.length} 首歌曲。移除只影响本机列表。`;
             error.hidden = !unavailable;
             error.textContent = unavailable ? '歌单暂时无法读取。恢复访问后会自动更新。' : '';
             const key = JSON.stringify([folder, playlists]);
             if (key !== last) {
               last = key;
               const focused = document.activeElement?.closest('[data-album]')?.dataset.album;
+              const focusControl = document.activeElement?.matches('[data-select-album]') ? '[data-select-album]' : '[data-album-menu]';
               list.innerHTML = playlists.map((p,i) => `<div class="album" data-album="${esc(p.folder)}">
-                <div class="general-line"><span title="${esc(p.folder)}" class="album-title" aria-current="${p.folder === folder}">${esc(p.name)}</span>
-                <small></small><button class="ib" data-album-menu popovertarget="album-actions-${i}" aria-label="管理 ${esc(p.name)}">${icon('dots')}</button></div>
+                <div class="general-line"><button data-select-album title="${esc(p.source ? p.name : p.folder)}" class="album-choice" aria-current="${p.folder === folder}">
+                  <span class="album-copy"><span class="album-title">${esc(p.name)}</span>
+                    <small>${p.bundled ? '内置' : p.source === 'netease' ? '网易云' : '本地'} · <span data-count>…</span></small>
+                  </span><span class="album-play">${p.folder === folder ? icon('check') + '当前' : icon('play') + '播放'}</span>
+                </button><button class="ib" data-album-menu popovertarget="album-actions-${i}" aria-label="管理 ${esc(p.name)}">${icon('dots')}</button></div>
                 <div class="menu album-menu" id="album-actions-${i}" popover>
-                  <button data-album-open>${icon('folder')}打开文件夹</button>
+                  ${p.source === 'netease' ? `<button data-refresh-album>${icon('refresh')}刷新歌单</button>` :
+                    `<button data-album-open>${icon('folder')}打开文件夹</button>`}
                   ${p.bundled ? '' : `<button data-rename>${icon('edit')}重命名</button><button data-remove-album>${icon('trash')}移除歌单</button>`}
                 </div>
               </div>`).join('');
-              if (focused) [...list.children].find(row => row.dataset.album === focused)?.querySelector('[data-album-menu]').focus({preventScroll:true});
+              if (focused) [...list.children].find(row => row.dataset.album === focused)?.querySelector(focusControl).focus({preventScroll:true});
               void desktop.music.counts().then(counts => {
                 if (signal.aborted || key !== last) return;
                 for (const row of list.children) {
                   if (row.dataset.album === folder) continue;
                   const count = counts.find(p => p.folder === row.dataset.album)?.count;
-                  row.querySelector('small').textContent = count == null ? '离线' : count + ' 首';
+                  row.querySelector('[data-count]').textContent = count == null ? '离线' : count + ' 首';
                 }
               });
             }
-            const active = list.querySelector('[aria-current=true]');
-            if (active) active.nextElementSibling.textContent = unavailable ? '离线' : tracks.length + ' 首';
+            const active = list.querySelector('[data-select-album][aria-current=true]');
+            if (active) active.querySelector('[data-count]').textContent = unavailable ? '离线' : tracks.length + ' 首';
           });
           signal.addEventListener('abort', unsubscribe, { once: true });
         },
@@ -559,13 +574,30 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               b.setAttribute('aria-pressed', String(b.dataset.resolution === t.dataset.resolution));
             return;
           }
+          if (t.dataset.playbackMode) {
+            await music.setMode(t.dataset.playbackMode);
+            if (current()) for (const b of pg.querySelectorAll('[data-playback-mode]'))
+              b.setAttribute('aria-pressed', String(b === t));
+            return;
+          }
           const album = t.closest('[data-album]');
           if (album) {
             const folder = album.dataset.album;
             const menu = album.lastElementChild;
             if (t.hasAttribute('data-album-menu')) return;
             if (menu.matches(':popover-open')) menu.hidePopover();
-            if (t.hasAttribute('data-album-open')) {
+            if (t.hasAttribute('data-select-album')) {
+              await desktop.music.edit('select', folder);
+              await music.reload();
+              const state = music.state();
+              if (state.folder === folder && state.index >= 0 && !state.playing && !state.pending) void music.play(state.index);
+            }
+            else if (t.hasAttribute('data-refresh-album')) {
+              note('正在刷新歌单…','');
+              await desktop.music.edit('refresh', folder);
+              if (current()) note('歌单已更新。','ok');
+            }
+            else if (t.hasAttribute('data-album-open')) {
               const error = await desktop.shell.open(folder);
               if (error) note(error);
             }
@@ -574,7 +606,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               input.className = 'album-name';
               input.setAttribute('aria-label','歌单名称');
               input.value = album.querySelector('.album-title').textContent;
-              const label = album.querySelector('.album-title');
+              const label = album.querySelector('[data-select-album]');
               const trigger = album.querySelector('[data-album-menu]');
               label.before(input);
               label.hidden = true;
@@ -582,7 +614,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
                 input.onblur = null;
                 input.remove();
                 label.hidden = false;
-                if (save && input.value.trim() && input.value !== label.textContent)
+                if (save && input.value.trim() && input.value !== label.querySelector('.album-title').textContent)
                   void desktop.music.edit('rename', folder, input.value).catch(error => { if (current()) note(error.message); });
               };
               input.onkeydown = e => {
@@ -598,8 +630,9 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               const selected = music.state().folder === folder;
               await desktop.music.edit('remove', folder);
               if (!current()) return;
-              pg.querySelector('[data-folder]').focus();
-              note(selected ? '已移除歌单，切回内置歌单。原文件已保留。' : '已移除歌单，原文件已保留。', 'ok');
+              pg.querySelector('[data-add-menu]').focus();
+              note((selected ? '已移除歌单，切回内置歌单。' : '已移除歌单。') +
+                (folder.startsWith('netease:') ? '云端歌单已保留。' : '原文件已保留。'), 'ok');
             }
             return;
           }
@@ -715,6 +748,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             return saved();
           }
           if (t.hasAttribute('data-folder')) {
+            pg.querySelector('#album-add').hidePopover();
             t.disabled = true;
             try { return await desktop.music.choose(); }
             finally { t.disabled = false; }
