@@ -12,6 +12,7 @@ import type { AppConfig } from '../config.js';
 import { modelRedactor, readApiKey, redactError } from '../config.js';
 import type { ChatEntry, ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, ModelPreset, ModelUsage } from './index.js';
 import { piCredentials, piNative, webAccessExtension, webAccessId } from './native.js';
+import { PiLogins } from './accounts.js';
 import { configurePiDirectory } from './resources.js';
 import { cloudCredentials, configureModel, presetDirectory, registerConnections, restoreSelections } from './models.js';
 import { cloudEnvironment, bookPath, connectionKey, modelRemoved, readBook, requireActiveModel, type ConnectionCandidate } from '../model-connections.js';
@@ -265,6 +266,7 @@ export function digestReviewInput(input: string) {
 }
 
 export class PiSessionFactory implements ExecutionFactory {
+  readonly logins = new PiLogins();
   private usageRecorder?: (record: ModelUsage) => void;
   private readonly countedUsage = new WeakSet<object>();
   private runtime?: Promise<ModelRuntime>;
@@ -317,8 +319,9 @@ export class PiSessionFactory implements ExecutionFactory {
     native.http.applyHttpProxySettings(settings.getGlobalSettings().httpProxy);
     native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
     const authPath = resolve(dir, 'auth.json');
+    const credentials = await cloudCredentials(authPath, config, book, candidate) ?? await piCredentials(authPath);
     const runtime = await ModelRuntime.create({
-      authPath, credentials: await cloudCredentials(authPath, config, book, candidate), modelsPath: resolve(dir, 'models.json'),
+      authPath, credentials: this.logins.observe(credentials), modelsPath: resolve(dir, 'models.json'),
       modelsStorePath: existsSync(resolve(dir, 'model-catalog.json')) ? resolve(dir, 'model-catalog.json') : undefined,
     });
     const configured = configuredModel(config);
@@ -366,11 +369,17 @@ export class PiSessionFactory implements ExecutionFactory {
     // Candidate credentials live only on this request's private Pi runtime.
     const draftKey = candidate?.apiKey ? { provider:selection.provider, key:candidate.apiKey } : undefined;
     const runtime = candidate ? await this.createRuntime(candidate.book, draftKey) : await this.getRuntime();
+    try {
+      if (draftKey && !candidate?.book.presets?.[selection.provider]?.cloud) await runtime.setRuntimeApiKey(selection.provider, draftKey.key);
+      return await this.logins.track(runtime, () => selection.provider, () => this.checkModel(runtime, selection, candidate));
+    } finally { if (candidate) await runtime.dispose(); }
+  }
+
+  private async checkModel(runtime: ModelRuntime, selection: ModelSelection, candidate?: ConnectionCandidate) {
     const signal = AbortSignal.timeout(30000);
     const secrets: string[] = [];
     let httpStatus: number | undefined;
     try {
-      if (draftKey && !candidate?.book.presets?.[selection.provider]?.cloud) await runtime.setRuntimeApiKey(selection.provider, draftKey.key);
       restoreSelections(runtime, [selection]);
       const model = runtime.getModel(selection.provider, selection.id);
       if (!model) throw Error('模型不存在，请检查模型 ID 或重新选择模型');
@@ -393,7 +402,7 @@ export class PiSessionFactory implements ExecutionFactory {
       let detail = redactError(signal.aborted ? signal.reason : error, this.config, candidate?.apiKey);
       for (const secret of secrets) detail = detail.replaceAll(secret, '[redacted]');
       throw Object.assign(new Error(detail), { httpStatus });
-    } finally { if (candidate) await runtime.dispose(); }
+    }
   }
 
   async modelEndpoint({ provider, id }: ModelSelection) {
@@ -420,8 +429,10 @@ export class PiSessionFactory implements ExecutionFactory {
   async getModelPresets(selected: ModelSelection[] = []) {
     const runtime = await this.getRuntime();
     restoreSelections(runtime, selected);
-    const stored = await (await piCredentials(resolve(this.config.dataDir, 'pi', 'auth.json'))).list();
+    const store = await piCredentials(resolve(this.config.dataDir, 'pi', 'auth.json'));
+    const stored = await store.list();
     const credentials = new Map(stored.map(({ providerId, type }) => [providerId, type]));
+    const expired = await this.logins.reconcile(store, credentials);
     const available = new Set(runtime.getAvailableSnapshot().map(m => m.provider));
     const { presets } = readBook(this.config);
     return (this.presets.get(runtime) ?? []).map((p): ModelPreset => {
@@ -438,7 +449,7 @@ export class PiSessionFactory implements ExecutionFactory {
       }
       const sharedAuth = credentials.get(p.id);
       const authenticated = presets?.[p.id]?.preferAccount ? sharedAuth === 'oauth' : status.configured || available.has(p.id);
-      return { ...p, models, authenticated, sharedAuth, external };
+      return { ...p, models, authenticated, sharedAuth, external, ...(expired.has(p.id) && { loginExpired: true }) };
     });
   }
 
@@ -476,6 +487,7 @@ export class PiSessionFactory implements ExecutionFactory {
         },
       }, settings ? { getDeviceId: () => settings.getOrCreateDeviceId() } : undefined);
       await runtime.settleCredentialWrites();
+      this.logins.clear(provider);
     } catch (error) {
       if (!oauth) throw error;
       const message = String(error);
@@ -490,7 +502,12 @@ export class PiSessionFactory implements ExecutionFactory {
     }
   }
 
-  async logout(provider: string) { const runtime = await this.getRuntime(); await runtime.logout(provider); await runtime.settleCredentialWrites(); }
+  async logout(provider: string) {
+    const runtime = await this.getRuntime();
+    await runtime.logout(provider);
+    await runtime.settleCredentialWrites();
+    this.logins.clear(provider);
+  }
   answer(_sessionId: string, id: string, value: InteractionAnswer) { this.interactions.get(id)?.(value); }
 
   async open(options: OpenOptions): Promise<ExecutionSession> {
@@ -934,7 +951,7 @@ export class PiSessionFactory implements ExecutionFactory {
       cancelMaintenance: maintenance?.cancelMaintenance,
       reviewSkills: () => resources.getSkills().skills.filter(skill => existsSync(skill.filePath))
         .map(({ name, description, filePath, sourceInfo }) => ({ name, description, filePath: realpathSync(filePath), packaged: sourceInfo.origin === 'package' })),
-      run: async (text, attachments, environment) => {
+      run: (text, attachments, environment) => this.logins.track(runtime, () => lastAssistant?.provider ?? session.model?.provider, async () => {
         maintenance?.cancelMaintenance();
         const turn = new AbortController();
         running = turn;
@@ -995,7 +1012,7 @@ export class PiSessionFactory implements ExecutionFactory {
           speakingFirst = false;
           if (running === turn) running = undefined;
         }
-      },
+      }),
       steer: async (text, attachments) => {
         const turn = running;
         if (!turn || turn.signal.aborted) return false;

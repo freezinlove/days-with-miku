@@ -9,7 +9,7 @@ import { mountStickerPicker, stickerHtml, stickerTag } from './stickers.js';
 import { icon } from './panel.js';
 
 const failed = { failed: '这一轮没有完成', stopped: '已停止', interrupted: '后台重启，这一轮被中断' };
-const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?(?:length|window)|maximum context|image|vision|multimodal|api[ _-]?key|unauthori[sz]ed|authentication|\b40[13]\b/i;
+const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?(?:length|window)|maximum context|image|vision|multimodal|api[ _-]?key|unauthori[sz]ed|authentication|登录已失效|\b40[13]\b/i;
 const dots = '<div class="dots"><i></i><i></i><i></i></div>';
 const absolute = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
 const baseName = path => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;

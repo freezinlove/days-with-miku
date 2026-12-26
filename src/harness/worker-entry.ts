@@ -41,6 +41,7 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
     factory ??= new PiSessionFactory(config, activeKey, webAccess === true,
       process.platform === 'win32' ? () => callWork({ type: 'before-shell' }) : undefined);
     factory.setUsageRecorder(usage => send({ type: 'event', event: { type: 'model-usage', ...usage } }));
+    factory.logins.onExpired = (provider, fingerprint) => send({ type: 'login-expired', provider, fingerprint });
     const options = second as Parameters<ExecutionFactory['open']>[0] & { hasCompanionInputs?: boolean };
     session = await factory.open({ ...options,
       companionInputs: options.hasCompanionInputs

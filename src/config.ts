@@ -126,7 +126,19 @@ export function rememberModelKeys(dir: string, keys: string[]) {
 }
 
 export function redactError(error: unknown, config: AppConfig, activeKey?: string): string {
-  return modelRedactor(config, activeKey)(error instanceof Error ? error.message : String(error));
+  const text = modelRedactor(config, activeKey)(error instanceof Error ? error.message : String(error));
+  return text.includes('OAuth refresh failed for ') ? redactLoginDetail(text) : text;
+}
+
+// OAuth diagnostics may contain a raw JSON body, form fields or free text.
+export function redactLoginDetail(text: string, credential?: Record<string, unknown>) {
+  for (const field of ['access', 'refresh', 'accountId', 'account_id', 'userId', 'email', 'idToken']) {
+    const secret = credential?.[field];
+    if (typeof secret === 'string' && secret) text = text.replaceAll(secret, '[redacted]');
+  }
+  return text.replace(/((?:access|refresh|(?:access|refresh|id)?[_-]?token|(?:chatgpt[_-]?)?(?:account|user)[_ -]?id|email)["']?\s*[:=]\s*["']?)[^"'\s,}&]+/gi, '$1[redacted]')
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[redacted]')
+    .replace(/(?<![\w.+-])[\w.+-]+@[\w.-]+\.\w+/g, '[redacted]');
 }
 
 // Read credentials once when projecting a whole task history.

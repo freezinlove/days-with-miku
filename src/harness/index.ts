@@ -11,7 +11,7 @@ export interface ModelOption extends ModelSelection { name: string; levels?: str
 export interface ModelCatalog { models: ModelOption[]; defaultModel?: ModelSelection; }
 export interface ModelPreset {
   id: string; name: string; methods: ('oauth' | 'api_key')[]; authenticated?: boolean;
-  sharedAuth?: 'oauth' | 'api_key'; external?: 'environment' | 'file';
+  sharedAuth?: 'oauth' | 'api_key'; loginExpired?: true; external?: 'environment' | 'file';
   models: { id: string; name: string; contextWindow: number; maxTokens: number }[];
   directory?: { api: RelayApi; baseUrl: string; enumerable: boolean };
   nonChat?: string[];
