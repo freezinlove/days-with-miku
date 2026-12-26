@@ -39,7 +39,7 @@
     "@highlightjs/cdn-assets": "11.11.1",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@videojs/cdn": "10.7.1",
-    "croner": "11.1.0",
+    "croner": "11.2.0",
     "diff": "8.0.4",
     "electron-updater": "6.8.11",
     "NeteaseCloudMusicApi": "4.34.1",
