@@ -46,6 +46,32 @@ test('monthly journal uses the local write date, preserves old entries and group
   } finally { store.close();tmp.cleanup(); }
 });
 
+test('an interrupted digest-only review recognises a previous month entry, but not a comment',()=>{
+  const tmp=temporary(), store=new WorkStore(':memory:'), dir=tmp.dir('memory');
+  let now=new Date(2026,10,30,23,59).getTime();
+  const open=()=>new Diary(dir,store,()=>now,()=>{});
+  try {
+    const diary=open(), date='2026-11-30';
+    diary.append('之前的一篇');
+    diary.reviewBatch().finish();
+    diary.append('第一行\r\n第二行');
+    const path=join(dir,'journal','2026-11.md');
+    const before=readFileSync(path,'utf8').replaceAll('\n','\r\n');
+    writeFileSync(path,before);
+    const old=store.life<string[]>('diary-published')!.filter(key=>key!=='journal');
+    store.saveLife('diary-published',old);
+    now+=120000;
+    const retry=open().reviewBatch();
+    assert.equal(retry.append('换种说法'),false);
+    assert.equal(readFileSync(path,'utf8'),before);
+    assert.equal(existsSync(join(dir,'journal','2026-12.md')),false);
+    retry.finish();
+    open().reviewBatch().comment({date,diary:'miku',text:'第一行\n第二行'});
+    assert.equal(open().reviewBatch().append('新一批可以写'),true);
+    assert.equal(open().page('2026-12-01','miku').text,'新一批可以写');
+  } finally {store.close();tmp.cleanup();}
+});
+
 test('Miku keeps line breaks within an entry and reserves a blank line for separate reviews',()=>{
   const tmp=temporary(), store=new WorkStore(':memory:');
   const date='2026-12-14', now=()=>new Date(2026,11,14,9).getTime();
