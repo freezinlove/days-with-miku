@@ -87,12 +87,14 @@ export async function checkNetease(win, capture) {
     throw Error('超时 ' + expression + ' / ' + await read(`JSON.stringify([document.querySelector('[data-cloud-note]')?.textContent, mikuCheck.music().index, mikuCheck.music().playing, mikuCheck.music().playbackError,window.testAudio?.readyState, window.testAudio?.error?.message])`) + ' / ' + requests);
   }
   const audio = tone(), requests = [];
-  session.fromPartition('miku-netease-media').protocol.handle('https', req => {
+  let holdAudio;
+  session.fromPartition('miku-netease-media').protocol.handle('https', async req => {
     const path = new URL(req.url).pathname;
     requests.push(path);
     if (path === offlineSong) return new Response(null,{status:503});
     if (path === brokenSong) return new Response('invalid',{headers:{'content-type':'audio/wav'}});
     if (path === '/cover') return new Response(null,{status:404});
+    if (holdAudio?.path === path) await holdAudio.promise;
     const range = req.headers.get('range');
     const start = Number(/bytes=(\d+)-/.exec(range)?.[1] ?? 0);
     const headers = { 'content-type':'audio/wav', 'content-length':String(audio.length-start), 'accept-ranges':'bytes' };
@@ -333,7 +335,33 @@ export async function checkNetease(win, capture) {
   await until('mikuCheck.music().index===2');
   await crtPoint('playlist',1);
   await until('mikuCheck.music().online && mikuCheck.music().index===1 && mikuCheck.music().playing');
-  await wait(2550);
+  // A stream ticket can arrive long before the first audio bytes.
+  async function slowTrack(index, path, cancel) {
+    const before = requests.length;
+    holdAudio = {path, ...Promise.withResolvers()};
+    try {
+      await crtPoint('track',index);
+      for (let i=0; i<100 && !requests.slice(before).includes(path); i++) await wait(50);
+      assert.ok(requests.slice(before).includes(path), '应已取得地址并请求音频');
+      await wait(600);
+      assert.deepEqual(await read(`(() => {
+        const {pending,playing,progress}=mikuCheck.music();
+        return {pending,playing,progress,spinner:!!document.querySelector('#music.connecting'),
+          action:document.querySelector('#music .pp').getAttribute('aria-label')};
+      })()`), {pending:true,playing:false,progress:0,spinner:true,action:'取消加载'}, '等待音频时不能提前显示播放');
+      if (cancel) await click('[data-m=pp]');
+    } finally {
+      holdAudio.resolve();
+      holdAudio = undefined;
+    }
+  }
+  await slowTrack(2,'/7',false);
+  await until("mikuCheck.music().index===2 && mikuCheck.music().playing && mikuCheck.music().progress>0 && !document.querySelector('#music.connecting')");
+  await slowTrack(1,'/6',true);
+  await wait(400);
+  assert.ok(await read("!mikuCheck.music().pending && !mikuCheck.music().playing && testAudio.paused && !document.querySelector('#music.connecting')"), '取消后迟到的音频不应起播');
+  await crtPoint('track',1);
+  await until('mikuCheck.music().index===1 && mikuCheck.music().playing && testAudio.currentTime>2.5');
   await crtPoint('track',2);
   await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
   await read('mikuCheck.leaveCrt()');

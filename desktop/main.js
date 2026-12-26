@@ -15,6 +15,7 @@ import { desktopPomodoro } from './pomodoro.js';
 import { desktopPresence } from './presence.js';
 import { desktopPet } from './pet.js';
 import { isMusicFile } from './music-folder.js';
+import { keepAttachments, registerChatAttachments } from './chat-attachments.js';
 import { desktopMusic } from './music-library.js';
 import { events, request, sendRoomAction, sendTyping } from '../dist/client.js';
 
@@ -252,6 +253,7 @@ handle('api:request', async (_event, path, body) => {
     finally { if (discoveries.get(discoveryId) === controller) discoveries.delete(discoveryId); }
     return;
   }
+  if (path === '/messages' && body?.attachments) body.attachments = await keepAttachments(config.dataDir, body.attachments);
   return request(config.dataDir, path, body, 60000).catch(error => {
     if (error.message.includes('npm run cli')) throw Error('后台暂时无法连接，请稍后再试。');
     throw error;
@@ -267,12 +269,7 @@ handle('files:pick-folder', async event => {
 });
 handle('files:kinds', async (_event, paths) => Promise.all((Array.isArray(paths) ? paths : []).filter(path => typeof path === 'string')
   .map(async path => ({ path, directory: await stat(path).then(info => info.isDirectory(), () => false) }))));
-handle('files:capture', async (event, rect) => {
-  const image = await event.sender.capturePage(rect);
-  const file = join(app.getPath('temp'), `miku-annotation-${Date.now()}.png`);
-  writeFileSync(file, image.toPNG());
-  return file;
-});
+registerChatAttachments(handle);
 const resultRequest = path => request(config.dataDir, path);
 async function openResultPath(taskId, file, runId, reveal) {
   const path = await resultOpenPath(resultRequest, taskId, file, runId);

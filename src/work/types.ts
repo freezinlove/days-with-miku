@@ -1,5 +1,5 @@
 import type { HarnessEvent, Interaction, ModelSelection, SessionRole, TurnEvidence } from '../harness/index.js';
-import type { ActivityState } from '../protocol.js';
+import type { ActivityState, AnnotationGroup } from '../protocol.js';
 export type { RunPreview } from '../preview.js';
 
 export interface SessionRecord {
@@ -35,6 +35,7 @@ export interface TaskMessage {
   file?: string;
   step?: number;
   notes?: string[];
+  annotationGroups?: AnnotationGroup[];
   attachments?: string[];
 }
 

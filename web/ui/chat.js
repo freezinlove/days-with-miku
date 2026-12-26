@@ -2,6 +2,7 @@
 // expanded, scrolling up brings older turns into view. Her reply is one text shown as several
 // messages (bubbles, cards, stickers); extension dialogs and failures are plain system text.
 import { animate } from './motion.js';
+import { attachmentHtml, attachmentViews, draftAttachments, messageAttachments } from './chat-attachments.js';
 import { deliveryContext } from './chat-results.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { plainLine, segments } from './segments.js';
@@ -47,10 +48,12 @@ export function userWords(input, message) {
 }
 
 // In the user's own words an absolute path shows as a small chip with its name; the text is unchanged.
-const pathPattern = /[a-z]:[\\/][^\s"<>|*?，。；、]*|\\\\[^\s"<>|*?，。；、]+|(?<=^|\s)\/[^\s/，。；、]+(?:\/[^\s/，。；、]+)+/gi;
-function withPathChips(text) {
+const urlOrPath = /(?<![a-z\d+.-])(?<url>[a-z][a-z\d+.-]*:\/\/[^\s"<>，。；、]*)|\b[a-z]:[\\/][^\s"<>|*?，。；、]*|\\\\[^\s"<>|*?，。；、]+|(?<=^|\s)\/[^\s/，。；、]+(?:\/[^\s/，。；、]+)+/gi;
+export function withPathChips(text) {
   let html = '', last = 0;
-  for (const match of text.matchAll(pathPattern)) {
+  for (const match of text.matchAll(urlOrPath)) {
+    // Leave URLs in the escaped text, including any drive paths in their query.
+    if (match.groups.url) continue;
     const path = match[0].replace(/[.,;:!?)）]+$/, '');
     html += esc(text.slice(last, match.index)) +
       `<span class="path-chip" title="${esc(path)}">${icon('folder')}${esc(baseName(path))}</span>`;
@@ -105,11 +108,12 @@ export function documentMarkdown(text, file) {
   return bareUrls(markdown(text, chipLinks(undefined, folder)));
 }
 
-export function createChat({ store, api, desktop, attention, onOpenTask, onOpenCard, onSent, onLink, onHer, currentAction, onExpand }) {
+export function createChat({ store, api, desktop, attention, onOpenTask, onOpenCard, onOpenAttachments, onSent, onLink, onHer, currentAction, onExpand }) {
   const $ = id => document.getElementById(id);
   const chat = $('chat'), stream = $('stream'), input = $('input'), ctxRow = $('ctx'), comp = $('comp');
   const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
   const nodes = new Map();
+  const media = attachmentViews(desktop, onOpenAttachments, system);
   let interruptTimer;
   let context = null, pinned = true;
   const sendButton = $('send-btn');
@@ -228,11 +232,19 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
   }
   function items(state, older) {
     const list = [];
-    const user = (key, input, message, recorded, history) => {
-      const words = userWords(input, message);
-      const tag = !words.ref && stickerTag(words.text || '');
-      list.push({ key, me: true, at: seenAt(key, recorded, history), html: `<div class="av you"></div>` + (tag ? stickerHtml(tag) :
-        `<div class="bub">${words.ref ? `<span class="rf">${words.ref}</span>` : ''}${withPathChips(words.text || '（看一下这些批注）')}</div>`) });
+    const user = (key, run, index, recorded, history) => {
+      const message = run.taskMessages?.[index];
+      const words = userWords(index ? run.directives[index - 1] : run.input, message);
+      const files = messageAttachments(run,index);
+      const tag = !files.length && !words.ref && stickerTag(words.text || '');
+      const ref = words.ref ? '<span class="rf">' + words.ref + '</span>' : '';
+      const legacy = message?.notes?.length && !files.some(f => f.notes)
+        ? '<details class="attachment-rest"><summary>查看批注</summary><ol>' + message.notes.map(n => '<li>'+esc(n)+'</li>').join('') + '</ol></details>' : '';
+      const text = files.length && !message && words.text === '看一下这些附件' ? '' : words.text;
+      const body = files.length ? attachmentHtml(files) + (text ? '<div class="attachment-caption">' + withPathChips(text) + '</div>' : '')
+        : withPathChips(text || (legacy ? '' : '（看一下这些批注）'));
+      list.push({ key, me:true, files, at:seenAt(key, recorded, history), html:'<div class="av you"></div>' +
+        (tag ? stickerHtml(tag) : '<div class="bub' + (files.length ? ' with-attachments' : '') + '">' + ref + legacy + body + '</div>') });
     };
     // After a message has gone, text in the box means the user is writing the next one: she waits, and says so.
     const userTyping = waitingForUser() && typing.draft;
@@ -261,7 +273,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       const liveRun = store.isLive(run);
       const documents = liveRun ? undefined : new Set();
       const outreachLike = run.source === 'review';
-      if (run.source === 'user') user(run.id + '/in', run.input, run.taskMessages?.[0], started, history);
+      if (run.source === 'user') user(run.id + '/in', run, 0, started, history);
       const arrived = liveRun ? (outreachLike ? '' : preview?.text) : run.result;
       // Tool calls can move a live reply into earlierReplies before the phone is ready.
       // Keep one hold for the turn and the same bubble key when that happens.
@@ -273,7 +285,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       const after = Math.min(preview?.after ?? run.replyAfter ?? run.directives.length, run.directives.length);
       let pending = false, more = false;
       for (let i = 0; i <= run.directives.length; i++) {
-        if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i], started, history);
+        if (i) user(`${run.id}/d${i}`, run, i, started, history);
         if (!waiting) run.earlierReplies?.forEach((item, n) => {
           if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, run.trigger ? run : undefined, seenAt(`${run.id}/e${n}`, started, history), history, documents).more || more;
         });
@@ -408,7 +420,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     const list = items(state, older);
     if (pageError) list.unshift({key:'history-error',sys:true,html:'<button data-retry-history>未能加载更早的消息，点击重试</button>'});
     const keep = new Set(list.map(item => item.key));
-    for (const [key, el] of nodes) if (!keep.has(key)) { el.remove(); nodes.delete(key); }
+    for (const [key, el] of nodes) if (!keep.has(key)) { media.clear(el); el.remove(); nodes.delete(key); }
     let previous = null;
     list.forEach((item, i) => {
       let el = nodes.get(item.key);
@@ -422,7 +434,9 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       const cls = item.time ? 'ts' : item.sys ? 'sys' : item.me ? 'm me' + (list[i + 1]?.me ? '' : ' tail') : 'm her' + (list[i + 1]?.her ? '' : ' tail');
       if (el.className !== cls) el.className = cls;
       if (el.dataset.html !== html) {
+        media.clear(el);
         el.innerHTML = html; el.dataset.html = html;
+        if (item.files?.length) media.bind(el,item.files);
         if (item.documentPath && desktop.preview?.document) {
           const button = el.querySelector('.card');
           button.disabled = true;
@@ -552,6 +566,8 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     if (link) { event.preventDefault(); return onLink(link.dataset.href, opener); }
   }
   stream.addEventListener('click', async event => {
+    const attachment = event.target.closest('[data-attachment]');
+    if (attachment) return media.show(attachment);
     if (event.target.closest('[data-retry-history]')) return loadOlder();
     const interrupt = event.target.closest('[data-interrupt]');
     if (interrupt) {
@@ -645,12 +661,19 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
 
   // ---- composer ----
   const maxAttachments = 10;
-  let attachments = [];
+  let attachments = [], pasting = 0;
+  ctxRow.addEventListener('wheel', event => {
+    const strip = event.target.closest('.attachment-strip');
+    if (!strip || event.ctrlKey || event.deltaX || !event.deltaY || strip.scrollWidth <= strip.clientWidth) return;
+    event.preventDefault();
+    strip.scrollLeft += event.deltaY;
+  }, {passive:false});
   const hint = () => context?.annotations?.length ? '再补一句（可以不写）' : '和 Miku 说点什么';
   function renderContext() {
     ctxRow.hidden = !context && !attachments.length && !unsent.length;
     if (!input.disabled) input.placeholder = hint();
-    if (ctxRow.hidden) return;
+    media.clear(ctxRow);
+    if (ctxRow.hidden) { ctxRow.replaceChildren(); return; }
     let label = '', mark = 'list';
     if (context?.taskId && (context.file || context.step !== undefined || !context.annotations?.length)) {
       const task = store.task(context.taskId);
@@ -661,19 +684,21 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       label = (label ? label + ' · ' : '') + `引用 <b>${esc(context.quote.slice(0, 22))}${context.quote.length > 22 ? '…' : ''}</b>`
         + (context.note ? ' · ' + esc(context.note.slice(0, 30)) + (context.note.length > 30 ? '…' : '') : '');
     }
-    if (attachments.length && !context) mark = 'file';
-    const attachmentRow = attachments.length ? '<div class="annotation-item"><span>附件 <b>' +
-      esc(attachments.map(f => baseName(f.path)).join('、')) +
-      '</b></span><button class="ib x" data-clear-files aria-label="移除附件">'+icon('x')+'</button></div>' : '';
     const groups = context?.annotations || [];
-    const rows = groups.map((draft,i) => `<div class="annotation-item"><span><b>${esc(draft.file)}</b> · ${draft.notes.length} 条批注</span><button class="ib x" data-remove="${i}" aria-label="移除 ${esc(draft.file)} 的批注">${icon('x')}</button></div>`).join('');
+    const files = draftAttachments(attachments,groups);
     const ordinary = label ? `<div class="annotation-item"><span class="tx">${label}</span><button class="ib x" data-clear aria-label="移除引用">${icon('x')}</button></div>` : '';
     const saved = unsent.map(({value,ctx,files,sticker},i) => {
       const name = value || ctx?.quote || ctx?.file || ctx?.annotations?.[0]?.file || (files.length ? baseName(files[0].path) : '任务引用');
       return `<div class="annotation-item"><button class="tx" data-restore-draft="${i}">${sticker ? '重发表情 '+stickerHtml(stickerTag(value)) : '取回草稿 · '+esc(name)}</button>
         <button class="ib x" data-dismiss-draft="${i}" aria-label="丢弃这条草稿">${icon('x')}</button></div>`;
     }).join('');
-    ctxRow.innerHTML = icon(mark) + '<div class="annotation-list">'+saved+rows+ordinary+attachmentRow+'</div>';
+    const strip = ctxRow.querySelector('.attachment-strip');
+    const left = strip?.scrollLeft || 0;
+    const added = files.length > (strip?.childElementCount || 0);
+    ctxRow.innerHTML = (label ? icon(mark) : '') + '<div class="annotation-list">'+saved+ordinary+attachmentHtml(files,true)+'</div>';
+    media.bind(ctxRow, files);
+    const next = ctxRow.querySelector('.attachment-strip');
+    if (next) next.scrollLeft = added ? next.scrollWidth : left;
     ctxRow.onclick = event => {
       const button = event.target.closest('button');
       if (!button) return;
@@ -688,13 +713,17 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
         unsent.splice(+button.dataset.dismissDraft,1);
         renderContext(); return;
       }
-      if (button.hasAttribute('data-remove')) {
-        // Removing them here removes the marks on the result too.
-        const group = groups[Number(button.dataset.remove)];
-        group.draft.consume(group.notes);
-        return removeAnnotation(group.draft);
+      if (button.hasAttribute('data-attachment')) return media.show(button);
+      if (button.hasAttribute('data-remove-attachment')) {
+        const i = Number(button.dataset.removeAttachment);
+        const group = groups[i - attachments.length];
+        if (group) {
+          group.draft.consume(group.notes);
+          removeAnnotation(group.draft);
+        } else { attachments.splice(i,1); renderContext(); }
+        input.focus({preventScroll:true});
+        return;
       }
-      if (button.hasAttribute('data-clear-files')) { attachments = []; renderContext(); return; }
       if (context) setContext(groups.length ? {taskId:context.taskId,annotations:groups} : null);
     };
   }
@@ -751,6 +780,20 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     renderContext();
     if (skipped) system(`一次最多 ${maxAttachments} 个附件，多出的 ${skipped} 个没有加上。`);
   }
+  input.addEventListener('paste', async event => {
+    const images = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith('image/'));
+    if (!images.length || input.disabled) return;
+    event.preventDefault();
+    pasting++;
+    try {
+      for (const image of images) {
+        if (attachments.length >= maxAttachments) { system('一次最多 10 个附件。'); break; }
+        const path = await desktop.files.paste(new Uint8Array(await image.arrayBuffer()));
+        addPaths([{path}]);
+      }
+    } catch { system('粘贴图片失败，请重新粘贴或选择文件。'); }
+    finally { pasting--; }
+  });
   const menu = $('attach-menu'), picker = $('sticker-pick');
   const place = (pop, anchor) => pop.addEventListener('beforetoggle', event => {
     if (event.newState !== 'open') return;
@@ -812,6 +855,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
   }
   function send(sticker) {
     if (input.disabled) return;
+    if (pasting && !sticker) return system('图片还在添加，请稍后再发送。');
     const item = sticker ? { value: sticker, sticker: true, ctx: null, files: [] } : takeDraft();
     if (!item.value.trim() && !item.ctx?.quote && !item.ctx?.annotations?.length && !item.files.length) return;
     // Capture before waiting for screenshots, prior receipts or the phone reaction.
@@ -845,6 +889,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     if (!body.attachments.length) delete body.attachments;
     if (ctx?.taskId) {
       body.context = { taskId: ctx.taskId, file: ctx.file || (groups.length === 1 ? groups[0].file : undefined), step: ctx.step, notes };
+      if (groups.length) body.context.annotationGroups = groups.map(({file,notes}) => ({file, count:notes.length}));
       body.text = text;
     }
     if (input.disabled) throw new Error('当前无法发送，请先在设置里选好模型。');

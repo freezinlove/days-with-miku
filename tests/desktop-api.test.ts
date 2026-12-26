@@ -222,12 +222,16 @@ test('desktop routes: task steps, message context, notification task ids and the
     const inputRun = app.work.snapshot().runs.find(run => run.input === sent)!;
     assert.deepEqual(inputRun.taskMessages?.[0], { title: '报表', text: '文件名用两位月份', taskId: task.id, file:'月报.csv', step: 0, notes: ['蓝色', ''] });
     const attachment = resolve(tmp.root, 'review.png');
+    const annotationGroups = [{file:'报表.png',count:1}];
+    await assert.rejects(request(config.dataDir,'/messages',{text:'',attachments:[attachment],
+      context:{taskId:task.id,notes:['内容','额外一条'],annotationGroups}}), /批注与附件不匹配/);
     const next = await request<{ runId: string }>(config.dataDir, '/messages', {
-      text: '用户原话：保持不变', attachments: [attachment], context: { taskId: task.id, notes: ['保留留白'] },
+      text: '用户原话：保持不变', attachments: [attachment], context: { taskId: task.id, notes: ['保留留白'], annotationGroups },
     });
     assert.deepEqual(app.work.getRun(inputRun.id).directives, []);
     assert.equal(app.work.getRun(next.runId).status, 'queued');
     assert.equal(app.work.getRun(next.runId).taskMessages?.[0]?.text, '用户原话：保持不变');
+    assert.deepEqual(app.work.snapshot(true).runs.find(r=>r.id===next.runId)?.taskMessages?.[0]?.annotationGroups, annotationGroups);
     factory.finish(app.work.companionId); await app.work.wait(app.work.companionId);
     clock.tick(app.work);
     await until(() => factory.inputs.at(-1)?.text.includes('用户原话：保持不变') === true);
@@ -237,6 +241,8 @@ test('desktop routes: task steps, message context, notification task ids and the
     assert.deepEqual(delivered.attachments, [attachment]);
     assert.match(delivered.input, /保留留白/);
     assert.match(delivered.input, /^用户的原话：\n用户原话：保持不变\n\nMiku 的交代：\n修改报表/);
+    factory.finish(app.work.companionId); await app.work.wait(app.work.companionId);
+    assert.deepEqual(app.work.conversationPage().runs.find(r=>r.id===next.runId)?.taskMessages?.[0]?.annotationGroups, annotationGroups);
     const unrelated = app.work.delegate('另一件事', '检查', tmp.dir('other'));
     assert.equal(app.work.companionInputFor(unrelated.id), undefined);
 
