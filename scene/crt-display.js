@@ -103,7 +103,7 @@ export function createCrtDisplay(c) {
     if (online) return unavailable ? '请在设置中刷新歌单' : '歌单里还没有歌';
     return unavailable ? '音乐文件夹暂时无法读取' : '音乐文件夹里还没有歌';
   }
-  function cover({ tracks, index, playing, unavailable, online = false, artwork = null }, bins, elapsed) {
+  function cover({ tracks, index, playing, pending = false, unavailable, online = false, artwork = null }, bins, elapsed) {
     const bg = c.createRadialGradient(172, 132, 26, 172, 142, 252);
     bg.addColorStop(0, '#263344');
     bg.addColorStop(0.74, '#172233');
@@ -117,8 +117,8 @@ export function createCrtDisplay(c) {
     }
     record(136, 144, 69, elapsed);
     jacket(19, 64, 160, index, artwork);
-    icon(playing ? 'music' : 'pause', 218, 77, '#8bb5ad', 1.15);
-    eng(playing ? 'STEREO' : 'PAUSED', 235, 83, 7.7, '#8bb5ad');
+    icon(playing || pending ? 'music' : 'pause', 218, 77, '#8bb5ad', 1.15);
+    eng(pending ? 'LOADING' : playing ? 'STEREO' : 'PAUSED', 235, 83, 7.7, '#8bb5ad');
     const count = pad(index + 1) + ' / ' + pad(tracks.length);
     if (count.length <= 12) eng(count, 363, 83, Math.min(7, 79 / count.length), '#9daabb', 'right');
     name(track.title, 218, track.artist ? 121 : 134, 147, 27, 19);
@@ -164,7 +164,7 @@ export function createCrtDisplay(c) {
       zone(x - 1, 8, 65, 35, { tab });
     }
   }
-  function playlist({ tracks, index, playing, unavailable, playlists = [], online = false, artwork = null }, scroll, hover, bins) {
+  function playlist({ tracks, index, playing, pending = false, unavailable, playlists = [], online = false, artwork = null }, scroll, hover, bins) {
     const current = tracks[index];
     if (!current) {
       text(emptyMessage(online, unavailable), 192, 136, 16, white, 'center');
@@ -185,7 +185,8 @@ export function createCrtDisplay(c) {
       if (on) {
         box(165, y - 10, 2, 22, mint);
         spectrum(172, y + 5, 15, 5, 5, playing ? bins : null);
-        icon(playing ? 'play' : 'pause', 342, y - 3, mint);
+        if (pending) eng('...', 346, y, 5, mint, 'center');
+        else icon(playing ? 'play' : 'pause', 342, y - 3, mint);
       } else eng(pad(i + 1), 180, y + 1, Math.min(7, 26 / String(i + 1).length), dim, 'center');
       const entry = tracks[i];
       text((entry.reason ? entry.reason + ' · ' : '') + entry.title, 197, y, 12,

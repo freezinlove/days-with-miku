@@ -59,7 +59,9 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   let playbackError = false, pending = false, selection = 0, online = false, revision, expired;
   let mode = 'order', history = [];
   const modes = ['order', 'shuffle', 'repeat'];
-  const state = () => ({ tracks, playlists, index, playbackError, pending, playbackMode:mode, online, expired, playing: !buffer.player.paused, progress: buffer.player.duration ? buffer.player.currentTime / buffer.player.duration : 0, folder, unavailable });
+  // play() clears paused before the stream has any playable data.
+  const isPlaying = () => !pending && !buffer.player.paused;
+  const state = () => ({ tracks, playlists, index, playbackError, pending, playbackMode:mode, online, expired, playing: isPlaying(), progress: buffer.player.duration ? buffer.player.currentTime / buffer.player.duration : 0, folder, unavailable });
   let reported = '', coverKey = '', artwork;
   function publish() {
     const track = tracks[index];
@@ -79,7 +81,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
   function report() {
     const track = tracks[index];
-    const body = track ? { file: track.file, title: track.title, artist: track.artist || undefined, playing: !buffer.player.paused }
+    const body = track ? { file: track.file, title: track.title, artist: track.artist || undefined, playing: isPlaying() }
       : { file: '', title: '', playing: false };
     const key = JSON.stringify(body);
     if (key === reported) return;
@@ -118,6 +120,13 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   function update() {
     render(); publish(); report();
   }
+  function setPending(value) {
+    if (pending === value) return;
+    clearTimeout(delay);
+    slow = false;
+    pending = value;
+    if (pending) delay = setTimeout(() => { slow = true; render(); }, 450);
+  }
   const randomStep = () => 1 + Math.floor(Math.random() * (tracks.length - 1));
   function prepareNext() {
     if (!online || pending || buffer.nextFile || tracks.length < 2 || buffer.player.paused ||
@@ -126,14 +135,17 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (!tracks[i].blocked) void buffer.preload(folder,tracks[i].file);
   }
   function fail(message) {
-    pending = false;
+    setPending(false);
     playbackError = message;
     buffer.reset();
     update();
   }
   async function problem(reason, ticket) {
     if (ticket !== selection || !tracks[index]) return;
-    if (reason === 'changed') return update();
+    if (reason === 'changed') {
+      setPending(false);
+      return update();
+    }
     if (reason === 'trial' || reason === 'unavailable') {
       tracks[index].reason = reason === 'trial' ? '试听' : '不可用';
       return skipFailed();
@@ -142,29 +154,24 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (reason === 'expired' || expired) return fail(loginRequired);
     if (reason === 'limited') return fail('网易云音乐暂时限制了请求，请稍后再试');
     if (retried || !wantsPlayback) return fail('网易云音乐连接失败，点击重试');
-    retried = pending = true;
+    retried = true;
+    setPending(true);
     update();
     await new Promise(done => setTimeout(done, 350));
     if (ticket === selection && wantsPlayback) void select(index, true);
   }
   async function select(i, retry = false) {
     const ticket = ++selection;
-    clearTimeout(delay);
     if (!retry) { retried = false; resumeAt = 0; }
     index = i;
-    pending = slow = false;
     const track = tracks[index];
+    setPending(!!track && online && wantsPlayback);
     if (!track) return buffer.reset();
     void desktop.prefs.set({ track:track.file });
     if (online) {
       if (!wantsPlayback) return buffer.reset();
-      pending = true;
-      delay = setTimeout(() => {
-        if (ticket === selection && pending) { slow = true; render(); }
-      }, 450);
       const result = track.blocked ? { error:'unavailable' } : await buffer.take(folder,track.file);
       if (ticket !== selection) return;
-      pending = false;
       if (result.error) return problem(result.error, ticket);
       delete tracks[index].reason;
       if (!result.buffered) buffer.player.src = result.src;
@@ -206,7 +213,11 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (index < 0) return;
     if (pending) {
       ++selection;
-      pending = wantsPlayback = false;
+      wantsPlayback = false;
+      setPending(false);
+      // Cancel a cold start, but keep the position when pausing mid-song buffering.
+      if (buffer.player.currentTime && !buffer.player.error) buffer.player.pause();
+      else buffer.reset();
       return update();
     }
     if (online && playbackError && resumeAt) {
@@ -318,6 +329,16 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       if (buffer.player === player && player.ended) void advance(false, true);
     });
     player.addEventListener('pause', () => { if (buffer.player === player) update(); });
+    player.addEventListener('waiting', () => {
+      if (buffer.player !== player || !online || !wantsPlayback || pending || player.paused || player.ended) return;
+      setPending(true);
+      update();
+    });
+    player.addEventListener('playing', () => {
+      if (buffer.player !== player || !pending || player.paused || player.error) return;
+      setPending(false);
+      update();
+    });
     player.addEventListener('play', () => {
       if (buffer.player !== player) return;
       if (!connected) {
@@ -344,7 +365,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
   /** The speaker and CRT share one sample. The frequency bins are reused on the next tick. */
   function level() {
-    if (!analyser || buffer.player.paused) return { loud: 0, beat: 0 };
+    if (!analyser || !isPlaying()) return { loud: 0, beat: 0 };
     analyser.getByteFrequencyData(bins);
     const mean = (from, to) => { let sum = 0; for (let i = from; i < to; i++) sum += bins[i]; return sum / (to - from) / 255; };
     const all = mean(1, 200), bass = mean(1, 8);

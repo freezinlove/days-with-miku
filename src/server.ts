@@ -462,7 +462,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         const id = text(input, 'sessionId', work.companionId);
         if (input.mode !== undefined && input.mode !== 'steer' && input.mode !== 'followUp') throw new Error('mode 必须为 steer 或 followUp');
         if (input.queuedRunId !== undefined && input.text !== undefined) throw new Error('引导已有消息时不要重复提交文本');
-        const context = messageContext(input.context);
+        const context = messageContext(input.context, input.attachments);
         if (context && (id !== work.companionId || input.queuedRunId !== undefined)) throw new Error('任务上下文只能随发给 Miku 的新消息提交');
         const contextual = context && await withContext(context, typeof input.text === 'string' ? input.text : '');
         const message = input.queuedRunId !== undefined ? { queuedRunId: text(input, 'queuedRunId') }
@@ -509,14 +509,21 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     return { text, custom: managed, active: text === running, externalPath };
   }
 
-  function messageContext(value: unknown): MessageContext | undefined {
+  function messageContext(value: unknown, attachments: unknown): MessageContext | undefined {
     if (value === undefined) return undefined;
     const input = value as Record<string, unknown>;
     if (!input || typeof input !== 'object' || typeof input.taskId !== 'string') throw new Error('context.taskId 必须为文本');
     if (input.step !== undefined && (!Number.isInteger(input.step) || (input.step as number) < 0)) throw new Error('context.step 必须为非负整数');
     if (input.file !== undefined && (typeof input.file !== 'string' || !input.file.trim())) throw new Error('context.file 必须为文件路径');
     if (input.notes !== undefined && (!Array.isArray(input.notes) || input.notes.some(note => typeof note !== 'string'))) throw new Error('context.notes 必须为文本列表');
-    return { taskId: input.taskId, file: input.file as string | undefined, step: input.step as number | undefined, notes: input.notes as string[] | undefined };
+    const groups = input.annotationGroups;
+    if (groups !== undefined && (!Array.isArray(groups) || !groups.length || !Array.isArray(attachments) ||
+        groups.length > attachments.length || groups.some(g => !g || typeof g.file !== 'string' || !g.file.trim() ||
+          !Number.isSafeInteger(g.count) || g.count < 1) || !Array.isArray(input.notes) ||
+        groups.reduce((n, group) => n + group.count, 0) !== input.notes.length))
+      throw new Error('批注与附件不匹配。');
+    return { taskId: input.taskId, file: input.file as string | undefined, step: input.step as number | undefined,
+      notes: input.notes as string[] | undefined, annotationGroups: groups as MessageContext['annotationGroups'] };
   }
 
   async function withContext(context: MessageContext, said: string) {

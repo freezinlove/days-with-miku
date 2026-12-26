@@ -45,7 +45,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
     if (closed) return;
     stopPreview();
     holder.className = 'wb';
-    const missing = message.startsWith('原位置找不到');
+    const missing = /^(?:原位置找不到|文件不存在)/.test(message);
     onMissing(missing);
     holder.innerHTML = '<div class="file-state"><b>' + (missing ? '找不到此文件' : esc(message)) +
       '</b><span>' + esc(file) + '</span><button data-retry-file>重试</button></div>';
@@ -67,6 +67,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
           canvas.style.width = viewport.clientWidth + 'px'; canvas.style.height = viewport.clientHeight + 'px';
         };
         fit(); resize = new ResizeObserver(fit); resize.observe(viewport);
+        if (!task) canvas.onclick = () => zoom.click();
         zoom.onclick = () => {
           const enlarge = canvas.style.zoom !== '2';
           viewport.classList.toggle('zoomed',enlarge);

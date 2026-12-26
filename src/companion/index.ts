@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import { basename, isAbsolute, sep } from 'node:path';
+import type { AnnotationGroup } from '../protocol.js';
 import type { AppTool } from '../harness/index.js';
 import type { RunStatus, ScheduleRecord, WorkService } from '../work/index.js';
 import { arcadeStanding, duration, localTime } from './life.js';
@@ -14,7 +15,7 @@ export { PersonalNotes, noteSize, reflectionPrompt, contextSummaryPrompt, contex
   contextSummaryInput, contextSummaryNote, contextSummaryFallback, contextSources } from './memory.js';
 
 /** What the desktop attaches when the user speaks about an open task: a quoted step and inline annotations. */
-export interface MessageContext { taskId: string; file?: string; step?: number; notes?: string[]; }
+export interface MessageContext { taskId: string; file?: string; step?: number; notes?: string[]; annotationGroups?: AnnotationGroup[]; }
 
 // The companion receives the task reference and the user's original words together and forwards them.
 export function contextMessage(task: { id: string; title: string }, context: MessageContext, text: string, step?: { tool: string; detail: string }): string {

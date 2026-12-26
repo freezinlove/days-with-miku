@@ -140,6 +140,9 @@ export interface DiaryPage { date: string; diary: DiaryAuthor; text: string; com
 export interface DiaryEdit { date: string; text: string; expected: string }
 export interface DiaryReply { date: string; diary: DiaryAuthor; text: string }
 
+/** Each group uses the next run of notes and one trailing screenshot in attachments. */
+export interface AnnotationGroup { file: string; count: number; }
+
 /** GET and POST /about-you: the whole of memory/about-you.md. */
 export interface AboutYou { text: string; }
 export type AboutYouEdit = { expected: string } & ({ text: string; undo?: true } | { forget: number });

@@ -3,7 +3,7 @@
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { chatFilePath, documentMarkdown, resolveHere } from './chat.js';
 import { showResult } from './results.js';
-import { changesHtml, expandWrittenFile, fileTab, openTaskResult, resultHeader } from './result-tabs.js';
+import { changesHtml, expandWrittenFile, fileTab, openTaskResult, removeBackgroundTab, resultHeader } from './result-tabs.js';
 import { operation, taskProgress } from './task-progress.js';
 import { header, icon, rerender } from './panel.js';
 
@@ -244,12 +244,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
             if (!tabs.length && !steps.changes.length) return nav.back();
             select(tabs[Math.min(index,tabs.length-1)]);
           } else {
-            // Keep the current viewer and playback alive while closing a background tab.
-            el.querySelectorAll('.file-tab')[index]?.remove();
-            el.querySelectorAll('.file-tab').forEach((item,i) => {
-              item.querySelector('[data-tab]').dataset.tab = i;
-              item.querySelector('[data-close-tab]').dataset.closeTab = i;
-            });
+            removeBackgroundTab(el,index);
           }
           return;
         }
@@ -400,24 +395,74 @@ export function cardPanel({desktop,chat}) {
 }
 
 export function localFilePanel({desktop,chat,onPlayback}) {
-  return { render(el,{file},nav) {
-    const tab = {file};
-    el.innerHTML = resultHeader({tabs:[tab],active:tab,files:[]}) + '<div class="wb" data-result></div>';
-    const close = showResult(el.querySelector('[data-result]'),{file,desktop,onPlayback,pagePosition:{},
+  return { render(el,params,nav) {
+    const tabs = params.tabs ??= [{ file:params.file, position:{} }];
+    const tab = params.selected ??= tabs[0];
+    const files = params.files ??= tabs.length > 1 ? [...tabs] : [];
+    const {file,notes} = tab;
+    const detail = notes?.length ? '<ol class="result-notes" aria-label="批注">' +
+      notes.map(note=>'<li>'+esc(note)+'</li>').join('') + '</ol>' : '';
+    el.innerHTML = resultHeader({tabs,active:tab,files}) + '<div class="wb" data-result></div>' + detail;
+    const holder = el.querySelector('[data-result]');
+    const current = el.querySelector('.file-tab[data-current=true]');
+    current.scrollIntoView({block:'nearest',inline:'nearest'});
+    const close = showResult(holder,{file,desktop,onPlayback,pagePosition:tab.position,scrollTop:tab.scrollTop,
       renderMarkdown: text => documentMarkdown(text, file),
-      onMissing(value) { el.querySelector('.file-tab').dataset.missing = String(value); }});
+      onMissing(value) {
+        tab.missing = value;
+        current.dataset.missing = String(value);
+        el.querySelector('.file-actions').classList.toggle('missing',value);
+      }});
+    function select(index) {
+      params.selected = tabs[index];
+      nav.refresh();
+      el.querySelector('.file-tab[data-current=true] [data-tab]').focus({preventScroll:true});
+    }
+    el.onkeydown = event => {
+      if (tabs.length < 2 || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+          event.target.closest('input,textarea,video,audio,.media-result,.cm,.image-scroll.zoomed')) return;
+      const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+      if (step) {
+        event.preventDefault();
+        select((tabs.indexOf(tab) + step + tabs.length) % tabs.length);
+      }
+    };
     quoteSelection(el,text => note => { chat.reference({file,quote:text,note}); chat.focus(); });
     el.oncontextmenu = chat.linkMenu;
     el.onclick = async event => {
       if (event.target.closest('[data-href]')) return chat.openLink(event);
       const button = event.target.closest('button');
-      if (button?.hasAttribute('data-close-tab')) nav.close();
+      if (button?.hasAttribute('data-pick-file')) {
+        el.querySelector('#result-picker').hidePopover();
+        const picked = files[Number(button.dataset.pickFile)];
+        if (!tabs.includes(picked)) tabs.push(picked);
+        if (picked !== tab) select(tabs.indexOf(picked));
+        return;
+      }
+      if (button?.hasAttribute('data-tab')) {
+        const index = Number(button.dataset.tab);
+        if (tabs[index] !== tab) select(index);
+        return;
+      }
+      if (button?.hasAttribute('data-close-tab')) {
+        if (tabs.length === 1) return nav.close();
+        const index = Number(button.dataset.closeTab);
+        tabs.splice(index,1);
+        if (!tabs.includes(tab)) return select(Math.min(index,tabs.length-1));
+        removeBackgroundTab(el,index);
+        current.querySelector('[data-tab]').focus({preventScroll:true});
+        return;
+      }
       if (button?.hasAttribute('data-retry-file')) nav.refresh();
       if (button?.dataset.fileOpen) {
         try { await desktop.preview.openPath(null,file,null,button.dataset.fileOpen === 'folder'); }
         catch (error) { chat.system(error.message); }
       }
     };
-    return () => { close(); el.onclick = el.onmouseup = el.oncontextmenu = null; CSS.highlights?.delete('miku-quote'); };
+    return () => {
+      tab.scrollTop = holder.scrollTop;
+      close(); el.onclick = el.onkeydown = el.onmouseup = el.oncontextmenu = null;
+      CSS.highlights?.delete('miku-quote');
+    };
   }};
 }
