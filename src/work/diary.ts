@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DiaryAuthor, DiaryComment, DiaryPage, DiaryReply } from '../protocol.js';
 import { journalDay, journalEntry, journalSections, type DiaryUpdate } from '../companion/index.js';
@@ -55,6 +55,7 @@ interface PendingWrite {
 }
 const digest = (text:string) => createHash('sha256').update(text).digest('hex');
 const journalMarker = 'journal';
+const journalDigest = (date:string, body:string) => digest(JSON.stringify(['journal',date,body]));
 
 /** All diary writes run synchronously in the work process. One pending file can need reconciliation. */
 export class Diary {
@@ -151,6 +152,26 @@ export class Diary {
     return page;
   }
 
+  // Older interrupted reviews recorded only digests, including those of comments.
+  // The most recent journal can be from an earlier month, even after a long break.
+  private recoverJournalMarker() {
+    const published = this.published();
+    if (!published.length || published.includes(journalMarker)) return;
+    const dir = fileIn(this.root,'journal');
+    if (!existsSync(dir)) return;
+    const name = readdirSync(dir).filter(file => /^\d{4}-\d{2}\.md$/.test(file)).sort().at(-1);
+    if (!name) return;
+    const month = read(fileIn(dir,name)), headers = journalSections(month);
+    for (const [i, header] of headers.entries()) {
+      const body = month.slice(header.index + header[0].length, headers[i+1]?.index).trim();
+      const entries = header[2] ? [body] : body.split(/\r?\n[ \t]*\r?\n/);
+      if (entries.some(entry => published.includes(journalDigest(header[1]!, journalEntry(entry))))) {
+        this.store.saveLife('diary-published', [...published, journalMarker]);
+        return;
+      }
+    }
+  }
+
   append(text:string) {
     this.recover();
     const published = this.published();
@@ -158,7 +179,7 @@ export class Diary {
     const date = localDate(this.now()), path = this.month(date);
     const body = journalEntry(content(text));
     if (/^#{1,2}\s/m.test(body)) throw new Error('只提供正文，月份和日期标题由程序添加。');
-    const publication = digest(JSON.stringify(['journal',date,body]));
+    const publication = journalDigest(date,body);
     if (published.includes(publication)) return false;
     const month = read(path) || '# '+date.slice(0,7);
     const headers = journalSections(month);
@@ -188,6 +209,7 @@ export class Diary {
   // Only changes already captured here may be consumed by this review.
   reviewBatch() {
     this.recover();
+    this.recoverJournalMarker();
     const pending = this.pending(), pages = new Map<string,DiaryUpdate>();
     for (const {date,diary,at,comment} of pending) {
       const key = date+diary;
