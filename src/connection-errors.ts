@@ -1,6 +1,34 @@
 import { redactError, type AppConfig } from './config.js';
 import type { ConnectionFailure } from './protocol.js';
 
+// A model endpoint can also return 401/403 for permissions. Only the refresh
+// endpoint's status alone is evidence that the stored login was rejected.
+export function loginFailure(text: string, provider: { id: string; name: string }, status?: number) {
+  const refresh = text.startsWith('OAuth refresh failed for ' + provider.id + ':');
+  if (refresh) {
+    const header = text.split(/[\r\n{]/, 1)[0]!;
+    status ??= Number(header.match(/(?:\bhttp(?:\s+status)?[\s:=]+|\bstatus(?:\s+code)?[\s:=]+|\(|:\s+)([45]\d\d)\b/i)?.[1]) || undefined;
+    if (status === 429 || (status && status >= 500 && status < 600))
+      return { message: '登录服务暂时异常，请稍后重试。', status };
+    const network = /\b(?:dns|enotfound|eai_again|econn\w+|ehostunreach|enet\w+|epipe|und_err_socket)\b|getaddrinfo|timed?\s*out|timeout/i.test(text)
+      || /fetch failed|failed to fetch|network ?(?:error|unreachable|is unreachable|request failed)|socket hang up|connection (?:refused|reset|closed|lost|interrupted)|other side closed/i.test(text);
+    // A blocked region or a proxy page also answers 403. Signing in again would not help.
+    const blocked = status === 403 && /unsupported_country|region|cloudflare|<!doctype|<html/i.test(text);
+    if (status === 408 || blocked || (!status && network))
+      return { message: '连不上登录服务，暂时无法续期登录。请检查网络后重试。', status };
+  }
+  const rejected = refresh && (status === 400 || status === 401 || status === 403);
+  const revoked = /\b(?:invalid_grant|invalid_token|expired_token|invalid_refresh_token|login_required|(?:access_|refresh_)?token_(?:expired|revoked|invalidated|reused|invalid)|refresh_token_(?:already_used|reuse_detected|not_found))\b/i;
+  const expired = /\b(?:token|session|sign-in|login|grant) (?:is |has |has been |was )?(?:expired|invalidated|revoked|no longer valid)\b/i;
+  const signIn = /\b(?:sign|log|signing|logging)[ -]?in again\b|\bplease re-?authenticate\b/i;
+  if (rejected || revoked.test(text) || expired.test(text) || signIn.test(text))
+    return { message: (provider.id === 'openai-codex' ? 'Codex' : provider.name) + ' 登录已失效，请重新登录。', status, expired: true };
+}
+
+export class LoginError extends Error {
+  constructor(message: string, readonly detail: string, readonly httpStatus?: number) { super(message); }
+}
+
 function describeFailure(detail: string, httpStatus?: number, fallback = '请求失败，请检查服务地址、凭据和模型。'): ConnectionFailure {
   const text = detail.toLowerCase();
   const status = httpStatus && httpStatus >= 400 ? httpStatus
@@ -37,10 +65,12 @@ function describeFailure(detail: string, httpStatus?: number, fallback = '请求
 export function connectionFailure(error: unknown, config: AppConfig, key?: string, fallback?: string) {
   const value = error instanceof Error ? error : new Error(String(error));
   const cause = value.cause as NodeJS.ErrnoException | undefined;
-  const detail = redactError([value.message, cause?.code, cause?.message].filter(Boolean).join(' · '), config, key)
+  const detail = redactError(value instanceof LoginError ? value.detail : [value.message, cause?.code, cause?.message].filter(Boolean).join(' · '), config, key)
     .replace(/https?:\/\/[^\s"'<>]+/gi, '[地址已隐藏]')
     .replace(/((?:api[-_ ]?key|(?:access[_-]|refresh[_-])?token|authorization|password|secret|cookie)["']?\s*[:=]\s*["']?)[^"'\r\n,}]+/gi, '$1[redacted]');
-  return describeFailure(detail, (value as { httpStatus?: number }).httpStatus, fallback);
+  const failure = describeFailure(detail, (value as { httpStatus?: number }).httpStatus, fallback);
+  if (value instanceof LoginError) failure.message = value.message;
+  return failure;
 }
 
 export function connectionError({ message, httpStatus, detail }: ConnectionFailure) {

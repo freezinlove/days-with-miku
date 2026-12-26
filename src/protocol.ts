@@ -38,7 +38,7 @@ export interface DesktopProviders {
     id: string; name: string; methods: ('oauth' | 'api_key')[];
     cloud?: CloudTarget; cloudDefaults?: boolean;
     hasKey: boolean; authenticated: boolean; configured: boolean; removed?: boolean; preferAccount?: boolean;
-    sharedAuth?: 'oauth' | 'api_key'; external?: 'environment' | 'file';
+    sharedAuth?: 'oauth' | 'api_key'; loginExpired?: true; external?: 'environment' | 'file';
     models: { id: string; name: string }[]; overrides: ModelOverride[];
     selected?: string[]; presets?: { id: string; name: string }[]; canDiscover?: boolean; canAddModel?: boolean;
   })[];

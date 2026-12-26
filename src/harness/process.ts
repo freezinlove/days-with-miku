@@ -16,6 +16,7 @@ export type WorkCall = { type: 'before-shell' } | { type: 'about-you'; text: str
   | { type: 'companion-inputs'; through?: string }
   | { type: 'tool'; name: string; args: Record<string, unknown> };
 export type ProcessMessage = { type: 'response'; id: number; value?: unknown; error?: string }
+  | { type: 'login-expired'; provider: string; fingerprint: string }
   | { type: 'event'; event: HarnessEvent }
   | (WorkCall & { id: number });
 
@@ -33,7 +34,8 @@ class SessionProcess {
   private apiKey?: string;
   private options: OpenOptions;
 
-  constructor(private config: AppConfig, options: OpenOptions, private readonly recordUsage: (usage: ModelUsage) => void) {
+  constructor(private config: AppConfig, options: OpenOptions, private readonly recordUsage: (usage: ModelUsage) => void,
+    private readonly catalog: PiSessionFactory) {
     this.options = options;
     const source = import.meta.url.endsWith('.ts');
     this.child = fork(fileURLToPath(new URL(source ? './worker-entry.ts' : './worker-entry.js', import.meta.url)), [], {
@@ -64,6 +66,8 @@ class SessionProcess {
     if (message.type === 'response') {
       const pending = this.pending.get(message.id); this.pending.delete(message.id);
       if (message.error) pending?.reject(new Error(message.error)); else pending?.resolve(message.value);
+    } else if (message.type === 'login-expired') {
+      this.catalog.logins.mark(message.provider, message.fingerprint);
     } else if (message.type === 'event') {
       if (message.event.type === 'model-usage') this.recordUsage(message.event);
       else this.options.onEvent(message.event);
@@ -201,7 +205,7 @@ export class PiFactory implements ExecutionFactory {
   async open(options: OpenOptions) {
     let child = this.sessions.get(options.id);
     if (!child) {
-      child = new SessionProcess(this.config, options, usage => this.recordUsage?.(usage)); this.sessions.set(options.id, child);
+      child = new SessionProcess(this.config, options, usage => this.recordUsage?.(usage), this.catalog); this.sessions.set(options.id, child);
       const created = child;
       void child.exited.then(() => { if (this.sessions.get(options.id) === created) this.sessions.delete(options.id); });
     }

@@ -163,6 +163,9 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     onStep?.();
   }
 
+  // A saved login stays on file after the service rejects it; only matters while the account is what we use.
+  const loginExpired = p => !!p.loginExpired && p.sharedAuth === 'oauth' && (!p.hasKey || !!p.preferAccount);
+
   function credentialsLabel(p) {
     if (p.preferAccount && p.sharedAuth !== 'oauth') return '需要登录';
     return p.sharedAuth === 'oauth' && (!p.hasKey || p.preferAccount) ? '已登录' : p.hasKey || p.authenticated ? '已配置' : '待配置';
@@ -215,6 +218,7 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
     const renderStatus = () => {
       const { network, modelCheck, tested } = p;
       const { text, tone = '' } = pending === 'network' || pending === 'model' ? { text: '检测中…', tone: 'loading' }
+        : loginExpired(p) ? { text: '登录已失效，需要重新登录', tone: 'failed' }
         : modelCheck && !modelCheck.ok ? { text: '测试失败 · ' + modelCheck.id, tone: 'failed' }
         : modelCheck || tested ? { text: '测试通过 · ' + (modelCheck?.id ?? tested), tone: 'ready' }
         : network ? networkStatus(network) : { text: credentialsLabel(p) + ' · 尚未检测' };
@@ -296,6 +300,12 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
           p.modelCheck = result;
           if (result.ok) p.tested = result.id;
           else if (p.tested === result.id) delete p.tested;
+          // The test may have been what found out, or what proved the login works again.
+          if (p.sharedAuth === 'oauth') {
+            const latest = await readProviders().catch(() => undefined);
+            if (!current()) return;
+            if (latest) p.loginExpired = latest.native.find(item => item.id === p.id)?.loginExpired;
+          }
         }
         note.textContent = '';
         drawResults();
@@ -492,7 +502,8 @@ export async function connectionForm(pg, { api, desktop, models, edit, signal, d
       const oauth = p.methods?.includes('oauth');
       const method = oauth ? (p.methods.includes('api_key') ? 'API/账号登录' : '账号登录')
         : kind === 'relay' || p.methods?.includes('api_key') ? 'API' : '外部凭据';
-      const status = p.preferAccount && p.sharedAuth !== 'oauth' ? '<span>需要登录</span>' : p.configured
+      const status = p.preferAccount && p.sharedAuth !== 'oauth' ? '<span>需要登录</span>'
+        : loginExpired(p) ? '<span>需要重新登录</span>' : p.configured
         ? `<span class="provider-configured" role="img" aria-label="已配置" title="已配置">${icon('check')}</span>`
         : `<span>${method}</span>`;
       return `<button type="button" data-${kind}="${esc(p.id)}"><strong title="${esc(p.originalName ?? p.name)}">${esc(p.name)}</strong>${status}${icon('back')}</button>`;

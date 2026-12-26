@@ -39,7 +39,11 @@ export function bindAccount(form, p, api, desktop, note, connected) {
     login.textContent = '切换账号';
     feedback(flow, '已登录 · 重新授权后立即切换账号', 'ok');
   }
-  if (p.sharedAuth === 'oauth' || (accountOnly && p.authenticated)) signedIn();
+  if (p.loginExpired) {
+    login.textContent = '重新登录';
+    feedback(flow, '登录已失效，请重新登录。', 'bad');
+  }
+  else if (p.sharedAuth === 'oauth' || (accountOnly && p.authenticated)) signedIn();
   else if (accountOnly) form.classList.add('login-required');
 
   function pending(value) {
@@ -67,6 +71,7 @@ export function bindAccount(form, p, api, desktop, note, connected) {
     const attempt = active = {};
     pending(true);
     note('', '');
+    feedback(flow, '');
     flow.innerHTML = '<span class="auth-wait">正在连接…</span>';
     try {
       const { flowId } = await api('/auth/login', { provider: p.id, method: 'oauth' });
