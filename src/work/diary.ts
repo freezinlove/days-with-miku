@@ -54,6 +54,7 @@ interface PendingWrite {
   publication?: string;
 }
 const digest = (text:string) => createHash('sha256').update(text).digest('hex');
+const journalMarker = 'journal';
 
 /** All diary writes run synchronously in the work process. One pending file can need reconciliation. */
 export class Diary {
@@ -76,7 +77,9 @@ export class Diary {
   private register({ref,publication}:PendingWrite) {
     this.store.transaction(()=>{
       if (publication) {
-        this.store.saveLife('diary-published',[...this.published(),publication]);
+        const published = [...this.published(),publication];
+        if (ref.comment === undefined) published.push(journalMarker);
+        this.store.saveLife('diary-published',published);
         if (ref.comment !== undefined) this.store.saveLife('diary-replies',[...this.replies(),ref]);
       } else {
         this.store.saveLife('diary-changes',[...this.pending(),ref]);
@@ -150,11 +153,13 @@ export class Diary {
 
   append(text:string) {
     this.recover();
+    const published = this.published();
+    if (published.includes(journalMarker)) return false;
     const date = localDate(this.now()), path = this.month(date);
     const body = journalEntry(content(text));
     if (/^#{1,2}\s/m.test(body)) throw new Error('只提供正文，月份和日期标题由程序添加。');
     const publication = digest(JSON.stringify(['journal',date,body]));
-    if (this.published().includes(publication)) return;
+    if (published.includes(publication)) return false;
     const month = read(path) || '# '+date.slice(0,7);
     const headers = journalSections(month);
     const last = headers.findLastIndex(h=>h[1]===date);
@@ -163,6 +168,7 @@ export class Diary {
     const entry = (last < 0 || headers[last]![2] ? '## '+date+'\n\n' : '') + body;
     const result=month.slice(0,end).trimEnd()+eol+eol+entry.replace(/\r?\n/g,eol)+eol+(end<month.length ? eol+month.slice(end) : '');
     this.saveFile({date,diary:'miku',at:new Date(this.now()).toISOString()},result,publication);
+    return true;
   }
 
   replyBatch() {

@@ -33,14 +33,13 @@ export function diaryMaterial(pages: DiaryUpdate[], completeDays?: ReadonlySet<s
   return entries;
 }
 
-export function diaryTools(actions: {append(text:string):void; comment(reply:DiaryReply):void}): AppTool[] {
+export function diaryTools(actions: {append(text:string):boolean; comment(reply:DiaryReply):void}): AppTool[] {
   return [{
     name:'journal_append',
     description:'在今天的月笔记末尾追加一则日记。只写正文，不加日期或标题。',
     parameters:{type:'object',properties:{text:{type:'string'}},required:['text'],additionalProperties:false},
     async execute({text}) {
-      actions.append(text as string);
-      return '已写入今天的日记。';
+      return actions.append(text as string) ? '已写入今天的日记。' : '这次的日记已经写过了。';
     },
   },{
     name:'diary_comment',
