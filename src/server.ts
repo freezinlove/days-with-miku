@@ -266,9 +266,12 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response,200,activity.diary(saved));
       }
       if (url.pathname === '/about-you') {
-        if (typeof input.text !== 'string') throw new Error('text 必须为文本');
-        if (typeof input.expected !== 'string') throw new Error('expected 必须为读取时的原文');
-        const saved = work.saveAboutYou(input.text, input.expected);
+        const { text, expected, forget, undo } = input;
+        if (typeof text !== 'string' && typeof forget !== 'number') throw new Error('text 必须为文本');
+        if (typeof expected !== 'string') throw new Error('expected 必须为读取时的原文');
+        if (forget !== undefined && (text !== undefined || undo !== undefined)) throw new Error('删除记忆时请只指定行号。');
+        const saved = typeof text === 'string' ? work.saveAboutYou(text, expected, undo === true)
+          : work.forgetAboutYou(Number(forget), expected);
         if (!saved) return json(response, 409, { error: '手记已更新，请核对最新内容。' });
         return json(response, 200, saved satisfies AboutYou);
       }
@@ -481,6 +484,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'resume') return json(response, 202, await work.resume(parts[1]));
       if (url.pathname === '/persona' || url.pathname === '/background') {
+        if (url.pathname === '/persona' && config.externalPersona)
+          throw new Error('当前档案由 personaPath 指定，请直接修改外部文件。');
         const { custom } = characterTexts[url.pathname];
         if (input.reset === true) { if (existsSync(custom)) unlinkSync(custom); }
         // Another character may need no background at all, so that text can be empty.
@@ -498,8 +503,10 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
 
   function characterText(route: keyof typeof characterTexts) {
     const { custom, fallback, running } = characterTexts[route];
-    const text = readFileSync(existsSync(custom) ? custom : fallback, 'utf8');
-    return { text, custom: existsSync(custom), active: text === running };
+    const externalPath = route === '/persona' && config.externalPersona ? config.personaPath : undefined;
+    const managed = !externalPath && existsSync(custom);
+    const text = readFileSync(externalPath ?? (managed ? custom : fallback), 'utf8');
+    return { text, custom: managed, active: text === running, externalPath };
   }
 
   function messageContext(value: unknown): MessageContext | undefined {

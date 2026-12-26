@@ -73,6 +73,43 @@ test('about-you HTTP reads missing and exact text, saves and clears before inval
   } finally { abort.abort(); await listening; await app.close(); tmp.cleanup(); }
 });
 
+test('only the last matching line deletion can restore an oversized note, once and within six seconds', async () => {
+  const tmp = temporary(), config = loadConfig(tmp.dir('state'));
+  let time = Date.now();
+  const app = await startServer(config, new ControlledFactory(), () => time);
+  const note = join(config.dataDir, 'memory', 'about-you.md');
+  const edit = (body: AboutYouEdit) => request<AboutYou>(config.dataDir, '/about-you', body);
+  const rest = '雨\n' + '🌱'.repeat(1503), original = '- 风\r\n' + rest;
+  const remove = () => edit({ expected:original, forget:0 });
+  const undo = () => edit({ expected:rest, text:original, undo:true });
+  try {
+    await edit({ expected:'', text:'初始记忆' });
+    writeFileSync(note, original);
+    await assert.rejects(edit({ expected:original, forget:-1 }), /选择/);
+    assert.equal((await remove()).text, rest);
+    await assert.rejects(edit({ expected:rest, text:original }), /1500/);
+    await assert.rejects(edit({ expected:rest, text:original + '雨', undo:true }), /撤销/);
+    assert.equal((await undo()).text, original);
+    await assert.rejects(undo(), /撤销/);
+    await remove();
+    time += 6000;
+    await assert.rejects(undo(), /撤销/);
+    assert.equal(readFileSync(note, 'utf8'), rest);
+    writeFileSync(note, original);
+    await remove();
+    writeFileSync(note, '后台刚写下的内容');
+    await assert.rejects(undo(), /手记已更新/);
+    assert.equal(readFileSync(note, 'utf8'), '后台刚写下的内容');
+    writeFileSync(note, original);
+    await remove();
+    const next = await edit({ expected:rest, forget:0 });
+    assert.equal(next.text, rest.slice(2));
+    await assert.rejects(undo(), /撤销/);
+    assert.equal((await edit({ expected:next.text, text:rest, undo:true })).text, rest);
+    await assert.rejects(undo(), /撤销/);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
 test('resource and skill invalidations share SSE sequence, follow persistence, and carry no payload', async () => {
   const tmp = temporary(), config = loadConfig(tmp.dir('state')), factory = new ControlledFactory();
   config.skills!.write_approval = true;

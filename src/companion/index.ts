@@ -9,7 +9,8 @@ export { firstHello, environmentLine, parseRoomAction, ownTimeRole, ownTimeInput
 export { journalDay, journalEntry, journalSections } from './journal.js';
 export { diaryMaterial, diaryTools, type DiaryUpdate } from './diary.js';
 export { reviewConversation, reviewMaterial } from './review.js';
-export { PersonalNotes, noteLimits, noteSize, reflectionPrompt, contextSummaryPrompt, contextSummaryShorten, contextSummaryLimit,
+export { noteLimits } from '../note-limits.js';
+export { PersonalNotes, noteSize, reflectionPrompt, contextSummaryPrompt, contextSummaryShorten, contextSummaryLimit,
   contextSummaryInput, contextSummaryNote, contextSummaryFallback, contextSources } from './memory.js';
 
 /** What the desktop attaches when the user speaks about an open task: a quoted step and inline annotations. */

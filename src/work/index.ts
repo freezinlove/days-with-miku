@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { clampModelThinking, companionInputIndex, companionUserLabel, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
+import { aboutYouEdit, memoryUndoMs } from '../note-limits.js';
 import { updateRunPreview } from '../preview.js';
 import { modelRemoved, requireActiveModel } from '../model-connections.js';
 import { workingDirectory } from './directory.js';
@@ -10,7 +11,7 @@ import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillRevie
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
 export { verifyDataCopy } from './relocate.js';
-import { arcadeInput, companionRole, environmentLine, firstHello, focusInput, greetingInput, noteLimits, outreachInput, ownTimeRole, reflectionPrompt, taskEndPrefix, taskStatuses, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode } from '../companion/index.js';
+import { arcadeInput, companionRole, environmentLine, firstHello, focusInput, greetingInput, outreachInput, ownTimeRole, reflectionPrompt, taskEndPrefix, taskStatuses, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode } from '../companion/index.js';
 import { Arcade, type ArcadeStanding } from '../arcade.js';
 import { WorkMemory } from './personal-memory.js';
 import { batchNotice, noticeParts } from './notices.js';
@@ -97,6 +98,7 @@ function validateAttachments(paths?: string[]): void {
 
 export class WorkService {
   private readonly memory: WorkMemory;
+  private lastDeletion?: { digest: string; expires: number };
   private readonly outreach: Outreach;
   private readonly arcade: Arcade;
   private readonly ownTime: OwnTime;
@@ -743,14 +745,31 @@ export class WorkService {
   /** What she has become, as she wrote it. Shown in settings; only her review or the file itself changes it. */
   selfNote() { return { text: this.memory.readSelf() }; }
   aboutYou() { return { text: this.memory.readAboutYou() }; }
-  /** The user's own edit. A note she left over the limit can still be shortened step by step. */
-  saveAboutYou(text: string, expected: string) {
-    const size = Array.from(text).length, limit = noteLimits['about-you.md'];
-    if (size > limit && size >= Array.from(expected).length) throw new Error(`about-you.md 超过 ${limit} 字了，先删掉过时的再写。`);
+  // Retain only a fingerprint of the exact reversal, never a second copy of forgotten text.
+  private reversal(before: string, after: string) {
+    return createHash('sha256').update(JSON.stringify([before, after])).digest('hex');
+  }
+  forgetAboutYou(line: number, expected: string) {
+    const lines = expected.split(/(?<=\n)/);
+    if (!Number.isSafeInteger(line) || !lines[line]?.trim()) throw new Error('请选择要删除的记忆。');
+    lines.splice(line, 1);
+    const text = lines.join('');
+    return this.replaceAboutYou(text, expected, true);
+  }
+  saveAboutYou(text: string, expected: string, undo = false) {
+    if (undo) {
+      const last = this.lastDeletion;
+      if (!last || this.now() >= last.expires || last.digest !== this.reversal(text, expected))
+        throw new Error('这次删除已无法撤销，请核对最新记忆。');
+    } else {
+      const { valid, limit } = aboutYouEdit(text, expected);
+      if (!valid) throw new Error(`about-you.md 超过 ${limit} 字了，先删掉过时的再写。`);
+    }
     return this.replaceAboutYou(text, expected);
   }
-  private replaceAboutYou(text: string, expected: string) {
+  private replaceAboutYou(text: string, expected: string, deletion = false) {
     if (!this.memory.writeAboutYou(text, expected)) return;
+    this.lastDeletion = deletion ? { digest:this.reversal(expected, text), expires:this.now() + memoryUndoMs } : undefined;
     this.emit({ type: 'about-you', sessionId: this.companionId });
     return { text };
   }

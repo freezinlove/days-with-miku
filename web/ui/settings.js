@@ -1,4 +1,5 @@
 // Settings keep the same categories and detail pages at both panel widths.
+import { aboutYouEdit, memoryUndoMs } from '../../dist/note-limits.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { animate } from './motion.js';
 import { feedback } from './settings-feedback.js';
@@ -11,7 +12,6 @@ import { activityCalendar } from './activity.js';
 import { musicSettings } from './music-settings.js';
 import { helpIcon } from './tooltips.js';
 
-const memoryLimit = 1500;
 const normalized = text => text.replace(/\r\n?/g, '\n');
 const restartHint = '<small>改动在后台重启后生效。可从系统托盘退出，再打开应用。</small>';
 // Preserve original offsets for deletion, including blank lines and Markdown headings.
@@ -196,9 +196,9 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         positions.set(page, pg.scrollTop);
         view?.abort();
         view = new AbortController();
-        const memory = save === 'about';
+        const memory = save === 'about' ? record : null;
         pg.innerHTML = `<div class="long-edit">
-          ${memory ? '<small>每行一条，可直接输入文字。</small>' : ''}
+          ${memory ? '<small>每行一条。超出上限时，可以分次缩短。</small>' : ''}
           <textarea data-long aria-label="${memory ? '编辑记忆' : '编辑' + details[page][1]}"></textarea>
           <div class="long-acts"><button class="b1" data-long-save>保存</button><button class="b2" data-long-cancel>取消</button>
             ${memory ? '<span data-count></span>' : ''}</div><div data-note role="status"></div></div>`;
@@ -208,11 +208,11 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         if (memory) {
           const count = pg.querySelector('[data-count]'), button = pg.querySelector('[data-long-save]');
           field.oninput = () => {
-            const length = Array.from(field.value).length;
-            count.textContent = length + ' / ' + memoryLimit;
-            count.classList.toggle('bad', length > memoryLimit);
-            field.setAttribute('aria-invalid', String(length > memoryLimit));
-            button.disabled = length > memoryLimit || button.hasAttribute('aria-busy');
+            const { size, limit, valid } = aboutYouEdit(field.value, memory.text);
+            count.textContent = size + ' / ' + limit;
+            count.classList.toggle('bad', !valid);
+            field.setAttribute('aria-invalid', String(!valid));
+            button.disabled = !valid || button.hasAttribute('aria-busy');
           };
           field.oninput();
         }
@@ -223,12 +223,17 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         const text = await api(route);
         if (signal.aborted) return;
         record = text;
-        pg.innerHTML = `<div class="general-line"><b>${text.custom ? '自定义' : '默认'}${name}</b>
+        const actions = text.externalPath
+          ? `<div class="general-line"><b>外部档案（只读）</b>
+              <button class="b2" data-show-persona>${icon('folder')}打开所在文件夹</button></div>
+            <small>档案由 personaPath 指定。请在原文件中修改。</small>`
+          : `<div class="general-line"><b>${text.custom ? '自定义' : '默认'}${name}</b>
           ${text.custom ? `<button class="ib" data-reset-persona aria-label="恢复默认${name}">${icon('undo')}</button>` : ''}
           <button class="b2" data-edit-persona aria-label="编辑${details[key][1]}">${icon('edit')}编辑</button></div>
-          ${text.active ? '' : restartHint}
-          <small>换成别的角色时，背景和档案要一起改。${key === 'background' ? '不需要背景可以清空。' : ''}</small>
-          <div data-note role="status"></div><article class="doc md profile">${text.text.trim() ? markdown(text.text) : '<p class="from">背景是空的，她只按档案来。</p>'}</article>`;
+          <small>换成别的角色时，背景和档案要一起改。${key === 'background' ? '不需要背景可以清空。' : ''}</small>`;
+        const empty = key === 'background' ? '背景是空的，她只按档案来。' : '档案是空的。';
+        pg.innerHTML = `${actions}${text.active && !text.externalPath ? '' : restartHint}
+          <div data-note role="status"></div><article class="doc md profile">${text.text.trim() ? markdown(text.text) : `<p class="from">${empty}</p>`}</article>`;
       };
       const views = {
         background: characterView('background'),
@@ -288,7 +293,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             <small>使用你的模型，可能产生费用。</small><div data-note role="status"></div></section>
             <section class="general-section"><b>人格</b>
               ${detailLink('background', drafts.has('background') ? '有草稿' : background.custom ? '自定义' : '默认')}
-              ${detailLink('profile', drafts.has('profile') ? '有草稿' : profile.custom ? '自定义' : '默认')}
+              ${detailLink('profile', drafts.has('profile') ? '有草稿' : profile.externalPath ? '外部文件' : profile.custom ? '自定义' : '默认')}
               ${detailLink('self', self.text ? '' : '还没写')}
               ${background.active && profile.active ? '' : restartHint}</section>`;
         },
@@ -561,6 +566,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               return;
             } finally { levels.forEach(b => { b.disabled = false; }); }
           }
+          if (t.hasAttribute('data-show-persona')) return await desktop.shell.show(record.externalPath);
           if (t.hasAttribute('data-edit-persona')) return editor(record.text, 'persona');
           if (t.hasAttribute('data-edit-about')) return editor(record.text, 'about');
           if (t.hasAttribute('data-long-cancel')) return show(page);
@@ -594,23 +600,26 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             const restoring = t.hasAttribute('data-undo-memory');
             if (restoring && !undo) return;
             const expected = record.text;
-            const text = restoring ? undo.before : expected.split(/(?<=\n)/).filter((_, i) => i !== Number(t.dataset.forget)).join('');
+            const change = restoring ? { text:undo.before, expected, undo:true } : { forget:Number(t.dataset.forget), expected };
             changingMemory = true;
             t.disabled = true;
             positions.set('memory', pg.scrollTop);
             try {
-              await api('/about-you', { text, expected });
+              const { text } = await api('/about-you', change);
               if (!current()) return;
               clearUndo();
               if (!restoring) {
                 undo = { before:expected, after:text };
-                undoTimer = setTimeout(clearUndo, 6000);
+                undoTimer = setTimeout(clearUndo, memoryUndoMs);
               }
               return show('memory');
             } catch (error) {
               const latest = await api('/about-you').catch(() => null);
               if (!current()) return;
-              if (!latest || latest.text === expected) throw error;
+              if (!latest || latest.text === expected) {
+                if (restoring) clearUndo();
+                throw error;
+              }
               clearUndo();
               await show('memory');
               if (page === 'memory') note(restoring ? '记忆已更新，未覆盖新内容。' : '记忆已更新，未删除。请重新选择。');
@@ -627,7 +636,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             } catch (error) {
               const latest = await api('/about-you').catch(() => null);
               if (!current()) return;
-              if (!latest || latest.text === expected) { t.disabled = false; throw error; }
+              if (!latest || latest.text === expected) throw error;
               memory.text = latest.text;
               if (!targetPage.querySelector('[data-latest]')) draft.insertAdjacentHTML('beforebegin',
                 '<label>最新内容（只读）</label><textarea data-latest readonly></textarea><label>你的草稿</label>');
@@ -636,7 +645,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               active?.syncDrafts();
               draft.focus();
               return;
-            } finally { t.removeAttribute('aria-busy'); }
+            } finally { t.removeAttribute('aria-busy'); draft.oninput(); }
             if (!current()) return;
             if (draft.value !== text) {
               memory.text = text;
