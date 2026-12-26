@@ -1,4 +1,4 @@
-import type { HarnessEvent, Interaction, ModelSelection, SessionRole, TurnEvidence } from '../harness/index.js';
+import type { HarnessEvent, SharedPicture, Interaction, ModelSelection, SessionRole, TurnEvidence } from '../harness/index.js';
 import type { ActivityState, AnnotationGroup } from '../protocol.js';
 export type { RunPreview } from '../preview.js';
 
@@ -80,6 +80,7 @@ export interface RunRecord {
   files?: string[];
   changedFiles?: boolean;
   writtenFiles?: string[];
+  sharedPictures?: SharedPicture[];
 }
 
 export interface TaskRecord {

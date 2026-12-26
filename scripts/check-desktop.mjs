@@ -373,4 +373,4 @@ if (process.argv.includes('--resources')) prepareResourcesFixture(profile);
 if (process.argv.includes('--unpacked')) {
   process.env.MIKU_PYTHON = join(process.cwd(), 'release', 'win-unpacked', 'resources', 'python', 'python.exe');
   await import('../release/win-unpacked/resources/app/desktop/main.js');
-} else await import('../desktop/main.js');
+} else await import('../desktop/entry.js');

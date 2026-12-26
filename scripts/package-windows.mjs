@@ -64,7 +64,7 @@ await build({
     // Electron 45 installs its binary lazily on a fresh machine.
     electronDist: dirname((await import('electron')).default),
     asar: false, npmRebuild: false,
-    files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/pet-input.py',
+    files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/web-observer.cjs', 'desktop/pet-input.py',
       '!node_modules/**/*.{js.map,mjs.map,cjs.map,d.ts.map,d.mts.map,d.cts.map,d.mts,d.cts}',
       '!node_modules/pi-web-access-legacy/**/*',
       '!node_modules/NeteaseCloudMusicApi/public/**/*',

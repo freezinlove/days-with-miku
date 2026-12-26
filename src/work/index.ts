@@ -1548,6 +1548,14 @@ export class WorkService {
   }
 
   private executionEvent(sessionId: string, event: HarnessEvent): void {
+    if (event.type === 'web-images') {
+      const active = this.active.get(sessionId);
+      if (active && sessionId === this.companionId && !this.closing && !active.abort.signal.aborted) {
+        (active.record.sharedPictures ??= []).push(...event.images);
+        this.store.saveRun(active.record);
+      }
+      return;
+    }
     if (event.type === 'environment-saved') {
       const active = this.active.get(sessionId);
       if (active?.confirmEnvironment) {

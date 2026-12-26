@@ -42,6 +42,7 @@ for (const module of ['three/examples/jsm/loaders/GLTFLoader.js', 'three/example
   assert.ok(existsSync(join(app, 'node_modules', module)), module);
 const modules = join(app, 'node_modules');
 for (const file of ['shared/pi-legacy-models.json', 'node_modules/quickjs-wasi/quickjs.wasm',
+  'desktop/entry.js','desktop/web-reader.js','desktop/web-document.js','desktop/web-observer.cjs',
   'node_modules/pi-web-access/dist/index.js', 'node_modules/pi-web-access-legacy/dist/index.js'])
   assert.ok(existsSync(join(app, file)), file);
 // Exercise both entry points using only installed files. Keep web traffic off.
