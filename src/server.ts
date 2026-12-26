@@ -179,6 +179,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         if (author !== 'miku' && author !== 'user') throw new Error('日记作者无效。');
         return json(response,200,activity.diary(work.diaryPage(url.searchParams.get('date') ?? '',author)));
       }
+      if (url.pathname === '/self') return json(response, 200, work.selfNote());
       if (url.pathname === '/about-you') return json(response, 200, work.aboutYou() satisfies AboutYou);
       if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
       if (url.pathname === '/desktop-providers' || url.pathname === '/desktop-models') {
@@ -482,7 +483,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/persona' || url.pathname === '/background') {
         const { custom } = characterTexts[url.pathname];
         if (input.reset === true) { if (existsSync(custom)) unlinkSync(custom); }
-        else writeFileSync(custom, text(input, 'text'), 'utf8');
+        // Another character may need no background at all, so that text can be empty.
+        else writeFileSync(custom, url.pathname === '/background' && input.text === '' ? '' : text(input, 'text'), 'utf8');
         return json(response, 200, characterText(url.pathname));
       }
       if (url.pathname === '/shutdown') {

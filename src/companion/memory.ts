@@ -279,6 +279,8 @@ export class PersonalNotes {
     return existsSync(file) ? readFileSync(file,'utf8').trim() : '';
   }
 
+  self() { return this.note('self.md'); }
+
   recentJournal(referencedDays: readonly string[] = []) {
     const path = this.latest();
     if (!path) return;

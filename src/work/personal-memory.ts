@@ -33,6 +33,7 @@ export class WorkMemory {
     this.diary = new Diary(this.notes.dir, store, options.now, () => options.diaryChanged?.());
   }
 
+  readSelf() { return this.notes.self(); }
   readAboutYou() {
     try { return readFileSync(join(this.notes.dir, 'about-you.md'), 'utf8'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; }
