@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { clampModelThinking, companionInputIndex, companionUserLabel, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
+import { aboutYouEdit, memoryUndoMs } from '../note-limits.js';
 import { updateRunPreview } from '../preview.js';
 import { modelRemoved, requireActiveModel } from '../model-connections.js';
 import { workingDirectory } from './directory.js';
@@ -97,6 +98,7 @@ function validateAttachments(paths?: string[]): void {
 
 export class WorkService {
   private readonly memory: WorkMemory;
+  private lastDeletion?: { digest: string; expires: number };
   private readonly outreach: Outreach;
   private readonly arcade: Arcade;
   private readonly ownTime: OwnTime;
@@ -388,7 +390,7 @@ export class WorkService {
       for (const row of updates) this.store.saveLife('arcade-seen:' + row.game, row.version);
     });
     const environment = environmentLine({
-      now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
+      now: new Date(now), metAt: active && new Date(this.getSession(this.companionId).createdAt), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
       petVisible: this.presence.petVisible,
       focus: focus?.phase && { ...focus.phase, rounds: focus.settings.rounds, rest: this.focusRest },
       occasion, listening: song && { ...song, file: line(song.file), title: line(song.title), artist: song.artist && line(song.artist) },
@@ -521,7 +523,7 @@ export class WorkService {
           const share = this.outreach.next(this.now());
           if (share?.id !== next?.id) return;
           active.share = share;
-          return outreachInput({ environment, item: share?.item, unanswered: this.outreach.unanswered(this.now()) });
+          return outreachInput({ environment, feeling: (this.options.random ?? Math.random)() < 0.5, item: share?.item, unanswered: this.outreach.unanswered(this.now()) });
         }, next?.id);
         return;
       }
@@ -740,15 +742,40 @@ export class WorkService {
   diaryPage(date:string, diary:DiaryAuthor) { return this.memory.diary.page(date,diary); }
   saveDiary(date:string, text:string, expected:string) { return this.memory.diary.save(date,text,expected); }
   commentDiary(reply:DiaryReply) { return this.memory.diary.comment(reply,'user'); }
+  /** What she has become, as she wrote it. Shown in settings; only her review or the file itself changes it. */
+  selfNote() { return { text: this.memory.readSelf() }; }
   aboutYou() { return { text: this.memory.readAboutYou() }; }
-  saveAboutYou(text: string, expected: string) {
+  // Retain only a fingerprint of the exact reversal, never a second copy of forgotten text.
+  private reversal(before: string, after: string) {
+    return createHash('sha256').update(JSON.stringify([before, after])).digest('hex');
+  }
+  forgetAboutYou(line: number, expected: string) {
+    const lines = expected.split(/(?<=\n)/);
+    if (!Number.isSafeInteger(line) || !lines[line]?.trim()) throw new Error('请选择要删除的记忆。');
+    lines.splice(line, 1);
+    const text = lines.join('');
+    return this.replaceAboutYou(text, expected, true);
+  }
+  saveAboutYou(text: string, expected: string, undo = false) {
+    if (undo) {
+      const last = this.lastDeletion;
+      if (!last || this.now() >= last.expires || last.digest !== this.reversal(text, expected))
+        throw new Error('这次删除已无法撤销，请核对最新记忆。');
+    } else {
+      const { valid, limit } = aboutYouEdit(text, expected);
+      if (!valid) throw new Error(`about-you.md 超过 ${limit} 字了，先删掉过时的再写。`);
+    }
+    return this.replaceAboutYou(text, expected);
+  }
+  private replaceAboutYou(text: string, expected: string, deletion = false) {
     if (!this.memory.writeAboutYou(text, expected)) return;
+    this.lastDeletion = deletion ? { digest:this.reversal(expected, text), expires:this.now() + memoryUndoMs } : undefined;
     this.emit({ type: 'about-you', sessionId: this.companionId });
     return { text };
   }
   private aboutYouWriter(text: string) {
     return { text, save: (next: string, expected: string) => {
-      if (!this.saveAboutYou(next, expected))
+      if (!this.replaceAboutYou(next, expected))
         throw new Error('about-you.md 已有更新。请先 read 重新读取全文，再根据最新内容局部修改，不要重写旧全文。');
     } };
   }

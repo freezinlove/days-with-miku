@@ -38,7 +38,7 @@ export interface DesktopProviders {
     id: string; name: string; methods: ('oauth' | 'api_key')[];
     cloud?: CloudTarget; cloudDefaults?: boolean;
     hasKey: boolean; authenticated: boolean; configured: boolean; removed?: boolean; preferAccount?: boolean;
-    sharedAuth?: 'oauth' | 'api_key'; external?: 'environment' | 'file';
+    sharedAuth?: 'oauth' | 'api_key'; loginExpired?: true; external?: 'environment' | 'file';
     models: { id: string; name: string }[]; overrides: ModelOverride[];
     selected?: string[]; presets?: { id: string; name: string }[]; canDiscover?: boolean; canAddModel?: boolean;
   })[];
@@ -142,7 +142,7 @@ export interface DiaryReply { date: string; diary: DiaryAuthor; text: string }
 
 /** GET and POST /about-you: the whole of memory/about-you.md. */
 export interface AboutYou { text: string; }
-export interface AboutYouEdit extends AboutYou { expected: string; }
+export type AboutYouEdit = { expected: string } & ({ text: string; undo?: true } | { forget: number });
 /** Local event times make retries and reconnects idempotent. Never include draft text. */
 export interface TypingState {
   draft: boolean;

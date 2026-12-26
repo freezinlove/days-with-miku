@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { companionTools, loadCompanionPrompt } from '../src/companion/index.js';
+import { companionTools, loadCharacter, loadCompanionPrompt } from '../src/companion/index.js';
 import { loadConfig } from '../src/config.js';
 import type { ExecutionFactory, RunResult } from '../src/harness/index.js';
 import { Pomodoro, type PomodoroTransition } from '../src/pomodoro.js';
@@ -108,7 +108,7 @@ function day(id: string, random = seededRandom()) {
 
   // Same services/entry points as server.ts, without a wall-clock setInterval or HTTP.
   const work = new WorkService({ dataDir: config.dataDir, factory, maxWorkers: 1, personalMemory: true,
-    persona: readFileSync(config.personaPath, 'utf8'), companionPrompt: loadCompanionPrompt(config.personaPath),
+    persona: loadCharacter(config), companionPrompt: loadCompanionPrompt(config),
     defaultModel: () => ({ provider: 'fixture', id: 'fixture' }), now: () => now, random });
   work.setCompanionTools(companionTools(work));
   const pomodoro = new Pomodoro(config.dataDir, () => now, undefined, change => {

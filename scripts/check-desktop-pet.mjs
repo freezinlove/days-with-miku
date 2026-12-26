@@ -30,6 +30,14 @@ export async function preparePet() {
 }
 
 export async function checkPet(room,capture,advanceClock) {
+  // The main desktop suite uses 100%, which masks fractional DPI rounding.
+  for (const scale of [1.25,1.5,1.75]) {
+    const {stdout}=await promisify(execFile)(process.execPath,[
+      '--force-device-scale-factor='+scale,'--user-data-dir='+join(app.getPath('userData'),'pet-'+scale),
+      'scripts/check-pet-window.mjs',
+    ],{windowsHide:true,timeout:30000});
+    console.log(stdout.trim());
+  }
   app.on('browser-window-created',(_,w)=>{
     w.webContents.on('console-message', e=>{ if (e.level==='error') console.error('fufu',e.message,e.lineNumber); });
   });
@@ -109,8 +117,8 @@ export async function checkPet(room,capture,advanceClock) {
   room.minimize();
   const mini=await next();
   await take(mini,'idle');
-  const before=mini.getBounds();
   const view=js=>mini.webContents.executeJavaScript(js);
+  const before=mini.getBounds();
   assert.equal(await view("document.querySelector('canvas').clientWidth"),209);
   const point={x:Math.round(before.width/2),y:before.height-80,button:'left',clickCount:1};
   mini.webContents.sendInputEvent({type:'mouseDown',...point});

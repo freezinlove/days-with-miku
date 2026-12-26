@@ -183,8 +183,33 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await visible('[role=radiogroup][aria-label="自主活动"] [data-own-time=off][aria-checked=true]');
   await visible('[data-help][aria-label="自主活动说明"]');
   await shot('04-miku-1600');
+  await click('[data-detail=background]');
+  await visible('[data-edit-persona][aria-label="编辑她的背景"]');
+  assert.match(await read(query('.doc.profile') + '.textContent'), /重音テト/);
+  await shot('background-1600');
+  await click('[data-edit-persona]');
+  await read(`${query('[data-long]')}.value='改过的背景'`);
+  await click('[data-long-save]');
+  await visible('[data-reset-persona][aria-label="恢复默认背景"]');
+  assert.match(await read(query('.doc.profile') + '.textContent'), /改过的背景/);
+  await click('[data-edit-persona]');
+  await read(`${query('[data-long]')}.value=''`);
+  await click('[data-long-save]');
+  await until(`/背景是空的/.test(${query('.doc.profile')}?.textContent)`);
+  await shot('background-empty-1600');
+  await click('[data-reset-persona]');
+  await click('.settings-confirm [value=discard]');
+  await until(`!${query('[data-reset-persona]')} && /重音テト/.test(${query('.doc.profile')}?.textContent)`);
+  await click('#ws [data-nav=back]');
+  await visible('[data-detail=self]');
+  await click('[data-detail=self]');
+  await until(`/她还没写下什么/.test(${query('.doc.profile')}?.textContent)`);
+  assert.equal(await read(`!!document.querySelector('.pg button, .pg textarea')`), false, '现在的她只能看');
+  await shot('self-1600');
+  await click('#ws [data-nav=back]');
+  await visible('[data-detail=profile]');
   await click('[data-detail=profile]');
-  await visible('[data-edit-persona]');
+  await visible('[data-edit-persona][aria-label="编辑她的档案"]');
   await click('[data-edit-persona]');
   await read(`${query('[data-long]')}.value='未保存的档案'`);
   await click('#ws [data-nav=back]');
@@ -233,6 +258,29 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await click('[data-undo-memory]');
   await visible('[data-forget]');
   assert.equal((await service('/about-you')).text, '在周末画画。');
+  const note = join(process.env.MIKU_HOME, 'memory', 'about-you.md');
+  const long = '四个字。\n' + '🌱'.repeat(1505);
+  await writeFile(note, long);
+  await click('#ws [data-nav=back]');
+  await visible('[data-detail=memory]');
+  await click('[data-detail=memory]');
+  await visible('[data-forget]');
+  await click('[data-forget]');
+  await visible('[data-undo-memory]');
+  await click('[data-undo-memory]');
+  await visible('[data-forget="1"]');
+  assert.equal((await service('/about-you')).text, long);
+  await click('[data-edit-about]');
+  assert.deepEqual(await writeMemory(long), [true, '1510 / 1500']);
+  assert.deepEqual(await writeMemory(long.slice(5)), [false, '1505 / 1500']);
+  await writeFile(note, '🌱'.repeat(1504));
+  await click('[data-long-save]');
+  await visible('[data-latest]');
+  assert.equal(await read(query('[data-long-save]') + '.disabled'), true);
+  assert.deepEqual(await writeMemory('🌱'.repeat(1503)), [false, '1503 / 1500']);
+  await click('[data-long-save]');
+  await visible('[data-forget]');
+  assert.equal((await service('/about-you')).text, '🌱'.repeat(1503));
   await click('#ws [data-nav=back]');
   await visible('[data-pick-avatar]');
   await visible('.activity-grid');
@@ -356,7 +404,9 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await tab('miku', '[data-detail=profile]');
   await until(`!${query(tip)}`);
   await playlists();
-  await read(`${query(help)}.focus({focusVisible:true})`);
+  await read(`${query('[data-playback-mode=repeat]')}.focus({preventScroll:true})`);
+  press('Tab');
+  await until(`document.activeElement === ${query(help)}`);
   await visible(tip);
   press('Escape');
   await until(`!${query(tip)}`);
@@ -526,7 +576,7 @@ async function checkPendingSettings() {
   const click = selector => $(selector).click();
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
   const noop = () => {};
-  let finish, expected, memory = '- 旧记忆';
+  let finish, expected, revealed, memory = '- 旧记忆';
   const delay = () => new Promise(resolve => { finish = resolve; });
   const panel = settingsPanel({
     focus: { active:()=>false, subscribe:()=>noop },
@@ -535,6 +585,8 @@ async function checkPendingSettings() {
         { id:'test', name:'测试', api:'openai-completions', baseUrl:'http://localhost', hasKey:true, models:['test'] },
       ] };
       if (key === '/connections') { await delay(); return { id:'test' }; }
+      if (key === '/persona') return { text:'外部档案内容', externalPath:'fixture.md', active:true };
+      if (['/own-time', '/background', '/self'].includes(key)) return {};
       if (key === '/about-you' && !body) return { text:memory };
       if (key === '/about-you') {
         expected = body.expected;
@@ -542,7 +594,7 @@ async function checkPendingSettings() {
         if (expected !== memory) throw Error('记忆有更新');
       }
     },
-    desktop:{ pet:{supported:false}, app:{info:async()=>({}), onFullScreen:()=>noop, onAudio:()=>noop},
+    desktop:{ shell:{show:path=>{ revealed = path; }}, pet:{supported:false}, app:{info:async()=>({}), onFullScreen:()=>noop, onAudio:()=>noop},
       prefs:{get:async()=>({}), set:delay} },
     music:{volume:()=>.5, subscribe:()=>noop}, store:{subscribe:()=>noop}, resolution:noop,
     models:{refresh:noop, subscribe:()=>noop, find:noop, get:()=>({companion:{model:{provider:'test',id:'test'}},worker:{},groups:[]})},
@@ -581,6 +633,13 @@ async function checkPendingSettings() {
     click('[data-save-only]');
     click('[data-page=data]');
     finish(); await settle();
+    click('[data-page=miku]'); await settle();
+    if (!$('[data-detail=profile]').textContent.includes('外部文件')) throw Error('未标明外部档案');
+    click('[data-detail=profile]'); await settle();
+    if ($('[data-edit-persona],[data-reset-persona]') || !$('.doc.profile').textContent.includes('外部档案内容'))
+      throw Error('外部档案应显示为只读');
+    click('[data-show-persona]');
+    if (revealed !== 'fixture.md') throw Error('外部档案位置不正确');
     return {resolution, expected, hasDraft:panel.hasDraft()};
   } finally { close(); panel.dispose(); root.remove(); }
 }
