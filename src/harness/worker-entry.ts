@@ -41,7 +41,6 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
     factory ??= new PiSessionFactory(config, activeKey, webAccess === true,
       process.platform === 'win32' ? () => callWork({ type: 'before-shell' }) : undefined);
     factory.setUsageRecorder(usage => send({ type: 'event', event: { type: 'model-usage', ...usage } }));
-    factory.logins.onExpired = (provider, fingerprint) => send({ type: 'login-expired', provider, fingerprint });
     const options = second as Parameters<ExecutionFactory['open']>[0] & { hasCompanionInputs?: boolean };
     session = await factory.open({ ...options,
       companionInputs: options.hasCompanionInputs
@@ -56,13 +55,18 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
   if (input.method === 'dispose') { await shutdown(); return; }
   if (input.method === 'abort') { for (const call of toolCalls.values()) call.reject(new Error('已停止等待产品工具；操作可能已发生，请核对记录')); toolCalls.clear(); await session?.abort(); return; }
   if (input.method === 'answer') { factory?.answer('', first as string, second as string | boolean | undefined); return; }
-  if (!session) throw new Error('Pi 会话尚未初始化');
+  if (!session || !factory) throw new Error('Pi 会话尚未初始化');
   switch (input.method) {
     case 'reviewSkills': return session.reviewSkills?.() ?? [];
     case 'tidy': return session.tidy?.();
     case 'cancelMaintenance': return session.cancelMaintenance?.();
     case 'title': return session.generateTitle?.(first as string);
-    case 'run': return session.run(first as string, second as string[] | undefined, third as string | undefined);
+    case 'run': {
+      const { id } = input;
+      factory.logins.onResult = (provider, fingerprint, expired) =>
+        send({ type: 'login-result', id, provider, fingerprint, expired });
+      return session.run(first as string, second as string[] | undefined, third as string | undefined);
+    }
     case 'steer': return session.steer(first as string, second as string[] | undefined);
     case 'inspect': return session.inspect?.();
     case 'compact': return session.compact?.(first as string | undefined);

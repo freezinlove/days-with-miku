@@ -208,7 +208,8 @@ test('account login passes a persistent installation UUID, hides callback notice
 async function localLogin() {
   const tmp = temporary(), dir = tmp.dir('state'), pi = tmp.dir('state/pi'), config = loadConfig(dir);
   const selection = { provider: 'fixture-login', id: 'fixture' }, paths: string[] = [];
-  const response = { refresh: 401, model: '' };
+  const response = { refresh: 401, model: '', hold: false };
+  let release: (() => void) | undefined;
   const gateway = await listen(async (req, res) => {
     paths.push(req.url!);
     if (req.url === '/v1/oauth/token') {
@@ -220,10 +221,16 @@ async function localLogin() {
       res.end(JSON.stringify(response.refresh === 200
         ? { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 }
         : { error: 'fixture_denial', error_description: 'fixture-access ' + token + ' fixture-account me@example.com access_token=another-secret' }));
-    } else if (response.model) {
+    } else {
+      const message = response.model;
+      if (response.hold) {
+        response.hold = false;
+        await new Promise<void>(resolve => { release = resolve; });
+      }
+      if (!message) return answer(res, 'ok');
       res.writeHead(401, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: { message: response.model } }));
-    } else answer(res, 'ok');
+      res.end(JSON.stringify({ error: { message } }));
+    }
   });
   writeFileSync(join(pi, 'settings.json'), JSON.stringify({ retry: { enabled: false }, cacheWarming: 'off', defaultProjectTrust: 'never' }));
   writeFileSync(join(pi, 'models.json'), JSON.stringify({ providers: { [selection.provider]: {
@@ -235,9 +242,14 @@ async function localLogin() {
   replace('fixture-refresh');
   const factory = new PiFactory(config);
   const preset = async () => (await factory.getModelPresets()).find(p => p.id === selection.provider)!;
-  return { tmp, config, factory, preset, selection, response, paths, replace, async close() {
-    await factory.close(); await gateway.close(); tmp.cleanup();
-  } };
+  return { tmp, config, factory, preset, selection, response, paths, replace,
+    held: () => !!release,
+    release() { release?.(); release = undefined; },
+    async close() {
+      release?.();
+      await factory.close(); await gateway.close(); tmp.cleanup();
+    },
+  };
 }
 
 test('OAuth checks distinguish network, service and credential failures and follow the shared login', async t => {
@@ -287,6 +299,8 @@ test('OAuth checks distinguish network, service and credential failures and foll
     assert.equal((await check()).message, 'Local Account 登录已失效，请重新登录。');
     assert.equal((await preset()).loginExpired, true);
     response.model = '';
+    await factory.testModel(selection, { book: readBook(config), apiKey: 'fixture-draft' });
+    assert.equal((await preset()).loginExpired, true);
     assert.equal((await checks.model(selection)).ok, true);
     assert.deepEqual(await preset(), before);
     response.model = 'Your access token has been invalidated. Please log in again.';
@@ -358,6 +372,45 @@ test('main and worker failures reach desktop settings before the failed run is v
     assert.equal((await desktop()).loginExpired, true);
     assert.ok(f.paths.length >= 2 && f.paths.every(path => path === '/v1/oauth/token'));
   } finally { await app.close(); await f.close(); }
+});
+
+test('a successful chat restores the same OAuth login across processes, ignoring late results', async () => {
+  const f = await localLogin(), { response, selection, factory, preset } = f;
+  const open = (id: string) => factory.open({ id, cwd:f.tmp.dir(id), model:selection, onEvent() {} });
+  const invalid = 'Your access token has been invalidated. Please log in again.';
+  try {
+    response.refresh = 200;
+    const chat = await open('first');
+    await chat.run('登录');
+    response.model = invalid;
+    await assert.rejects(chat.run('已失效'), /登录已失效/);
+    assert.equal((await preset()).loginExpired, true);
+    await chat.run('/reload');
+    assert.equal((await preset()).loginExpired, true);
+    response.model = '';
+    await chat.run('重试');
+    assert.equal((await preset()).loginExpired, undefined);
+
+    const other = await open('second');
+    response.hold = true;
+    const lateSuccess = other.run('较早的成功请求');
+    await until(f.held, 15000);
+    response.model = invalid;
+    await assert.rejects(chat.run('再次失效'), /登录已失效/);
+    f.release();
+    await lateSuccess;
+    assert.equal((await preset()).loginExpired, true);
+    response.hold = true;
+    const lateFailure = assert.rejects(chat.run('较早的失败请求'), /登录已失效/);
+    await until(f.held, 15000);
+    response.model = '';
+    await other.run('另一个会话重试成功');
+    assert.equal((await preset()).loginExpired, undefined);
+    f.release();
+    await lateFailure;
+    assert.equal((await preset()).loginExpired, undefined);
+    assert.equal(f.paths.filter(path => path === '/v1/oauth/token').length, 1);
+  } finally { await f.close(); }
 });
 
 test('cloud routes keep keys and identifiers local to each draft, survive restart and reject unsafe changes', async t => {

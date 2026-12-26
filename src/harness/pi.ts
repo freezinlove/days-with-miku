@@ -951,7 +951,8 @@ export class PiSessionFactory implements ExecutionFactory {
       cancelMaintenance: maintenance?.cancelMaintenance,
       reviewSkills: () => resources.getSkills().skills.filter(skill => existsSync(skill.filePath))
         .map(({ name, description, filePath, sourceInfo }) => ({ name, description, filePath: realpathSync(filePath), packaged: sourceInfo.origin === 'package' })),
-      run: (text, attachments, environment) => this.logins.track(runtime, () => lastAssistant?.provider ?? session.model?.provider, async () => {
+      run: (text, attachments, environment) => this.logins.track(runtime,
+        success => lastAssistant?.provider ?? (success ? undefined : session.model?.provider), async () => {
         maintenance?.cancelMaintenance();
         const turn = new AbortController();
         running = turn;

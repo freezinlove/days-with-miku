@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import type { AppConfig } from '../config.js';
 import { readApiKey, redactError } from '../config.js';
 import type { ExecutionFactory, ExecutionSession, HarnessEvent, InteractionAnswer, ModelSelection, ModelUsage, SessionDetails, SkillResource } from './index.js';
+import type { LoginResult } from './accounts.js';
 import { ShellJob } from './shell-job.js';
 import { PiSessionFactory } from './pi.js';
 import { backfillUsage } from './usage.js';
@@ -16,7 +17,7 @@ export type WorkCall = { type: 'before-shell' } | { type: 'about-you'; text: str
   | { type: 'companion-inputs'; through?: string }
   | { type: 'tool'; name: string; args: Record<string, unknown> };
 export type ProcessMessage = { type: 'response'; id: number; value?: unknown; error?: string }
-  | { type: 'login-expired'; provider: string; fingerprint: string }
+  | { type: 'login-result'; id: number; provider: string; fingerprint: string; expired: boolean }
   | { type: 'event'; event: HarnessEvent }
   | (WorkCall & { id: number });
 
@@ -25,7 +26,7 @@ class SessionProcess {
   readonly child: ChildProcess;
   readonly exited: Promise<void>;
   private sequence = 0;
-  private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; login?: LoginResult }>();
   private failure?: Error;
   private aborting = false;
   private job?: ShellJob;
@@ -66,8 +67,8 @@ class SessionProcess {
     if (message.type === 'response') {
       const pending = this.pending.get(message.id); this.pending.delete(message.id);
       if (message.error) pending?.reject(new Error(message.error)); else pending?.resolve(message.value);
-    } else if (message.type === 'login-expired') {
-      this.catalog.logins.mark(message.provider, message.fingerprint);
+    } else if (message.type === 'login-result') {
+      this.pending.get(message.id)?.login?.(message.provider, message.fingerprint, message.expired);
     } else if (message.type === 'event') {
       if (message.event.type === 'model-usage') this.recordUsage(message.event);
       else this.options.onEvent(message.event);
@@ -101,7 +102,8 @@ class SessionProcess {
     if (this.failure) return Promise.reject(this.failure);
     const id = ++this.sequence;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: value => resolve(value as T), reject });
+      const login = method === 'run' ? this.catalog.logins.begin() : undefined;
+      this.pending.set(id, { resolve: value => resolve(value as T), reject, login });
       this.child.send({ id, method, args } satisfies ProcessRequest, error => {
         if (error) { this.pending.delete(id); reject(error); }
       });
