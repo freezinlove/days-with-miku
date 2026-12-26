@@ -10,6 +10,7 @@ import type { ExecutionFactory, Interaction, InteractionAnswer, LoginLink } from
 // Rewriting another provider or reordering JSON fields leaves this stamp intact.
 const version = ({ access, refresh, expires, accountId }: OAuthCredential) =>
   createHash('sha256').update(JSON.stringify([access, refresh, expires, accountId])).digest('hex');
+export type LoginResult = (provider: string, fingerprint: string, expired: boolean) => void;
 type LoginAttempt = { credential: OAuthCredential; refreshStatus?: number };
 
 // Observe Pi's existing reads and locked refreshes. Runtime API keys bypass
@@ -17,16 +18,30 @@ type LoginAttempt = { credential: OAuthCredential; refreshStatus?: number };
 export class PiLogins {
   private readonly attempts = new AsyncLocalStorage<Map<string, LoginAttempt>>();
   private readonly expired = new Map<string, string>();
-  onExpired?: (provider: string, fingerprint: string) => void;
+  private sequence = 0;
+  private readonly latest = new Map<string, number>();
+  onResult?: LoginResult;
 
-  mark(provider: string, fingerprint: string) { this.expired.set(provider, fingerprint); }
-  clear(provider: string) { this.expired.delete(provider); }
+  // Main chat, workers and explicit checks may finish in a different order.
+  begin(): LoginResult {
+    const order = ++this.sequence;
+    return (provider, fingerprint, expired) => {
+      if (order <= (this.latest.get(provider) ?? 0)) return;
+      this.latest.set(provider, order);
+      if (expired) this.expired.set(provider, fingerprint);
+      else if (this.expired.get(provider) === fingerprint) this.expired.delete(provider);
+    };
+  }
+  clear(provider: string) {
+    this.latest.set(provider, ++this.sequence);
+    this.expired.delete(provider);
+  }
 
   async reconcile(store: CredentialStore, types: Map<string, string>) {
     for (const [id, fingerprint] of this.expired) {
       const current = types.get(id) === 'oauth' && await store.read(id);
       if (this.expired.get(id) === fingerprint && (!current || current.type !== 'oauth' || version(current) !== fingerprint))
-        this.clear(id);
+        this.expired.delete(id);
     }
     return this.expired;
   }
@@ -62,23 +77,20 @@ export class PiLogins {
     };
   }
 
-  async track<T>(runtime: ModelRuntime, provider: () => string | undefined, request: () => Promise<T>): Promise<T> {
+  async track<T>(runtime: ModelRuntime, provider: (success: boolean) => string | undefined, request: () => Promise<T>): Promise<T> {
+    const report = this.onResult ?? this.begin();
     const attempts = new Map<string, LoginAttempt>();
     try {
       const result = await this.attempts.run(attempts, request);
-      // The same login just worked, so an earlier rejection no longer holds.
-      for (const [id, { credential }] of attempts) if (this.expired.get(id) === version(credential)) this.clear(id);
+      const id = provider(true), attempt = id && attempts.get(id);
+      if (id && attempt) report(id, version(attempt.credential), false);
       return result;
     } catch (error) {
-      const id = provider(), attempt = id && attempts.get(id);
+      const id = provider(false), attempt = id && attempts.get(id);
       if (!id || !attempt || !(error instanceof Error)) throw error;
       const status = attempt.refreshStatus ?? (error as { httpStatus?: number }).httpStatus;
       const failure = loginFailure(error.message, runtime.getProvider(id) ?? { id, name: id }, status);
-      if (failure?.expired) {
-        const fingerprint = version(attempt.credential);
-        this.mark(id, fingerprint);
-        this.onExpired?.(id, fingerprint);
-      }
+      if (failure?.expired) report(id, version(attempt.credential), true);
       const detail = redactLoginDetail(error.message, attempt.credential);
       if (failure) throw new LoginError(failure.message, detail, failure.status);
       if (detail !== error.message) throw Object.assign(new Error(detail), { httpStatus: status });
