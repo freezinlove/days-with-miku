@@ -17,12 +17,15 @@ body.chat-full #vig::after{opacity:1}
 body.ui-hidden #ui{opacity:0}
 body.ui-hidden #ui>*{pointer-events:none}
 
-/* music row (no container) */
-.music{position:absolute;right:2.4rem;top:var(--music-top);max-inline-size:54vw;display:flex;align-items:center;gap:1.5rem;color:var(--ink);text-shadow:0 1px 6px rgba(0,0,0,.6);user-select:none}
-.music .tt{display:flex;min-width:0;align-items:baseline;gap:.7rem;font-size:var(--text-body)}
-.music .tt>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.music .tt b{font-weight:var(--weight-medium)}
-.music .tt span{color:var(--muted);font-size:var(--text-label)}
+/* Noto Sans SC gives curly apostrophes a full CJK cell. Keep the original
+   title text and use proportional glyphs only for these two characters. */
+@font-face{font-family:"Music Quotes";src:local("Segoe UI"),local("Arial");font-weight:500;unicode-range:U+2018-2019}
+.music{position:absolute;right:2.4rem;top:var(--music-top);inline-size:clamp(24em,26rem,30em);max-inline-size:54vw;display:flex;align-items:center;gap:1.5rem;color:var(--ink);text-shadow:0 1px 6px rgba(0,0,0,.6);user-select:none}
+.music .tt{flex:1;min-width:0;font-size:var(--text-body)}
+.music .tt b{display:block;font-family:"Music Quotes",var(--f-ui);font-weight:var(--weight-medium);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.music.connecting .pp .i{display:none}
+.music.connecting .pp::before{content:"";width:var(--icon-sm);height:var(--icon-sm);border:2px solid var(--muted);border-top-color:var(--ink);border-radius:50%}
+@media(prefers-reduced-motion:no-preference){.music.connecting .pp::before{animation:sp 1s linear infinite}}
 .music .ctl{display:flex;align-items:center;flex:none;gap:var(--space-3)}
 .music .ctl,.chat-close{color:rgba(236,229,214,.85)}
 .music .ctl button,.focus-strip button,.chat-close{display:grid;place-items:center;width:var(--hit-min);height:var(--hit-min);border-radius:50%}
@@ -364,11 +367,70 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 .general-link span:empty{display:none}
 .general-link span .i{rotate:180deg}
 .general-link .i{color:var(--paper-faint)}
-.text-action,.album-title[aria-current=true]{color:var(--teal-ink)}
+.text-action{color:var(--teal-ink)}
 .general-section .i{width:var(--icon-sm);height:var(--icon-sm)}
-.album .general-line{min-height:var(--settings-row)}
-.album+.album{border-top:1px solid var(--paper-line)}
-.album-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--text-label)}
+/* Playlist controls use the same paper palette and action sizes as the other settings. */
+.music-prefs,.music-shelf,.music-step{--focus-color:var(--paper-ink)}
+.music-account,.album-row,.album-choice,.album-play,.music-step footer{display:flex;align-items:center;gap:var(--space-2)}
+.music-account{min-width:0;max-width:100%;margin-left:auto;gap:var(--space-4)}
+.music-account small,.album-title,.cloud-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.music-account button{flex:none}
+.music-prefs .setting-row{gap:var(--space-2)}
+.music-prefs+.music-shelf{padding-top:var(--space-6)}
+.music-shelf [data-playlists]{display:grid;gap:var(--row-gap);grid-template-columns:minmax(0,1fr)}
+/* One paint surface spans the name, Play and More. Selecting a row wins over hover. */
+.album-row{padding-inline:var(--space-4) var(--space-2);border-radius:var(--radius-control);transition:background-color var(--duration-quick)}
+.album-row:is(:hover,:has(:focus-visible)){background:var(--control-hover)}
+.album-row:has([aria-current=true],.album-choice:active){background:var(--control-selected)}
+.album-row .ib{--control-hover:transparent;--control-selected:transparent}
+.album-choice{flex:1;min-width:0;gap:var(--space-3);padding-block:var(--space-3);border-radius:var(--radius-control);font-size:var(--text-body);color:var(--paper-ink);white-space:nowrap}
+.album-copy{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-width:0;text-align:left;gap:var(--space-1)}
+.album-copy small,.music-account small{font-size:var(--text-label);color:var(--paper-mid);font-variant-numeric:tabular-nums}
+.album-play{font-size:var(--text-label);color:var(--control-color)}
+.album-choice:is(:hover,:focus-visible,[aria-current=true]) .album-play{color:var(--control-strong)}
+.album-choice[aria-current=true] .album-title{font-weight:var(--weight-medium)}
+.set .pg>.music-step{display:flex;flex-direction:column;min-height:0;gap:var(--space-4);flex:1}
+.music-step>.fld,.music-step>[data-note],.music-step footer{flex:none}
+.music-step footer{justify-content:flex-end;gap:var(--space-3);padding-top:var(--space-4);border-top:1px solid var(--paper-line)}
+.music-step footer button{min-width:5em}
+.music-scan{display:grid;justify-items:center;gap:var(--space-4);padding:var(--space-4) 0;overflow-y:auto;text-align:center}
+.music-qr{width:clamp(132px,min(12em,34vh),224px);aspect-ratio:1;display:grid;grid-template:100% / 100%;place-items:center;background:var(--paper-hover);border-radius:var(--radius-control);overflow:hidden}
+.music-qr img,.qr-indicator{grid-area:1/1}
+.music-qr img{display:block;width:100%;image-rendering:pixelated;opacity:0}
+.music-qr[data-state=waiting]{background:white}
+.music-qr[data-state=waiting] img{opacity:1}
+.qr-indicator{display:grid;place-items:center;color:var(--action-bg)}
+.qr-indicator .i,.qr-indicator .spin{width:var(--control-min);height:var(--control-min)}
+.qr-indicator .spin{border-color:var(--paper-line-2);border-top-color:var(--action-bg);border-width:var(--space-1)}
+.music-qr[data-state=success] .qr-indicator{background:var(--action-bg);color:var(--paper-2);border-radius:50%;padding:var(--space-2)}
+.music-qr:is([data-state=authorized],[data-state=success])~[data-refresh]{visibility:hidden}
+@media(prefers-reduced-motion:no-preference){
+  .music-qr,.music-qr img{transition:background-color var(--duration-quick),opacity var(--duration-quick)}
+  .qr-indicator .i{animation:qr-reveal var(--duration-normal) var(--ease-out)}
+  @keyframes qr-reveal{from{opacity:0;transform:scale(.9)}}
+}
+@media(prefers-reduced-motion:reduce){.qr-indicator .spin{animation:none}}
+.music-step .fld input{width:100%;min-width:0}
+.cloud-albums{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.cloud-albums:empty,.cloud-albums:not(:has(label:not([hidden]))){display:none}
+.cloud-albums label{display:flex;gap:var(--space-3);align-items:center;min-height:var(--settings-row);padding-inline:var(--space-3);font-size:var(--text-body);border-radius:var(--radius-control);cursor:pointer}
+.cloud-albums label+label{margin-top:var(--row-gap)}
+.cloud-albums label:has(:enabled):is(:hover,:focus-within){background:var(--control-hover)}
+.cloud-albums label:has(:enabled:checked){background:var(--control-selected)}
+.cloud-albums label:has(:disabled){cursor:default;color:var(--paper-faint)}
+.cloud-albums small{margin-left:auto;white-space:nowrap;color:var(--paper-faint);font-size:var(--text-meta)}
+.cloud-check{flex:none;display:grid;place-items:center}
+.cloud-check input,.cloud-check .i{grid-area:1/1}
+.cloud-check .i{position:relative;visibility:hidden;color:var(--paper-2);width:var(--check-size);height:var(--check-size);stroke-width:2.6}
+@media(forced-colors:none){
+  .cloud-check input[type=checkbox]::before{content:none}
+  .cloud-check input[type=checkbox]:checked{background:var(--action-bg)}
+  .cloud-check input:checked+.i{visibility:visible}
+}
+@media(prefers-reduced-motion:no-preference){
+  .music-step{animation:music-open var(--duration-quick) var(--ease-out)}
+  @keyframes music-open{from{opacity:.58;translate:0 var(--space-1)}}
+}
 .album-name{min-width:0;width:12em;max-width:100%}
 [data-album-menu] .i{width:var(--icon-md);height:var(--icon-md)}
 .album-menu{inset:auto;margin:var(--space-1) 0;position-area:bottom span-left;justify-self:end;position-try-fallbacks:flip-block;min-width:10rem;font-size:var(--text-label)}

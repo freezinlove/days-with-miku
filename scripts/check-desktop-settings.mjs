@@ -58,9 +58,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     await visible(selector);
   };
   const playlists = async () => {
-    await tab('general', '[data-detail=playlists]');
-    await click('[data-detail=playlists]');
-    await visible('[data-folder]');
+    await tab('playlists', '[data-add-menu]');
   };
   async function move(selector) {
     if (selector !== '#settings-help-tip:popover-open') await read(`${query(selector)}.scrollIntoView({block:'nearest'})`);
@@ -136,7 +134,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     for(const event of ['input','change']) ${volume}.dispatchEvent(new Event(event,{bubbles:true}))`);
   await until('miku.prefs.get().then(p=>p.volume===.37)');
   assert.deepEqual(await read("[...document.querySelectorAll('.set nav button')].map(b=>b.textContent.trim())"),
-    ['画面与声音','Miku',...await read("miku.pet.supported ? ['fufu'] : []"),'我','模型','工具与扩展','数据管理','帮助与更新']);
+    ['画面与声音','歌单','Miku',...await read("miku.pet.supported ? ['fufu'] : []"),'我','模型','工具与扩展','数据管理','帮助与更新']);
   await tab('model','[data-provider-edit]');
   await wait(1000);
   await checkButton('[data-provider-check]');
@@ -291,10 +289,9 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await move('[data-open-data]');
   await visible('.control-tip');
   await shot('08-icon-hover-1600');
-  await tab('general', '[data-detail=playlists]');
+  await tab('general', '[data-volume]');
   await shot('06-general-1600');
-  await click('[data-detail=playlists]');
-  await visible('[data-folder]');
+  await playlists();
 
   const help = '[aria-label="音乐文件夹说明"]';
   const tip = '#settings-help-tip:popover-open';
@@ -314,11 +311,9 @@ export async function checkSettings(window, profile, folder, provider, capture) 
         page.setZoomFactor(1.25);
         await wait(250);
         await click('#ws [data-nav=back]');
-        await visible('[data-detail=playlists]');
-        press('Escape');
         await visible('.set nav');
         await shot('categories-125');
-        for (const [name, selector] of [['model','[data-add-provider]'], ['ext','[data-res]'], ['miku','[data-detail=profile]'], ['me','.activity-grid'], ['data','[data-open-data]'], ['help','[data-tour]'], ['general','[data-detail=playlists]']]) {
+        for (const [name, selector] of [['model','[data-add-provider]'], ['ext','[data-res]'], ['miku','[data-detail=profile]'], ['me','.activity-grid'], ['data','[data-open-data]'], ['help','[data-tour]'], ['general','[data-volume]'], ['playlists','[data-add-menu]']]) {
           await tab(name, selector);
           await wait(200);
           assert.ok(await read(`['.set','.set nav','.set .pg'].every(selector => {
@@ -454,10 +449,14 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   try {
     const before = await read('fixturePlayer.currentTime');
     dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
+    await click('[data-add-menu]');
+    await visible('[data-folder]');
     await click('[data-folder]');
     await until(`!${query('[data-folder]')}.disabled`);
     assert.ok(await read(`fixturePlayer.currentTime >= ${before}`));
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [alternate] });
+    await click('[data-add-menu]');
+    await visible('[data-folder]');
     await click('[data-folder]');
     await until('mikuCheck.music().playlists.length === 3');
     assert.equal(await read('mikuCheck.music().folder'), folder, '添加不打断当前歌单');

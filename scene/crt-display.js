@@ -67,7 +67,8 @@ export function createCrtDisplay(c) {
     const lines = titleLines(title, w, measure);
     lines.forEach((line, i) => text(line, x, y + (i - (lines.length - 1) / 2) * (size + 3), size, white, align, w));
   }
-  function jacket(x, y, n, index) {
+  function jacket(x, y, n, index, artwork) {
+    if (artwork) return c.drawImage(artwork, x, y, n, n);
     sleeve(x, y, n, index);
     const number = pad(index + 1);
     eng('MOONGATE', x + n * 0.062, y + n * 0.885, n * 0.061, '#c2c5c6');
@@ -98,7 +99,11 @@ export function createCrtDisplay(c) {
     if (/^[A-Z0-9 ]+$/.test(s) && s.length * 8 <= max) eng(s, x, y, 8, '#adb3bc', align);
     else text(s, x, y, 11, '#adb3bc', align, max);
   }
-  function cover({ tracks, index, playing, unavailable }, bins, elapsed) {
+  function emptyMessage(online, unavailable) {
+    if (online) return unavailable ? '请在设置中刷新歌单' : '歌单里还没有歌';
+    return unavailable ? '音乐文件夹暂时无法读取' : '音乐文件夹里还没有歌';
+  }
+  function cover({ tracks, index, playing, unavailable, online = false, artwork = null }, bins, elapsed) {
     const bg = c.createRadialGradient(172, 132, 26, 172, 142, 252);
     bg.addColorStop(0, '#263344');
     bg.addColorStop(0.74, '#172233');
@@ -107,11 +112,11 @@ export function createCrtDisplay(c) {
     const track = tracks[index];
     if (!track) {
       eng('MOONGATE FM', 192, 121, 13, mint, 'center');
-      text(unavailable ? '音乐文件夹暂时无法读取' : '音乐文件夹里还没有歌', 192, 158, 14, dim, 'center');
+      text(emptyMessage(online, unavailable), 192, 158, 14, dim, 'center');
       return;
     }
     record(136, 144, 69, elapsed);
-    jacket(19, 64, 160, index);
+    jacket(19, 64, 160, index, artwork);
     icon(playing ? 'music' : 'pause', 218, 77, '#8bb5ad', 1.15);
     eng(playing ? 'STEREO' : 'PAUSED', 235, 83, 7.7, '#8bb5ad');
     const count = pad(index + 1) + ' / ' + pad(tracks.length);
@@ -127,13 +132,18 @@ export function createCrtDisplay(c) {
       eng('MIKU', 48, 24, 11, white);
       eng('ARCADE', 99, 24, 11, mint);
     } else if (state.playlists?.length > 1) {
-      const title = state.playlists.find(p => p.folder === state.folder)?.name;
-      text(title || '歌单', 117, 24, 14, white, 'center', 144);
+      const selected = state.playlists.findIndex(p => p.folder === state.folder);
       for (const step of [-1, 1]) {
-        const x = 117 + step * 90;
-        text(step < 0 ? '◀' : '▶', x, 23, 14, hover?.playlist === step ? white : mint, 'center');
-        zone(x - 16, 7, 32, 32, { playlist: step });
+        const x = step < 0 ? 17 : 122, hot = hover?.playlist === step;
+        cut(x, 9, 94, 28, 4, hot ? white : mint);
+        if (!hot) cut(x + 1, 10, 92, 26, 3, '#204047');
+        const ink = hot ? '#112635' : white;
+        icon(step < 0 ? 'left' : 'right', x + (step < 0 ? 10 : 77), 16, ink, 1.5);
+        text(step < 0 ? '上个歌单' : '下个歌单', x + (step < 0 ? 54 : 40), 23, 14, ink, 'center');
+        zone(x - 4, 5, 102, 35, { playlist:step });
       }
+      text(state.playlists[selected]?.name || '歌单', 18, 55, 13, mint, 'left', 268);
+      eng((selected + 1) + ' / ' + state.playlists.length, 364, 55, 7.5, dim, 'right');
     } else {
       icon('music', 19, 16, mint, 1.7);
       eng('MOONGATE', 43, 24, 11, white);
@@ -154,21 +164,21 @@ export function createCrtDisplay(c) {
       zone(x - 1, 8, 65, 35, { tab });
     }
   }
-  function playlist({ tracks, index, playing, unavailable }, scroll, hover, bins) {
+  function playlist({ tracks, index, playing, unavailable, playlists = [], online = false, artwork = null }, scroll, hover, bins) {
     const current = tracks[index];
     if (!current) {
-      text(unavailable ? '音乐文件夹暂时无法读取' : '音乐文件夹里还没有歌', 192, 136, 16, white, 'center');
-      text('可在设置里添加歌单', 192, 164, 12, dim, 'center');
+      text(emptyMessage(online, unavailable), 192, 136, 16, white, 'center');
+      if (!unavailable) text('可在设置里添加歌单', 192, 164, 12, dim, 'center');
       return;
     }
-    jacket(18, 76, 125, index);
+    jacket(18, 76, 125, index, artwork);
     name(current.title, 80, 222, 124, 15, 12, 'center');
     artist(current.artist, 80, 244, 126, 'center');
     zone(16, 70, 134, 181, { action: 'toggle' });
     box(156, 63, 1, 196, lineColor);
     for (let j = 0; j < rows && scroll + j < tracks.length; j++) {
       const i = scroll + j,
-        y = 73 + j * 29,
+        y = playlists.length > 1 ? 80 + j * 28 : 73 + j * 29,
         on = index === i,
         over = hover?.track === i;
       if (on || over) cut(165, y - 11, 190, 24, 2, on ? '#233e44' : '#293747');
@@ -177,7 +187,9 @@ export function createCrtDisplay(c) {
         spectrum(172, y + 5, 15, 5, 5, playing ? bins : null);
         icon(playing ? 'play' : 'pause', 342, y - 3, mint);
       } else eng(pad(i + 1), 180, y + 1, Math.min(7, 26 / String(i + 1).length), dim, 'center');
-      text(tracks[i].title, 197, y, 12, on ? mint : over ? white : '#d4d8da', 'left', on ? 139 : 155);
+      const entry = tracks[i];
+      text((entry.reason ? entry.reason + ' · ' : '') + entry.title, 197, y, 12,
+        entry.reason || entry.blocked ? dim : on ? mint : over ? white : '#d4d8da', 'left', on ? 139 : 155);
       zone(165, y - 13, 192, 27, { track: i });
     }
     if (tracks.length > rows) {

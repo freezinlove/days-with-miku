@@ -8,6 +8,7 @@ import { mountResources } from './resources.js';
 import { replayResultTour } from './result-tour.js';
 import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
 import { activityCalendar } from './activity.js';
+import { musicSettings } from './music-settings.js';
 import { helpIcon } from './tooltips.js';
 
 const memoryLimit = 1500;
@@ -37,13 +38,13 @@ function confirmChange(title, detail, action, stay) {
 
 export function settingsPanel({ api, desktop, updates, music, models, store, focus, resolution, showTour }) {
   const pages = [
-    ['general', '画面与声音', 'tv'], ['miku', 'Miku', 'heart'],
+    ['general', '画面与声音', 'tv'], ['playlists', '歌单', 'music-note'], ['miku', 'Miku', 'heart'],
     ...(desktop.pet.supported ? [['pet', 'fufu', 'smile']] : []), ['me', '我', 'person'],
     ['model', '模型', 'box'], ['ext', '工具与扩展', 'plug'],
     ['data', '数据管理', 'folder'], ['help', '帮助与更新', 'info'],
   ];
   const details = {
-    playlists: ['general', '管理歌单'], background: ['miku', '她的背景'], profile: ['miku', '她的档案'], self: ['miku', '现在的她'],
+    background: ['miku', '她的背景'], profile: ['miku', '她的档案'], self: ['miku', '现在的她'],
     memory: ['me', '管理记忆'],
   };
   // Both texts share one page layout, editor and save flow.
@@ -111,13 +112,13 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
       }
       function syncNavigation() {
         const owner = section(page);
-        const step = page === 'model' && record?.step;
+        const step = record?.step;
         syncDrafts();
         layout.classList.toggle('compact', compact);
         menu.hidden = compact && !!page;
         pg.hidden = !page;
         up.hidden = !page || (!compact && !details[page] && !step);
-        up.setAttribute('aria-label', step ? '返回模型设置' : details[page] ? '返回' + label(owner) : '返回设置');
+        up.setAttribute('aria-label', step ? (page === 'playlists' ? '返回歌单' : '返回模型设置') : details[page] ? '返回' + label(owner) : '返回设置');
         title.title = title.textContent = step ? step.title : details[page]?.[1] ?? (compact && page ? label(page) : '设置');
         for (const button of menu.children) {
           button.setAttribute('aria-current', button.dataset.page === owner ? 'page' : 'false');
@@ -170,9 +171,9 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         }
       };
       const back = () => {
-        if (page === 'model' && record?.step) {
+        if (record?.step) {
           if (pg.querySelector('form[inert]')) return true;
-          if (editing()) void show('model', true);
+          if (page === 'model' && editing()) void show('model', true);
           else record.step.goBack();
         } else if (details[page]) void show(section(page));
         else if (page && compact) void show('');
@@ -412,7 +413,6 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             <label class="rng"><span>音量</span><input type="range" min="0" max="100" value="${volume}" style="--progress:${volume}%" data-volume><span>${volume}%</span></label>
             <label class="sw"><div><b>失去焦点时静音</b><span>最小化或隐藏到托盘时也静音，保留番茄钟提醒。</span></div>
               <input type="checkbox" role="switch" class="toggle" data-mute-away ${muteAway ? 'checked' : ''}></label>
-            ${detailLink('playlists')}
           </section><div data-note role="status"></div>`;
           for (const b of pg.querySelectorAll('[data-resolution]'))
             b.setAttribute('aria-pressed', String(b.dataset.resolution === (prefs.resolution ?? 'auto')));
@@ -460,12 +460,6 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             button.setAttribute('aria-pressed', String((button.dataset.screen === 'full') === active)));
           displayMode(info.fullScreen);
           signal.addEventListener('abort', desktop.app.onFullScreen(displayMode), { once: true });
-          const count = pg.querySelector('[data-detail=playlists] span span');
-          const unsubscribe = music.subscribe(({playlists}) => {
-            const text = playlists.length + ' 个歌单';
-            if (count.textContent !== text) count.textContent = text;
-          });
-          signal.addEventListener('abort', unsubscribe, {once:true});
         },
         async data(signal) {
           const info = await desktop.app.info();
@@ -498,44 +492,11 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           if (info.update) updates(pg.querySelector('[data-release]'), signal);
         },
         playlists(signal) {
-          pg.innerHTML = `<section class="general-section"><div class="general-line"><b>本地歌单</b>${helpIcon('音乐文件夹说明')}
-              <button class="text-action" data-folder>${icon('plus')} 添加歌单</button></div>
-              <div data-playlists></div>
-              <small data-music-error class="warn" role="status" hidden></small>
-              <div data-note role="status"></div></section>`;
-          const list = pg.querySelector('[data-playlists]'), help = pg.querySelector('[aria-label="音乐文件夹说明"]');
-          const error = pg.querySelector('[data-music-error]');
-          let last;
-          const unsubscribe = music.subscribe(({ tracks, playlists, folder, unavailable }) => {
-            help.dataset.help = `一个文件夹对应一份歌单，在 CRT 上切换。当前歌单共有 ${tracks.length} 首歌曲。移除歌单不会删除文件。`;
-            error.hidden = !unavailable;
-            error.textContent = unavailable ? '歌单暂时无法读取。恢复访问后会自动更新。' : '';
-            const key = JSON.stringify([folder, playlists]);
-            if (key !== last) {
-              last = key;
-              const focused = document.activeElement?.closest('[data-album]')?.dataset.album;
-              list.innerHTML = playlists.map((p,i) => `<div class="album" data-album="${esc(p.folder)}">
-                <div class="general-line"><span title="${esc(p.folder)}" class="album-title" aria-current="${p.folder === folder}">${esc(p.name)}</span>
-                <small></small><button class="ib" data-album-menu popovertarget="album-actions-${i}" aria-label="管理 ${esc(p.name)}">${icon('dots')}</button></div>
-                <div class="menu album-menu" id="album-actions-${i}" popover>
-                  <button data-album-open>${icon('folder')}打开文件夹</button>
-                  ${p.bundled ? '' : `<button data-rename>${icon('edit')}重命名</button><button data-remove-album>${icon('trash')}移除歌单</button>`}
-                </div>
-              </div>`).join('');
-              if (focused) [...list.children].find(row => row.dataset.album === focused)?.querySelector('[data-album-menu]').focus({preventScroll:true});
-              void desktop.music.counts().then(counts => {
-                if (signal.aborted || key !== last) return;
-                for (const row of list.children) {
-                  if (row.dataset.album === folder) continue;
-                  const count = counts.find(p => p.folder === row.dataset.album)?.count;
-                  row.querySelector('small').textContent = count == null ? '离线' : count + ' 首';
-                }
-              });
-            }
-            const active = list.querySelector('[aria-current=true]');
-            if (active) active.nextElementSibling.textContent = unavailable ? '离线' : tracks.length + ' 首';
+          const library = record = {};
+          musicSettings(pg, desktop, music, signal, step => {
+            library.step = step;
+            syncNavigation();
           });
-          signal.addEventListener('abort', unsubscribe, { once: true });
         },
       };
       el.onclick = async event => {
@@ -548,6 +509,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         }
         if (t.dataset.page) {
           const next = t.dataset.page;
+          if (next === 'playlists' && page === next && record?.step) return back();
           const draft = [...drafts.keys()].find(key => section(key) === next);
           return next !== page && show(draft ?? next);
         }
@@ -564,57 +526,13 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           const target = targetPage.querySelector('[data-note]');
           if (target) feedback(target, text, tone);
         };
-        if (t.matches('[data-own-time],[data-long-save],[data-folder],[data-open-data],[data-url],[data-pick-avatar],[data-forget]')) note('', '');
+        if (t.matches('[data-own-time],[data-long-save],[data-open-data],[data-url],[data-pick-avatar],[data-forget]')) note('', '');
         try {
           if (t.dataset.resolution) {
             await desktop.prefs.set({ resolution: t.dataset.resolution });
             resolution(t.dataset.resolution);
             for (const b of pg.querySelectorAll('[data-resolution]'))
               b.setAttribute('aria-pressed', String(b.dataset.resolution === t.dataset.resolution));
-            return;
-          }
-          const album = t.closest('[data-album]');
-          if (album) {
-            const folder = album.dataset.album;
-            const menu = album.lastElementChild;
-            if (t.hasAttribute('data-album-menu')) return;
-            if (menu.matches(':popover-open')) menu.hidePopover();
-            if (t.hasAttribute('data-album-open')) {
-              const error = await desktop.shell.open(folder);
-              if (error) note(error);
-            }
-            else if (t.hasAttribute('data-rename')) {
-              const input = document.createElement('input');
-              input.className = 'album-name';
-              input.setAttribute('aria-label','歌单名称');
-              input.value = album.querySelector('.album-title').textContent;
-              const label = album.querySelector('.album-title');
-              const trigger = album.querySelector('[data-album-menu]');
-              label.before(input);
-              label.hidden = true;
-              const finish = save => {
-                input.onblur = null;
-                input.remove();
-                label.hidden = false;
-                if (save && input.value.trim() && input.value !== label.textContent)
-                  void desktop.music.edit('rename', folder, input.value).catch(error => { if (current()) note(error.message); });
-              };
-              input.onkeydown = e => {
-                if (e.isComposing || !['Enter','Escape'].includes(e.key)) return;
-                e.preventDefault();
-                e.stopPropagation();
-                finish(e.key === 'Enter');
-                trigger.focus();
-              };
-              input.onblur = () => finish(true);
-              input.focus(); input.select();
-            } else if (t.hasAttribute('data-remove-album')) {
-              const selected = music.state().folder === folder;
-              await desktop.music.edit('remove', folder);
-              if (!current()) return;
-              pg.querySelector('[data-folder]').focus();
-              note(selected ? '已移除歌单，切回内置歌单。原文件已保留。' : '已移除歌单，原文件已保留。', 'ok');
-            }
             return;
           }
           if (t.dataset.screen) {
@@ -728,11 +646,6 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               return;
             }
             return saved();
-          }
-          if (t.hasAttribute('data-folder')) {
-            t.disabled = true;
-            try { return await desktop.music.choose(); }
-            finally { t.disabled = false; }
           }
           if (t.hasAttribute('data-pick-avatar')) return pg.querySelector('[data-avatar-file]').click();
           if (t.hasAttribute('data-clear-avatar')) { clearAvatar(); return show('me'); }
