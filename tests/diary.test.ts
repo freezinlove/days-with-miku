@@ -21,15 +21,20 @@ test('monthly journal uses the local write date, preserves old entries and group
   const tmp=temporary(), store=new WorkStore(':memory:');
   let now=new Date(2026,10,30,23,55).getTime();
   const dir=tmp.dir('memory'), diary=new Diary(dir,store,()=>now,()=>{});
+  const publish=(text:string)=>{
+    const batch=diary.reviewBatch();
+    batch.append(text);
+    batch.finish();
+  };
   try {
     assert.equal(diary.page('2026-11-30','miku').text,'');
     assert.ok(!existsSync(join(dir,'journal')));
     assert.throws(()=>diary.append('## 2020-01-01\nfake'));
-    diary.append('第一段。');
-    diary.append('同一小时。');
+    publish('第一段。');
+    publish('同一小时。');
     const path=join(dir,'journal','2026-11.md');
     assert.equal(readFileSync(path,'utf8'),'# 2026-11\n\n## 2026-11-30\n\n第一段。\n\n同一小时。\n');
-    now+=600000; diary.append('新月份。'); now+=86400000; diary.append('第二天。');
+    now+=600000; publish('新月份。'); now+=86400000; publish('第二天。');
     assert.equal(diary.page('2026-12-01','miku').text,'新月份。');
     assert.equal(diary.page('2026-12-02','miku').text,'第二天。');
     const old='# 2026-11\r\n\r\n## 写于 2026-11-19 08 时\r\n\r\n甲\r\n## 写于 2026-11-19 08 时\r\n乙\r\n## 写于 2026-11-20 23 时\r\n丙';
@@ -75,6 +80,7 @@ test('legacy hour headings separate entries without changing the original text o
     assert.equal(diary.page(date,'miku').text,'甲\n乙\n\n丙');
     assert.equal(readFileSync(file,'utf8'),old);
     diary.append('丁\n\n戊');
+    diary.reviewBatch().finish();
     diary.append('己');
     assert.equal(readFileSync(file,'utf8'),old+'\r\n## 2026-12-14\r\n\r\n丁\r\n戊\r\n\r\n己\r\n');
     assert.equal(diary.page(date,'miku').text.replaceAll('\r\n','\n'),'甲\n乙\n\n丙\n\n丁\n戊\n\n己');
@@ -242,22 +248,29 @@ test('normal review receives new material and old page context, retries without 
     assert.deepEqual(first.tools!.map(t=>t.name),['journal_append','diary_comment']);
     const reply={date,diary:'user',text:'雨声留下。'};
     await first.tools![1]!.execute(reply);
-    await first.tools![0]!.execute({text:'自己的新日记'});
+    assert.equal(await first.tools![0]!.execute({text:'自己的新日记'}),'已写入今天的日记。');
     await first.tools![1]!.execute(reply);
-    await first.tools![0]!.execute({text:'自己的新日记'});
+    const alreadyWritten='这次的日记已经写过了。';
+    assert.equal(await first.tools![0]!.execute({text:'同一批又写了一篇'}),alreadyWritten);
     factory.pending.get(first.id)!.reject(Error('review failed after publishing'));
     factory.pending.delete(first.id);await setImmediate();
     assert.ok(!work.getSession(main).memoryProgress?.through);
-    tick();await until(()=>reviews().length===2);
+    tick(5*60_000);await until(()=>reviews().length===2);
     const retry=reviews()[1]!;
     await retry.tools![1]!.execute(reply);
-    await retry.tools![0]!.execute({text:'自己的新日记'});
+    assert.equal(await retry.tools![0]!.execute({text:'换一种写法'}),alreadyWritten);
+    factory.pending.get(retry.id)!.reject(Error('review failed again'));
+    factory.pending.delete(retry.id);await setImmediate();
+    await work.close();work=new WorkService(opts);
+    tick(0);await until(()=>reviews().length===3);
+    const restarted=reviews()[2]!;
+    assert.equal(await restarted.tools![0]!.execute({text:'重启后的另一种写法'}),alreadyWritten);
     assert.equal(work.diaryPage('2026-12-13','miku').text,'自己的新日记');
     assert.equal(work.diaryPage(date,'user').comments.length,1);
-    await retry.tools![1]!.execute({...reply,text:'还有另一句话。'});
-    await retry.tools![1]!.execute({...comment,text:'你的那扇。'});
+    await restarted.tools![1]!.execute({...reply,text:'还有另一句话。'});
+    await restarted.tools![1]!.execute({...comment,text:'你的那扇。'});
     work.saveDiary(date,'回顾中编辑','新钢琴日记');
-    factory.finish(retry.id); await until(()=>!!work.getSession(main).memoryProgress?.through);
+    factory.finish(restarted.id); await until(()=>!!work.getSession(main).memoryProgress?.through);
     await work.close();work=new WorkService(opts);
     await say();
     const env=factory.environments.at(-1)!.text;
@@ -266,14 +279,16 @@ test('normal review receives new material and old page context, retries without 
     assert.doesNotMatch(env,/回顾中编辑|那扇灯|。」。/);
     for(let i=1;i<15;i++)await say();
     assert.doesNotMatch(factory.environments.at(-1)!.text,/日记留过言/);
-    tick();await until(()=>reviews().length===3);
-    const third=reviews()[2]!;
-    const next=factory.inputs.find(i=>i.id===third.id)!.text;
+    tick();await until(()=>reviews().length===4);
+    const following=reviews()[3]!;
+    const next=factory.inputs.find(i=>i.id===following.id)!.text;
     assert.match(next,/回顾中编辑/);
     assert.doesNotMatch(next,/新钢琴日记/);
     assert.equal(work.diaryPage(date,'user').comments.length,2);
     assert.doesNotMatch(next,/雨声留下|你的那扇|还有另一句话|窗边旧记/);
-    factory.finish(third.id);await setImmediate();
+    assert.equal(await following.tools![0]!.execute({text:'下一批日记'}),'已写入今天的日记。');
+    assert.equal(work.diaryPage('2026-12-13','miku').text,'自己的新日记\n\n下一批日记');
+    factory.finish(following.id);await setImmediate();
   } finally { await work.close();tmp.cleanup(); }
 });
 
@@ -379,7 +394,7 @@ test('interruption between replace and SQLite registration recovers only metadat
       assert.equal(diary.page(date,'user').comments.length,2);
       assert.equal(diary.replyBatch()!.notes.length,1);
       interrupt('diary-published',()=>batch.append('只写一遍'));
-      batch.append('只写一遍');
+      assert.equal(batch.append('登记中断后换一种写法'),false);
       assert.equal(diary.page(date,'miku').text,'只写一遍');
       batch.finish();
       assert.deepEqual(diary.reviewBatch().pages,[]);

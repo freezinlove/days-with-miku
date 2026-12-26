@@ -193,6 +193,47 @@ test('review keeps speaker order and local days, separating visible replies from
   } finally { await memory.close(); store.close(); tmp.cleanup(); }
 });
 
+test('failed reviews back off up to an hour without delaying tidy, then reset after success', async () => {
+  const tmp = temporary(), store = new WorkStore(':memory:');
+  const start = Date.now(), stamp = new Date(start - 59 * 60_000).toISOString();
+  let minute = 0, succeed = false;
+  const attempts:number[] = [], warnings:number[] = [], tidies:number[] = [];
+  store.saveSession({id:'main',role:'companion',title:'Miku',cwd:tmp.root,createdAt:stamp,ref:'main'});
+  const addTurns = (prefix:string) => {
+    for (let i=1;i<=15;i++) store.saveRun({id:prefix+i,sessionId:'main',source:'user',status:'returned',
+      startedAt:stamp,endedAt:stamp,directives:[],input:'你好',result:'在呢'});
+  };
+  const handle = {ref:'main',abort:async()=>{},dispose(){},steer:async()=>false,
+    tidy:async()=>{ tidies.push(minute); return true; },
+    run:async()=>{
+      attempts.push(minute);
+      if (!succeed) throw Error('review failed');
+      return {text:'完成'};
+    }};
+  const memory = new WorkMemory(tmp.root,store,'main',{now:()=>start+minute*60_000,busy:()=>false,
+    open:async()=>handle,openReview:async()=>handle,tidyChanged:()=>{},warn:()=>warnings.push(minute)});
+  const tick = async () => {
+    memory.tick();
+    await until(()=>!memory.reviewing && !memory.tidying);
+  };
+  try {
+    addTurns('a');
+    for (;minute<195;minute++) await tick();
+    assert.deepEqual(attempts,[0,5,15,35,75,135]);
+    assert.deepEqual(warnings,attempts);
+    assert.deepEqual(tidies,[1]);
+    assert.equal(store.session('main').memoryProgress?.through,undefined);
+    succeed = true;
+    await tick();
+    assert.equal(store.session('main').memoryProgress?.through,'a15');
+    addTurns('b');
+    succeed = false;
+    for (minute=196;minute<=201;minute++) await tick();
+    assert.deepEqual(attempts.slice(6),[195,196,201]);
+    assert.deepEqual(warnings.slice(6),[196,201]);
+  } finally { await memory.close(); store.close(); tmp.cleanup(); }
+});
+
 test('a long review commits chat and diary progress only after all material reaches the model', async () => {
   let now = Date.now(), attempt = 0, path = '', material = '', delivered = '';
   const date = new Date(now).toISOString(), warnings: string[] = [];
@@ -229,7 +270,7 @@ test('a long review commits chat and diary progress only after all material reac
       projectContext:false,appendPrompt:reflectionPrompt,onEvent:()=>{}}),
   });
   const tick = async () => {
-    now+=61000;
+    now+=attempt * 5 * 60_000;
     memory.tick();
     await until(()=>!memory.reviewing,30000);
     assert.ok(path && !existsSync(path));
