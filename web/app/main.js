@@ -637,7 +637,7 @@ async function start() {
   }
   retry.onclick = loadRoom;
   void loadRoom();
-  await music.reload();
+  void music.reload().catch(() => console.warn('暂时无法读取歌单，请在设置中重试。'));
   try { await models.refresh(); }
   catch { chat.system('读取模型配置失败，请在设置中重试。'); chat.setEnabled(false, '读取模型配置失败'); }
 

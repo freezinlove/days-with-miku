@@ -51,6 +51,8 @@ let stage = 'startup';
 const timeout = setTimeout(() => { console.error('Desktop check timed out during ' + stage); app.exit(1); }, perf || process.argv.includes('--companion') ? 900000 : 300000);
 const methods = process.argv.includes('--methods') && await import('./check-desktop-methods.mjs');
 if (methods) await methods.prepareMethods(process.env.MIKU_HOME);
+const netease = process.argv.includes('--netease') && await import('./check-desktop-netease.mjs');
+if (netease) netease.installFixture();
 const settings = process.argv.includes('--settings');
 const providerFixture = settings || process.argv.includes('--providers') ? await prepareProviderFixture(process.env.MIKU_HOME) : undefined;
 const settingsMusic = settings ? await prepareSettingsMusic(profile) : undefined;
@@ -337,6 +339,9 @@ app.once('browser-window-created', async (_event, window) => {
     } else if (process.argv.includes('--resources')) {
       stage = '工具与扩展：添加、开关、详情和移除';
       await checkResourcesFlow(window, profile, shots ? async name => writeFileSync(join(shots, name + '.png'), (await page.capturePage()).toPNG()) : undefined);
+    } else if (netease) {
+      stage = '网易云音乐与播放';
+      await netease.checkNetease(window, capture);
     } else if (settings) {
       stage = '设置按钮、说明和音乐实时同步';
       await checkSettings(window, profile, settingsMusic, providerFixture, capture);

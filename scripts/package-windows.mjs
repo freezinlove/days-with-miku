@@ -67,6 +67,7 @@ await build({
     files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/pet-input.py',
       '!node_modules/**/*.{js.map,mjs.map,cjs.map,d.ts.map,d.mts.map,d.cts.map,d.mts,d.cts}',
       '!node_modules/pi-web-access-legacy/**/*',
+      '!node_modules/NeteaseCloudMusicApi/public/**/*',
       ...webModules.map(([name]) => '!node_modules/' + name + '/**/*'),
       'desktop/miku.ico', ...compiled, ...inputs,
       'web/app/attention.js', 'web/director/pet.js', 'web/pet/*.js', 'web/pet/index.html', 'web/pet/pet.css', 'web/pet/keys.json',

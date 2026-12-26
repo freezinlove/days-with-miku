@@ -1,0 +1,169 @@
+import { icon } from './panel.js';
+import { helpIcon } from './tooltips.js';
+import { feedback } from './settings-feedback.js';
+import { neteaseSettings } from './netease.js';
+
+export function musicSettings(pg, desktop, music, signal, onStep) {
+  pg.innerHTML = `<section class="general-section music-prefs">
+      <div class="setting-row"><span>网易云音乐</span><div class="music-account"><small data-account></small>
+        <button class="b2" data-login>扫码登录</button><button class="b2" data-logout hidden>退出登录</button></div></div>
+      <div class="setting-row"><span>播放模式</span>
+        <div class="seg" role="group" aria-label="播放模式"><button data-playback-mode="order">顺序</button><button data-playback-mode="shuffle">随机</button><button data-playback-mode="repeat">单曲</button></div>
+      </div>
+    </section>
+    <section class="general-section music-shelf">
+      <div class="general-line"><b>我的歌单</b>${helpIcon('音乐文件夹说明')}
+        <button class="b2" data-add-menu popovertarget="album-add">${icon('plus')}添加歌单</button></div>
+      <div class="menu album-menu" id="album-add" popover>
+        <button data-library>${icon('music-note')}从网易云选择</button>
+        <button data-share>${icon('copy')}粘贴歌单链接</button>
+        <button data-folder>${icon('folder')}本地文件夹</button>
+      </div>
+      <div data-playlists></div>
+      <small data-music-error class="warn" role="status" hidden></small>
+      <div data-note role="status"></div></section>`;
+  neteaseSettings(pg, desktop.music, music, signal, onStep);
+  const modes = pg.querySelectorAll('[data-playback-mode]');
+  for (const button of modes) button.setAttribute('aria-pressed', String(button.dataset.playbackMode === music.state().playbackMode));
+  const list = pg.querySelector('[data-playlists]'), help = pg.querySelector('[aria-label="音乐文件夹说明"]');
+  const error = pg.querySelector('[data-music-error]'), message = pg.querySelector('[data-note]');
+  const note = (text, tone = 'bad') => feedback(message, text, tone);
+  let serial = 0;
+  function newRow(p) {
+    const id = 'album-actions-' + (++serial);
+    const row = document.createElement('div');
+    row.className = 'album';
+    row.dataset.album = p.folder;
+    row.innerHTML = `<div class="album-row"><button data-select-album class="album-choice">
+        <span class="album-copy"><span class="album-title"></span>
+          <small>${p.bundled ? '内置' : p.source === 'netease' ? '网易云' : '本地'} · <span data-count>…</span></small>
+        </span><span class="album-play"></span>
+      </button><button class="ib" data-album-menu popovertarget="${id}">${icon('dots')}</button></div>
+      <div class="menu album-menu" id="${id}" popover>
+        ${p.source === 'netease' ? `<button data-refresh-album>${icon('refresh')}刷新歌单</button>` :
+          `<button data-album-open>${icon('folder')}打开文件夹</button>`}
+        ${p.bundled ? '' : `<button data-rename>${icon('edit')}重命名</button><button data-remove-album>${icon('trash')}移除歌单</button>`}
+      </div>`;
+    return row;
+  }
+  function count(row, n) {
+    const text = n == null ? '离线' : n + ' 首';
+    const label = row.querySelector('[data-count]');
+    if (label.textContent !== text) label.textContent = text;
+  }
+  // Reuse the row itself: updates must not destroy an editor, open menu or focus.
+  function render({tracks, playlists, folder, unavailable, online}) {
+    help.dataset.help = `点名称播放，也可在 CRT 上切换。当前歌单共有 ${tracks.length} 首歌曲。移除只影响本机列表。`;
+    error.hidden = !unavailable;
+    error.textContent = !unavailable ? '' : online ? '本机列表不可用，请刷新歌单。' : '歌单暂时无法读取。恢复访问后会自动更新。';
+    const rows = new Map([...list.children].map(row => [row.dataset.album, row]));
+    let scan = false;
+    for (const [i,p] of playlists.entries()) {
+      let row = rows.get(p.folder);
+      if (!row) {
+        row = newRow(p);
+        if (!p.source && p.folder !== folder) scan = true;
+      }
+      rows.delete(p.folder);
+      if (row !== list.children[i]) list.insertBefore(row, list.children[i] ?? null);
+      const button = row.querySelector('[data-select-album]'), title = button.querySelector('.album-title');
+      if (title.textContent !== p.name) {
+        title.textContent = p.name;
+        button.title = p.source ? p.name : p.folder;
+        row.querySelector('[data-album-menu]').setAttribute('aria-label', '管理 ' + p.name);
+      }
+      const selected = p.folder === folder;
+      if (button.getAttribute('aria-current') !== String(selected)) {
+        button.setAttribute('aria-current',String(selected));
+        button.querySelector('.album-play').innerHTML = selected ? icon('check') + '当前' : icon('play') + '播放';
+      }
+      if (selected) count(row, unavailable ? null : tracks.length);
+      else if (p.source) count(row,p.count);
+    }
+    for (const row of rows.values()) row.remove();
+    if (scan) void desktop.music.counts().then(counts => {
+      if (signal.aborted) return;
+      const local = new Map(counts.map(p => [p.folder, p.count]));
+      for (const row of list.children) {
+        const key = row.dataset.album;
+        if (key !== music.state().folder && local.has(key)) count(row,local.get(key));
+      }
+    }).catch(() => {});
+  }
+  signal.addEventListener('abort', music.subscribe(render), {once:true});
+
+  pg.addEventListener('click', async event => {
+    const t = event.target.closest('[data-playback-mode],[data-folder],[data-album] button');
+    if (!t || t.disabled) return;
+    event.stopPropagation();
+    try {
+      if (t.hasAttribute('data-folder')) {
+        pg.querySelector('#album-add').hidePopover();
+        t.disabled = true;
+        try { return await desktop.music.choose(); }
+        finally { t.disabled = false; }
+      }
+      if (t.dataset.playbackMode) {
+        await music.setMode(t.dataset.playbackMode);
+        if (!signal.aborted) for (const b of pg.querySelectorAll('[data-playback-mode]'))
+          b.setAttribute('aria-pressed', String(b === t));
+        return;
+      }
+      const album = t.closest('[data-album]');
+      if (album) {
+        const folder = album.dataset.album;
+        const menu = album.lastElementChild;
+        if (t.hasAttribute('data-album-menu')) return;
+        if (menu.matches(':popover-open')) menu.hidePopover();
+        if (t.hasAttribute('data-select-album')) {
+          await music.selectPlaylist(folder);
+        }
+        else if (t.hasAttribute('data-refresh-album')) {
+          note('正在刷新歌单…','');
+          await desktop.music.edit('refresh', folder);
+          if (!signal.aborted) note('歌单已更新。', '');
+        }
+        else if (t.hasAttribute('data-album-open')) {
+          const error = await desktop.shell.open(folder);
+          if (error) note(error);
+        }
+        else if (t.hasAttribute('data-rename')) {
+          const input = document.createElement('input');
+          input.className = 'album-name';
+          input.setAttribute('aria-label','歌单名称');
+          input.value = album.querySelector('.album-title').textContent;
+          const label = album.querySelector('[data-select-album]');
+          const trigger = album.querySelector('[data-album-menu]');
+          label.before(input);
+          label.hidden = true;
+          const finish = save => {
+            input.onblur = null;
+            input.remove();
+            label.hidden = false;
+            if (save && input.value.trim() && input.value !== label.querySelector('.album-title').textContent)
+              void desktop.music.edit('rename', folder, input.value).catch(error => { if (!signal.aborted) note(error.message); });
+          };
+          input.onkeydown = e => {
+            if (e.isComposing || !['Enter','Escape'].includes(e.key)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            finish(e.key === 'Enter');
+            trigger.focus();
+          };
+          input.onblur = () => finish(true);
+          input.focus(); input.select();
+        } else if (t.hasAttribute('data-remove-album')) {
+          const selected = music.state().folder === folder;
+          await desktop.music.edit('remove', folder);
+          if (signal.aborted) return;
+          pg.querySelector('[data-add-menu]').focus();
+          note((selected ? '已移除歌单，切回内置歌单。' : '已移除歌单。') +
+            (folder.startsWith('netease:') ? '云端歌单已保留。' : '原文件已保留。'), '');
+        }
+        return;
+      }
+    } catch (error) {
+      if (!signal.aborted) note(error.message);
+    }
+  }, {signal});
+}

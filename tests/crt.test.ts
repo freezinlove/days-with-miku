@@ -94,6 +94,18 @@ test('desk cover has no tabs, while the close-up exposes the real scroll window,
   assert.ok(d.labels.includes('音乐文件夹暂时无法读取'));
 });
 
+test('playlist switch buttons, indicator, song hits and tabs coexist in the close-up', () => {
+  const d = display();
+  const playlists = [{folder:'a',name:'Local'},{folder:'b',name:'Online'}];
+  const state = { playlists, folder:'b', tracks:[{title:'Song',artist:'Artist'}], index:0, playing:true };
+  d.menu(state, 'radio', 0, 0, false, { playlist:1 }, undefined);
+  for (const label of ['上个歌单','下个歌单','Online','2 / 2']) assert.ok(d.labels.includes(label));
+  assert.deepEqual(d.hit(66, 24), { playlist:-1 });
+  assert.deepEqual(d.hit(157, 24), { playlist:1 });
+  assert.deepEqual(d.hit(220, 80), { track:0 });
+  assert.deepEqual(d.hit(333, 24), { tab:'games' });
+});
+
 test('arcade handles missing scores and labels real and estimated floors separately', () => {
   const d = display();
   const game = { name: '回声突围', you: [] as { score: number; floor: number }[], her: [{ score: 8220, floor: 2 }] };
