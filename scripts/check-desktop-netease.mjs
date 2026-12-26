@@ -12,7 +12,8 @@ export function installFixture() {
   } });
 }
 
-let polls = 0;
+let polls = 0, libraryStarted = false;
+const verify = Promise.withResolvers();
 export function neteaseApi() {
   return {
     stop() {},
@@ -22,8 +23,12 @@ export function neteaseApi() {
         case 'login_qr_create': return {body:{data:{qrimg:'data:image/svg+xml,' +
           encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><text x="20" y="62">TEST ONLY</text></svg>')}}};
         case 'login_qr_check': return {body:{code:++polls === 1 ? 802 : 803},cookie:['MUSIC_U=fixture-only; HttpOnly']};
-        case 'login_status': return {body:{data:{profile:{userId:7,nickname:'房间试听'}}}};
-        case 'user_playlist': return {body:{code:200, playlist:[{ id:10, name:'喜欢的音乐', trackCount:3, userId:7 },
+        case 'login_status':
+          await verify.promise;
+          return {body:{data:{profile:{userId:7,nickname:'房间试听'}}}};
+        case 'user_playlist':
+          libraryStarted = true;
+          return {body:{code:200, playlist:[{ id:10, name:'喜欢的音乐', trackCount:3, userId:7 },
           { id:11, name:'收藏的长歌单 · 用来检查窄窗口中歌单名称的截断', trackCount:3, userId:8 },
           ...Array.from({length:85}, (_,i) => ({ id:12+i, name:'测试歌单 ' + (i + 1), trackCount:1500, userId:7 }))]}};
         case 'playlist_detail': return {body:{code:200, playlist:{ id:args.id, name:'喜欢的音乐',
@@ -129,11 +134,11 @@ export async function checkNetease(win, capture) {
   await until("!!document.querySelector('[data-login]')");
   await checkPlayerWidth();
   await click('[data-login]');
-  await until("!!document.querySelector('.music-qr img')");
+  await until("!!document.querySelector('.music-qr[data-state=waiting] img')?.naturalWidth");
   await click('#ws [data-nav=back]');
   await until("!document.querySelector('.music-step') && document.activeElement.matches('[data-login]')");
   await click('[data-login]');
-  await until("!!document.querySelector('.music-qr img')");
+  await until("!!document.querySelector('.music-qr[data-state=waiting] img')?.naturalWidth");
   await wait(450);
   async function checkPanel() {
     assert.ok(await read(`(() => {
@@ -146,6 +151,24 @@ export async function checkNetease(win, capture) {
   }
   await checkPanel();
   await capture('netease-login');
+  const qrRect = () => read("document.querySelector('.music-qr').getBoundingClientRect().toJSON()");
+  const initial = await qrRect();
+  await until("!!document.querySelector('.music-qr[data-state=confirm]')");
+  await wait(210);
+  assert.equal(await read("getComputedStyle(document.querySelector('.music-qr img')).opacity"),'0');
+  await capture('netease-confirm');
+  await until("!!document.querySelector('.music-qr[data-state=authorized] .spin')");
+  await wait(420);
+  assert.deepEqual(await qrRect(),initial);
+  assert.equal(await read('miku.music.account().then(a=>a.signedIn)'),false);
+  assert.ok(await read("document.querySelector('[data-cloud-note]').textContent.includes('授权成功')"));
+  await capture('netease-authorized');
+  verify.resolve();
+  await until("!!document.querySelector('.music-qr[data-state=success]')");
+  assert.deepEqual(await qrRect(),initial);
+  await wait(150);
+  assert.ok(libraryStarted, '成功反馈期间已开始加载歌单');
+  await capture('netease-success');
   await until("document.querySelectorAll('.cloud-albums label').length===87");
   await click('.cloud-albums input');
   await wait(360);

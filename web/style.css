@@ -391,8 +391,22 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 .music-step footer{justify-content:flex-end;gap:var(--space-3);padding-top:var(--space-4);border-top:1px solid var(--paper-line)}
 .music-step footer button{min-width:5em}
 .music-scan{display:grid;justify-items:center;gap:var(--space-4);padding:var(--space-4) 0;overflow-y:auto;text-align:center}
-.music-qr{width:clamp(132px,min(12em,34vh),224px);aspect-ratio:1;display:grid;place-items:center;background:white;border-radius:var(--radius-control);overflow:hidden}
-.music-qr img{display:block;width:100%;image-rendering:pixelated}
+.music-qr{width:clamp(132px,min(12em,34vh),224px);aspect-ratio:1;display:grid;grid-template:100% / 100%;place-items:center;background:var(--paper-hover);border-radius:var(--radius-control);overflow:hidden}
+.music-qr img,.qr-indicator{grid-area:1/1}
+.music-qr img{display:block;width:100%;image-rendering:pixelated;opacity:0}
+.music-qr[data-state=waiting]{background:white}
+.music-qr[data-state=waiting] img{opacity:1}
+.qr-indicator{display:grid;place-items:center;color:var(--action-bg)}
+.qr-indicator .i,.qr-indicator .spin{width:var(--control-min);height:var(--control-min)}
+.qr-indicator .spin{border-color:var(--paper-line-2);border-top-color:var(--action-bg);border-width:var(--space-1)}
+.music-qr[data-state=success] .qr-indicator{background:var(--action-bg);color:var(--paper-2);border-radius:50%;padding:var(--space-2)}
+.music-qr:is([data-state=authorized],[data-state=success])~[data-refresh]{visibility:hidden}
+@media(prefers-reduced-motion:no-preference){
+  .music-qr,.music-qr img{transition:background-color var(--duration-quick),opacity var(--duration-quick)}
+  .qr-indicator .i{animation:qr-reveal var(--duration-normal) var(--ease-out)}
+  @keyframes qr-reveal{from{opacity:0;transform:scale(.9)}}
+}
+@media(prefers-reduced-motion:reduce){.qr-indicator .spin{animation:none}}
 .music-step .fld input{width:100%;min-width:0}
 .cloud-albums{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
 .cloud-albums:empty,.cloud-albums:not(:has(label:not([hidden]))){display:none}

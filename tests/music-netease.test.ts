@@ -44,6 +44,37 @@ const storage = {
   encryptStringAsync:async (value:string) => Buffer.from(value).reverse(),
   decryptStringAsync:async (value:Buffer) => ({result:value.reverse().toString()}),
 };
+test('direct QR approval is visible before slow account verification and cancellation discards late results', async t => {
+  const tmp = temporary();
+  t.after(tmp.cleanup);
+  let release!: () => void;
+  const verifying = new Promise<void>(resolve => { release = resolve; });
+  let statusRequests = 0;
+  const api = { stop() {}, async call(method:string) {
+    switch (method) {
+      case 'login_qr_key':return {body:{data:{unikey:'mock'}}};
+      case 'login_qr_create':return {body:{data:{qrimg:'mock'}}};
+      case 'login_qr_check':return {body:{code:803},cookie:['MUSIC_U=fixture-only']};
+      case 'login_status':
+        statusRequests++;
+        await verifying;
+        return {body:{data:{profile:{userId:7}}}};
+      default: throw Error(method);
+    }
+  }};
+  const cloud = await neteaseLibrary({directory:tmp.root, safeStorage:storage, changed() {}, api});
+  const { serial } = await cloud.startLogin();
+  assert.equal(await cloud.poll(serial),'authorized');
+  assert.equal(statusRequests,0);
+  const finishing = cloud.poll(serial);
+  assert.equal(statusRequests,1);
+  cloud.cancel(serial);
+  release();
+  assert.equal(await finishing,'expired');
+  assert.equal(cloud.status().signedIn,false);
+  assert.deepEqual(readdirSync(tmp.root),[]);
+});
+
 test('QR cancellation, paginated library, restart, read-only aliases, denied streams and logout', async t => {
   const tmp = temporary();
   t.after(tmp.cleanup);
@@ -79,7 +110,10 @@ test('QR cancellation, paginated library, restart, read-only aliases, denied str
   assert.equal(next.image,'image');
   assert.equal(await cloud.poll(next.serial),'waiting');
   assert.equal(await cloud.poll(next.serial),'confirm');
+  assert.equal(await cloud.poll(next.serial),'authorized');
+  assert.equal(cloud.status().signedIn,false);
   assert.equal(await cloud.poll(next.serial),'ok');
+  assert.equal(pollCount,3);
   assert.deepEqual((await cloud.library()).map(a => [a.id,a.owned]),[['1',true],['2',false]]);
   assert.equal(await cloud.add(['1','1']),1);
   assert.equal(await cloud.add(['1']),0);

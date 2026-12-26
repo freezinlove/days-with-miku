@@ -60,75 +60,97 @@ export function neteaseSettings(page, api, music, signal, onStep) {
   function scan(share) {
     const box = openStep('music-login', '登录网易云音乐', `
       <div class="music-scan">
-        <div class="music-qr"></div>
-        <div role="status" data-note data-cloud-note></div>
+        <div class="music-qr" aria-hidden="true"><span class="qr-indicator"></span></div>
+        <div role="status" aria-atomic="true" data-note data-cloud-note></div>
         <button class="b2" data-refresh>${icon('refresh')}刷新二维码</button>
       </div>
       <footer><button class="b2" data-cancel>取消</button></footer>`);
     const qr = box.querySelector('.music-qr'), note = box.querySelector('[data-cloud-note]');
     const refresh = box.querySelector('[data-refresh]');
+    const indicator = qr.querySelector('.qr-indicator');
+    const image = new Image();
+    image.alt = '';
+    qr.prepend(image);
     let serial, timer, attempt = 0;
+    function show(state, message) {
+      if (qr.dataset.state !== state) {
+        qr.dataset.state = state;
+        const glyph = { confirm:'music-phone', success:'check', expired:'refresh', failed:'info' }[state];
+        indicator.innerHTML = glyph ? icon(glyph) : state === 'waiting' ? '' : '<span class="spin"></span>';
+        refresh.disabled = ['loading', 'authorized', 'success'].includes(state);
+      }
+      if (note.textContent !== message) feedback(note, message, state === 'failed' ? 'bad' : '');
+    }
     function reset() {
       attempt++;
       clearTimeout(timer);
       if (serial) void api.cancel(serial);
       serial = undefined;
-      qr.replaceChildren();
+      image.removeAttribute('src');
     }
     view.signal.addEventListener('abort', reset, {once:true});
     async function start() {
       reset();
       const active = attempt;
       const stale = () => signal.aborted || !box.isConnected || attempt !== active;
-      refresh.disabled = true;
-      qr.innerHTML = '<span class="spin"></span>';
-      feedback(note, '正在获取二维码…');
+      show('loading', '正在获取二维码…');
       try {
         const challenge = await api.login();
         if (stale()) return void api.cancel(challenge.serial);
         serial = challenge.serial;
-        const image = new Image();
-        image.alt = '网易云音乐登录二维码';
         image.src = challenge.image;
-        qr.replaceChildren(image);
-        feedback(note, '用网易云音乐 App 扫码登录');
+        show('waiting', '用网易云音乐 App 扫码登录');
         let failures = 0;
         async function poll() {
           if (stale()) return;
           try {
             const state = await api.poll(challenge.serial);
             if (stale()) return;
-            if (state === 'ok') {
-              await account();
-              if (stale()) return;
-              void choose(share);
-              return;
-            }
+            failures = 0;
             if (state === 'expired') {
               reset();
-              qr.innerHTML = icon('refresh');
-              feedback(note, '二维码已过期，请刷新');
+              show('expired', '二维码已过期，请刷新');
               return;
             }
-            failures = 0;
-            feedback(note, state === 'confirm' ? '已扫码，请在手机上确认' : '用网易云音乐 App 扫码登录');
+            if (state === 'authorized') {
+              show(state, '授权成功，正在登录…');
+              // Continue immediately, even when the phone skipped the confirmation screen.
+              timer = setTimeout(poll, 0);
+              return;
+            }
+            if (state === 'ok') {
+              serial = undefined;
+              show('success', '登录成功');
+              box.querySelector('[data-cancel]').textContent = '返回歌单';
+              void account().catch(report);
+              const library = share ? undefined : loadLibrary();
+              timer = setTimeout(() => {
+                if (!stale()) void choose(share, library);
+              }, 400);
+              return;
+            }
+            const scanned = state === 'confirm';
+            show(state, scanned ? '已扫码，请在手机上确认' : '用网易云音乐 App 扫码登录');
+            timer = setTimeout(poll, scanned ? 750 : 1500);
           } catch (error) {
             if (stale()) return;
-            if (++failures >= 3) { reset(); feedback(note,error.message,'bad'); return; }
+            if (++failures >= 3) { reset(); show('failed', error.message); return; }
             feedback(note, '正在重新连接…');
+            timer = setTimeout(poll, 1500);
           }
-          timer = setTimeout(poll,1800);
         }
-        timer = setTimeout(poll,1500);
+        timer = setTimeout(poll, 1500);
       } catch (error) {
-        if (!stale()) { reset(); feedback(note,error.message,'bad'); }
-      } finally { refresh.disabled = false; }
+        if (!stale()) { reset(); show('failed', error.message); }
+      }
     }
     refresh.onclick = start;
     void start();
   }
 
-  async function choose(share) {
+  // The list may resolve while the confirmation is shown or after the user left.
+  const loadLibrary = () => api.library().then(items => ({items}), error => ({error}));
+  async function choose(share, library) {
     const box = openStep('music-picker', share ? '粘贴歌单链接' : '选择网易云歌单', `
       <div class="fld"><input type="${share ? 'text' : 'search'}" maxlength="2048"
         aria-label="${share ? '歌单链接' : '搜索歌单'}" placeholder="${share ? '网易云歌单链接、分享文本或 ID' : '搜索自建和收藏的歌单'}"></div>
@@ -174,8 +196,9 @@ export function neteaseSettings(page, api, music, signal, onStep) {
     if (share) return;
     feedback(message, '正在读取歌单…');
     try {
-      const items = await api.library();
+      const {items, error} = await (library ?? loadLibrary());
       if (!box.isConnected) return;
+      if (error) throw error;
       const saved = new Set(music.state().playlists.map(p => p.folder));
       list.innerHTML = items.map(item => {
         const exists = saved.has('netease:' + item.id);

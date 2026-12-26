@@ -123,6 +123,9 @@ export async function neteaseLibrary({ directory, safeStorage, changed, api = ne
       const pairs = (cookie ?? []).map(line => line.split(';')[0]).filter(s => /^(MUSIC_U|__csrf|MUSIC_R_T)=/.test(s));
       if (!pairs.some(s => s.startsWith('MUSIC_U='))) throw Error('未收到登录凭据，请重新扫码。');
       active.cookie = pairs.join('; ');
+      // Publish authorization now. The next poll finishes the sign-in without
+      // querying the QR endpoint again or exposing the credential to the page.
+      return 'authorized';
     }
     const { body } = await api.call('login_status', { cookie:active.cookie });
     if (active !== challenge) return 'expired';
