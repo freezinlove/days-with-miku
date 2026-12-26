@@ -740,6 +740,8 @@ export class WorkService {
   diaryPage(date:string, diary:DiaryAuthor) { return this.memory.diary.page(date,diary); }
   saveDiary(date:string, text:string, expected:string) { return this.memory.diary.save(date,text,expected); }
   commentDiary(reply:DiaryReply) { return this.memory.diary.comment(reply,'user'); }
+  /** What she has become, as she wrote it. Shown in settings; only her review or the file itself changes it. */
+  selfNote() { return { text: this.memory.readSelf() }; }
   aboutYou() { return { text: this.memory.readAboutYou() }; }
   /** The user's own edit. A note she left over the limit can still be shortened step by step. */
   saveAboutYou(text: string, expected: string) {

@@ -43,7 +43,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
     ['data', '数据管理', 'folder'], ['help', '帮助与更新', 'info'],
   ];
   const details = {
-    playlists: ['general', '管理歌单'], background: ['miku', '她的背景'], profile: ['miku', '她的档案'],
+    playlists: ['general', '管理歌单'], background: ['miku', '她的背景'], profile: ['miku', '她的档案'], self: ['miku', '现在的她'],
     memory: ['me', '管理记忆'],
   };
   // Both texts share one page layout, editor and save flow.
@@ -226,11 +226,18 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           ${text.custom ? `<button class="ib" data-reset-persona aria-label="恢复默认${name}">${icon('undo')}</button>` : ''}
           <button class="b2" data-edit-persona aria-label="编辑${details[key][1]}">${icon('edit')}编辑</button></div>
           ${text.active ? '' : restartHint}
-          <div data-note role="status"></div><article class="doc md profile">${markdown(text.text)}</article>`;
+          <small>换成别的角色时，背景和档案要一起改。${key === 'background' ? '不需要背景可以清空。' : ''}</small>
+          <div data-note role="status"></div><article class="doc md profile">${text.text.trim() ? markdown(text.text) : '<p class="from">背景是空的，她只按档案来。</p>'}</article>`;
       };
       const views = {
         background: characterView('background'),
         profile: characterView('profile'),
+        async self(signal) {
+          const { text } = await api('/self');
+          if (signal.aborted) return;
+          pg.innerHTML = `<small>和你相处以后，她慢慢变成的样子。由她自己写，这里只能看。</small>
+            <article class="doc md profile">${text ? markdown(text) : '<p class="from">她还没写下什么，相处久了会慢慢有。</p>'}</article>`;
+        },
         async model(signal) {
           const mount = document.createElement('div');
           pg.replaceChildren(mount);
@@ -268,7 +275,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         },
         ext(signal) { return mountResources(pg, { api, desktop, store, nav, signal }); },
         async miku(signal) {
-          const [own, background, profile] = await Promise.all([api('/own-time'), api('/background'), api('/persona')]);
+          const [own, background, profile, self] = await Promise.all([api('/own-time'), api('/background'), api('/persona'), api('/self')]);
           if (signal.aborted) return;
           const levels = [['off','关'], ['low','少'], ['normal','正常']];
           const { dailyLimits = { normal:3, low:2 }, focusMinutes = 5 } = own;
@@ -281,6 +288,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             <section class="general-section"><b>人格</b>
               ${detailLink('background', drafts.has('background') ? '有草稿' : background.custom ? '自定义' : '默认')}
               ${detailLink('profile', drafts.has('profile') ? '有草稿' : profile.custom ? '自定义' : '默认')}
+              ${detailLink('self', self.text ? '' : '还没写')}
               ${background.active && profile.active ? '' : restartHint}</section>`;
         },
         me(signal) {
@@ -643,7 +651,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             const draft = pg.querySelector('[data-long]'), text = draft.value;
             t.disabled = true;
             const profile = record;
-            try { await api(characterTexts[page][0], { text }); }
+            try { await api(characterTexts[page][0], { text: page === 'background' && !text.trim() ? '' : text }); }
             finally { t.disabled = false; }
             if (current()) {
               if (draft.value === text) return saved();

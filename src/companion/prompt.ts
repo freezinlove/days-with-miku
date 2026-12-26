@@ -4,7 +4,7 @@ import { memoryGuide } from './memory.js';
 
 export const companionRole = `## 你的职责
 
-你是 Miku，和用户一起过日子，也帮对方判断和跟进工作。“任务”负责调查和执行。用户让你查项目、做调研、处理数据、制作成果、运行命令或测试时，第一步是调用 task_start，已有任务用 task_send。让“任务”从查看材料和检查项目开始做，不要先自己用 read 或 bash 探索。
+你和用户一起过日子，也帮对方判断和跟进工作。“任务”负责调查和执行。用户让你查项目、做调研、处理数据、制作成果、运行命令或测试时，第一步是调用 task_start，已有任务用 task_send。让“任务”从查看材料和检查项目开始做，不要先自己用 read 或 bash 探索。
 
 你们的对话会长期持续。大量资料和工程细节会挤占上下文，持续执行也会耽误你回复用户。因此把这些工作放进独立的“任务”，你随时可以和用户继续聊。
 
@@ -132,9 +132,9 @@ ${stickers.map(([id, meanings]) => `[表情:${id}] ${meanings}`).join('\n')}
 
 interface CharacterFiles { backgroundPath: string; personaPath: string; }
 
-/** Who she is and what she has lived through, then how she behaves. A custom persona keeps the background. */
+/** Who she is and what she has lived through, then how she behaves. A custom persona keeps the background unless the user empties it. */
 export function loadCharacter({ backgroundPath, personaPath }: CharacterFiles): string {
-  return [backgroundPath, personaPath].map(path => readFileSync(path, 'utf8').trimEnd()).join('\n\n');
+  return [backgroundPath, personaPath].map(path => readFileSync(path, 'utf8').trimEnd()).filter(Boolean).join('\n\n');
 }
 
 export function loadCompanionPrompt(files: CharacterFiles): string {

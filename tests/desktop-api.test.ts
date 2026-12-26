@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -237,7 +237,18 @@ test('desktop routes: task steps, message context, notification task ids and the
     assert.equal(loadCompanionPrompt(loadConfig(config.dataDir)).startsWith(background.text.trimEnd() + '\n\n自定义人格\n\n'), true);
     await request(config.dataDir, '/background', { text: '自定义背景' });
     assert.equal(loadCharacter(loadConfig(config.dataDir)), '自定义背景\n\n自定义人格');
+    // Emptied, it drops out and leaves the persona alone at the top.
+    assert.equal((await request<{ text: string; custom: boolean }>(config.dataDir, '/background', { text: '' })).text, '');
+    assert.equal(loadCompanionPrompt(loadConfig(config.dataDir)).startsWith('自定义人格\n\n'), true);
+    await assert.rejects(request(config.dataDir, '/persona', { text: '' }), /必须为非空文本/);
     await request(config.dataDir, '/background', { reset: true });
+    // What she has become is read-only here.
+    assert.deepEqual(await request(config.dataDir, '/self'), { text: '' });
+    mkdirSync(resolve(config.dataDir, 'memory'), { recursive: true });
+    writeFileSync(resolve(config.dataDir, 'memory/self.md'), '现在的我\n');
+    assert.deepEqual(await request(config.dataDir, '/self'), { text: '现在的我' });
+    await assert.rejects(request(config.dataDir, '/self', { text: '改掉' }), /接口不存在/);
+    assert.equal(readFileSync(resolve(config.dataDir, 'memory/self.md'), 'utf8'), '现在的我\n');
     assert.equal(existsSync(resolve(config.dataDir, 'background.md')), false);
   } finally { await app.close(); tmp.cleanup(); }
 });
