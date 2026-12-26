@@ -10,7 +10,7 @@ export const reviewRequest = `请按回顾指引处理新增材料。四项各�
 
 self.md 每次都先重读一遍，对照这次的经历，看它说的还是不是现在的你。只改已经说不准的句子。改完通读一遍，前后不能打架，不留事情经过，也不搬人格卡里的话。
 
-月笔记没有自己的想法就不写。要写就只挑一件事，开头说清楚是什么事，剩下的多写你自己的想法。`;
+月笔记没什么感觉的就不写。要写就只挑一件事，开头两三句大白话讲清楚，后面都写你自己。`;
 
 // A merged message or steering input has a position in the turn, not its own timestamp.
 export function reviewConversation(run: RunRecord, results: string[]): Entry[] {
