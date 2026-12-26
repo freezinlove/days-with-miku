@@ -29,7 +29,7 @@ export function neteaseApi() {
         case 'playlist_detail': return {body:{code:200, playlist:{ id:args.id, name:'喜欢的音乐',
           trackCount:3, trackIds:[{id:5},{id:6},{id:7}],tracks:[] }}};
         case 'song_detail': return {body:{code:200, songs:[5,6,7].map(id => ({
-          id, name:'试听测试 ' + id, ar:[{ name:'测试歌手' }], al:{ picUrl:'https://fixture.music.126.net/cover' },
+          id, name:id === 7 ? '长曲名测试 · 星空下的夏夜与远方的灯火（演奏版）' : '试听测试 ' + id, ar:[{ name:'测试歌手' }], al:{ picUrl:'https://fixture.music.126.net/cover' },
         }))}};
         case 'song_url_v1':
           assert.equal(args.crypto, 'weapi');
@@ -102,13 +102,49 @@ export async function checkNetease(win, capture) {
       return paused.call(this);
     }});
   })()`);
+  async function checkPlayerWidth() {
+    assert.ok(await read(`(() => {
+      const row = document.getElementById('music');
+      const title = row.querySelector('.tt b'), artist = row.querySelector('.tt span');
+      const layout = () => [...row.querySelectorAll('.bar,.ctl button')].map(node => {
+        const r = node.getBoundingClientRect(); return [r.left, r.right, r.width];
+      }).flat().join(',');
+      const before = layout();
+      const original = [title.textContent,artist.textContent,artist.hidden];
+      try {
+        title.textContent='雨'; artist.hidden=true;
+        if (before!==layout() || title.scrollWidth>title.clientWidth) return false;
+        title.textContent='夜晚的路灯与漫长的夏日'.repeat(8);
+        artist.hidden=false; artist.textContent='测试歌手';
+        if (artist.scrollWidth > artist.clientWidth || title.scrollWidth <= title.clientWidth) return false;
+        artist.textContent='歌手 • 特别合作'.repeat(6);
+        return before===layout() && title.clientWidth>0 && title.scrollWidth>title.clientWidth &&
+          getComputedStyle(title).textOverflow==='ellipsis' && artist.scrollWidth>artist.clientWidth;
+      } finally { [title.textContent,artist.textContent,artist.hidden]=original; }
+    })()`), '曲名、歌手长短不能改变播放控件或进度条，溢出显示省略号');
+  }
   await click('[data-open=settings]');
   await until("!!document.querySelector('[data-page=playlists]')");
   await click('[data-page=playlists]');
   await until("!!document.querySelector('[data-login]')");
+  await checkPlayerWidth();
+  await click('[data-login]');
+  await until("!!document.querySelector('.music-qr img')");
+  await click('#ws [data-nav=back]');
+  await until("!document.querySelector('.music-step') && document.activeElement.matches('[data-login]')");
   await click('[data-login]');
   await until("!!document.querySelector('.music-qr img')");
   await wait(450);
+  async function checkPanel() {
+    assert.ok(await read(`(() => {
+      const view = document.querySelector('#ws .set .pg>.music-step');
+      if (!view || document.querySelector('dialog[open]')) return false;
+      const panel = view.parentElement.getBoundingClientRect(), rect = view.getBoundingClientRect();
+      return rect.x >= panel.x && rect.right <= panel.right+1 && rect.y >= panel.y-1 && rect.bottom <= panel.bottom+1 &&
+        view.scrollWidth <= view.clientWidth+1 && document.querySelector('#ws [data-nav=back]').checkVisibility();
+    })()`), '音乐操作应在设置面板中完成');
+  }
+  await checkPanel();
   await capture('netease-login');
   await until("document.querySelectorAll('.cloud-albums label').length===87");
   await click('.cloud-albums input');
@@ -121,6 +157,8 @@ export async function checkNetease(win, capture) {
   await capture('netease-library');
   page.setZoomFactor(1.25);
   await wait(350);
+  await checkPanel();
+  await checkPlayerWidth();
   await capture('netease-zoom');
   assert.ok(await read(`(() => {
     const list = document.querySelector('.cloud-albums');
@@ -169,6 +207,7 @@ export async function checkNetease(win, capture) {
   const warm=await nextLatency();
   console.log('固定 600ms 选曲延迟，未预载 / 已预载（ms）',cold,warm);
   assert.ok(warm<cold, '已预载曲目不再等待解析');
+  await capture('netease-long-title');
   await read('testAudio.currentTime=testAudio.duration-.1');
   await until("mikuCheck.music().index===1 && mikuCheck.music().playing");
   await until("window.signalSeen===true");
@@ -177,13 +216,34 @@ export async function checkNetease(win, capture) {
   await capture('netease-playing');
   win.setContentSize(1800,1013);
   await wait(480);
+  await checkPlayerWidth();
   await capture('netease-wide');
+  for (const active of [false,true]) {
+    const pos = await read(`(() => {
+      const r = document.querySelector('.album-choice[aria-current=${active}]').getBoundingClientRect();
+      return { x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2) };
+    })()`);
+    page.sendInputEvent({type:'mouseMove', ...pos});
+    await until(`!!document.querySelector('.album-choice[aria-current=${active}]:hover')`);
+    await wait(300);
+    assert.ok(await read(`(() => {
+      const selected = document.querySelector('.album-choice[aria-current=true]'), regular = document.querySelector('.album-choice[aria-current=false]');
+      const css = el => getComputedStyle(el);
+      const clear = 'rgba(0, 0, 0, 0)';
+      return [selected,regular].every(b => css(b).backgroundColor===clear) &&
+        css(selected.parentElement).backgroundColor===css(document.querySelector('.set nav [aria-current=page]')).backgroundColor &&
+        css(regular.querySelector('.album-play')).color===css(regular.matches(':hover') ? regular : document.querySelector('[data-add-menu]')).color &&
+        css(regular.parentElement).backgroundColor ${active ? '===' : '!=='} clear;
+    })()`), '歌单整行统一着色，播放控件沿用纸面按钮文字色');
+    await capture(active ? 'netease-current-hover' : 'netease-hover');
+  }
   await click('[data-add-menu]');
   await wait(250);
   await capture('netease-add');
   await click('[data-share]');
-  await until("!!document.querySelector('.music-picker[open]')");
+  await until("!!document.querySelector('.music-picker')");
   await wait(250);
+  await checkPanel();
   await capture('netease-share');
   page.sendInputEvent({type:'keyDown',keyCode:'Escape'});
   page.sendInputEvent({type:'keyUp',keyCode:'Escape'});
@@ -191,10 +251,13 @@ export async function checkNetease(win, capture) {
   await click('[data-add-menu]');
   await click('[data-library]');
   await until("!!document.querySelector('.cloud-albums input:disabled')");
+  await wait(280);
+  await checkPanel();
+  await capture('netease-library-wide');
   await read(`document.querySelector('.music-picker input[type=search]').value='长歌单';
     document.querySelector('.music-picker input[type=search]').dispatchEvent(new Event('input'))`);
   assert.equal(await read("document.querySelectorAll('.cloud-albums label:not([hidden])').length"),1);
-  await click('.music-picker [data-close]');
+  await click('#ws [data-nav=back]');
   await until("!document.querySelector('.music-picker')");
   await click('#ws [data-nav=close]');
   await read('mikuCheck.openCrt()');
@@ -225,8 +288,10 @@ export async function checkNetease(win, capture) {
   await click('[data-page=playlists]');
   await until("!!document.querySelector('[data-logout]')?.checkVisibility()");
   await click('[data-logout]');
-  await until("!!document.querySelector('.settings-confirm[open]')");
-  await click('.settings-confirm [value=discard]');
+  await until("!!document.querySelector('.music-logout')");
+  await wait(200);
+  await checkPanel();
+  await click('[data-confirm-logout]');
   await until("!mikuCheck.music().online && mikuCheck.music().playlists.length===1");
   assert.equal(await read('miku.music.account().then(a=>a.signedIn)'),false);
   console.log('网易云模拟服务通过 · 扫码、歌单、试听跳过、音频信号、刷新与暂停、快速切歌、循环、连播、退出');

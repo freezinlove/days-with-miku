@@ -2,12 +2,13 @@ import { escapeHtml as esc } from './markdown.js';
 import { feedback } from './settings-feedback.js';
 import { icon } from './panel.js';
 
-// One modal at a time. Closing the login window invalidates its QR poll, including
-// requests still in flight. Only the main process has the account credentials.
-export function neteaseSettings(page, api, music, signal, confirmChange) {
+// The settings panel owns the heading and Back/Escape navigation. Each inner
+// view owns its requests; leaving the view also retires any pending QR poll.
+export function neteaseSettings(page, api, music, signal, onStep) {
   const get = selector => page.querySelector(selector);
   const login = get('[data-login]'), logout = get('[data-logout]'), note = get('[data-note]');
-  let dialog, signedIn = false;
+  const home = [...page.children];
+  let view, signedIn = false, scroll = 0, opener, noticeTimer;
 
   async function account() {
     const info = await api.account();
@@ -23,35 +24,47 @@ export function neteaseSettings(page, api, music, signal, confirmChange) {
   signal.addEventListener('abort', music.subscribe(({ expired }) => {
     if (expired) void account().catch(report);
   }), { once:true });
-  signal.addEventListener('abort', () => dialog?.close(), { once:true });
+  signal.addEventListener('abort', () => {
+    clearTimeout(noticeTimer);
+    view?.abort();
+  }, { once:true });
 
-  function modal(type, title, body) {
-    dialog?.close();
-    const box = document.createElement('dialog');
-    dialog = box;
-    box.className = 'settings-confirm music-dialog ' + type;
-    box.setAttribute('aria-labelledby', 'music-dialog-title');
-    box.setAttribute('closedby','any');
-    box.innerHTML = `<header><h3 id="music-dialog-title" ${type === 'music-login' ? 'tabindex="-1" autofocus' : ''}>${title}</h3>
-      <button type="button" class="ib" aria-label="关闭" data-close>${icon('x')}</button></header>${body}`;
-    document.body.append(box);
-    box.querySelector('[data-close]').onclick = () => box.close();
-    box.addEventListener('close', () => {
-      box.remove();
-      if (dialog === box) {
-        dialog = null;
-        if (!signal.aborted) (login.hidden ? get('[data-add-menu]') : login).focus({preventScroll:true});
-      }
-    });
-    box.showModal();
+  function back() {
+    view?.abort();
+    view = undefined;
+    for (const section of home) section.hidden = false;
+    onStep(null);
+    page.scrollTop = scroll;
+    (opener.hidden ? get('[data-add-menu]') : opener).focus({preventScroll:true});
+  }
+  function openStep(type, title, body) {
+    if (!view) {
+      scroll = page.scrollTop;
+      for (const section of home) section.hidden = true;
+    }
+    view?.abort();
+    view = new AbortController();
+    const box = document.createElement('section');
+    box.className = 'music-step ' + type;
+    box.setAttribute('aria-label', title);
+    box.innerHTML = body;
+    page.append(box);
+    page.scrollTop = 0;
+    view.signal.addEventListener('abort', () => box.remove(), {once:true});
+    box.querySelector('[data-cancel]').onclick = back;
+    onStep({title, goBack:back});
+    box.querySelector('input, [data-cancel]')?.focus({preventScroll:true});
     return box;
   }
 
   function scan(share) {
-    const box = modal('music-login', '登录网易云音乐', `
-      <div class="music-qr"></div>
-      <div role="status" data-cloud-note></div>
-      <button class="text-action" data-refresh>${icon('refresh')}刷新二维码</button>`);
+    const box = openStep('music-login', '登录网易云音乐', `
+      <div class="music-scan">
+        <div class="music-qr"></div>
+        <div role="status" data-note data-cloud-note></div>
+        <button class="b2" data-refresh>${icon('refresh')}刷新二维码</button>
+      </div>
+      <footer><button class="b2" data-cancel>取消</button></footer>`);
     const qr = box.querySelector('.music-qr'), note = box.querySelector('[data-cloud-note]');
     const refresh = box.querySelector('[data-refresh]');
     let serial, timer, attempt = 0;
@@ -62,11 +75,11 @@ export function neteaseSettings(page, api, music, signal, confirmChange) {
       serial = undefined;
       qr.replaceChildren();
     }
-    box.addEventListener('close', reset, {once:true});
+    view.signal.addEventListener('abort', reset, {once:true});
     async function start() {
       reset();
       const active = attempt;
-      const stale = () => signal.aborted || !box.open || attempt !== active;
+      const stale = () => signal.aborted || !box.isConnected || attempt !== active;
       refresh.disabled = true;
       qr.innerHTML = '<span class="spin"></span>';
       feedback(note, '正在获取二维码…');
@@ -88,8 +101,7 @@ export function neteaseSettings(page, api, music, signal, confirmChange) {
             if (state === 'ok') {
               await account();
               if (stale()) return;
-              box.close();
-              choose(share);
+              void choose(share);
               return;
             }
             if (state === 'expired') {
@@ -117,11 +129,11 @@ export function neteaseSettings(page, api, music, signal, confirmChange) {
   }
 
   async function choose(share) {
-    const box = modal('music-picker', share ? '粘贴歌单链接' : '选择网易云歌单', `
-      <div class="fld"><input autofocus type="${share ? 'text' : 'search'}" maxlength="2048"
+    const box = openStep('music-picker', share ? '粘贴歌单链接' : '选择网易云歌单', `
+      <div class="fld"><input type="${share ? 'text' : 'search'}" maxlength="2048"
         aria-label="${share ? '歌单链接' : '搜索歌单'}" placeholder="${share ? '网易云歌单链接、分享文本或 ID' : '搜索自建和收藏的歌单'}"></div>
       ${share ? '' : '<div class="cloud-albums"></div>'}
-      <div data-cloud-note role="status"></div>
+      <div data-note data-cloud-note role="status"></div>
       <footer><button class="b2" data-cancel>取消</button><button class="b1" data-add disabled>添加歌单</button></footer>`);
     const search = box.querySelector('input'), list = box.querySelector('.cloud-albums');
     const add = box.querySelector('[data-add]'), message = box.querySelector('[data-cloud-note]');
@@ -131,7 +143,6 @@ export function neteaseSettings(page, api, music, signal, confirmChange) {
       add.disabled = !count;
       add.textContent = !share && count ? `添加 ${count} 个歌单` : '添加歌单';
     };
-    box.querySelector('[data-cancel]').onclick = () => box.close();
     search.oninput = () => {
       if (share) return sync();
       const term = search.value.trim().toLowerCase();
@@ -147,12 +158,13 @@ export function neteaseSettings(page, api, music, signal, confirmChange) {
       feedback(message, '正在读取完整曲目列表…');
       try {
         const count = await api.add(chosen);
-        if (!box.open) return;
-        box.close();
-        feedback(note, count ? `已添加 ${count} 个歌单。` : '这份歌单已在列表里。', 'ok');
-        setTimeout(() => { if (note.classList.contains('ok') && note.textContent.includes('已添加')) feedback(note, ''); }, 3000);
+        if (!box.isConnected) return;
+        back();
+        const summary = count ? `已添加 ${count} 个歌单。` : '这份歌单已在列表里。';
+        feedback(note, summary);
+        noticeTimer = setTimeout(() => { if (note.textContent === summary) feedback(note, ''); }, 3000);
       } catch (error) {
-        if (box.open) feedback(message, error.message, 'bad');
+        if (box.isConnected) feedback(message, error.message, 'bad');
         void account().catch(report);
       } finally {
         add.disabled = search.disabled = false;
@@ -163,7 +175,7 @@ export function neteaseSettings(page, api, music, signal, confirmChange) {
     feedback(message, '正在读取歌单…');
     try {
       const items = await api.library();
-      if (!box.open) return;
+      if (!box.isConnected) return;
       const saved = new Set(music.state().playlists.map(p => p.folder));
       list.innerHTML = items.map(item => {
         const exists = saved.has('netease:' + item.id);
@@ -175,20 +187,36 @@ export function neteaseSettings(page, api, music, signal, confirmChange) {
       list.onchange = sync;
       search.oninput();
     } catch (error) {
-      if (box.open) feedback(message, error.message, 'bad');
+      if (box.isConnected) feedback(message, error.message, 'bad');
       void account().catch(report);
     }
   }
 
-  page.addEventListener('click', async event => {
+  page.addEventListener('click', event => {
     const button = event.target.closest('[data-login],[data-logout],[data-library],[data-share]');
     if (!button || button.disabled) return;
     event.stopPropagation();
     get('#album-add').hidePopover();
+    clearTimeout(noticeTimer);
     feedback(note, '');
+    opener = button.closest('#album-add') ? get('[data-add-menu]') : button;
     if (button === logout) {
-      if (!await confirmChange('退出网易云音乐？','将从本机移除网易云歌单，云端的收藏和歌曲会保留。','退出登录','取消')) return;
-      try { await api.logout(); await account(); login.focus(); } catch (error) { report(error); }
+      const box = openStep('music-logout', '退出网易云音乐', `
+        <div>退出后将从本机移除网易云歌单，云端的收藏和歌曲会保留。</div>
+        <div data-note role="status"></div>
+        <footer><button class="b2" data-cancel>取消</button><button class="b1" data-confirm-logout>退出登录</button></footer>`);
+      const confirm = box.querySelector('[data-confirm-logout]');
+      confirm.onclick = async () => {
+        confirm.disabled = true;
+        try {
+          await api.logout();
+          await account();
+          if (box.isConnected) { back(); login.focus(); }
+        } catch (error) {
+          feedback(box.querySelector('[data-note]'), error.message, 'bad');
+          confirm.disabled = false;
+        }
+      };
       return;
     }
     const share = button.hasAttribute('data-share');

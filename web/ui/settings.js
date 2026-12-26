@@ -110,13 +110,13 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
       }
       function syncNavigation() {
         const owner = section(page);
-        const step = page === 'model' && record?.step;
+        const step = record?.step;
         syncDrafts();
         layout.classList.toggle('compact', compact);
         menu.hidden = compact && !!page;
         pg.hidden = !page;
         up.hidden = !page || (!compact && !details[page] && !step);
-        up.setAttribute('aria-label', step ? '返回模型设置' : details[page] ? '返回' + label(owner) : '返回设置');
+        up.setAttribute('aria-label', step ? (page === 'playlists' ? '返回歌单' : '返回模型设置') : details[page] ? '返回' + label(owner) : '返回设置');
         title.title = title.textContent = step ? step.title : details[page]?.[1] ?? (compact && page ? label(page) : '设置');
         for (const button of menu.children) {
           button.setAttribute('aria-current', button.dataset.page === owner ? 'page' : 'false');
@@ -169,9 +169,9 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         }
       };
       const back = () => {
-        if (page === 'model' && record?.step) {
+        if (record?.step) {
           if (pg.querySelector('form[inert]')) return true;
-          if (editing()) void show('model', true);
+          if (page === 'model' && editing()) void show('model', true);
           else record.step.goBack();
         } else if (details[page]) void show(section(page));
         else if (page && compact) void show('');
@@ -480,14 +480,14 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         playlists(signal) {
           pg.innerHTML = `<section class="general-section music-prefs">
               <div class="setting-row"><span>网易云音乐</span><div class="music-account"><small data-account></small>
-                <button class="text-action" data-login>扫码登录</button><button class="text-action" data-logout hidden>退出登录</button></div></div>
+                <button class="b2" data-login>扫码登录</button><button class="b2" data-logout hidden>退出登录</button></div></div>
               <div class="setting-row"><span>播放模式</span>
                 <div class="seg" role="group" aria-label="播放模式"><button data-playback-mode="order">顺序</button><button data-playback-mode="shuffle">随机</button><button data-playback-mode="repeat">单曲</button></div>
               </div>
             </section>
             <section class="general-section music-shelf">
               <div class="general-line"><b>我的歌单</b>${helpIcon('音乐文件夹说明')}
-                <button class="text-action" data-add-menu popovertarget="album-add">${icon('plus')}添加歌单</button></div>
+                <button class="b2" data-add-menu popovertarget="album-add">${icon('plus')}添加歌单</button></div>
               <div class="menu album-menu" id="album-add" popover>
                 <button data-library>${icon('music-note')}从网易云选择</button>
                 <button data-share>${icon('copy')}粘贴歌单链接</button>
@@ -496,7 +496,11 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               <div data-playlists></div>
               <small data-music-error class="warn" role="status" hidden></small>
               <div data-note role="status"></div></section>`;
-          neteaseSettings(pg, desktop.music, music, signal, confirmChange);
+          const library = record = {};
+          neteaseSettings(pg, desktop.music, music, signal, step => {
+            library.step = step;
+            syncNavigation();
+          });
           for (const button of pg.querySelectorAll('[data-playback-mode]'))
             button.setAttribute('aria-pressed', String(button.dataset.playbackMode === music.state().playbackMode));
           const list = pg.querySelector('[data-playlists]'), help = pg.querySelector('[aria-label="音乐文件夹说明"]');
@@ -512,7 +516,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               const focused = document.activeElement?.closest('[data-album]')?.dataset.album;
               const focusControl = document.activeElement?.matches('[data-select-album]') ? '[data-select-album]' : '[data-album-menu]';
               list.innerHTML = playlists.map((p,i) => `<div class="album" data-album="${esc(p.folder)}">
-                <div class="general-line"><button data-select-album title="${esc(p.source ? p.name : p.folder)}" class="album-choice" aria-current="${p.folder === folder}">
+                <div class="album-row"><button data-select-album title="${esc(p.source ? p.name : p.folder)}" class="album-choice" aria-current="${p.folder === folder}">
                   <span class="album-copy"><span class="album-title">${esc(p.name)}</span>
                     <small>${p.bundled ? '内置' : p.source === 'netease' ? '网易云' : '本地'} · <span data-count>…</span></small>
                   </span><span class="album-play">${p.folder === folder ? icon('check') + '当前' : icon('play') + '播放'}</span>
@@ -549,6 +553,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         }
         if (t.dataset.page) {
           const next = t.dataset.page;
+          if (next === 'playlists' && page === next && record?.step) return back();
           const draft = [...drafts.keys()].find(key => section(key) === next);
           return next !== page && show(draft ?? next);
         }
@@ -595,7 +600,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             else if (t.hasAttribute('data-refresh-album')) {
               note('正在刷新歌单…','');
               await desktop.music.edit('refresh', folder);
-              if (current()) note('歌单已更新。','ok');
+              if (current()) note('歌单已更新。', '');
             }
             else if (t.hasAttribute('data-album-open')) {
               const error = await desktop.shell.open(folder);
@@ -632,7 +637,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               if (!current()) return;
               pg.querySelector('[data-add-menu]').focus();
               note((selected ? '已移除歌单，切回内置歌单。' : '已移除歌单。') +
-                (folder.startsWith('netease:') ? '云端歌单已保留。' : '原文件已保留。'), 'ok');
+                (folder.startsWith('netease:') ? '云端歌单已保留。' : '原文件已保留。'), '');
             }
             return;
           }
