@@ -30,6 +30,25 @@ test(`the active text of ${route} reflects what was loaded at startup even when 
   } finally { await app.close(); tmp.cleanup(); }
 });
 
+test('personaPath shows the configured file read-only and preserves local overrides on edit and reset', async () => {
+  const tmp = temporary(), dir = tmp.dir('state'), path = resolve(tmp.root, 'character.md');
+  const local = resolve(dir, 'persona.md');
+  writeFileSync(local, '之前的档案');
+  writeFileSync(path, '外部档案');
+  writeFileSync(resolve(dir, 'config.json'), JSON.stringify({ personaPath:path }));
+  const app = await startServer(loadConfig(dir), new ControlledFactory());
+  try {
+    assert.deepEqual(await request(dir, '/persona'), { text:'外部档案', custom:false, active:true, externalPath:path });
+    for (const edit of [{ text:'改写' }, { reset:true }])
+      await assert.rejects(request(dir, '/persona', edit), /personaPath/);
+    assert.equal(readFileSync(local, 'utf8'), '之前的档案');
+    assert.equal(readFileSync(path, 'utf8'), '外部档案');
+    writeFileSync(path, '已从外部更新');
+    assert.deepEqual(await request(dir, '/persona'), { text:'已从外部更新', custom:false, active:false, externalPath:path });
+    assert.equal((await request<{custom:boolean}>(dir, '/background', { text:'背景仍可编辑' })).custom, true);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
 test('tool use becomes display steps; only successful write/edit calls list changed files', async () => {
   const call = (id: string, name: string, args: Record<string, unknown>) => ({ type: 'toolCall', id, name, arguments: args });
   const result = (id: string, isError = false, text = 'ok') => ({ role: 'toolResult', toolCallId: id, isError, content: [{ type: 'text', text }] });

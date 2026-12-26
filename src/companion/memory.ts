@@ -1,9 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { journalExcerpt } from './journal.js';
-
-/** Sizes she keeps her two short notes within. She is told the size and trims them herself; nothing is cut off or refused. */
-export const noteLimits = { 'self.md': 1500, 'about-you.md': 1500 };
+import { noteLimits } from '../note-limits.js';
 
 export function noteSize(file: keyof typeof noteLimits, text: string) {
   const size = Array.from(text).length, limit = noteLimits[file];

@@ -20,6 +20,7 @@ export interface ModelConfig {
 export interface AppConfig {
   dataDir: string;
   personaPath: string;
+  externalPersona: boolean;
   defaultPersonaPath: string;
   backgroundPath: string;
   defaultBackgroundPath: string;
@@ -98,6 +99,7 @@ export function loadConfig(dataDir?: string): AppConfig {
   return {
     dataDir,
     // A persona edited in the desktop settings lives with the user's data, not in the installation.
+    externalPersona: !!input.personaPath,
     personaPath: input.personaPath ? resolve(installationDir, input.personaPath)
       : existsSync(resolve(dataDir, 'persona.md')) ? resolve(dataDir, 'persona.md') : resolve(installationDir, 'personas/miku.md'),
     defaultPersonaPath: resolve(installationDir, 'personas/miku.md'),

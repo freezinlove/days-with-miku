@@ -185,7 +185,7 @@ function serve() {
     if (url.hostname !== 'app') return servePreview(requestInfo);
     const [mount, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     if (mount === 'netease') return music.serve(requestInfo, rest);
-    const dir = ['/dist/preview.js', '/dist/model-limits.js'].includes(url.pathname) ? join(root, 'dist') :
+    const dir = ['/dist/preview.js', '/dist/model-limits.js', '/dist/note-limits.js'].includes(url.pathname) ? join(root, 'dist') :
       url.pathname === '/shared/stickers.json' ? join(root, 'shared') :
       mount === 'music' ? music.folder() : Object.hasOwn(base, mount) && base[mount];
     if (!dir) return new Response('not found', { status: 404 });

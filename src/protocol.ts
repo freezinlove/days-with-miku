@@ -142,7 +142,7 @@ export interface DiaryReply { date: string; diary: DiaryAuthor; text: string }
 
 /** GET and POST /about-you: the whole of memory/about-you.md. */
 export interface AboutYou { text: string; }
-export interface AboutYouEdit extends AboutYou { expected: string; }
+export type AboutYouEdit = { expected: string } & ({ text: string; undo?: true } | { forget: number });
 /** Local event times make retries and reconnects idempotent. Never include draft text. */
 export interface TypingState {
   draft: boolean;
