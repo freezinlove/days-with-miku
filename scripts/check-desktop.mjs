@@ -20,7 +20,7 @@ import { checkSettings, prepareSettingsMusic } from './check-desktop-settings.mj
 
 // Drive the menu installed on the real tray without relying on Explorer icon placement.
 let trayMenu, tray;
-if (process.argv.includes('--exit')) {
+if (process.argv.includes('--exit') || process.argv.includes('--pet')) {
   const install = Tray.prototype.setContextMenu;
   Tray.prototype.setContextMenu = function(menu) {
     tray = this;
@@ -188,7 +188,7 @@ app.once('browser-window-created', async (_event, window) => {
       await checkVoices(window, capture);
     } else if (petCheck) {
       stage = 'fufu、按键与来信';
-      await petCheck.checkPet(window, capture, advancePetClock);
+      await petCheck.checkPet(window, capture, advancePetClock, () => trayMenu);
     } else if (process.argv.includes('--room')) {
       stage = '轻触、聊天、画质、静音、托盘和备份';
       const { checkRoom } = await import('./check-desktop-room.mjs');

@@ -29,7 +29,7 @@ export async function preparePet() {
   return ms=>child.send(ms);
 }
 
-export async function checkPet(room,capture,advanceClock) {
+export async function checkPet(room,capture,advanceClock,trayMenu) {
   // The main desktop suite uses 100%, which masks fractional DPI rounding.
   for (const scale of [1.25,1.5,1.75]) {
     const {stdout}=await promisify(execFile)(process.execPath,[
@@ -43,6 +43,15 @@ export async function checkPet(room,capture,advanceClock) {
   });
   const read=js=>room.webContents.executeJavaScript(js);
   const click=s=>read(`document.querySelector('${s}').click()`);
+  const trayClick=id=>trayMenu().getMenuItemById(id).click(undefined,room);
+  function checkTray(enabled,hidden=false) {
+    const items=trayMenu().items.filter(item=>item.type!=='separator');
+    assert.deepEqual(items.map(item=>item.label),[
+      '打开 Days with Miku','失去焦点时静音',enabled?'关闭 fufu':'启用 fufu',
+      ...(enabled?[hidden?'恢复显示 fufu':'本次隐藏 fufu']:[]),'退出',
+    ]);
+    assert(!items.some(item=>item.submenu));
+  }
   const other=()=>BrowserWindow.getAllWindows().find(w=>w!==room && w.webContents.getURL()==='miku://pet/index.html');
   const until=async (predicate,label)=>{
     const end=Date.now()+20000;
@@ -75,10 +84,13 @@ export async function checkPet(room,capture,advanceClock) {
   await click('[data-page=pet]');
   await until(()=>read("!!document.querySelector('[data-pet=petEnabled]')"),'设置');
   assert(await read('miku.pet.settings().then(s=>s.enabled && s.preview)'));
+  checkTray(true);
   await click('[data-pet=petEnabled]');
   await until(()=>read('miku.pet.settings().then(s=>!s.enabled)'),'关闭 fufu');
-  await click('[data-pet=petEnabled]');
+  checkTray(false);
+  trayClick('pet-enabled');
   await until(()=>read("document.querySelector('.pet-sample').style.aspectRatio!==''"),'试用');
+  checkTray(true);
   const previewWidth=()=>read("document.querySelector('.pet-sample').clientWidth");
   const original=await previewWidth();
   await read(`{const el=document.querySelector('[data-pet-scale]');el.focus();el.value=134;el.dispatchEvent(new Event('input'))}`);
@@ -89,6 +101,10 @@ export async function checkPet(room,capture,advanceClock) {
   await until(async()=>await scale()===134,'缩放保存');
   const saved=JSON.parse(readFileSync(join(app.getPath('userData'),'desktop.json'),'utf8'));
   assert.equal(saved.petScale,134);
+  await read('miku.prefs.set({petPosition:{x:25,y:30,width:280,height:291}})');
+  await click('[data-pet-position]');
+  await until(()=>read('miku.prefs.get().then(p=>p.petPosition===null)'),'位置单独重置');
+  assert.equal(await scale(),134);
   await click('[data-pet-reset]');
   await until(async()=>await scale()===100 && await previewWidth()===original,'缩放重置');
   assert.equal(await read('miku.pet.settings().then(s=>s.input)'),false);
@@ -101,8 +117,7 @@ export async function checkPet(room,capture,advanceClock) {
   const together = async () => (await request(process.env.MIKU_HOME,'/activity?year='+new Date().getFullYear())).togetherTotalMs;
   await until(async ()=>(await together())>0, '房间开始计时');
   await until(()=>room.isFocused() && !other(), '聚焦房间后收起 fufu');
-  // Keep the secondary window behind the room. When the room minimizes,
-  // the test application retains foreground rights for the fullscreen check.
+  // Keep foreground ownership in this test process while minimizing the room.
   const away=new BrowserWindow({width:400,height:300,skipTaskbar:true,show:false});
   room.once('closed',()=>{ if (!away.isDestroyed()) away.destroy(); });
   try {
@@ -113,6 +128,8 @@ export async function checkPet(room,capture,advanceClock) {
     assert(room.isVisible() && !room.isMinimized() && away.isFocused());
     room.focus();
     await until(()=>!other(),'聚焦收起');
+    away.focus();
+    await until(()=>away.isFocused(),'最小化前切到辅助窗口');
   } catch(error) { away.destroy(); throw error; }
   room.minimize();
   const mini=await next();
@@ -162,7 +179,7 @@ export async function checkPet(room,capture,advanceClock) {
   const full=new BrowserWindow({...screen.getDisplayMatching(mini.getBounds()).bounds, frame:false, show:false,
     backgroundColor:'#233841',skipTaskbar:true});
   try {
-    await full.loadURL('data:text/html,<body style="background:%23233841;color:white">fufu fullscreen check</body>');
+    await full.loadURL('data:text/html,<title>fufu fullscreen check</title><body style="background:%23233841;color:white">fufu fullscreen check</body>');
     full.show();
     full.setFullScreen(true);
     await until(()=>full.isFullScreen(),'进入全屏');
@@ -212,6 +229,50 @@ print(int(user.GetForegroundWindow()==full),int(order==[pet,full]))
     await until(()=>!other(),'休眠时收起 fufu');
     powerMonitor.emit('resume');
     await checkAbove(await next());
+    // Keep the room open, return to it to change mute, then switch back to fullscreen.
+    const prefsPath=join(app.getPath('userData'),'desktop.json');
+    const beforeHide=readFileSync(prefsPath,'utf8');
+    trayClick('pet-hidden');
+    await until(()=>!other(),'全屏时从托盘隐藏');
+    checkTray(true,true);
+    assert.equal(readFileSync(prefsPath,'utf8'),beforeHide,'本次隐藏不写入偏好');
+    room.restore();
+    room.focus();
+    await until(()=>room.isFocused(),'返回房间');
+    await click('[data-open=settings]');
+    await click('[data-page=general]');
+    await until(()=>read("!!document.querySelector('[data-mute-away]')"),'静音开关');
+    await click('[data-mute-away]');
+    await until(()=>trayMenu().getMenuItemById('mute-away').checked,'设置同步托盘');
+    await click('[data-page=pet]');
+    await until(()=>read("document.querySelector('[data-pet-hint]')?.textContent.includes('本次已隐藏')"),'设置同步临时隐藏');
+    await click('#ws [data-nav=close]');
+    full.focus();
+    await until(foreground,'重新切至全屏');
+    await delay(500);
+    assert(!other(),'改静音再切回全屏不应重现');
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    powerMonitor.emit('suspend');
+    powerMonitor.emit('resume');
+    room.minimize();
+    await delay(500);
+    assert(!other(),'锁屏、休眠、最小化不应取消隐藏');
+    checkTray(true,true);
+    trayClick('pet-hidden');
+    checkTray(true);
+    assert(trayMenu().getMenuItemById('mute-away').checked);
+    await checkAbove(await next());
+    trayClick('mute-away');
+    trayClick('pet-hidden');
+    await until(()=>!other(),'关闭前再次隐藏');
+    trayClick('pet-enabled');
+    checkTray(false);
+    assert.equal(JSON.parse(readFileSync(prefsPath,'utf8')).petEnabled,false);
+    trayClick('pet-enabled');
+    checkTray(true);
+    await next();
+    console.log('托盘一级菜单、临时隐藏、切换失焦静音、全屏恢复及重新启用通过');
     console.log('全屏前后出现均置顶、保持前台焦点和键鼠动画通过');
   } finally { full.destroy(); away.focus(); }
   await until(()=>other()?.isVisible(),'退出全屏');

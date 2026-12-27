@@ -337,14 +337,17 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           const pet=await desktop.pet.settings();
           if (signal.aborted) return;
           pg.innerHTML = `<section class="general-section"><b>显示</b>
-            <label class="sw"><div><b>启用 fufu</b><span>切出房间时出现，全屏时也保持置顶。</span></div>
+            <label class="sw"><div><b>启用 fufu</b><span data-pet-hint></span></div>
               <input type="checkbox" role="switch" class="toggle" data-pet="petEnabled"></label>
             <div data-note role="status"></div></section>
             <div class="pet-options" hidden>
-              <section class="general-section"><b>大小与预览</b>
+              <section class="general-section">
+                <div class="general-line"><b>大小与预览</b>
+                  <button type="button" class="text-action" data-pet-position>重置位置</button>
+                </div>
                 <div class="general-line pet-size">
                   <label class="rng"><span>大小</span><input type="range" min="50" max="200" step="1" data-pet-scale><span></span></label>
-                  <button type="button" class="text-action" data-pet-reset>重置</button>
+                  <button type="button" class="text-action" data-pet-reset>重置大小</button>
                 </div>
                 <div class="pet-stage"><canvas class="pet-sample" tabindex="0" aria-label="试用 fufu，点击后按键或移动鼠标"></canvas></div>
                 <small>摸摸 fufu，或点一下预览再按键。</small>
@@ -374,6 +377,9 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           function refresh(next) {
             if (signal.aborted) return;
             current=next;
+            pg.querySelector('[data-pet-hint]').textContent=next.hidden
+              ? '本次已隐藏。右键系统托盘中的应用图标可恢复显示。'
+              : '切出房间时出现，全屏时也保持置顶。';
             previewSize(next.scale);
             for (const control of controls) control.checked=next[fields[control.dataset.pet]];
             group.hidden=!next.enabled;
@@ -396,6 +402,10 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           scale.oninput=()=>previewSize(scale.valueAsNumber);
           scale.onchange=()=>set('petScale',scale.valueAsNumber);
           reset.onclick=()=>{previewSize(100);set('petScale',100);};
+          pg.querySelector('[data-pet-position]').onclick=async()=>{
+            if (await set('petPosition',null) && !signal.aborted)
+              feedback(pg.querySelector('[data-note]'),'已恢复默认位置。');
+          };
           refresh(pet);
           const unsubscribePet=desktop.pet.onSettings(refresh);
           signal.addEventListener('abort',()=>{unsubscribePet();dispose?.();},{once:true});
