@@ -13,7 +13,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-x64-286b69" alt="支持 Windows x64">
-  <a href="https://github.com/freezinlove/days-with-miku/releases/latest"><img src="https://img.shields.io/github/v/release/freezinlove/days-with-miku?label=Release&color=286b69" alt="最新版本"></a>
+  <a href="https://github.com/freezinlove/days-with-miku/releases/latest"><img src="docs/images/release.svg" alt="最新版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/Code-PolyForm%20Noncommercial%201.0.0-286b69" alt="代码许可 PolyForm Noncommercial 1.0.0"></a>
   <a href="https://creativecommons.org/licenses/by-nc/4.0/"><img src="https://img.shields.io/badge/Assets-CC%20BY--NC%204.0-286b69" alt="素材许可 CC BY-NC 4.0"></a>
 </p>

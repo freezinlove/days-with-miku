@@ -15,6 +15,14 @@ import { releaseUpdates } from '../desktop/updates.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
 import { packageInputs } from '../scripts/release-source.mjs';
 
+test('README links the local version badge to the latest GitHub release', () => {
+  const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+  const badge = readFileSync('docs/images/release.svg', 'utf8');
+  assert.ok(badge.includes(`>v${version}</text>`), '运行 npm run version 同步 README 徽章');
+  const readme = readFileSync('README.md', 'utf8');
+  assert.match(readme, /<a href="https:\/\/github\.com\/freezinlove\/days-with-miku\/releases\/latest">\s*<img src="docs\/images\/release\.svg"[^>]*>\s*<\/a>/);
+});
+
 test('preview resolves only imported modules while release rejects missing, untracked and mismatched inputs',t=>{
   const tmp=temporary();
   t.after(tmp.cleanup);
