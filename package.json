@@ -41,7 +41,7 @@
     "@highlightjs/cdn-assets": "11.11.1",
     "@napi-rs/canvas": "1.2.1",
     "@silvia-odwyer/photon-node": "0.3.4",
-    "@videojs/cdn": "10.7.1",
+    "@videojs/cdn": "10.10.0",
     "croner": "11.1.0",
     "diff": "8.0.4",
     "electron-updater": "6.8.11",
