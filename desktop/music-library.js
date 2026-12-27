@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, safeStorage, session } from 'electron';
-import { streamMedia } from './music-stream.js';
+import { qqStream, streamMedia } from './music-stream.js';
 import { randomUUID } from 'node:crypto';
 import { musicDirectory, musicTags, playlists } from './music-folder.js';
 import { qqLibrary } from './music-qq.js';
@@ -13,11 +13,15 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   let playable, activeFiles = [], tags;
   const adding = new Map(), media = new Map();
   const streams = [null, null];
+  function clearStreams() {
+    for (const ticket of streams) ticket?.controller.abort();
+    streams.fill(null);
+  }
   // Only log bounded categories, never upstream messages, URLs or identifiers.
   const reported = new Map();
   function report(source,stage,reason,status) {
     if (reason === 'changed') return;
-    const code = ['invalid','expired','limited','network','unavailable','trial','paid'].includes(reason) ? reason : 'unknown';
+    const code = ['invalid','expired','limited','network','unavailable','trial','paid','timeout','denied'].includes(reason) ? reason : 'unknown';
     const message = [source,stage,code,Number.isInteger(status) ? status : '-'].join(' ');
     const key = source + stage;
     const last = reported.get(key);
@@ -37,7 +41,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
         adding.get(source)?.controller.abort();
         const p = prefs();
         if (p.onlinePlaylist?.startsWith(source+':') || (!p.onlinePlaylist && p.track?.startsWith(source+'-song:'))) {
-          streams.fill(null);
+          clearStreams();
           try { savePrefs({ onlinePlaylist:'', track:'' }); }
           catch { console.warn('无法清除上一次的歌单选择。'); }
         }
@@ -103,7 +107,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       savePrefs({ onlinePlaylist:'', musicFolder:key === bundled ? '' : key });
       local.select(key);
     }
-    streams.fill(null);
+    clearStreams();
   }
   handle('music:edit', async (_event, action, folder, name) => {
     const items = localAlbums();
@@ -165,8 +169,8 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   handle('music:prepare', async (_, folder, file, slot) => {
     const source = onlineSource(folder), cloud = clouds.get(source);
     if (!cloud || folder !== current() || ![0,1].includes(slot)) return { error:'changed' };
-    const previous = streams[slot];
-    const ticket = streams[slot] = { token:randomUUID(), folder, source, file };
+    streams[slot]?.controller.abort();
+    const ticket = streams[slot] = { token:randomUUID(), folder, source, file, controller:new AbortController() };
     try {
       const result = await cloud.media(folder, file, 'audio');
       if (streams[slot] !== ticket || folder !== current()) return { error:'changed' };
@@ -174,11 +178,8 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
         report(source,'prepare',result.error);
         return result;
       }
-      // On the player's existing retry, use a different approved CDN for
-      // this track when the previous transfer failed. Never reuse old URLs.
-      const failedHost = previous?.problem === 'network' && previous.folder === folder && previous.file === file &&
-        URL.parse(previous.url)?.hostname;
-      ticket.url = result.backup && failedHost === URL.parse(result.url)?.hostname ? result.backup : result.url;
+      ticket.url = result.url;
+      ticket.backup = result.backup;
       return { src:'/'+source+'/audio/' + ticket.token };
     } catch (error) {
       if (streams[slot] !== ticket || folder !== current()) return {error:'changed'};
@@ -192,7 +193,9 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   // invalid bytes. Only an actual successful transfer can imply a bad track.
   handle('music:problem', (_, src) => {
     const ticket = streams.find(s => s && src === '/'+s.source+'/audio/' + s.token);
-    return ticket ? ticket.problem || 'network' : 'changed';
+    if (!ticket) return 'changed';
+    if (ticket.source === 'qq' && ticket.problem === 'network') return 'transfer';
+    return ticket.problem || 'network';
   });
 
   async function serve(request, source, [kind, id]) {
@@ -209,17 +212,23 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       if (!media.has(source)) media.set(source, session.fromPartition('miku-'+source+'-media'));
       const mediaSession = media.get(source);
       let status;
-      const response = await streamMedia(raw, request, kind, async (url, options) => {
+      const fetchMedia = async (url, options) => {
+        status = undefined;
         const result = await musicRequest(mediaSession,url,options);
         status = result.status;
         return result;
-      },source);
+      };
+      const response = ticket && source === 'qq'
+        ? await qqStream(ticket, request, fetchMedia)
+        : await streamMedia(raw, request, kind, fetchMedia,source);
       if (ticket) ticket.problem = response.ok || response.status === 404 ? 'unavailable' :
-        response.status === 429 ? 'limited' : 'network';
-      if (ticket && !response.ok && !request.signal.aborted) report(source,'stream',ticket.problem,status);
+        response.status === 429 ? 'limited' : response.status === 415 ? 'invalid' :
+        response.status === 403 ? 'denied' : response.status === 504 ? 'timeout' : 'network';
+      if (ticket && !response.ok && !request.signal.aborted && !ticket.controller.signal.aborted)
+        report(source,'stream',ticket.problem,status);
       return response;
     } catch {
-      if (ticket && !request.signal.aborted) {
+      if (ticket && !request.signal.aborted && !ticket.controller.signal.aborted) {
         ticket.problem = 'network';
         report(source,'stream',ticket.problem);
       }
@@ -229,6 +238,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   return { folder:() => playable || localFolder(), serve,
     recover:() => { if (!onlineSource(current())) local.recover(); },
     stop() {
+      clearStreams();
       for (const job of adding.values()) job.controller.abort();
       local.stop();
       for (const cloud of clouds.values()) cloud.stop();

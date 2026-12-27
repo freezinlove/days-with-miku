@@ -125,6 +125,11 @@ export async function checkNetease(win, capture) {
     return new Response(audio.subarray(start),{ status:range ? 206 : 200, headers });
   });
   const qqTransfers = [];
+  // Synthetic silent MPEG-1 Layer III frames. Match the mislabelled
+  // range response from QQ without contacting a real media host.
+  const silent = Buffer.alloc(417 * 620);
+  for (let i = 0; i < silent.length; i += 417) silent.set([0xff,0xfb,0x90,0],i);
+  let authorizations = 0, qqOffline = false;
   let qqSongs = [5,6,7], qqCatalogRequests = 0, holdCatalog, failCatalog = false, holdDetail, partial = false;
   session.fromPartition('miku-qq-api').protocol.handle('https',async req=>{
     const path = new URL(req.url).pathname;
@@ -138,6 +143,7 @@ export async function checkNetease(win, capture) {
     }
     if (path.endsWith('fcg_get_profile_order_asset.fcg')) return Response.json({code:0,data:{cdlist:[{dissid:22,dissname:'QQ 收藏',songnum:3}]}});
     const {method,param}=(await req.json()).req_0;
+    if (method === 'CgiGetVkey' && param.songmid[0] === 'Key6') authorizations++;
     if (method==='CgiGetDiss' && holdDetail) await holdDetail.promise;
     if (method==='CgiGetDiss' && partial) return Response.json({code:0,req_0:{code:0,data:{songlist:[]}}});
     const songs = param.dirid===201 ? [5] : qqSongs;
@@ -151,7 +157,16 @@ export async function checkNetease(win, capture) {
     assert.equal(req.headers.get('cookie'),null);
     assert.match(new URL(req.url).pathname,/^\/M500File[67]\.mp3$/);
     qqTransfers.push(new URL(req.url).hostname);
-    if (qqTransfers.length === 1) return new Response(null,{status:503});
+    if (qqOffline) return new Response(null,{status:503});
+    if (qqTransfers.length === 1) return new Response(null,{status:401});
+    if (new URL(req.url).pathname === '/M500File6.mp3') {
+      const start = Number(/^bytes=(\d+)-/.exec(req.headers.get('range'))?.[1] || 0);
+      return new Response(silent.subarray(start),{status:206,headers:{
+        'Content-Type':'application/x-www-form-urlencoded',
+        'Content-Range':'bytes '+start+'-'+(silent.length-1)+'/'+silent.length,
+        'Content-Length':String(silent.length-start),'Accept-Ranges':'bytes',
+      }});
+    }
     return new Response(audio,{headers:{'content-type':'audio/wav'}});
   });
   page.setAudioMuted(true);
@@ -560,6 +575,10 @@ export async function checkNetease(win, capture) {
   await until("mikuCheck.music().index===1 && mikuCheck.music().tracks[0].reason==='不可用'");
   assert.ok(await read("testAudio.src.includes('/qq/audio/') && mikuCheck.music().tracks[1].artist==='QQ 歌手'"));
   assert.deepEqual(qqTransfers.slice(0,2),['aqqmusic.tc.qq.com','test.stream.qqmusic.qq.com']);
+  assert.equal(authorizations,1);
+  const sought=await read("fetch(testAudio.src,{headers:{Range:'bytes=417-'}}).then(async r=>[r.status,r.headers.get('content-type'),(await r.arrayBuffer()).byteLength])");
+  assert.deepEqual(sought,[206,'audio/mpeg',silent.length-417]);
+  console.log('QQ 音乐通过 · 单次授权、主线路 401 自动切换、误标 MP3 实际起播及非零分段续读');
   const originalSrc = await read('testAudio.src');
   holdDetail = Promise.withResolvers();
   qqSongs = [5,6,7,8];
@@ -617,6 +636,18 @@ export async function checkNetease(win, capture) {
   await click('[data-id-source=qq]');
   await click('.music-picker [data-add]');
   await until("mikuCheck.music().playlists.some(p=>p.folder==='qq:123')");
+  // Both approved endpoints fail. Stop the spinner, don't request another
+  // authorization in a loop, and recover only after an explicit retry.
+  qqOffline = true;
+  const before = qqTransfers.length;
+  await click('[data-album="qq:123"] [data-select-album]');
+  await until("mikuCheck.music().folder==='qq:123' && mikuCheck.music().playbackError==='QQ 音乐连接失败，点击重试'");
+  await wait(480);
+  assert.equal(qqTransfers.length,before+2);
+  assert.ok(await read("!mikuCheck.music().pending && !document.querySelector('#music.connecting')"));
+  qqOffline = false;
+  await click('[data-m=pp]');
+  await until("mikuCheck.music().playing && testAudio.currentTime>.15");
   await click('[data-add-menu]'); await click('[data-library=qq]');
   await until("!!document.querySelector('.cloud-albums input[value=liked]')");
   await click('.cloud-albums input[value=liked]'); await click('.music-picker [data-add]');
