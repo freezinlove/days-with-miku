@@ -454,6 +454,8 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 .album-choice{flex:1;min-width:0;gap:var(--space-3);padding-block:var(--space-3);border-radius:var(--radius-control);font-size:var(--text-body);color:var(--paper-ink);white-space:nowrap}
 .album-copy{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-width:0;text-align:left;gap:var(--space-1)}
 .album-copy small,.music-account small{font-size:var(--text-label);color:var(--paper-mid);font-variant-numeric:tabular-nums}
+.album-sync{display:inline-flex;vertical-align:middle;margin-inline-start:var(--space-2)}
+.album-sync[data-state=failed]{color:var(--amber-ink)}
 .album-play{font-size:var(--text-label);color:var(--control-color)}
 .album-choice:is(:hover,:focus-visible,[aria-current=true]) .album-play{color:var(--control-strong)}
 .album-choice[aria-current=true] .album-title{font-weight:var(--weight-medium)}
@@ -511,7 +513,7 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 }
 @media(prefers-reduced-motion:no-preference){
   .music-step{animation:music-open var(--duration-quick) var(--ease-out)}
-  .set :is(.cloud-search,.album-actions) .ib[aria-busy=true] .i{animation:sp 1s linear infinite}
+  .set :is(.cloud-search,.album-actions) .ib[aria-busy=true] .i,.album-sync[data-state=loading] .i{animation:sp 1s linear infinite}
   .album-placeholder i{animation:album-pulse 1.4s ease-in-out infinite}
   .album-placeholder i:nth-child(2){animation-delay:.12s}
   .album-placeholder i:nth-child(3){animation-delay:.24s}

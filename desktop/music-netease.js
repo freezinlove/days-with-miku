@@ -128,7 +128,7 @@ export function neteaseLibrary(options) {
   }
   return cloudLibrary(options, {
     source:'netease', title:'网易云音乐', begin, library, audio, stop:api.stop,
-    playlistId:(text,signal)=>playlistId(text,fetch,signal),
+    playlistId:(text,signal)=>playlistId(text,options.request,signal),
     album:(owner,id,check)=>readAlbum(id,session(owner,check)),
   });
 }

@@ -4,7 +4,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Tray, Notificatio
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { appendFileSync, constants, closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
+import { access, appendFile, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -519,10 +519,15 @@ async function open() {
 app.whenReady().then(async () => {
   config = await startupConfig();
   if (!config) return app.quit();
-  music = await desktopMusic({ handle, prefs, savePrefs, bundled:join(root, 'music'), notify(account) {
-    if (mainWindow && !mainWindow.isDestroyed())
-      mainWindow.webContents.send(account ? 'music:account-changed' : 'music:changed', account);
-  } });
+  music = await desktopMusic({ handle, prefs, savePrefs, bundled:join(root, 'music'),
+    logFailure(message) {
+      void appendFile(join(config.dataDir,'server.log'), `[music] ${new Date().toISOString()} ${message}\n`).catch(() => {});
+    },
+    notify(account) {
+      if (mainWindow && !mainWindow.isDestroyed())
+        mainWindow.webContents.send(account ? 'music:account-changed' : 'music:changed', account);
+    },
+  });
   serve();
   if (app.isPackaged && process.platform === 'win32') {
     app.setAppUserModelId('freezinlove.DaysWithMiku');

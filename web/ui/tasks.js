@@ -423,6 +423,22 @@ export function localFilePanel({desktop,chat,onPlayback}) {
     const current = el.querySelector('.file-tab[data-current=true]');
     current?.scrollIntoView({block:'nearest',inline:'nearest'});
     const strip = el.querySelector('.gallery-strip');
+    async function thumbnail(button,item,refresh) {
+      // The desktop cache checks size and mtime. Only revalidate the active
+      // photo; a previous read can finish after a newer filesystem event.
+      if (refresh || !item.info) item.info = desktop.files.info(item.file).catch(() => ({}));
+      const request = item.info;
+      const {thumbnail} = await request;
+      if (!button.isConnected || request !== item.info) return;
+      if (!thumbnail) {
+        button.innerHTML = icon('image');
+        delete item.info;
+        return;
+      }
+      const img = new Image();
+      img.alt = ''; img.src = thumbnail;
+      button.replaceChildren(img);
+    }
     let resize;
     if (strip) {
       strip.scrollLeft = params.stripLeft || 0;
@@ -436,17 +452,11 @@ export function localFilePanel({desktop,chat,onPlayback}) {
         event.preventDefault();
         strip.scrollLeft += event.deltaY;
       };
-      strip.querySelectorAll('[data-photo]').forEach(async (button,i) => {
-        const item = photos[i];
-        const {thumbnail} = await (item.info ??= desktop.files.info(item.file).catch(() => ({})));
-        if (!thumbnail || !button.isConnected) return;
-        const img = new Image();
-        img.alt = ''; img.src = thumbnail;
-        button.replaceChildren(img);
-      });
+      strip.querySelectorAll('[data-photo]').forEach((button,i) => void thumbnail(button,photos[i],i === index));
     }
     const close = showResult(holder,{file,desktop,onPlayback,pagePosition:tab.position,scrollTop:tab.scrollTop,
       renderMarkdown: text => documentMarkdown(text, file),
+      onImageChange:strip && (() => thumbnail(strip.querySelector('[aria-current=true]'),tab,true)),
       onMissing(value) {
         tab.missing = value;
         if (current) current.dataset.missing = String(value);

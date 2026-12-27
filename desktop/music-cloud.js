@@ -10,7 +10,7 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
   const authPath = join(directory, source + '-session.bin');
   const prefix = source + ':';
   let account, cache, challenge, profileOwner, loginSerial = 0, limitedUntil = 0;
-  const refreshing = new Map();
+  const refreshing = new Map(), refreshFailures = new Map();
   try {
     const saved = JSON.parse((await safeStorage.decryptStringAsync(await readFile(authPath))).result);
     if (validAccount(source, saved?.uid)) {
@@ -28,6 +28,7 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
   }
   function publish(switched) {
     refreshing.clear();
+    refreshFailures.clear();
     limitedUntil = 0;
     profileOwner = undefined;
     accountChanged(accountInfo(), switched);
@@ -164,6 +165,7 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
   const find = key => typeof key === 'string' && key.startsWith(prefix) && cache?.find(key.slice(prefix.length));
   const summaries = () => (cache?.albums() ?? []).map(a => ({
     source, folder:prefix + a.id, name:a.alias || a.name, count:a.count,
+    refreshState:refreshing.has(prefix + a.id) ? 'loading' : refreshFailures.has(prefix + a.id) ? 'failed' : undefined,
   }));
   async function add(selection, signal) {
     const owner = account;
@@ -188,12 +190,23 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
     if (!old) throw Error('歌单已移除。');
     if (!refreshing.has(key)) {
       const owner = account;
-      const job = request(owner, check => provider.album(owner, old.id, check)).then(next => commit(async () => {
+      const job = request(owner, check => {
+        if (now() < limitedUntil) throw Error(title + '暂时限制了请求，请稍后重试。');
+        return provider.album(owner, old.id, check);
+      }).then(next => commit(async () => {
         if (owner !== account || !find(key) || refreshing.get(key) !== job) return;
         await cache.refresh(next);
+        refreshFailures.delete(key);
+      })).catch(error => {
+        if (refreshing.get(key) === job) refreshFailures.set(key,now());
+        throw error;
+      }).finally(() => {
+        if (refreshing.get(key) !== job) return;
+        refreshing.delete(key);
         changed();
-      })).finally(() => { if (refreshing.get(key) === job) refreshing.delete(key); });
+      });
       refreshing.set(key, job);
+      changed();
     }
     return refreshing.get(key);
   }
@@ -202,18 +215,25 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
   async function refreshSaved(items) {
     const owner = account;
     const catalog = items && new Map(items.map(item => [item.id,item]));
-    let failed = 0;
+    let failed = 0, skipped = false;
     for (const entry of cache?.albums() ?? []) {
       const key = prefix + entry.id;
-      if (account !== owner || !owner?.cookie || now() < limitedUntil) { failed++; continue; }
+      if (account !== owner || !owner?.cookie) { failed++; continue; }
       if (!find(key)) continue;
       if (catalog) {
         const item = catalog.get(entry.id);
-        if (!item || (item.count === entry.count && item.name === entry.name)) continue;
+        if (!item || (!refreshFailures.has(key) && item.count === entry.count && item.name === entry.name)) continue;
+      }
+      if (now() < limitedUntil && !refreshing.has(key)) {
+        refreshFailures.set(key,now());
+        skipped = true;
+        failed++;
+        continue;
       }
       try { await refresh(key); }
       catch { failed++; }
     }
+    if (skipped && account === owner) changed();
     return failed;
   }
   function edit(key, alias) {
@@ -221,7 +241,10 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
     return commit(async () => {
       if (!entry || library !== cache) throw Error('歌单已变化，请重试。');
       await library.edit(entry.id, alias);
-      if (!alias) refreshing.delete(key);
+      if (!alias) {
+        refreshing.delete(key);
+        refreshFailures.delete(key);
+      }
       changed();
     });
   }
@@ -230,7 +253,11 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
     if (!album) return;
     const rows = await library.tracks(album.id);
     if (cache !== library || !find(key)) return;
-    if (account?.cookie && (!rows || !album.updated || now() - album.updated > 1800000))
+    // A failure notification also reloads the current list. Don't turn that
+    // notification into an immediate retry loop. Manual retries stay available.
+    const failure = refreshFailures.get(key);
+    if (account?.cookie && now() >= limitedUntil && (failure == null || now() - failure >= 60000) &&
+        (!rows || !album.updated || now() - album.updated > 1800000))
       void refresh(key).catch(() => {});
     return { folder:key, updated:album.updated, tracks:rows?.map(({ file, title, artist, blocked, cover }) =>
       ({ file, title, artist, blocked, cover:!!cover })), expired:!account?.cookie, unavailable:!rows, source };
