@@ -47,7 +47,7 @@ async function pin(url:URL,signal:AbortSignal,verified?:string) {
   if (address) return 'MAP '+url.hostname+' '+(isIP(address)===6 ? '['+address+']' : address);
 }
 
-export async function renderPage(url:URL, proxy?:string, verified?:string, signal?:AbortSignal, visual?:Visual):Promise<Rendered> {
+export async function renderPage(url:URL, proxy?:string, verified?:string, signal?:AbortSignal, visual?:Visual, routeFor=network.route):Promise<Rendered> {
   signal?.throwIfAborted();
   if (!webTarget(url.href)) return {error:'blocked'};
   const stop = AbortSignal.timeout(20000);
@@ -58,7 +58,7 @@ export async function renderPage(url:URL, proxy?:string, verified?:string, signa
   if (visual?.view==='screenshot') await Promise.all((visual.assets??[]).slice(0,12).map(async origin=>{
     const asset = webTarget(origin);
     if (!asset || asset.origin===url.origin) return;
-    const route = await network.route(asset,active);
+    const route = await routeFor(asset,active);
     if (route.kind==='unknown' || (route.kind==='proxy'?route.url:undefined)!==proxy) return;
     const rule = await pin(asset,active).catch(()=>undefined);
     if (rule) { rules.push(rule); origins.push(asset.origin); }

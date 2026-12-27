@@ -19,17 +19,22 @@ export async function webViews(request:ViewRequest,row:Page,url:URL,proxy:string
   if (row.mimeType && !/^(text\/html|application\/xhtml\+xml)\b/i.test(row.mimeType)) return fail('此链接不是 HTML 网页。');
   const issue=htmlIssue(row.content);
   if (issue==='需要登录' || issue==='站点验证页') return fail(issue);
-  const {pictures,assets,hasBodyImage}=pagePictures(row.content,url.href);
+  const {pictures,assets}=pagePictures(row.content,url.href);
   const view=request.view==='screenshot'?'screenshot':'images';
-  const dynamic = issue==='脚本跳转页' || (/<script\b/i.test(row.content) && (!hasBodyImage || !pictures.length));
+  // A static cover does not mean the script-driven gallery is complete.
+  const dynamic = issue==='脚本跳转页' || /<script\b/i.test(row.content);
   if (view==='screenshot' || dynamic) {
-    const doc=await render(url,proxy,address,signal,{view,assets,region:request.region});
+    const doc=await render(url,proxy,address,signal,{view,assets,region:request.region}).catch(error=>{
+      signal?.throwIfAborted();
+      if (view==='images' && pictures.length) return {error:'unavailable',status:undefined} as const;
+      throw error;
+    });
     signal?.throwIfAborted();
     if ('error' in doc) {
       if (doc.error==='blocked') return fail('地址检查拦截');
       if (doc.error==='challenge') return fail('站点验证页');
       if (doc.error==='login') return fail('需要登录');
-      if (doc.error!=='empty') return fail(doc.status?'HTTP '+doc.status:webProblem(doc.error));
+      if (doc.error!=='empty' && (view==='screenshot' || !pictures.length)) return fail(doc.status?'HTTP '+doc.status:webProblem(doc.error));
       if (view==='screenshot') return fail('网页未显示可用内容。');
     } else if (view==='screenshot') {
       if (!doc.screenshot) return fail('网页截图失败。');

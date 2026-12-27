@@ -11,10 +11,10 @@ import electron from 'electron';
 import { sites, contentIssue } from './web-check-sites.mjs';
 import { webProblem } from '../src/harness/web-problem.ts';
 import { htmlIssue } from '../src/harness/web-page.ts';
-import { createRouteLookup } from '../src/harness/web-route.ts';
+import { createRouteLookup, routePolicy } from '../src/harness/web-route.ts';
 
 const url = host => 'https://' + host + '/';
-const route = createRouteLookup();
+const route = routePolicy({},createRouteLookup()).route;
 const run = promisify(execFile);
 const output = resolve(import.meta.dirname, '../.build-cache/web-network');
 
@@ -78,11 +78,12 @@ async function chromium(home) {
   }
 }
 
-async function webTools(home) {
+async function webTools(home,original=false) {
   process.env.HOME = process.env.PI_CODING_AGENT_DIR = process.env.PI_WEB_ACCESS_CACHE_ROOT = home;
-  const { webAccessExtension } = await import('../src/harness/native.ts');
+  const { webAccessExtension, originalWebPlugin } = await import('../src/harness/native.ts');
+  const factory=original ? await originalWebPlugin() : webAccessExtension.factory;
   const entries = [], tools = new Map();
-  await webAccessExtension.factory({
+  await factory({
     registerTool(tool) { tools.set(tool.name,tool); },
     registerCommand() {}, registerShortcut() {}, on() { return ()=>{}; },
     getAllTools:()=>[...tools.values()], getActiveTools:()=>[...tools.keys()], setActiveTools() {},
@@ -116,12 +117,11 @@ async function fetchPages(call,group,options = {}) {
   return {result,ms,pages};
 }
 
-// The explicit proxy argument delegates directly to the original plug-in.
-// Keep the system's choice, including DIRECT. Never fall back on unknown.
-async function baseline(call,site,proxyEnv) {
+// Only this isolated diagnostic calls the unwrapped original with the resolved route.
+async function baseline(call,site) {
   const selected = await route(new URL(url(site[0])));
   if (selected.kind==='unknown') return {host:site[0],error:'系统代理查询失败'};
-  const options = proxyEnv ? {} : {proxy:selected.kind==='proxy' ? selected.url : ''};
+  const options = {proxy:selected.kind==='proxy' ? selected.url : ''};
   const {ms,pages} = await fetchPages(call,[site],options);
   return {...pages[0],ms};
 }
@@ -203,7 +203,8 @@ async function main() {
     const call = await webTools(home);
     console.log('正在用独立 Chromium 打开页面，并按相同系统路径运行原版插件…');
     const browser = chromium(home);
-    const native = await Promise.all(sites.map(site=>baseline(call,site,report.proxyEnv)));
+    const unwrapped=await webTools(home,true);
+    const native = await Promise.all(sites.map(site=>baseline(unwrapped,site)));
     console.log('正在核对加强版原始响应、可读正文和缓存…');
     [report.single,report.batch] = await Promise.all([checkPages(call,sites.slice(0,1)),checkPages(call,sites.slice(1))]);
     const chromiumPages = await browser;

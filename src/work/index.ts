@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { mkdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { clampModelThinking, companionInputIndex, companionUserLabel, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
 import { aboutYouEdit, memoryUndoMs } from '../note-limits.js';
@@ -1548,14 +1548,6 @@ export class WorkService {
   }
 
   private executionEvent(sessionId: string, event: HarnessEvent): void {
-    if (event.type === 'web-images') {
-      const active = this.active.get(sessionId);
-      if (active && sessionId === this.companionId && !this.closing && !active.abort.signal.aborted) {
-        (active.record.sharedPictures ??= []).push(...event.images);
-        this.store.saveRun(active.record);
-      }
-      return;
-    }
     if (event.type === 'environment-saved') {
       const active = this.active.get(sessionId);
       if (active?.confirmEnvironment) {
@@ -1619,6 +1611,7 @@ export class WorkService {
 
   private async execute(session: SessionRecord, active: ActiveRun): Promise<void> {
     const run = active.record;
+    let pictures: RunResult['sharedPictures'];
     let noticeChanged = false;
     const previousRef = session.ref;
     const source = session.skillReview;
@@ -1698,6 +1691,7 @@ export class WorkService {
           active.pending.shift();
         }
         const result: RunResult = await pending;
+        if (session.id === this.companionId) pictures = result.sharedPictures;
         if (result.evidence && !review && this.skills.allowed(session.id)) run.evidence = result.evidence;
         if (review && source && !active.abort.signal.aborted && !this.closing) {
           const ids = await review.finish();
@@ -1753,6 +1747,16 @@ export class WorkService {
         run.status = 'queued'; delete run.error; delete run.result; delete run.endedAt;
       } else if (review && (run.status === 'returned' || run.status === 'stopped')) {
         this.skills.candidates.saveDraft(session.id);
+      }
+      // A stop may have won the race with the Pi process finishing the write.
+      // Never publish the attachment separately from its final reply.
+      if (pictures?.length) {
+        if (run.status === 'returned' && run.result?.trim()) run.sharedPictures = pictures;
+        else for (const {file} of pictures) {
+          if (dirname(file)!==resolve(this.options.dataDir,'attachments') ||
+              !/^miku-web-[a-f\d-]{36}\.(png|jpeg|gif|webp)$/.test(basename(file))) continue;
+          try { unlinkSync(file); } catch { /* The attachment was already removed or is in use. */ }
+        }
       }
       this.store.transaction(() => {
         this.store.saveRun(run);

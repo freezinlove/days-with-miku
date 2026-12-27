@@ -36,6 +36,15 @@ test('wire requests preserve the companion persona and worker instructions witho
   const capture = (request: Packet) => {
     const system = request.messages.filter((m: Packet) => ['system', 'developer'].includes(m.role))
       .map((m: Packet) => m.content).join('\n') as string;
+    for (const {function:tool} of request.tools) {
+      if (!['web_search','source_check','fetch_content'].includes(tool.name)) continue;
+      const fields=tool.parameters.properties;
+      assert.ok(!Object.hasOwn(fields,'proxy'));
+      if (tool.name==='fetch_content') {
+        assert.ok(!fields.mode.enum.includes('answer'));
+        assert.ok(!Object.hasOwn(fields,'answerModel'));
+      }
+    }
     const tools = request.tools.map((t: Packet) => t.function.name).sort() as string[];
     return { system, tools };
   };
@@ -83,6 +92,7 @@ test('a pre-upgrade search route still loads, without editing the user configura
     const search = f.requests[0]!.tools.find((tool: Packet) => tool.function.name === 'web_search');
     assert.ok(search);
     assert.ok(!Object.hasOwn(search.function.parameters.properties, 'objective'));
+    assert.ok(!Object.hasOwn(search.function.parameters.properties, 'proxy'));
     assert.equal(readFileSync(path, 'utf8'), original);
   } finally { await factory.close(); await f.close(); }
 });

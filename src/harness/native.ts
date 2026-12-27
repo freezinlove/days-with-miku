@@ -41,6 +41,10 @@ export function needsLegacyWeb(config: {
       !Object.hasOwn(config.customFetchProviders ?? {}, id));
 }
 
+// The opt-in network checker compares both factories without exposing a
+// route override to the model.
+export const originalWebPlugin = async () => (await import('pi-web-access/dist/index.js')).default;
+
 export const webAccessExtension = {
   name: webAccessName, builtin: true,
   // The package reads PI_CODING_AGENT_DIR on import. Wait until Pi enables the factory.
@@ -61,8 +65,9 @@ export const webAccessExtension = {
       try { legacy = needsLegacyWeb(JSON.parse(readFileSync(join(directory, 'web-search.json'), 'utf8'))); }
       catch { /* Missing or malformed settings are handled by the extension. */ }
     }
-    const { default: factory } = legacy ? await import('pi-web-access-legacy/dist/index.js') : await import('pi-web-access/dist/index.js');
-    await factory(!legacy && directory && process.platform === 'win32' ? withWebNetwork(pi,directory,undefined,target) : pi);
+    const factory = legacy ? (await import('pi-web-access-legacy/dist/index.js')).default : await originalWebPlugin();
+    if (!directory) throw new Error('未初始化联网扩展目录。');
+    await factory(withWebNetwork(pi,directory,undefined,target,legacy || process.platform!=='win32'));
   },
 } satisfies InlineExtension;
 
