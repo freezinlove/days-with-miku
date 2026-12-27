@@ -46,36 +46,39 @@ function reportAudio() {
     background: !win.isFocused() || win.isMinimized() || !win.isVisible() });
 }
 
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  const { enabled, hidden } = pet.status();
+  trayMenu = Menu.buildFromTemplate([
+    { label: '打开 Days with Miku', click: showWindow },
+    { type: 'separator' },
+    { id: 'mute-away', label: '失去焦点时静音', type: 'checkbox', checked: muteAway, click: item => {
+      try { savePrefs({ muteAway: item.checked }); }
+      catch {
+        item.checked = muteAway;
+        dialog.showErrorBox('无法保存静音设置', '请检查桌面配置目录是否可写。');
+      }
+    } },
+    { type: 'separator' },
+    { id: 'pet-enabled', label: enabled ? '关闭 fufu' : '启用 fufu', click: () => {
+      try { savePrefs({ petEnabled: !enabled }); }
+      catch { dialog.showErrorBox('无法保存 fufu 设置', '请检查桌面配置目录是否可写。'); }
+    } },
+    ...(enabled ? [{ id: 'pet-hidden', label: hidden ? '恢复显示 fufu' : '本次隐藏 fufu',
+      click: () => pet.setHidden(!hidden) }] : []),
+    { type: 'separator' },
+    { label: '退出', click: requestExit },
+  ]);
+  tray.setContextMenu(trayMenu);
+}
+
 function setupTray(icon) {
   if (process.platform !== 'win32') return;
   try {
     tray = new Tray(icon);
     tray.setToolTip(app.getName());
     tray.on('click', showWindow);
-    trayMenu = Menu.buildFromTemplate([
-      { label: '打开 Days with Miku', click: showWindow },
-      { label:'fufu', submenu:[
-        { id:'pet-enabled', label:'启用 fufu', type:'checkbox', checked:pet.status().enabled,
-          click:item=>{
-            try { savePrefs({petEnabled:item.checked}); }
-            catch { item.checked=!item.checked; dialog.showErrorBox('无法保存 fufu 设置','请检查桌面配置目录是否可写。'); }
-          } },
-        { label:'暂停键鼠联动', id:'pet-pause', enabled:pet.status().input,
-          click:()=>pet.disableInput() },
-        { label:'这次先隐藏', click:()=>pet.hide() },
-        { label:'重置位置', click:()=>pet.reset() },
-      ] },
-      { id: 'mute-away', label: '失去焦点时静音', type: 'checkbox', checked: muteAway, click: item => {
-        try { savePrefs({ muteAway: item.checked }); }
-        catch {
-          item.checked = muteAway;
-          dialog.showErrorBox('无法保存静音设置', '请检查桌面配置目录是否可写。');
-        }
-      } },
-      { type: 'separator' },
-      { label: '退出', click: requestExit },
-    ]);
-    tray.setContextMenu(trayMenu);
+    refreshTrayMenu();
   } catch (error) {
     trayMenu = undefined;
     tray?.destroy();
@@ -117,17 +120,11 @@ function savePrefs(value) {
     if (pet && value.petInput===false) {
       inputPaused=true;
       pet.configure({...next,petInput:false});
-      if (trayMenu) trayMenu.getMenuItemById('pet-pause').enabled=false;
     }
     throw error;
   }
-  if (pet && ['petEnabled','petInput','petPreview','petScale'].some(key=>Object.hasOwn(value,key))) {
-    pet.configure(next);
-    if (trayMenu) {
-      trayMenu.getMenuItemById('pet-enabled').checked = pet.status().enabled;
-      trayMenu.getMenuItemById('pet-pause').enabled = pet.status().input;
-    }
-  }
+  if (pet && (value.petPosition===null || ['petEnabled','petInput','petPreview','petScale'].some(key=>Object.hasOwn(value,key))))
+    pet.configure(next,value.petPosition===null);
   if (Object.hasOwn(value, 'muteAway')) {
     muteAway = !!next.muteAway;
     if (trayMenu) trayMenu.getMenuItemById('mute-away').checked = muteAway;
@@ -473,7 +470,7 @@ async function open() {
   if (process.platform==='win32') pet=desktopPet(window,prefs,savePrefs,chat=>{
     showWindow();
     if (chat && !exiting) window.webContents.send('pet:chat');
-  }, presence.updatePresence);
+  }, presence.updatePresence, refreshTrayMenu);
   setupTray(icon);
   window.once('ready-to-show', () => window.show());
   for (const event of ['focus', 'blur', 'hide', 'show', 'minimize', 'restore']) window.on(event, reportAudio);
