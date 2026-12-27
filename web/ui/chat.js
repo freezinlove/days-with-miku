@@ -160,8 +160,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
   }
 
   // ---- transcript ----
-  function herReply(list, key, text, done, run, at, history, documents) {
-    const ctx = run ? deliveryContext(store, run, path => checkOriginal(run, path)) : {};
+  function herReply(list, key, text, done, run, at, history, documents, ctx) {
     const cwd = store.state.sessions.get(store.state.companionId)?.cwd;
     const md = source => bareUrls(markdown(source, chipLinks(ctx.renderFile, cwd, ctx.resolveFile)));
     const { parts: all, pending } = segments(text, done);
@@ -192,8 +191,8 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       if (part.result) {
         const id='miku:result/'+part.result;
         if (!documents || documents.has(id)) return;
-        documents.add(id);
-        const attrs=ctx.result?.(part.result);
+        const attrs=ctx.result(part.result);
+        if (attrs) documents.add(id);
         html=attrs ? `<button class="card" aria-controls="ws" ${attrs}>${icon('file')}<span>${esc(part.title)}</span>${icon('back')}</button>`
           : `<span class="bub say">${esc(part.title)}（原成果暂不可用）</span>`;
       }
@@ -280,6 +279,9 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       const preview = store.preview(run.id);
       const liveRun = store.isLive(run);
       const documents = liveRun ? undefined : new Set();
+      // A tool call may move a card into earlierReplies. All parts of this
+      // turn share the same authorized deliveries and deduplication set.
+      const delivery = deliveryContext(store, run, path => checkOriginal(run, path));
       const outreachLike = run.source === 'review';
       if (run.source === 'user') user(run.id + '/in', run, 0, started, history);
       const arrived = liveRun ? (outreachLike ? '' : preview?.text) : run.result;
@@ -295,12 +297,12 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       for (let i = 0; i <= run.directives.length; i++) {
         if (i) user(`${run.id}/d${i}`, run, i, started, history);
         if (!waiting) run.earlierReplies?.forEach((item, n) => {
-          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, run.trigger ? run : undefined, seenAt(`${run.id}/e${n}`, started, history), history, documents).more || more;
+          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, run.trigger ? run : undefined, seenAt(`${run.id}/e${n}`, started, history), history, documents, delivery).more || more;
         });
         if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) {
           split = list.length;
           const key = run.id + '/e' + (run.earlierReplies?.length ?? 0);
-          const shown = herReply(list, key, text, !liveRun || !!preview?.textDone, run, seenAt(key, Date.parse(run.endedAt) || started, history), history, documents);
+          const shown = herReply(list, key, text, !liveRun || !!preview?.textDone, run, seenAt(key, Date.parse(run.endedAt) || started, history), history, documents, delivery);
           pending = shown.pending; more = shown.more || more;
         }
       }
@@ -316,15 +318,18 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       pacing ||= more;
       if (waiting || more) revealing = true;
       // While a sent message waits for the user to stop writing, she has not started: no dots yet.
-      if (waiting || more || run.status === 'running' && (!text || pending || preview?.textDone) && !outreachLike) {
-        // Only a live turn can be interrupted. Paced history and queued input also show dots.
-        let interrupt = '';
-        if (run.status === 'running' && !run.trigger && !run.stopRequested && !waiting && !more) {
-          const remaining = preview?.tool || preview?.outputName ? 0 : Date.parse(run.startedAt) + 3000 - Date.now();
-          if (remaining > 0) interruptTimer = setTimeout(() => render(store.state), remaining);
-          else interrupt = `<button class="ib interrupt" data-interrupt="${esc(run.id)}" aria-label="停止当前回复" title="停止当前回复">${icon('stop')}</button>`;
+      // The live run owns the stop control, independently of bubble timing.
+      let interrupt = '';
+      if (run.status === 'running' && !run.trigger && !outreachLike) {
+        const remaining = preview?.tool || preview?.outputName || run.stopRequested ? 0 : Date.parse(run.startedAt) + 3000 - Date.now();
+        if (remaining > 0) interruptTimer = setTimeout(() => render(store.state), remaining);
+        else {
+          const label = run.stopRequested ? '正在停止' : '停止当前回复';
+          interrupt = `<button class="ib interrupt" data-interrupt="${esc(run.id)}" aria-label="${label}" title="${label}"${run.stopRequested ? ' disabled' : ''}>${icon('stop')}</button>`;
         }
-        list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub writing">${dots}</div>${interrupt}` });
+      }
+      if (interrupt || waiting || more || run.status === 'running' && (!text || pending || preview?.textDone) && !outreachLike) {
+        list.push({ key: run.id + '/typing', her: true, stoppable:!!interrupt, html: `<div class="av"></div><div class="bub writing">${dots}</div>${interrupt}` });
         // Model retries and waits are system facts, shown in plain text.
         if (preview?.activity) list.push({ key: run.id + '/activity', sys: true, html: esc(preview.activity) });
       }
@@ -359,7 +364,8 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     segments.sort((a, b) => a.at - b.at);
     // One "she is writing" mark at most, at the bottom.
     const ordered = segments.flatMap(segment => segment.items);
-    const lastTyping = ordered.findLastIndex(item => item.her && item.key.endsWith('/typing'));
+    const activeTyping = ordered.findLastIndex(item => item.stoppable);
+    const lastTyping = activeTyping >= 0 ? activeTyping : ordered.findLastIndex(item => item.her && item.key.endsWith('/typing'));
     ordered.forEach((item, i) => {
       if (!item.her || !item.key.endsWith('/typing') || i === lastTyping) list.push(item);
     });

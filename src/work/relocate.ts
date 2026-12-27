@@ -51,6 +51,11 @@ export function verifyDataCopy(directory: string, remap?: (key: string, value: u
         const update = db.prepare('UPDATE ' + table + ' SET body=? WHERE rowid=?');
         for (const row of db.prepare('SELECT rowid, body FROM ' + table).iterate()) {
           const value = JSON.parse(String(row.body));
+          // Pi history is immutable. A subsequent move must not replace the
+          // paths that identify the original user message with the last copy.
+          if (table === 'runs' && value.startedAt && value.folderRefs && !value.sentFolderRefs &&
+              JSON.stringify(remap('folderRefs',value.folderRefs)) !== JSON.stringify(value.folderRefs))
+            value.sentFolderRefs = value.folderRefs;
           const body = JSON.stringify(value, remap);
           if (body !== row.body) update.run(body, row.rowid!);
         }

@@ -630,7 +630,7 @@ export class PiSessionFactory implements ExecutionFactory {
     const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: options.ownTime || resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
     const usePowerShell = configureSessionShell(settings);
     const native = await piNative();
-    const summarize = companionSummarizer(runtime, this.recordResponse);
+    const summarize = companionSummarizer(runtime, this.recordResponse, inputs);
     const webAccess = this.webAccess && !privateReview;
     const pictures = new Set<Saved>();
     const extensionsWithWeb = webAccess ? [...native.extensions, webExtension(isMain ? {

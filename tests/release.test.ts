@@ -163,6 +163,7 @@ test('offline move preserves identity, rebases owned paths only, keeps backup se
       assert.equal(next.session(session.id)?.cwd, external);
       assert.equal(next.session(session.id)?.title, source);
       assert.deepEqual(next.run('folder-test')?.folderRefs,[[join(moved,'companion-workspace'),external]]);
+      assert.deepEqual(next.run('folder-test')?.sentFolderRefs,[[join(source,'companion-workspace'),external]]);
     } finally { next.close(); }
     await transferData('locate', '', copy, fixed);
     assert.equal(defaultDataDir(fixed), copy);

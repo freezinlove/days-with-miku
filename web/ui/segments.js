@@ -2,12 +2,12 @@
 // a standalone Markdown file link or `::: 标题` block is a card. Stickers can appear inside a paragraph.
 // While the reply is still streaming, the unfinished tail is left out (the chat shows typing dots).
 import { stickerTag } from './stickers.js';
-import { standaloneDocument } from './markdown.js';
+import { messageLines, standaloneDocument } from './markdown.js';
 
 const fence = /^\s*```/;
 
 export function segments(text, done) {
-  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const lines = messageLines(String(text || '').replace(/\r\n/g, '\n'),done);
   const out = [];
   let block = [], card = null, code = false;
   const flush = () => {
@@ -27,27 +27,12 @@ export function segments(text, done) {
     }
     bubble();
   };
-  let displayEnd='';
   for (const line of lines) {
     if (card) {
       if (!code && /^\s*:::\s*$/.test(line)) { out.push({ kind: 'card', title: card.title, text: card.lines.join('\n').trim() }); card = null; continue; }
       if (fence.test(line)) code = !code;
       card.lines.push(line);
       continue;
-    }
-    // Empty lines within display math are part of that expression. Don't
-    // commit half a formula to a streaming bubble.
-    if (!code && displayEnd) {
-      block.push(line);
-      if (line.includes(displayEnd)) displayEnd='';
-      continue;
-    }
-    if (!code) {
-      const opening=/^\s*(\$\$|\\\[)/.exec(line);
-      if (opening) {
-        const end=opening[1]==='$$'?'$$':'\\]';
-        if (!line.slice(opening[0].length).includes(end)) displayEnd=end;
-      }
     }
     const open = !code && /^\s*:::\s*(\S.*)$/.exec(line);
     if (open) { flush(); card = { title: open[1].trim(), lines: [] }; continue; }

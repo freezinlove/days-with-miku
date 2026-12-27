@@ -7,6 +7,11 @@ export const escapeHtml = text => String(text).replace(/[&<>"']/g, c => ({ '&': 
 // Absolute file paths may include spaces. Use the same link grammar for cards and inline links.
 const inlineToken = /`([^`]+)`|(!?)\[([^\]]*)\]\((?:<([^<>]*?)>|((?:[a-z]:[\\/]|\\\\|\/)(?:[^()\n]|\([^()\n]*\))*)|([^\s()]*(?:\([^()]*\)[^\s()]*)*))\)/gi;
 
+export function messageLines(source,done) {
+  const masked=mathTokens(source,inlineToken,undefined,done);
+  return masked.text.split('\n').map(masked.restore);
+}
+
 export function standaloneDocument(source) {
   const match = source.matchAll(inlineToken).next().value;
   if (!match || match[0] !== source || match[1] || match[2] || !match[3].trim()) return;

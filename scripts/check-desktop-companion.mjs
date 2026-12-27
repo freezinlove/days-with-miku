@@ -442,8 +442,13 @@ export async function checkCompanionFlow(window, shotsDir) {
 
     await item('12', async () => {
       assert.ok(pending.first && await read('document.querySelector("#input").value === "R2-NEXT"'));
+      const stop = '#stream .writing + button[data-interrupt]';
+      await until('document.querySelectorAll('+js(stop)+').length === 1', '两个流式段落之间可以停止当前回复');
+      const first = (await main()).find(r => r.input === 'R2-FIRST');
+      assert.equal(await read('document.querySelector('+js(stop)+').dataset.interrupt'), first.id);
       await click('#send-btn');
       await until(async () => (await main()).some(r => r.input === 'R2-NEXT' && r.status === 'queued'), '第二条进入队列');
+      assert.equal(await read('document.querySelector('+js(stop)+')?.dataset.interrupt'), first.id);
       assert.ok(!(await main()).find(r => r.input === 'R2-FIRST').directives.includes('R2-NEXT'));
       await shot('r2-12-queued');
       pending.first();
@@ -853,6 +858,14 @@ export async function checkCompanionFlow(window, shotsDir) {
       })()`), '切图按钮与文件操作按钮同高，位于图像下方、缩略图两侧');
       await click('#ws [data-photo-step="-1"]'); await selected(4);
       key('Right'); await selected(5);
+      // Both events occur before the decoder can swap the picture. The path
+      // stays on the visible image, while rapid steps advance from the request.
+      assert.equal(await read(`(() => {
+        const step = document.querySelector('#ws [data-photo-step="1"]');
+        step.click(); step.click();
+        return document.querySelector('.gallery-count').textContent;
+      })()`),'5 / 5');
+      await selected(2);
       await click('#ws [data-photo="0"]'); await selected(1);
       await click('#ws [data-nav=close]');
     },{needsChat:true});

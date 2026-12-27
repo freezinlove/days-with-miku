@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { temporaryDirectory, releaseTemporary } from '../dist/cache.js';
-import { imageFile } from '../dist/images.js';
-import { copyFile, mkdir, stat, writeFile } from 'node:fs/promises';
+import { imageFile, pictureInfo } from '../dist/images.js';
+import { copyFile, mkdir, open, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { app, nativeImage } from 'electron';
 
@@ -36,6 +36,18 @@ export async function keepAttachments(dataDir, paths) {
 // Only the trusted room can ask for a small image. Never probe a network
 // share while scrolling. Use the existing result viewer for the original.
 const thumbnails = new Map();
+// A bounded header read lets the renderer decide whether to pre-decode
+// neighbors. Unknown dimensions never prevent an explicit open.
+async function dimensions(path,size) {
+  const handle = await open(path,'r');
+  try {
+    const bytes = Buffer.alloc(Math.min(size,64*1024));
+    const {bytesRead} = await handle.read(bytes,0,bytes.length,0);
+    const {width,height} = pictureInfo(bytes.subarray(0,bytesRead));
+    return {width,height};
+  } finally { await handle.close(); }
+}
+
 export async function attachmentInfo(path) {
   if (typeof path !== 'string' || !/^(?:[a-z]:[\\/]|\/(?!\/))/i.test(path)) return {};
   const info = await stat(path).catch(() => null);
@@ -45,10 +57,13 @@ export async function attachmentInfo(path) {
   const key = JSON.stringify([path, size, info.mtimeMs]);
   if (!thumbnails.has(key)) {
     if (thumbnails.size >= 64) thumbnails.delete(thumbnails.keys().next().value);
-    thumbnails.set(key, nativeImage.createThumbnailFromPath(path, {width:420, height:300})
-      .then(image => image.isEmpty() ? undefined : image.toDataURL()).catch(() => undefined));
+    thumbnails.set(key, Promise.all([
+      nativeImage.createThumbnailFromPath(path, {width:420, height:300})
+        .then(image => image.isEmpty() ? undefined : image.toDataURL()).catch(() => undefined),
+      dimensions(path,size).catch(() => ({})),
+    ]).then(([thumbnail,dims])=>({size,thumbnail,...dims})));
   }
-  return {size, thumbnail:await thumbnails.get(key)};
+  return thumbnails.get(key);
 }
 
 export function registerChatAttachments(handle,getCache) {

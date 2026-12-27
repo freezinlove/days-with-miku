@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { WorkService } from '../src/work/index.js';
 import { companionTools } from '../src/companion/index.js';
 import { WorkStore } from '../src/work/store.js';
+import { transferData } from '../src/data-transfer.js';
+import { registerDataDir } from '../src/config.js';
 import { Pomodoro } from '../src/pomodoro.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
@@ -430,6 +432,39 @@ test('directory references reach the companion and the original worker as paths,
     await assert.rejects(w.send(sid,'test','followUp','user',undefined,undefined,undefined,['relative']),/文件夹/);
     await assert.rejects(w.send(sid,'test','followUp','user',undefined,undefined,undefined,Array(11).fill(dir)),/10/);
   } finally {await w.close();}
+});
+
+test('folder quotes still match immutable Pi entries after two moves and point to the current folder', async t => {
+  const tmp=temporary(), clock=workClock(), fixed=tmp.dir('locator'), source=tmp.dir('data');
+  t.after(tmp.cleanup);
+  const internal=tmp.dir('data/My notes'), external=tmp.dir('other/Notes');
+  const history:{id:string; parentId:null; role:'user'; text:string; at:string}[]=[];
+  registerDataDir(source,fixed);
+  const open=(dataDir:string)=>{
+    const factory=Object.assign(new ControlledFactory(),{readEntries:async()=>history,readChat:async()=>history});
+    const work=new WorkService({dataDir,factory,companionPrompt:'',now:clock.now,notifyCompanion:false});
+    return {work,factory};
+  };
+  const {work,factory}=open(source);
+  try {
+    await work.send(work.companionId,'教材','followUp','user',undefined,undefined,undefined,[internal,external]);
+    clock.tick(work);
+    await until(()=>factory.pending.has(work.companionId));
+    history.push({id:'folder',parentId:null,role:'user',text:factory.inputs[0]!.text,at:new Date().toISOString()});
+    factory.finish(work.companionId);
+    await work.wait(work.companionId);
+  } finally {await work.close();}
+  const moved=join(tmp.root,'moved'), final=join(tmp.root,'final');
+  await transferData('move',source,moved,fixed);
+  await transferData('move',moved,final,fixed);
+  const {work:restored}=open(final);
+  try {
+    const results=await restored.searchCompanionChat({query:'教材'});
+    assert.ok(results.includes('[ufolder]'));
+    const [quote]=await restored.companionQuotes(['ufolder']);
+    assert.equal(quote?.prompt,history[0]!.text.replace(internal,join(final,'My notes')));
+    assert.ok(history[0]!.text.includes(internal) && quote?.prompt.includes(external));
+  } finally {await restored.close();}
 });
 
 test('completed workers deliver full final replies in one idle-time notice without tool logs', async () => {

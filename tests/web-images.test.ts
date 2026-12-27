@@ -41,6 +41,7 @@ function fixture(t:TestContext, main=true) {
     route:async()=>({kind:'direct'}),tunnel:async()=>undefined,read:async()=>assert.fail(),
     render:async (_url,_proxy,_verified,_signal,opts)=>{
       renders.push(opts);
+      if (_url.pathname.endsWith('/offline')) throw new Error('timeout');
       if (_url.pathname.endsWith('/mixed')) return {...base,images:[{url:second},{url:root+'/late.png',label:'Late photo'}]};
       return {...base,screenshot:bytes,images:[{url:second,label:'Dynamic photo'}]};
     },
@@ -81,6 +82,36 @@ test('gallery resolves base and lazy sources, deduplicates and filters passive c
   assert.match(text,/Late photo/);
   assert.equal(text.split(second).length,2);
   assert.equal(renders.length,2);
+});
+
+test('optional dynamic discovery appends to a paginated snapshot without renumbering or fetching twice',async t=>{
+  const {run,calls,renders}=fixture(t);
+  const url=root+'/many';
+  const page=await run({view:'images',url});
+  const imageListId=JSON.stringify(page.content).match(/gallery-[a-f0-9-]+/)![0];
+  const extra={view:'images',url,imageListId,dynamic:true};
+  for (const options of [{url:root},{imageListId:'stale'},{imageOffset:24},{view:'image'},{dynamic:'true'},{auth:true}])
+    assert.ok((await run({...extra,...options})).isError);
+  assert.equal(renders.length,0);
+  assert.deepEqual(calls,[url]);
+  const more=JSON.stringify((await run(extra)).content);
+  assert.ok(more.includes(imageListId) && more.includes('56. Dynamic photo'),more);
+  assert.ok(!(await run(extra)).isError);
+  assert.equal(renders.length,1);
+  assert.deepEqual(calls,[url,url]);
+  await run({view:'image',imageListId,indices:[1,56]});
+  assert.deepEqual(calls.slice(2),[root+'/picture-0.png',second]);
+  await run({view:'images',url});
+  assert.ok((await run(extra)).isError);
+});
+
+test('failed dynamic discovery preserves the static gallery and its original source',async t=>{
+  const {run,calls}=fixture(t);
+  const url=root+'/offline';
+  const imageListId=JSON.stringify((await run({view:'images',url})).content).match(/gallery-[a-f0-9-]+/)![0];
+  assert.ok((await run({view:'images',dynamic:true,url,imageListId})).isError);
+  assert.ok(!(await run({view:'image',imageListId,indices:[1]})).isError);
+  assert.equal(calls.at(-1),picture);
 });
 
 test('one failed URL does not remove ordered images and sharing persists just the selected item',async t=>{

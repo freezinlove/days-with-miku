@@ -25,7 +25,7 @@ export function createGallery(holder,desktop,photos,changed) {
   holder.className='image-result';
   const {canvas,resize,zoom}=imageViewport(holder);
   const budget=128*1024*1024, cache=new Map();
-  let active, generation=0, idle, closed=false;
+  let active, displayed, generation=0, idle, closed=false;
 
   function drop(photo) {
     const entry=cache.get(photo);
@@ -34,10 +34,11 @@ export function createGallery(holder,desktop,photos,changed) {
     if (entry.url) void desktop.preview.close(entry.url);
     if (entry.img && entry.img.parentNode!==canvas) entry.img.removeAttribute('src');
   }
-  function load(photo) {
+  function load(photo, estimate=0) {
     const hit=cache.get(photo);
     if (hit) return hit.ready;
-    const entry={};
+    // Reserve the cost while decoding, even if navigation starts a new warm-up.
+    const entry={bytes:estimate};
     cache.set(photo,entry);
     entry.ready=(async()=>{
       const url=await desktop.preview.open(undefined,photo.file);
@@ -60,16 +61,23 @@ export function createGallery(holder,desktop,photos,changed) {
   function neighbors(i) {
     return [...new Set([photos[(i+1)%photos.length],photos[(i+photos.length-1)%photos.length]])];
   }
+  function used() {
+    let bytes=0;
+    for (const entry of cache.values()) bytes+=entry.bytes ?? 0;
+    return bytes;
+  }
   async function warm(i,version) {
-    let used=cache.get(active)?.bytes ?? budget;
     for (const photo of neighbors(i)) {
       if (closed || version!==generation) return;
-      if (used>=budget) { drop(photo); continue; }
-      try { await load(photo); } catch { continue; }
-      if (closed || version!==generation) return;
-      const size=cache.get(photo)?.bytes ?? 0;
-      if (used+size>budget) drop(photo);
-      else used+=size;
+      if (cache.has(photo) || used()>=budget) continue;
+      try {
+        const {width,height}=await (photo.info ?? desktop.files.info(photo.file));
+        if (closed || version!==generation) return;
+        const estimate=width*height*4;
+        if (!(width>0 && height>0) || used()+estimate>budget) continue;
+        await load(photo,estimate);
+        if (version===generation && used()>budget) drop(photo);
+      } catch { /* Optional preloads must not interrupt navigation. */ }
     }
   }
   async function show(i,refresh=false) {
@@ -78,25 +86,39 @@ export function createGallery(holder,desktop,photos,changed) {
     active=photos[i];
     if (refresh) drop(active);
     const keep=new Set([active,...neighbors(i)]);
-    for (const photo of cache.keys()) if (!keep.has(photo)) drop(photo);
+    for (const [photo,entry] of cache) {
+      // A superseded manual load has no estimate. Do not silently keep it
+      // as a preload when the user reverses direction before decode.
+      if (photo!==active && photo!==displayed && (!keep.has(photo) || !entry.bytes)) drop(photo);
+    }
     holder.setAttribute('aria-busy','true');
+    let image;
     try {
-      const image=await load(active);
-      if (closed || version!==generation || !image) return;
-      if (canvas.style.zoom==='2' && !refresh) zoom.click();
-      canvas.replaceChildren(image);
-      zoom.disabled=false;
-      changed(false,refresh);
-      idle=requestIdleCallback(()=>void warm(i,version),{timeout:450});
+      image=await load(active);
     } catch {
       if (closed || version!==generation) return;
+      if (displayed && active!==displayed) {
+        active=displayed;
+        changed(i,refresh,true,true);
+        return;
+      }
+      displayed=undefined;
       if (canvas.style.zoom==='2') zoom.click();
       zoom.disabled=true;
       canvas.innerHTML='<div class="file-state"><b>图片暂不可用</b><button data-retry-file>重试</button></div>';
-      changed(true,refresh);
+      changed(i,refresh,true);
+      return;
     } finally {
       if (!closed && version===generation) holder.removeAttribute('aria-busy');
     }
+    if (closed || version!==generation || !image) return;
+    if (canvas.style.zoom==='2' && !refresh) zoom.click();
+    canvas.replaceChildren(image);
+    zoom.disabled=false;
+    displayed=active;
+    for (const photo of cache.keys()) if (photo!==active && (!keep.has(photo) || used()>budget)) drop(photo);
+    changed(i,refresh,false);
+    idle=requestIdleCallback(()=>void warm(i,version),{timeout:450});
   }
   const stop=desktop.preview.onChanged?.(host=>{
     for (const [photo,entry] of cache) {

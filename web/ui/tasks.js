@@ -476,21 +476,21 @@ export function localFilePanel({desktop,chat,onPlayback}) {
       if (current) current.dataset.missing = String(value);
       el.querySelector('.file-actions').classList.toggle('missing',value);
     }
-    const viewer = strip && createGallery(holder,desktop,photos,(value,refresh)=>{
-      missing(value);
-      if (refresh || !tab.info) void thumbnail(strip.querySelector('[aria-current=true]'),tab,true);
-    });
-    if (viewer) void viewer.show(index);
-    const close = viewer ? viewer.close : showResult(holder,{file,desktop,onPlayback,pagePosition:tab.position,scrollTop:tab.scrollTop,
-      renderMarkdown: text => documentMarkdown(text, file),
-      onMissing:missing});
-    function select(next, focus) {
-      if (next === tab) return;
-      if (!tabs.includes(next)) tabs.push(next);
-      params.selected = next;
-      if (viewer && photos.includes(next)) {
-        tab=next;
-        index=photos.indexOf(next);
+    // Arrow presses advance from the requested position, but file actions
+    // and the header always describe the image on screen.
+    let requested=index, focusAfter;
+    const viewer = strip && createGallery(holder,desktop,photos,(i,refresh,failed,retained)=>{
+      strip.children[requested]?.removeAttribute('aria-busy');
+      if (retained) {
+        requested=index;
+        chat.system('这张图片暂时打不开，已保留当前图片。');
+        return;
+      }
+      requested=i;
+      if (i!==index) {
+        index=i;
+        tab=params.selected=photos[i];
+        if (!tabs.includes(tab)) tabs.push(tab);
         const header=document.createElement('template');
         header.innerHTML=resultHeader({tabs,active:tab,files,photoIndex:photoIndex===undefined?undefined:index});
         if (photoIndex===undefined) el.querySelector('.result-bar').replaceWith(header.content.querySelector('.result-bar'));
@@ -502,13 +502,35 @@ export function localFilePanel({desktop,chat,onPlayback}) {
         const selected=strip.children[index];
         selected.setAttribute('aria-current','true');
         selected.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
-        void viewer.show(index);
-      } else nav.refresh();
+        if (el.contains(document.activeElement) || document.activeElement===document.body)
+          (el.querySelector(focusAfter || '[data-photo][aria-current=true]') ?? selected)?.focus({preventScroll:true});
+      }
+      missing(failed);
+      if (refresh || !tab.info) void thumbnail(strip.children[index],tab,true);
+    });
+    if (viewer) void viewer.show(index);
+    const close = viewer ? viewer.close : showResult(holder,{file,desktop,onPlayback,pagePosition:tab.position,scrollTop:tab.scrollTop,
+      renderMarkdown: text => documentMarkdown(text, file),
+      onMissing:missing});
+    function select(next, focus) {
+      if (next===tab && requested===index) return;
+      const i=photos.indexOf(next);
+      if (viewer && i>=0 && tabs.includes(tab)) {
+        strip.children[requested].removeAttribute('aria-busy');
+        requested=i;
+        focusAfter=focus;
+        strip.children[i].setAttribute('aria-busy','true');
+        void viewer.show(i);
+        return;
+      }
+      if (!tabs.includes(next)) tabs.push(next);
+      params.selected=next;
+      nav.refresh();
       (el.querySelector(focus || '[data-photo][aria-current=true]') ??
         el.querySelector('.file-tab[data-current=true] [data-tab]'))?.focus({preventScroll:true});
     }
     function stepPhoto(step, focus) {
-      select(photos[(index + step + photos.length) % photos.length], focus);
+      select(photos[(requested + step + photos.length) % photos.length], focus);
     }
     el.onkeydown = event => {
       if ((!gallery && tabs.length < 2) || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||

@@ -77,10 +77,13 @@ function initialInput(run: RunRecord): string {
   return run.mergedDirectives ? [run.input, ...run.directives.slice(0, run.mergedDirectives)].join('\n\n') : run.input;
 }
 
-function referencedInput(run: RunRecord, index=0) {
+function referencedInput(run: RunRecord, index=0, refs=run.folderRefs, legacy=false) {
   const text = index ? run.directives[index-1]! : initialInput(run);
-  const folders = run.folderRefs?.[index];
-  return folders?.length ? '用户引用的文件夹（仅路径）：\n' + folders.join('\n') + '\n\n' + text : text;
+  const folders = refs?.[index];
+  if (!folders?.length) return text;
+  const block = '用户引用的文件夹（仅路径）：\n' + folders.join('\n') + '\n\n';
+  const header = !legacy && run.taskMessages?.[index] && text.match(/^（用户在看任务「[\s\S]*?」，taskId：[^\r\n]+。）\r?\n/);
+  return header ? header[0] + block + text.slice(header[0].length) : block + text;
 }
 
 interface CompanionInput { prompt: string; attachments?: string[]; context?: string; }
@@ -1138,7 +1141,8 @@ export class WorkService {
 
   private companionInputReader(current?: RunRecord) {
     // Only completed inputs advance the cursor. Steering can still change the live turn.
-    const labels = (runs: RunRecord[]) => this.quoteInputs(runs).map(({ prompt, attachments }) => ({ prompt, attachments }));
+    const labels = (runs: RunRecord[]) => this.quoteInputs(runs).map(({ prompt, attachments, panel }) =>
+      ({ prompt, attachments, ...(panel && {fromPanel:true}) }));
     const active = labels(current ? [current] : []);
     return async (through?: string) => {
       const runs = this.store.memoryRuns(this.companionId, through);
@@ -1156,14 +1160,22 @@ export class WorkService {
   }
 
   private quoteInputs(runs: RunRecord[]) {
-    return runs.flatMap(run =>
-      [run.source === 'user' ? referencedInput(run) : '', ...run.directives.map((_,i)=>referencedInput(run,i+1))]
-        .map((prompt, index) => {
-          const panel = run.taskMessages?.[index];
-          const attachments = index === 0 ? run.attachments : run.directiveAttachments?.[index - 1] ?? panel?.attachments;
-          return { prompt, panel, attachments };
-        })
-        .filter(({ prompt }, index) => (index === 0 || index > (run.mergedDirectives ?? 0)) && prompt.trim()));
+    return runs.flatMap(run => [run.input,...run.directives].flatMap((_,index)=>{
+      if (index===0 ? run.source!=='user' : index<=(run.mergedDirectives ?? 0)) return [];
+      const panel=run.taskMessages?.[index];
+      const attachments=index===0 ? run.attachments : run.directiveAttachments?.[index-1] ?? panel?.attachments;
+      const sent=run.sentFolderRefs ?? run.folderRefs;
+      const prompt=referencedInput(run,index,sent);
+      if (!prompt.trim()) return [];
+      const current=run.sentFolderRefs ? referencedInput(run,index) : prompt;
+      const entry={prompt,current,panel,attachments};
+      // Early builds put the folder block above the task header.
+      if (panel && sent?.[index]?.length) {
+        const old=referencedInput(run,index,sent,true);
+        if (old!==prompt) return [entry,{...entry,prompt:old}];
+      }
+      return [entry];
+    }));
   }
 
   chatImageFiles(args:Record<string,unknown>) {
@@ -1293,8 +1305,11 @@ export class WorkService {
       const text = quotes.get(reference);
       const match = text === undefined ? undefined : index.match(text);
       if (!match) throw new Error(`找不到可引用的用户原话：${reference}`);
-      const { prompt, paths } = match;
-      const panels = inputs.flatMap(input => input.prompt === prompt && input.panel ? [input.panel] : []);
+      const { paths, candidates } = match;
+      const prompt = (match.input ?? match.latest).current;
+      if (candidates.some(input => input.current !== prompt))
+        throw new Error('无法确认这条消息引用的目录，请重新选择文件夹。');
+      const panels = inputs.flatMap(input => input.prompt === match.prompt && input.panel ? [input.panel] : []);
       if (!panels.length) {
         const attachments = match.input?.attachments;
         return attachments?.length ? { prompt, attachments } : { prompt };
