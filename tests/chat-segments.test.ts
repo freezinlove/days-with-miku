@@ -210,3 +210,47 @@ test('numbered card lists survive blank lines and retain their starting number',
   assert.equal(markdown('1. 入口\n\n2. 调用\n\n3. 返回'), '<ol><li>入口</li><li>调用</li><li>返回</li></ol>');
   assert.match(markdown('5. 接续\n\n6. 验收\n\n正文'), /^<ol start="5"><li>接续<\/li><li>验收<\/li><\/ol>\s*<p>正文<\/p>$/);
 });
+
+test('display math survives streaming, table pipes, literal prices, code, links and escaping',()=>{
+  const start='前言\n\n$$\nx +\n\n';
+  assert.deepEqual(segments(start,false),{pending:true,parts:[{kind:'bubble',text:'前言'}]});
+  const parts=segments(start+'y\n$$',true).parts;
+  assert.equal(parts.length,2);
+  assert.match(markdown(parts[1]!.text),/class="math-block"/);
+  const raw='\\[\nI_z=\\int_A y^2\\,dA\n\\]\n\n---\n\n行内 \\(x^2\\) 和 $a*b$，合计 $100 或 $20.50。\n\n|式|值|\n|---|---|\n|$|M|$|3|';
+  const html=markdown(raw);
+  assert.equal(html.match(/<miku-math/g)?.length,4);
+  assert.ok(html.includes('<hr>') && html.includes('$100 或 $20.50') && html.includes('<td><miku-math>$|M|$'));
+  assert.ok(!markdown('`$x$`\n\n```\n$$x$$\n```\n\n[site](https://example.org/$x$)').includes('<miku-math'));
+  assert.ok(!markdown('$x<img src=a>$').includes('<img'));
+  assert.ok(!markdown('行内 $未闭合').includes('<miku-math'));
+});
+
+test('only a standalone result card can use its own notification and exact historical delivery',()=>{
+  const item=segments('[讲解](miku:result/2)',true).parts[0]!;
+  assert.deepEqual(item,{kind:'card',title:'讲解',result:2,text:''});
+  assert.equal(segments('`[例子](miku:result/2)`',true).parts[0]!.kind,'bubble');
+  const report={id:'old',sessionId:'w',status:'returned',result:'original text'};
+  const store={task:(id:string)=>id==='b'?{id,sessionId:'w',parentSessionId:'main',runId:'new'}:undefined,
+    state:{companionId:'main',runs:new Map([['old',report]]),sessions:new Map([['w',{role:'worker'}]])}};
+  const notice={sessionId:'main',source:'notification',status:'returned',taskIds:['a','b'],reportedRuns:{b:'old'}};
+  const ctx=deliveryContext(store,notice);
+  assert.equal(ctx.result(2),'data-task="b" data-run="old"');
+  assert.equal(ctx.entries(),'');
+  assert.equal(ctx.result(1),undefined);
+  assert.equal(deliveryContext(store,{...notice,source:'user'}).result(2),undefined);
+  assert.equal(deliveryContext(store,{...notice,sessionId:'elsewhere'}).result(2),undefined);
+  report.status='failed';
+  assert.equal(ctx.result(2),undefined);
+  store.state.runs.clear();
+  assert.equal(deliveryContext(store,notice).result(2),undefined);
+});
+
+test('folder tiles stay outside the photo gallery and preserve annotation positions',()=>{
+  const files=messageAttachments({folderRefs:[['X:/My Desk/example.png']],attachments:['X:/a.png','X:/shot.png'],
+    taskMessages:[{annotationGroups:[{file:'notes.md',count:1}],notes:['note']}]});
+  const html=attachmentHtml(files);
+  assert.ok(html.includes('title="X:/My Desk/example.png"') && html.includes('文件夹'));
+  assert.equal(html.match(/class="attachment photo"/g)?.length,1);
+  assert.ok(html.includes('notes.md'));
+});

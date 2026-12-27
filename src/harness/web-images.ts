@@ -32,7 +32,7 @@ export function candidates(base:string, input:Picture[]) {
     const {width,height}=item;
     if ((width && width<60) || (height && height<60) || /\.(?:svg|ico)$/i.test(parsed.pathname) ||
       /(?:^|[\/_.-])(?:ads?|avatar|favicon|icon|logo|sprite|tracking|pixel|banner-ad|spacer|placeholder)(?:[\/_.-]|$)/i.test(parsed.pathname)) continue;
-    const picture={url:parsed.href,label:clean(item.label),context:clean(item.context),width:width||undefined,height:height||undefined};
+    const picture={url:parsed.href,label:clean(item.label),context:clean(item.context),width:width||undefined,height:height||undefined,priority:item.priority};
     const old=unique.get(parsed.href);
     if (!old) unique.set(parsed.href,picture);
     else {
@@ -40,9 +40,33 @@ export function candidates(base:string, input:Picture[]) {
       old.context ||= picture.context;
       old.width ||= picture.width;
       old.height ||= picture.height;
+      old.priority=Math.max(old.priority??0,picture.priority??0);
     }
   }
-  return [...unique.values()];
+  const score=(p:Picture)=>(p.priority??0)+(p.label?1:0)+(p.context?1:0)+
+    ((p.width??0)>=400 && (p.height??0)>=240 ? 2 : 0);
+  return [...unique.values()].sort((a,b)=>score(b)-score(a));
+}
+
+// A srcset URL runs to whitespace, not to the first comma. CDN transforms
+// such as /c_fill,w_800/ must survive verbatim. Only rank w/x descriptors.
+export function bestImageSource(value:string) {
+  let best='', weight=0;
+  const candidates=/[^\s,]\S*/g;
+  let match;
+  while ((match=candidates.exec(value))) {
+    const token=match[0];
+    let descriptor='';
+    if (!token.endsWith(',')) {
+      const next=value.indexOf(',',candidates.lastIndex);
+      descriptor=value.slice(candidates.lastIndex,next<0?undefined:next).trim();
+      candidates.lastIndex=next<0?value.length:next+1;
+    }
+    if (descriptor && !/^(?:\d+w|(?:\d+\.?\d*|\.\d+)x)$/.test(descriptor)) continue;
+    const size=descriptor?parseFloat(descriptor):1;
+    if (size>weight && !/^data:/i.test(token)) { best=token.replace(/,+$/,''); weight=size; }
+  }
+  return best;
 }
 
 type Node = DefaultTreeAdapterMap['node'];
@@ -54,10 +78,13 @@ function caption(n:Node):string {
 
 export function pagePictures(html:string,base:string) {
   const items:Picture[]=[], assets=new Set<string>();
-  let resolved=base;
-  function visit(node:Node, nearby='') {
+  let resolved=base, scripts=false, lazy=false;
+  function visit(node:Node, nearby='', priority=0) {
     if ('tagName' in node) {
       const name=node.tagName;
+      if (name==='script') scripts=true;
+      if (['nav','header','footer','aside'].includes(name)) priority=-5;
+      else if (priority>=0 && ['main','article','figure'].includes(name)) priority=2;
       if (['script','style','template','noscript'].includes(name)) return;
       const a=Object.fromEntries(node.attrs.map(attr=>[attr.name,attr.value]));
       if (name==='base' && a.href && resolved===base) {
@@ -71,13 +98,15 @@ export function pagePictures(html:string,base:string) {
       const meta=name==='meta' && /^(og:image(:url)?|twitter:image(:src)?)$/i.test(a.property||a.name||'');
       if (name==='img' || (name==='source' && node.parentNode && 'tagName' in node.parentNode && node.parentNode.tagName==='picture') || meta) {
         const srcset=a['data-srcset'] || a.srcset;
-        const best=srcset?.split(',').map(s=>s.trim().split(/\s+/)).sort((l,r)=>parseFloat(r[1]||'1')-parseFloat(l[1]||'1'))[0]?.[0];
+        const best=srcset && bestImageSource(srcset);
+        if (priority>=0 && (a['data-src'] || a['data-srcset'] || a['data-lazy-src'] ||
+            name==='img' && !a.src && !best)) lazy=true;
         const src=meta?a.content:a['data-src']||a['data-original']||a['data-lazy-src']||best||a.src;
         if (src) {
           const link=URL.parse(src,resolved);
           if (link && webTarget(link.href)) {
             assets.add(link.origin);
-            items.push({url:link.href,label:a.alt||a.title,context:nearby,width:Number(a.width),height:Number(a.height)});
+            items.push({url:link.href,label:a.alt||a.title,context:nearby,width:Number(a.width),height:Number(a.height),priority:meta?-1:priority});
           }
         }
       }
@@ -86,12 +115,14 @@ export function pagePictures(html:string,base:string) {
         if (link && webTarget(link.href)) assets.add(link.origin);
       }
     }
-    if ('childNodes' in node) for (const n of node.childNodes) visit(n,nearby);
+    if ('childNodes' in node) for (const n of node.childNodes) visit(n,nearby,priority);
   }
   visit(parse(html));
   const pictures=candidates(base,items);
   assets.delete(new URL(base).origin);
-  return {pictures,assets:[...assets]};
+  const rich=pictures.filter(p=>(p.priority??0)>=0 && (p.label || p.context || (p.width??0)>=400)).length>=4;
+  const dynamic=scripts && (!rich || lazy || /(?:data-gallery|data-carousel|swiper-container|data-lazy|createElement\(\s*['"]img['"])/i.test(html));
+  return {pictures,assets:[...assets],dynamic};
 }
 
 export function pictureList(items:Picture[],offset=0,id?:string) {
@@ -105,6 +136,7 @@ export function pictureList(items:Picture[],offset=0,id?:string) {
   }
   const next=offset+lines.length;
   if (next<items.length) lines.push('还有 '+(items.length-next)+' 张候选。使用同一网址和 view="images", imageOffset='+next+(id?' 和 imageListId="'+id+'"':'')+' 继续查看。');
+  if (id) lines.unshift('imageListId="'+id+'"。用 view="image"、imageListId 和 indices 选择编号，无需重写网址。');
   return lines.join('\n');
 }
 
@@ -127,7 +159,7 @@ const galleryLifetime=15*60_000;
 export class WebImages {
   private readonly recent=new Map<string,Saved>();
   private readonly sources=new Map<string,string>();
-  private readonly galleries=new Map<string,{id:string;items:Picture[];created:number}>();
+  private readonly galleries=new Map<string,{id:string;items:Picture[];created:number;failed:Set<string>}>();
   private budget=cacheLimit;
   private checkedAt=0;
   constructor(readonly target?:ShareTarget) {}
@@ -146,7 +178,7 @@ export class WebImages {
     for (const [key,g] of this.galleries) {
       if (Date.now()-g.created>=galleryLifetime || this.galleries.size>=8) this.galleries.delete(key);
     }
-    this.galleries.set(page,{id:'gallery-'+randomUUID(),items,created:Date.now()});
+    this.galleries.set(page,{id:'gallery-'+randomUUID(),items,created:Date.now(),failed:new Set()});
     return this.page(page,0)!;
   }
   page(page:string,offset:number,id?:unknown) {
@@ -154,6 +186,16 @@ export class WebImages {
     if (!gallery || (id!==undefined && gallery.id!==id) || Date.now()-gallery.created>=galleryLifetime) return;
     this.note(page,gallery.items.slice(offset,offset+24));
     return gallery.items.length>offset ? pictureList(gallery.items,offset,gallery.id) : '没有更多合适的图片。';
+  }
+  pick(id:unknown,indices:unknown) {
+    const entry=[...this.galleries].find(([,g])=>g.id===id);
+    if (!entry || Date.now()-entry[1].created>=galleryLifetime) throw Error('图片列表已过期，请重新获取。');
+    const [page,g]=entry;
+    if (!Array.isArray(indices) || !indices.length || indices.some(i=>!Number.isSafeInteger(i) || i<1 || i>g.items.length))
+      throw Error('图片序号超出列表范围。');
+    const photos=[...new Set(indices)].map(i=>g.items[i-1]!);
+    this.note(page,photos);
+    return {urls:photos.map(p=>p.url), failed:g.failed};
   }
   async checkBudget() {
     if (Date.now()-this.checkedAt<30_000) return;
@@ -289,7 +331,8 @@ export function visualParameters(share:boolean) {
   return {
     view:{type:'string',enum:['images','image','screenshot'],description:
       'images: discover image URLs and captions on one public HTTPS page without downloading pictures. image: inspect direct image URL(s). screenshot: capture one public HTTPS page (1280×800 viewport). Omit for normal reads.'},
-    imageListId:{type:'string',description:'Use the returned list ID with imageOffset to continue a gallery snapshot. Omit both to refresh.'},
+    imageListId:{type:'string',description:'Use with view=image and indices to inspect exact listed images, or with view=images, url and imageOffset to continue the snapshot.'},
+    indices:{type:'array',items:{type:'integer',minimum:1},minItems:1,description:'For view=image, choose 1-based indices from imageListId instead of passing URLs. Prefer this for discovered images.'},
     imageOffset:{type:'integer',minimum:0,description:'For view=images, continue at the next offset returned by the previous page.'},
     region:{type:'object',description:'Optional screenshot crop in CSS pixels measured from top left.',
       required:['x','y','width','height'],additionalProperties:false,properties:{

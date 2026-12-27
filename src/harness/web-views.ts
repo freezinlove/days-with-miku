@@ -4,7 +4,7 @@ import { htmlIssue, type Page } from './web-page.js';
 import { webProblem } from './web-problem.js';
 import type { Region, renderPage } from './web-render.js';
 
-export type ViewRequest = {images:WebImages; view?:unknown; region?:Region; vision:boolean};
+export type ViewRequest = {images:WebImages; view?:unknown; region?:Region; vision:boolean; failed?:Set<string>};
 
 export function galleryPage(images:WebImages,url:string,offset:number,id?:unknown) {
   const text=images.page(url,offset,id);
@@ -24,11 +24,10 @@ export async function webViews(request:ViewRequest,row:Page,url:URL,proxy:string
   if (row.mimeType && !/^(text\/html|application\/xhtml\+xml)\b/i.test(row.mimeType)) return fail('此链接不是 HTML 网页。');
   const issue=htmlIssue(row.content);
   if (issue==='需要登录' || issue==='站点验证页') return fail(issue);
-  const {pictures,assets}=pagePictures(row.content,url.href);
+  const {pictures,assets,dynamic}=pagePictures(row.content,url.href);
   const view=request.view==='screenshot'?'screenshot':'images';
   // A static cover does not mean the script-driven gallery is complete.
-  const dynamic = issue==='脚本跳转页' || /<script\b/i.test(row.content);
-  if (view==='screenshot' || dynamic) {
+  if (view==='screenshot' || dynamic || issue==='脚本跳转页' || !pictures.length) {
     const doc=await render(url,proxy,address,signal,{view,assets,region:request.region}).catch(error=>{
       signal?.throwIfAborted();
       if (view==='images' && pictures.length) return {error:'unavailable',status:undefined} as const;

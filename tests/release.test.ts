@@ -140,6 +140,8 @@ test('offline move preserves identity, rebases owned paths only, keeps backup se
     writeFileSync(ref, '{"message":"unchanged"}');
     const db = new WorkStore(join(source, 'work.sqlite'));
     db.saveSession({ ...session, ref });
+    db.saveRun({id:'folder-test',sessionId:originalId,source:'user',input:'folder',status:'returned',
+      startedAt:new Date().toISOString(),directives:[],folderRefs:[[join(source,'companion-workspace'),external]]});
     db.close();
     writeFileSync(join(source, 'server.json'), '{}');
     writeFileSync(join(source, 'config.json'), JSON.stringify({ model: { apiKeyFile: join(source, 'api-key') } }));
@@ -160,6 +162,7 @@ test('offline move preserves identity, rebases owned paths only, keeps backup se
       assert.equal(next.session(session.id)?.ref, join(moved, 'sessions', 'old.jsonl'));
       assert.equal(next.session(session.id)?.cwd, external);
       assert.equal(next.session(session.id)?.title, source);
+      assert.deepEqual(next.run('folder-test')?.folderRefs,[[join(moved,'companion-workspace'),external]]);
     } finally { next.close(); }
     await transferData('locate', '', copy, fixed);
     assert.equal(defaultDataDir(fixed), copy);

@@ -176,7 +176,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     });
     // An inline card can contain any remaining task entries. A document opens its own result panel.
     const entries = done && run && !more ? ctx.entries() : '';
-    const lastCard = parts.findLastIndex(part => part.kind === 'card' && !part.href);
+    const lastCard = parts.findLastIndex(part => part.kind === 'card' && !part.href && !part.result);
     const image = lastCard >= 0 && done && run && !more ? ctx.image() : undefined;
     parts.forEach((part, i) => {
       let html, card, documentPath;
@@ -189,7 +189,15 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
         documents.add(id);
         if (bodies[i].startsWith('data-href=')) documentPath = target;
       }
-      if (part.kind === 'sticker') html = stickerHtml(part.tag);
+      if (part.result) {
+        const id='miku:result/'+part.result;
+        if (!documents || documents.has(id)) return;
+        documents.add(id);
+        const attrs=ctx.result?.(part.result);
+        html=attrs ? `<button class="card" aria-controls="ws" ${attrs}>${icon('file')}<span>${esc(part.title)}</span>${icon('back')}</button>`
+          : `<span class="bub say">${esc(part.title)}（原成果暂不可用）</span>`;
+      }
+      else if (part.kind === 'sticker') html = stickerHtml(part.tag);
       else if (part.kind === 'bubble') html = `<div class="bub say md">${bodies[i]}</div>`;
       else {
         const own = i === lastCard;
@@ -312,12 +320,11 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
         // Only a live turn can be interrupted. Paced history and queued input also show dots.
         let interrupt = '';
         if (run.status === 'running' && !run.trigger && !run.stopRequested && !waiting && !more) {
-          const shell = preview?.tool === 'bash' || preview?.tool === 'powershell';
-          const remaining = shell ? 0 : Date.parse(run.startedAt) + 10000 - Date.now();
+          const remaining = preview?.tool || preview?.outputName ? 0 : Date.parse(run.startedAt) + 3000 - Date.now();
           if (remaining > 0) interruptTimer = setTimeout(() => render(store.state), remaining);
           else interrupt = `<button class="ib interrupt" data-interrupt="${esc(run.id)}" aria-label="停止当前回复" title="停止当前回复">${icon('stop')}</button>`;
         }
-        list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub writing">${dots}${interrupt}</div>` });
+        list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub writing">${dots}</div>${interrupt}` });
         // Model retries and waits are system facts, shown in plain text.
         if (preview?.activity) list.push({ key: run.id + '/activity', sys: true, html: esc(preview.activity) });
       }
@@ -769,20 +776,12 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
   });
   sendButton.onclick = () => send();
 
-  // A folder goes with the message as its path, part of the user's own words; a file is an attachment.
-  function insertPath(path) {
-    const start = input.selectionStart ?? input.value.length, end = input.selectionEnd ?? start;
-    const before = input.value.slice(0, start), text = (before && !/\s$/.test(before) ? ' ' : '') + path + ' ';
-    input.value = before + text + input.value.slice(end);
-    input.selectionStart = input.selectionEnd = start + text.length;
-    syncComposerLayout(); input.focus(); syncDraft();
-  }
   function addPaths(items) {
     let skipped = 0;
+    const key = path => path.replaceAll('\\','/').replace(/\/+$/,'').toLowerCase();
     for (const item of items) {
-      if (item.directory) insertPath(item.path);
-      else if (attachments.some(file => file.path === item.path)) continue;
-      else if (attachments.length < maxAttachments) attachments.push({ path: item.path });
+      if (attachments.some(file => key(file.path) === key(item.path))) continue;
+      if (attachments.length < maxAttachments) attachments.push({ path: item.path, directory:!!item.directory });
       else skipped++;
     }
     renderContext();
@@ -817,7 +816,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     if (!kind) return;
     menu.hidePopover();
     try {
-      if (kind === 'folder') { const folder = await desktop.files.pickFolder(); if (folder) insertPath(folder); }
+      if (kind === 'folder') { const path = await desktop.files.pickFolder(); if (path) { addPaths([{path,directory:true}]); input.focus(); } }
       else addPaths((await desktop.files.pick()).map(path => ({ path })));
     } catch (error) { system(error.message); }
   };
@@ -892,7 +891,9 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     const notes = groups.flatMap(({file,notes},i) => notes.map(n => file +
       (groups.length > 1 ? '（截图 '+shots[i].split(/[\\/]/).pop()+'）' : '') +
       (n.sel ? ' [' + n.sel + ']' : '') + '：' + (n.text || '见截图')));
-    const body = { text: text || '看一下这些附件', attachments:[...files.map(file => file.path),...shots] };
+    const folders = files.filter(file=>file.directory).map(file=>file.path);
+    const body = { text: text || '看一下这些附件', attachments:[...files.filter(file=>!file.directory).map(file => file.path),...shots] };
+    if (folders.length) body.folders=folders;
     if (roomAction) body.roomAction = roomAction;
     if (!body.attachments.length) delete body.attachments;
     if (ctx?.taskId) {

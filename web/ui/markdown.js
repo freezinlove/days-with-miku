@@ -1,3 +1,4 @@
+import {mathTokens} from './math.js';
 // Small, escaping Markdown renderer for her messages and written results:
 // headings, paragraphs, lists, tables, quotes, code, bold, italics, inline code and links.
 
@@ -38,11 +39,13 @@ function inlineMarkup(text, renderFile) {
 }
 
 export function markdown(source, renderFile) {
-  const inline = text => inlineMarkup(text,renderFile);
-  const lines = String(source).replace(/\r\n/g, '\n').split('\n');
+  const math = mathTokens(String(source).replace(/\r\n/g, '\n'),inlineToken,escapeHtml);
+  const inline = text => math.restore(inlineMarkup(text,renderFile));
+  const lines = math.text.split('\n');
   const out = [];
   for (let i = 0; i < lines.length;) {
     const line = lines[i];
+    if (/^\s*---+\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
     if (/^```/.test(line)) {
       const body = [];
       for (i++; i < lines.length && !/^```/.test(lines[i]); i++) body.push(lines[i]);
@@ -74,7 +77,7 @@ export function markdown(source, renderFile) {
     }
     if (!line.trim()) { i++; continue; }
     const para = [];
-    while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*[-*+]\s|\s*\d+[.)]\s|>|\s*\|)/.test(lines[i])) para.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*---+\s*$|\s*[-*+]\s|\s*\d+[.)]\s|>|\s*\|)/.test(lines[i])) para.push(lines[i++]);
     if (!para.length) para.push(lines[i++]);
     out.push(`<p>${para.map(inline).join('<br>')}</p>`);
   }

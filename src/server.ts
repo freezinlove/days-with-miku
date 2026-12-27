@@ -478,6 +478,8 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         if (input.mode !== undefined && input.mode !== 'steer' && input.mode !== 'followUp') throw new Error('mode 必须为 steer 或 followUp');
         if (input.queuedRunId !== undefined && input.text !== undefined) throw new Error('引导已有消息时不要重复提交文本');
         const context = messageContext(input.context, input.attachments);
+        if (input.folders !== undefined && (input.queuedRunId !== undefined || !Array.isArray(input.folders)))
+          throw Error('文件夹引用只能随新消息发送');
         if (context && (id !== work.companionId || input.queuedRunId !== undefined)) throw new Error('任务上下文只能随发给 Miku 的新消息提交');
         const contextual = context && await withContext(context, typeof input.text === 'string' ? input.text : '');
         const message = input.queuedRunId !== undefined ? { queuedRunId: text(input, 'queuedRunId') }
@@ -485,7 +487,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         if (input.attachments !== undefined && (!Array.isArray(input.attachments) || input.attachments.some((item: unknown) => typeof item !== 'string'))) throw new Error('attachments 必须为文件路径列表');
         const roomAction = id === work.companionId && typeof message === 'string' ? parseRoomAction(input.roomAction) : undefined;
         return json(response, 202, await work.send(id, message, input.mode, 'user', input.attachments,
-          contextual && { ...contextual.message, attachments: input.attachments }, roomAction));
+          contextual && { ...contextual.message, attachments: input.attachments }, roomAction, input.folders));
       }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'queue' && parts[3] && parts[4] === 'cancel') {
         work.cancelQueued(parts[1], parts[3]);

@@ -14,6 +14,8 @@ export function segments(text, done) {
     const body = block.join('\n').trim();
     block = [];
     if (!body) return;
+    const result = /^\[([^\]\n]+)\]\(miku:result\/([1-9]\d*)\)$/.exec(body);
+    if (result) { out.push({kind:'card',title:result[1],result:Number(result[2]),text:''}); return; }
     const doc = standaloneDocument(body);
     if (doc) { out.push({ kind: 'card', ...doc, text: '' }); return; }
     // A known sticker written inside a paragraph is still its own message, in place.
@@ -25,12 +27,27 @@ export function segments(text, done) {
     }
     bubble();
   };
+  let displayEnd='';
   for (const line of lines) {
     if (card) {
       if (!code && /^\s*:::\s*$/.test(line)) { out.push({ kind: 'card', title: card.title, text: card.lines.join('\n').trim() }); card = null; continue; }
       if (fence.test(line)) code = !code;
       card.lines.push(line);
       continue;
+    }
+    // Empty lines within display math are part of that expression. Don't
+    // commit half a formula to a streaming bubble.
+    if (!code && displayEnd) {
+      block.push(line);
+      if (line.includes(displayEnd)) displayEnd='';
+      continue;
+    }
+    if (!code) {
+      const opening=/^\s*(\$\$|\\\[)/.exec(line);
+      if (opening) {
+        const end=opening[1]==='$$'?'$$':'\\]';
+        if (!line.slice(opening[0].length).includes(end)) displayEnd=end;
+      }
     }
     const open = !code && /^\s*:::\s*(\S.*)$/.exec(line);
     if (open) { flush(); card = { title: open[1].trim(), lines: [] }; continue; }

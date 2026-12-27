@@ -126,9 +126,11 @@ img.sticker{width:6rem;height:6rem;object-fit:contain;border-radius:.7rem;backgr
 .card-reader .thumb img{object-fit:cover}
 .card-reader .card-acts{border-top:1px solid var(--paper-line);padding-top:var(--space-4)}
 .card-reader blockquote{margin:0;padding-left:var(--space-4);border-left:2px solid var(--paper-line)}
-.writing{position:relative}
-.writing .interrupt{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;color:var(--paper-mid);background:var(--paper);opacity:0;transition:opacity var(--duration-normal)}
-.writing:hover .interrupt,.writing .interrupt:focus-visible{opacity:1}
+.m .writing+.interrupt{align-self:center;margin-inline-start:var(--space-3);color:var(--ink);background:var(--dark-selected);border:1px solid var(--line-2);border-radius:50%}
+.m .writing+.interrupt:is(:hover,:focus-visible){color:var(--rose-light);background:var(--dark-hover)}
+.attachment.folder .attachment-type .i{width:var(--icon-sm);height:var(--icon-sm)}
+.general-link[data-url]{overflow-wrap:anywhere;text-align:left}
+.general-link[data-url] .i{flex:none}
 .entries{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1);padding:var(--space-2) var(--space-6);border-radius:1rem;background:rgba(241,232,214,.9);font-size:var(--text-label)}
 .av{width:2.5rem;height:2.5rem;border-radius:50%;flex:none;background:var(--night) url(media/avatar.jpg) center/cover;box-shadow:0 0 0 1px var(--line-2)}
 .av.you{background:var(--avatar-bg) var(--you-avatar,none) center/cover;display:flex;align-items:center;justify-content:center;font-size:var(--text-label);color:var(--ink)}
@@ -830,6 +832,12 @@ body:has(.result-guide[open]) .chat .stream{opacity:.12}
 body[data-shot="crt"] #rail-top,body[data-shot="crt"] .ws{display:none}
 .say.md{white-space:normal}
 .say.md p{margin:0}
+.md hr{border:0;border-top:1px solid var(--paper-line);margin:1em 0}
+miku-math{color:inherit;user-select:text}
+miku-math .katex{font-size:1.06em}
+miku-math.math-block{display:block;overflow-x:auto;overflow-y:hidden;max-width:100%;padding-block:.5em;overscroll-behavior-x:contain}
+miku-math.math-block .katex-display{width:max-content;min-width:100%;margin:0}
+miku-math.math-block .katex{font-size:1.14em}
 .say.md p+p,.say.md ul,.say.md ol,.say.md pre,.say.md table,.say.md blockquote{margin-top:var(--space-3)}
 .say.md ul,.say.md ol{margin-bottom:0;padding-left:1.2em}
 .say.md h3,.say.md h4,.say.md h5,.say.md h6{margin:var(--space-3) 0 0;font-size:var(--text-title);font-weight:var(--weight-regular)}
@@ -1317,10 +1325,6 @@ body.chat-full #pomodoro,body[data-shot=crt] #pomodoro{display:none}
 .gallery-strip button:is(:hover,:focus-visible,[aria-current=true]){opacity:1}
 .gallery-strip button[aria-current=true]{box-shadow:0 0 0 2px var(--paper),0 0 0 3.5px var(--control-accent)}
 .gallery-strip button:focus-visible{outline-offset:-4px;outline-color:var(--paper)}
-@media(prefers-reduced-motion:no-preference){
-  .image-result:has(+.gallery-nav):not([aria-busy]) .page-img{animation:attachment-in var(--duration-normal) var(--ease-out)}
-}
-@keyframes attachment-in{from{opacity:0}}
 .file-tab,.changes-tab,.file-tab>button:first-child{display:flex;align-items:center;gap:var(--space-3);white-space:nowrap}
 .file-tab,.changes-tab{position:relative;flex:none;min-height:2.25rem;max-width:70%;border-radius:var(--radius-control);font-size:var(--text-label);color:var(--paper-mid)}
 .file-tab{max-width:min(19rem,100%)}

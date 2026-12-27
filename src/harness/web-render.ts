@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { cancellable } from './web-route.js';
 import { network, verifyTunnel, webTarget } from './web-network.js';
 
-export type Picture = {url:string; label?:string; context?:string; width?:number; height?:number};
+export type Picture = {url:string; label?:string; context?:string; width?:number; height?:number; priority?:number};
 export type Region = {x:number;y:number;width:number;height:number};
 export type Visual = {view:'images'|'screenshot'|'original'; region?:Region; assets?:string[]};
 export type Rendered = { title:string; text:string; links:string; truncated:boolean; status:number; images?:Picture[]; screenshot?:string;

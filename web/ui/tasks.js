@@ -3,6 +3,8 @@
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { chatFilePath, documentMarkdown, resolveHere } from './chat.js';
 import { showResult } from './results.js';
+import { createGallery } from './gallery.js';
+import { selectedText } from './math.js';
 import { photo } from './chat-attachments.js';
 import { changesHtml, expandWrittenFile, fileTab, openTaskResult, removeBackgroundTab, resultHeader } from './result-tabs.js';
 import { operation, taskProgress } from './task-progress.js';
@@ -99,13 +101,15 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
       let lastFinished = store.task(id)?.run.endedAt;
       const currentTask = () => {
         const task = store.task(id), run = historical && store.state.runs.get(runId);
-        return task && run ? { ...task, runId:run.id, run } : task;
+        if (!historical) return task;
+        return task && run && run.sessionId===task.sessionId ? { ...task, runId:run.id, run } : undefined;
       };
       const fetchSteps = async () => {
         const current = ++request;
         try {
           const task = currentTask();
-          const run = task && !live.has(task.run.status) ? task.runId : undefined;
+          if (!task) { draw(); return; }
+          const run = !live.has(task.run.status) ? task.runId : undefined;
           const query = run ? '?runId=' + encodeURIComponent(run) : '';
           const value = await api(`/tasks/${encodeURIComponent(id)}/steps${query}`);
           if (closed || current !== request) return;
@@ -329,7 +333,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
 function quoteSelection(el,prepare) {
   el.onmouseup = event => {
     if (event.target.closest?.('.pop') || el.querySelector('.cm.quote')) return;
-    const selection = getSelection(), text = selection.toString().trim();
+    const selection = getSelection(), text = selectedText(selection).trim();
     el.querySelector('.pop')?.remove();
     const source = selection.anchorNode?.parentElement?.closest('.doc, pre, .out, .step-caption, .step-error, .result-table');
     if (!text || !source || !el.contains(source)) return;
@@ -408,19 +412,20 @@ function galleryNav(photos, index) {
 export function localFilePanel({desktop,chat,onPlayback}) {
   return { render(el,params,nav) {
     const tabs = params.tabs ??= [{ file:params.file, position:{} }];
-    const tab = params.selected ??= tabs[0];
+    let tab = params.selected ??= tabs[0];
     const files = params.files ??= tabs.length > 1 ? [...tabs] : [];
     const {file,notes} = tab;
     const detail = notes?.length ? '<ol class="result-notes" aria-label="批注">' +
       notes.map(note=>'<li>'+esc(note)+'</li>').join('') + '</ol>' : '';
     // The immutable attachment order survives closing and reopening a mixed-file tab.
-    const photos = files.filter(photo), index = photos.indexOf(tab);
+    const photos = files.filter(photo);
+    let index = photos.indexOf(tab);
     const gallery = photos.length > 1 && index >= 0;
     const photoIndex = gallery && photos.length === files.length ? index : undefined;
     el.innerHTML = resultHeader({tabs,active:tab,files,photoIndex}) + '<div class="wb" data-result></div>' +
       (gallery ? galleryNav(photos,index) : '') + detail;
     const holder = el.querySelector('[data-result]');
-    const current = el.querySelector('.file-tab[data-current=true]');
+    let current = el.querySelector('.file-tab[data-current=true]');
     current?.scrollIntoView({block:'nearest',inline:'nearest'});
     const strip = el.querySelector('.gallery-strip');
     async function thumbnail(button,item,refresh) {
@@ -442,8 +447,9 @@ export function localFilePanel({desktop,chat,onPlayback}) {
     let resize, visible;
     if (strip) {
       strip.scrollLeft = params.stripLeft || 0;
-      const selected = strip.querySelector('[aria-current=true]');
+      let selected = strip.querySelector('[aria-current=true]');
       resize = new ResizeObserver(() => {
+        selected=strip.querySelector('[aria-current=true]');
         selected.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
       });
       resize.observe(strip);
@@ -465,19 +471,39 @@ export function localFilePanel({desktop,chat,onPlayback}) {
       }, {root:strip, rootMargin:'0px 112px'});
       for (const button of strip.querySelectorAll('[data-photo]')) visible.observe(button);
     }
-    const close = showResult(holder,{file,desktop,onPlayback,pagePosition:tab.position,scrollTop:tab.scrollTop,
+    function missing(value) {
+      tab.missing = value;
+      if (current) current.dataset.missing = String(value);
+      el.querySelector('.file-actions').classList.toggle('missing',value);
+    }
+    const viewer = strip && createGallery(holder,desktop,photos,(value,refresh)=>{
+      missing(value);
+      if (refresh || !tab.info) void thumbnail(strip.querySelector('[aria-current=true]'),tab,true);
+    });
+    if (viewer) void viewer.show(index);
+    const close = viewer ? viewer.close : showResult(holder,{file,desktop,onPlayback,pagePosition:tab.position,scrollTop:tab.scrollTop,
       renderMarkdown: text => documentMarkdown(text, file),
-      onImageChange:strip && (() => thumbnail(strip.querySelector('[aria-current=true]'),tab,true)),
-      onMissing(value) {
-        tab.missing = value;
-        if (current) current.dataset.missing = String(value);
-        el.querySelector('.file-actions').classList.toggle('missing',value);
-      }});
+      onMissing:missing});
     function select(next, focus) {
       if (next === tab) return;
       if (!tabs.includes(next)) tabs.push(next);
       params.selected = next;
-      nav.refresh();
+      if (viewer && photos.includes(next)) {
+        tab=next;
+        index=photos.indexOf(next);
+        const header=document.createElement('template');
+        header.innerHTML=resultHeader({tabs,active:tab,files,photoIndex:photoIndex===undefined?undefined:index});
+        if (photoIndex===undefined) el.querySelector('.result-bar').replaceWith(header.content.querySelector('.result-bar'));
+        else el.querySelector('.gallery-count').textContent=(index+1)+' / '+photos.length;
+        el.querySelector('.file-path').replaceWith(header.content.querySelector('.file-path'));
+        current=el.querySelector('.file-tab[data-current=true]');
+        current?.scrollIntoView({block:'nearest',inline:'nearest'});
+        strip.querySelector('[aria-current=true]').setAttribute('aria-current','false');
+        const selected=strip.children[index];
+        selected.setAttribute('aria-current','true');
+        selected.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+        void viewer.show(index);
+      } else nav.refresh();
       (el.querySelector(focus || '[data-photo][aria-current=true]') ??
         el.querySelector('.file-tab[data-current=true] [data-tab]'))?.focus({preventScroll:true});
     }
@@ -494,7 +520,7 @@ export function localFilePanel({desktop,chat,onPlayback}) {
         else select(tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length], '.file-tab[data-current=true] [data-tab]');
       }
     };
-    quoteSelection(el,text => note => { chat.reference({file,quote:text,note}); chat.focus(); });
+    quoteSelection(el,text => note => { chat.reference({file:tab.file,quote:text,note}); chat.focus(); });
     el.oncontextmenu = chat.linkMenu;
     el.onclick = async event => {
       if (event.target.closest('[data-href]')) return chat.openLink(event);
@@ -523,9 +549,9 @@ export function localFilePanel({desktop,chat,onPlayback}) {
         current.querySelector('[data-tab]').focus({preventScroll:true});
         return;
       }
-      if (button?.hasAttribute('data-retry-file')) nav.refresh();
+      if (button?.hasAttribute('data-retry-file')) return viewer ? viewer.show(index,true) : nav.refresh();
       if (button?.dataset.fileOpen) {
-        try { await desktop.preview.openPath(null,file,null,button.dataset.fileOpen === 'folder'); }
+        try { await desktop.preview.openPath(null,tab.file,null,button.dataset.fileOpen === 'folder'); }
         catch (error) { chat.system(error.message); }
       }
     };

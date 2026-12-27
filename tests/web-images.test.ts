@@ -48,7 +48,7 @@ function fixture(t:TestContext, main=true) {
   api.registerTool({name:'fetch_content',parameters:{type:'object',properties:{}},execute:async(_id:string,p:{url:string}):Promise<Result>=>{
     calls.push(p.url);
     const image=p.url.endsWith('.png');
-    const error=p.url.includes('tls')?'curl exited with code 35 via http://127.0.0.1:7897/: schannel: failed':
+    const error=p.url.includes('picture-4.png')?'HTTP 404':p.url.includes('tls')?'curl exited with code 35 via http://127.0.0.1:7897/: schannel: failed':
       p.url.includes('fail')?'HTTP 403':null;
     const content=image?'Image fetched':p.url.endsWith('dynamic')?'<html><script src="/load"></script></html>':
       p.url.endsWith('mixed')?html+'<script src="/gallery.js"></script>':html;
@@ -406,4 +406,38 @@ test('equal original bytes share only once across calls and selected files survi
     cache.clear();
     assert.equal(readFileSync(saved[0]!.file).toString('base64'),data);
   } finally {for(const item of staged) item.release?.();cache.clear();}
+});
+
+test('a comma in a candidate URL survives srcset parsing, main photos rank first and script-only pages avoid extra renders',()=>{
+  const srcset='https://assets.example.org/image/upload/c_fill,w_850/s.jpg 850w, https://assets.example.org/image/upload/c_fill,w_1200/big.jpg 1200w';
+  const body='<script src="metrics.js"></script><nav><img alt="menu" src="menu.png"></nav><main>'+
+    '<img alt="console" srcset="'+srcset+'">'+[1,2,3].map(n=>'<img src="gallery'+n+'.png" alt="product">').join('')+'</main>';
+  const page=pagePictures(body,root);
+  assert.equal(page.pictures[0]?.url,'https://assets.example.org/image/upload/c_fill,w_1200/big.jpg');
+  assert.ok(page.pictures.at(-1)?.url.endsWith('/menu.png'));
+  assert.equal(page.dynamic,false);
+  assert.equal(pagePictures(body+'<img data-src="lazy.png">',root).dynamic,true);
+  assert.equal(pagePictures(body+'<div data-gallery></div>',root).dynamic,true);
+});
+
+test('a candidate ID uses original URLs, scopes negative caching to one list, and rejects invalid mixed parameters',async t=>{
+  const {run,calls}=fixture(t);
+  const url=root+'/many';
+  async function listing() {
+    const page=await run({view:'images',url});
+    return JSON.stringify(page.content).match(/gallery-[a-f0-9-]+/)![0];
+  }
+  const imageListId=await listing();
+  const select={view:'image',imageListId,indices:[5,3,3]};
+  const result=await run(select);
+  assert.equal(result.content.filter(p=>p.type==='image').length,1);
+  assert.deepEqual(calls,[url,root+'/picture-4.png',root+'/picture-2.png']);
+  for (const args of [{url},{url:picture},{indices:[0]},{indices:[1,56]},{imageListId:'other'},{indices:[]},{view:'images'}])
+    assert.ok((await run({...select,...args})).isError);
+  assert.ok((await run({...select,indices:[5]})).isError);
+  assert.equal(calls.length,3);
+  const next=await listing();
+  assert.ok((await run(select)).isError);
+  await run({...select,imageListId:next,indices:[5]});
+  assert.equal(calls.filter(p=>p===root+'/picture-4.png').length,2);
 });

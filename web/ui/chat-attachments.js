@@ -4,7 +4,8 @@ import { fileName, fileKind } from './results.js';
 
 const paste = /^miku-paste-[\da-f-]+\.png$/i;
 const label = item => item.label || (paste.test(fileName(item.file)) ? '粘贴的图片.png' : fileName(item.file));
-export const photo = item => !item.notes && fileKind(item.file) === 'image' && !/\.svg$/i.test(item.file);
+export const photo = item => !item.directory && !item.notes && fileKind(item.file) === 'image' && !/\.svg$/i.test(item.file);
+const directoryItem = file => ({file,directory:true,label:file.replace(/[\\/]+$/,'').split(/[\\/]/).pop() || file});
 const noteText = n => (n.sel ? '[' + n.sel + '] ' : '') + (n.text || '见截图');
 
 // The final attachment of each annotation group is its numbered screenshot.
@@ -12,7 +13,7 @@ const noteText = n => (n.sel ? '[' + n.sel + '] ' : '') + (n.text || '见截图'
 export function messageAttachments(run, index = 0) {
   const message = run.taskMessages?.[index];
   const paths = (index ? run.directiveAttachments?.[index - 1] : run.attachments) ?? message?.attachments ?? [];
-  const items = paths.map(file => ({ file }));
+  const items = [...(run.folderRefs?.[index] ?? []).map(directoryItem), ...paths.map(file => ({ file }))];
   const notes = message?.notes;
   if (!notes?.length) return items;
   const groups = message.annotationGroups;
@@ -42,7 +43,7 @@ export function messageAttachments(run, index = 0) {
 }
 
 export function draftAttachments(files, groups) {
-  return [...files.map(({path}) => ({file:path})), ...groups.map(group => ({
+  return [...files.map(({path,directory}) => directory ? directoryItem(path) : {file:path}), ...groups.map(group => ({
     file:group.shot || group.draft.shot, label:fileName(group.file), notes:group.notes.map(noteText),
   }))];
 }
@@ -53,6 +54,10 @@ function typeIcon(name) {
 }
 function tile(item, index, draft) {
   const name = label(item), picture = photo(item), note = item.notes;
+  if (item.directory) return '<button class="attachment document folder" data-attachment="'+index+'" title="'+esc(item.file)+
+    '" aria-label="打开文件夹 '+esc(name)+'"><span class="attachment-type">'+icon('folder')+'</span>'+
+    '<span class="attachment-copy"><b><span>'+esc(name)+'</span></b><small>文件夹</small></span>'+
+    (draft ? '' : icon('ext'))+'</button>';
   const thumb = picture || note ? '<span class="attachment-thumb">' + icon('image') + '</span>' : typeIcon(name);
   const title = name + (note ? ' · ' + note.length + ' 条批注' : '');
   const heading = '<b><span>' + esc(name) + '</span>' + (note ? '<em>' + note.length + ' 条批注</em>' : '') + '</b>';
@@ -123,18 +128,21 @@ export function attachmentViews(desktop, open, warn) {
     bind(root, items) {
       for (const button of root.querySelectorAll('[data-attachment]')) {
         groups.set(button, items);
-        if (!button.classList.contains('attachment-extra')) observer.observe(button);
+        if (!button.classList.contains('attachment-extra') && !button.classList.contains('folder')) observer.observe(button);
       }
     },
     clear(root) {
       for (const button of root.querySelectorAll('[data-attachment]')) observer.unobserve(button);
     },
     async show(button) {
-      const tabs = await Promise.all(groups.get(button).map(async item => ({
+      const items = groups.get(button), item = items[Number(button.dataset.attachment)];
+      if (item.directory) return desktop.files.openFolder(item.file).catch(()=>warn('文件夹已移动或不可用。'));
+      const files = items.filter(entry => !entry.directory);
+      const tabs = await Promise.all(files.map(async item => ({
         file:await item.file, label:label(item), notes:item.notes, source:item.source, position:{},
       })));
       if (!button.isConnected) return;
-      const selected = tabs[Number(button.dataset.attachment)];
+      const selected = tabs[files.indexOf(item)];
       if (!selected.file) return warn('批注截图暂不可用，请重新打开成果。');
       open({tabs:tabs.filter(tab=>tab.file), selected, opener:button});
     },
