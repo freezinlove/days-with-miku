@@ -2,44 +2,61 @@ import { app, BrowserWindow, dialog, safeStorage, session } from 'electron';
 import { streamMedia } from './music-stream.js';
 import { randomUUID } from 'node:crypto';
 import { musicDirectory, musicTags, playlists } from './music-folder.js';
+import { qqLibrary } from './music-qq.js';
+import { qqLogin } from './qq-login.js';
+import { qqRequest } from './qq-request.js';
 import { neteaseLibrary } from './music-netease.js';
 
 // Keep the file-system selection independent. An online playlist key can never
 // become a file path, be watched by fs.watch, or be passed to the Windows shell.
 export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }) {
-  let playable, activeFiles = [], tags, adding, mediaSession;
+  let playable, activeFiles = [], tags;
+  const adding = new Map(), media = new Map();
   const streams = [null, null];
   const localFolder = () => prefs().musicFolder || bundled;
   const localAlbums = () => playlists(prefs(), bundled);
-  const current = () => {
-    const key = prefs().onlinePlaylist;
-    return key && cloud.find(key) ? key : localFolder();
-  };
   function changed() { tags = undefined; notify(); }
   const local = musicDirectory(changed);
-  const cloud = await neteaseLibrary({ directory:app.getPath('userData'), safeStorage, changed,
+  const options = source => ({
+    directory:app.getPath('userData'), safeStorage, changed,
     accountChanged(status, switched) {
       if (switched) {
-        adding?.controller.abort();
-        streams.fill(null);
+        adding.get(source)?.controller.abort();
         const p = prefs();
-        if (p.onlinePlaylist || p.track?.startsWith('netease-song:')) {
-          // A read-only preference file must not keep a previous account's UI alive.
+        if (p.onlinePlaylist?.startsWith(source+':') || (!p.onlinePlaylist && p.track?.startsWith(source+'-song:'))) {
+          streams.fill(null);
           try { savePrefs({ onlinePlaylist:'', track:'' }); }
           catch { console.warn('无法清除上一次的歌单选择。'); }
         }
-        void mediaSession?.clearCache().catch(() => {});
+        void media.get(source)?.clearCache().catch(() => {});
       }
-      notify(status);
+      notify({...status,source});
     },
   });
+  const clouds = new Map([
+    ['netease',await neteaseLibrary(options('netease'))],
+    ['qq',await qqLibrary({...options('qq'), begin:qqLogin, request:qqRequest})],
+  ]);
+  const platform = (source='netease') => {
+    const cloud = clouds.get(source);
+    if (!cloud) throw Error('不支持的音乐平台。');
+    return cloud;
+  };
+  function onlineSource(key) {
+    const source = typeof key === 'string' && key.split(':',1)[0];
+    return clouds.get(source)?.find(key) ? source : undefined;
+  }
+  const current = () => {
+    const key = prefs().onlinePlaylist;
+    return onlineSource(key) ? key : localFolder();
+  };
   const old = prefs();
   if (old.musicFolder && !old.playlists) savePrefs({ playlists:localAlbums().slice(1) });
-  const all = () => [...localAlbums(), ...cloud.summaries()];
+  const all = () => [...localAlbums(), ...[...clouds.values()].flatMap(c=>c.summaries())];
 
   handle('music:list', async function list() {
-    const folder = current(), online = !!cloud.find(folder);
-    const listing = online ? await cloud.listing(folder) : await local.list(folder);
+    const folder = current(), online = clouds.get(onlineSource(folder));
+    const listing = online ? await online.listing(folder) : await local.list(folder);
     if (!listing || current() !== folder) return list();
     if (!online && !listing.unavailable) {
       playable = folder;
@@ -52,7 +69,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
     return tags ??= musicTags(folder, activeFiles);
   });
   handle('music:counts', () => Promise.all(all().map(async ({ folder, source, count }) =>
-    ({ folder, count:source === 'netease' ? count : (await local.scan(folder)).files?.length }))));
+    ({ folder, count:clouds.has(source) ? count : (await local.scan(folder)).files?.length }))));
   handle('music:choose', async event => {
     const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),
       { properties:['openDirectory'], defaultPath: localFolder() });
@@ -65,7 +82,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
     changed();
   });
   function select(key) {
-    if (cloud.find(key)) {
+    if (onlineSource(key)) {
       savePrefs({ onlinePlaylist:key });
       local.stop();
     } else {
@@ -77,7 +94,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
   handle('music:edit', async (_event, action, folder, name) => {
     const items = localAlbums();
     const item = items.find(p => p.folder === folder);
-    const online = cloud.find(folder);
+    const online = clouds.get(onlineSource(folder));
     if (!item && !online) throw Error('歌单已变化，请重新选择。');
     if (action === 'select') {
       if (folder === current()) return;
@@ -85,12 +102,12 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
     }
     else {
       if (item?.bundled) throw Error('内置歌单不能修改。');
-      if (action === 'refresh' && online) return cloud.refresh(folder);
+      if (action === 'refresh' && online) return online.refresh(folder);
       const rename = action === 'rename' && typeof name === 'string' && name.trim().slice(0,200);
       if (!rename && action !== 'remove') throw Error('请填写歌单名称。');
       const reset = !rename && folder === current();
       if (online) {
-        await cloud.edit(folder, rename);
+        await online.edit(folder, rename);
         if (reset && prefs().onlinePlaylist === folder) { select(bundled); changed(); }
         return;
       }
@@ -102,37 +119,50 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
     }
     changed();
   });
-  handle('music:account', () => cloud.status());
-  handle('music:login', () => cloud.startLogin());
-  handle('music:poll', (_, serial) => cloud.poll(serial));
-  handle('music:cancel', (_, serial) => cloud.cancel(serial));
-  handle('music:logout', () => cloud.logout());
-  handle('music:library', () => cloud.library());
-  handle('music:add', async (_, id, selection) => {
-    adding?.controller.abort();
-    const job = adding = { id, controller:new AbortController() };
+  handle('music:account', (_,source) => platform(source).accountInfo());
+  handle('music:login', (_,source,method) => platform(source).startLogin(method));
+  handle('music:poll', (_,serial,source) => platform(source).poll(serial));
+  handle('music:cancel', (_,serial,source) => platform(source).cancel(serial));
+  handle('music:logout', (_,source) => platform(source).logout());
+  handle('music:library', (_,source) => platform(source).library());
+  handle('music:refresh-all', async () => {
+    const failures = await Promise.all([...clouds.values()].map(cloud => cloud.refreshSaved()));
+    return failures.reduce((sum,count) => sum + count,0);
+  });
+  handle('music:add', async (_, id, selection, source='netease') => {
+    const cloud = platform(source);
+    adding.get(source)?.controller.abort();
+    const job = { id, controller:new AbortController() };
+    adding.set(source, job);
     try { return await cloud.add(selection,job.controller.signal); }
     catch (error) {
       if (job.controller.signal.aborted) return null;
       throw error;
     } finally {
-      if (adding === job) adding = undefined;
+      if (adding.get(source) === job) adding.delete(source);
     }
   });
-  handle('music:cancel-add', (_, id) => {
-    if (adding && adding.id === id) adding.controller.abort();
+  handle('music:cancel-add', (_, id, source='netease') => {
+    const job = adding.get(source);
+    if (job && job.id === id) job.controller.abort();
   });
 
   // The active element and its single lookahead each hold an opaque stream ticket.
   handle('music:prepare', async (_, folder, file, slot) => {
-    if (folder !== current() || ![0,1].includes(slot)) return { error:'changed' };
-    const ticket = streams[slot] = { token:randomUUID(), folder };
+    const source = onlineSource(folder), cloud = clouds.get(source);
+    if (!cloud || folder !== current() || ![0,1].includes(slot)) return { error:'changed' };
+    const previous = streams[slot];
+    const ticket = streams[slot] = { token:randomUUID(), folder, source, file };
     try {
       const result = await cloud.media(folder, file, 'audio');
       if (streams[slot] !== ticket || folder !== current()) return { error:'changed' };
       if (result.error) return result;
-      ticket.url = result.url;
-      return { src:'/netease/audio/' + ticket.token };
+      // On the player's existing retry, use a different approved CDN for
+      // this track when the previous transfer failed. Never reuse old URLs.
+      const failedHost = previous?.problem === 'network' && previous.folder === folder && previous.file === file &&
+        URL.parse(previous.url)?.hostname;
+      ticket.url = result.backup && failedHost === URL.parse(result.url)?.hostname ? result.backup : result.url;
+      return { src:'/'+source+'/audio/' + ticket.token };
     } catch (error) {
       return { error:error.code === 'limited' ? 'limited' : cloud.status().signedIn ? 'network' : 'expired' };
     }
@@ -141,20 +171,24 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
   // Chromium reports unsupported media for both a failed HTTP request and
   // invalid bytes. Only an actual successful transfer can imply a bad track.
   handle('music:problem', (_, src) => {
-    const ticket = streams.find(s => s && src === '/netease/audio/' + s.token);
+    const ticket = streams.find(s => s && src === '/'+s.source+'/audio/' + s.token);
     return ticket ? ticket.problem || 'network' : 'changed';
   });
 
-  async function serve(request, [kind, id]) {
+  async function serve(request, source, [kind, id]) {
     const missing = () => new Response(null, { status:404 });
     if (request.method !== 'GET' && request.method !== 'HEAD') return missing();
+    if (source !== onlineSource(current())) return missing();
+    const cloud = platform(source);
     const ticket = kind === 'audio' && id && streams.find(s => s?.token === id && s.folder === current());
     try {
       let raw = ticket?.url;
       if (kind === 'cover' && id) raw = (await cloud.media(current(), id, 'cover')).url;
       if (!raw) return missing();
-      mediaSession ??= session.fromPartition('miku-netease-media');
-      const response = await streamMedia(raw, request, kind, (url, options) => mediaSession.fetch(url, options));
+      if (source !== onlineSource(current())) return missing();
+      if (!media.has(source)) media.set(source, session.fromPartition('miku-'+source+'-media'));
+      const mediaSession = media.get(source);
+      const response = await streamMedia(raw, request, kind, (url, options) => mediaSession.fetch(url, options),source);
       if (ticket) ticket.problem = response.ok || response.status === 404 ? 'unavailable' :
         response.status === 429 ? 'limited' : 'network';
       return response;
@@ -164,6 +198,10 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
     }
   }
   return { folder:() => playable || localFolder(), serve,
-    recover:() => { if (!cloud.find(current())) local.recover(); },
-    stop:() => { adding?.controller.abort(); local.stop(); cloud.stop(); } };
+    recover:() => { if (!onlineSource(current())) local.recover(); },
+    stop() {
+      for (const job of adding.values()) job.controller.abort();
+      local.stop();
+      for (const cloud of clouds.values()) cloud.stop();
+    } };
 }

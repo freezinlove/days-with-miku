@@ -85,6 +85,8 @@ if (!process.argv[2]) {
       if (from === 'web/ui/pdf.js' && path === '/pdfjs/build/pdf.min.mjs') continue;
       if (from === 'web/ui/results.js' && path === '/syntax/highlight.min.js') continue;
       if (from === 'desktop/netease-api.js' && path === 'NeteaseCloudMusicApi') continue;
+      if (from === 'desktop/qq-login.js' && /^qqmusic-api-enhanced\/module\/login_qr_(create|check)\.js$/.test(path)) continue;
+      if (from === 'desktop/qq-request.js' && path === 'undici') continue;
       if (from === 'desktop/preview.js' && path === 'parse5') continue;
       if (from === 'desktop/main.js' && path === 'electron-updater') continue;
       if (layer === 'scene' && (path === 'three' || path.startsWith('three/'))) continue;

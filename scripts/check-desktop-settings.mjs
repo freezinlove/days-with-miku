@@ -321,7 +321,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   const count = n => until(`mikuCheck.music().tracks.length === ${n} && ${query(help)}.dataset.help.includes('共有 ${n} 首')`);
   await count(10);
   assert.deepEqual(await read('miku.prefs.get().then(p=>p.playlists.map(x=>x.folder))'), [folder], '旧目录已持久化');
-  for (const [width, height] of [[960, 540], [2560, 1440]]) {
+  for (const [width, height] of [[1390,790], [1152,720], [960, 540], [2560, 1440]]) {
     window.setContentSize(width, height);
     await wait(300);
     if (width > 1600 && window.getContentSize().join() !== [width, height].join()) {
@@ -329,6 +329,13 @@ export async function checkSettings(window, profile, folder, provider, capture) 
       continue;
     }
     assert.deepEqual(window.getContentSize(), [width, height]);
+    assert.equal(await read("document.querySelector('.set').classList.contains('compact')"),width === 960);
+    if (width === 1390 || width === 1152) {
+      await visible('.set nav');
+      await visible('.set .pg');
+      await visible('[data-refresh-all]');
+      continue;
+    }
     if (width === 960) {
       try {
         page.setZoomFactor(1.25);
@@ -516,6 +523,14 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await writeFile(join(folder, 'Old folder.wav'), wav);
   await wait(700);
   assert.equal(await read('window.musicNotifications'), notices);
+  // Only the current folder is watched. Refresh all must also scan the others.
+  const otherCount = "document.querySelectorAll('[data-album] [data-count]')[1].textContent";
+  assert.equal(await read(otherCount),'11 首');
+  await read(`${query('[data-refresh-all]')}.focus()`);
+  press('Space');
+  await until(`${otherCount} === '12 首' && ${query('[data-refresh-all]')}.ariaBusy === 'false'`);
+  assert.ok(await read("document.activeElement.matches('[data-refresh-all]')"));
+  assert.equal(await read('mikuCheck.music().folder'),alternate);
   await rm(join(alternate, 'New folder.wav'));
   await count(0);
   assert.ok(await read('mikuCheck.music().index === -1 && !mikuCheck.music().playing && document.getElementById("music").hidden'));

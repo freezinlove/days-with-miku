@@ -1,13 +1,24 @@
 // Forward only byte ranges, never the room's cookies, authorization or arbitrary
 // remote headers. Recheck CDN redirects and keep signed locations out of the page.
-export async function streamMedia(raw, request, kind, fetchMedia) {
+export function qqAudioHost(host) {
+  return host === 'aqqmusic.tc.qq.com' || /\.stream\.qqmusic\.qq\.com$/.test(host);
+}
+
+function trusted(url, source, kind) {
+  if (source === 'netease') return /\.music\.(126\.net|163\.com)$/.test(url.hostname);
+  if (source !== 'qq') return false;
+  if (kind === 'audio') return qqAudioHost(url.hostname);
+  return ['y.gtimg.cn','y.qq.com'].includes(url.hostname) && url.pathname.startsWith('/music/photo_new/');
+}
+
+export async function streamMedia(raw, request, kind, fetchMedia, source='netease') {
   const headers = new Headers();
   const range = request.headers.get('range');
   if (kind === 'audio' && range) headers.set('Range', range);
   let url = URL.parse(raw);
   for (let i = 0; i < 5 && url; i++) {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port ||
-        !/\.music\.(126\.net|163\.com)$/.test(url.hostname)) break;
+        !trusted(url,source,kind)) break;
     url.protocol = 'https:';
     const response = await fetchMedia(url.href, { headers, method:request.method, credentials:'omit',
       redirect:'manual', signal:request.signal });

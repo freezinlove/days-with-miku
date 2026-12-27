@@ -62,7 +62,8 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   // play() clears paused before the stream has any playable data.
   const isPlaying = () => !pending && !buffer.player.paused;
   const state = () => ({ tracks, playlists, index, playbackError, pending, playbackMode:mode, online, expired, playing: isPlaying(), progress: buffer.player.duration ? buffer.player.currentTime / buffer.player.duration : 0, folder, unavailable });
-  let reported = '', coverKey = '', artwork;
+  let reported = '', coverKey = '', artwork, source;
+  const platformName = () => source === 'qq' ? 'QQ 音乐' : '网易云音乐';
   function publish() {
     const track = tracks[index];
     const key = track?.cover ? track.file : '';
@@ -74,7 +75,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
         image.onload = () => {
           if (coverKey === key) { artwork = image; publish(); }
         };
-        image.src = '/netease/cover/' + encodeURIComponent(key);
+        image.src = '/' + source + '/cover/' + encodeURIComponent(key);
       }
     }
     onChange({ ...state(), artwork });
@@ -146,14 +147,17 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       setPending(false);
       return update();
     }
-    if (reason === 'trial' || reason === 'unavailable') {
-      tracks[index].reason = reason === 'trial' ? '试听' : '不可用';
+    if (reason === 'trial' || reason === 'paid' || reason === 'unavailable') {
+      tracks[index].reason = reason === 'trial' ? '试听' : reason === 'paid' ? '需付费' : '不可用';
+      if (tracks.length === 1) {
+        return fail(reason === 'trial' ? '这首歌仅可试听' : reason === 'paid' ? '这首歌需要付费权限' : '这首歌暂不可用，点击重试');
+      }
       return skipFailed();
     }
     resumeAt = buffer.player.currentTime || resumeAt;
     if (reason === 'expired' || expired) return fail(loginRequired);
-    if (reason === 'limited') return fail('网易云音乐暂时限制了请求，请稍后再试');
-    if (retried || !wantsPlayback) return fail('网易云音乐连接失败，点击重试');
+    if (reason === 'limited') return fail(platformName()+'暂时限制了请求，请稍后再试');
+    if (retried || !wantsPlayback) return fail(platformName()+'连接失败，点击重试');
     retried = true;
     setPending(true);
     update();
@@ -185,7 +189,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (wantsPlayback) await player.play().catch(error => {
       // Media errors are handled by the element once, including decoder failures.
       if (ticket === selection && online && !player.error && error.name !== 'AbortError')
-        fail('网易云音乐播放失败，点击重试');
+        fail(platformName()+'播放失败，点击重试');
     });
   }
   function play(i) {
@@ -246,7 +250,8 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     const changed = revision !== listing.updated || expired !== listing.expired;
     revision = listing.updated;
     expired = listing.expired;
-    online = listing.source === 'netease';
+    source = listing.source;
+    online = source === 'netease' || source === 'qq';
     const playlistChanged = nextFiles && (changed || !sameFolder || nextFiles.length !== previous.length || nextFiles.some((file, i) => file !== previous[i].file));
     if (folder === listing.folder && unavailable === !!listing.unavailable && !playlistChanged &&
         JSON.stringify(playlists) === JSON.stringify(listing.playlists)) return;
