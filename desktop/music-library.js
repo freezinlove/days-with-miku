@@ -4,21 +4,34 @@ import { randomUUID } from 'node:crypto';
 import { musicDirectory, musicTags, playlists } from './music-folder.js';
 import { qqLibrary } from './music-qq.js';
 import { qqLogin } from './qq-login.js';
-import { qqRequest } from './qq-request.js';
+import { loginTransport, musicRequest } from './music-request.js';
 import { neteaseLibrary } from './music-netease.js';
 
 // Keep the file-system selection independent. An online playlist key can never
 // become a file path, be watched by fs.watch, or be passed to the Windows shell.
-export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }) {
+export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, logFailure }) {
   let playable, activeFiles = [], tags;
   const adding = new Map(), media = new Map();
   const streams = [null, null];
+  // Only log bounded categories, never upstream messages, URLs or identifiers.
+  const reported = new Map();
+  function report(source,stage,reason,status) {
+    if (reason === 'changed') return;
+    const code = ['invalid','expired','limited','network','unavailable','trial','paid'].includes(reason) ? reason : 'unknown';
+    const message = [source,stage,code,Number.isInteger(status) ? status : '-'].join(' ');
+    const key = source + stage;
+    const last = reported.get(key);
+    if (last?.message === message && Date.now()-last.at < 30000) return;
+    reported.set(key,{message,at:Date.now()});
+    logFailure?.(message);
+  }
   const localFolder = () => prefs().musicFolder || bundled;
   const localAlbums = () => playlists(prefs(), bundled);
   function changed() { tags = undefined; notify(); }
   const local = musicDirectory(changed);
   const options = source => ({
     directory:app.getPath('userData'), safeStorage, changed,
+    request:(url,init) => musicRequest(session.fromPartition('miku-'+source+'-api',{cache:false}),url,init),
     accountChanged(status, switched) {
       if (switched) {
         adding.get(source)?.controller.abort();
@@ -33,9 +46,10 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
       notify({...status,source});
     },
   });
+  const loginRequest = loginTransport(session.fromPartition('miku-qq-login',{cache:false}));
   const clouds = new Map([
     ['netease',await neteaseLibrary(options('netease'))],
-    ['qq',await qqLibrary({...options('qq'), begin:qqLogin, request:qqRequest})],
+    ['qq',await qqLibrary({...options('qq'), begin:(signal,method)=>qqLogin(signal,method,loginRequest)})],
   ]);
   const platform = (source='netease') => {
     const cloud = clouds.get(source);
@@ -156,7 +170,10 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
     try {
       const result = await cloud.media(folder, file, 'audio');
       if (streams[slot] !== ticket || folder !== current()) return { error:'changed' };
-      if (result.error) return result;
+      if (result.error) {
+        report(source,'prepare',result.error);
+        return result;
+      }
       // On the player's existing retry, use a different approved CDN for
       // this track when the previous transfer failed. Never reuse old URLs.
       const failedHost = previous?.problem === 'network' && previous.folder === folder && previous.file === file &&
@@ -164,7 +181,10 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
       ticket.url = result.backup && failedHost === URL.parse(result.url)?.hostname ? result.backup : result.url;
       return { src:'/'+source+'/audio/' + ticket.token };
     } catch (error) {
-      return { error:error.code === 'limited' ? 'limited' : cloud.status().signedIn ? 'network' : 'expired' };
+      if (streams[slot] !== ticket || folder !== current()) return {error:'changed'};
+      const reason = error.code === 'limited' ? 'limited' : cloud.status().signedIn ? 'network' : 'expired';
+      report(source,'prepare',reason,error.status);
+      return {error:reason};
     }
   });
 
@@ -188,12 +208,21 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify }
       if (source !== onlineSource(current())) return missing();
       if (!media.has(source)) media.set(source, session.fromPartition('miku-'+source+'-media'));
       const mediaSession = media.get(source);
-      const response = await streamMedia(raw, request, kind, (url, options) => mediaSession.fetch(url, options),source);
+      let status;
+      const response = await streamMedia(raw, request, kind, async (url, options) => {
+        const result = await musicRequest(mediaSession,url,options);
+        status = result.status;
+        return result;
+      },source);
       if (ticket) ticket.problem = response.ok || response.status === 404 ? 'unavailable' :
         response.status === 429 ? 'limited' : 'network';
+      if (ticket && !response.ok && !request.signal.aborted) report(source,'stream',ticket.problem,status);
       return response;
     } catch {
-      if (ticket && !request.signal.aborted) ticket.problem = 'network';
+      if (ticket && !request.signal.aborted) {
+        ticket.problem = 'network';
+        report(source,'stream',ticket.problem);
+      }
       return new Response(null, { status:502 });
     }
   }

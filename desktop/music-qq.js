@@ -40,14 +40,18 @@ function track(row, index) {
   return {file:'qq-song:' + (key || 'missing-'+index), title:clean(song.name || song.songname || song.title) || '歌曲暂不可用',
     artist:clean(artist), mediaMid:mid(song.file?.media_mid || song.strMediaMid || song.media_mid) || key,
     cover:album ? 'https://y.gtimg.cn/music/photo_new/T002R300x300M000'+album+'.jpg' : '',
-    paid:!!Number(song.pay?.pay_play), blocked:!key};
+    blocked:!key};
 }
 
 function total(page) {
-  const value = page.total_song_num ?? page.dirinfo?.songnum ?? page.totalNum;
-  if (value == null) return;
-  const count = Number(value);
-  if (!Number.isSafeInteger(count) || count < 0) throw Error(incomplete);
+  let count;
+  for (const value of [page.total_song_num, page.dirinfo?.songnum, page.totalNum]) {
+    if (value == null) continue;
+    if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) throw Error(incomplete);
+    const n = Number(value);
+    if (!Number.isSafeInteger(n) || n < 0 || (count !== undefined && count !== n)) throw Error(incomplete);
+    count = n;
+  }
   return count;
 }
 
@@ -76,12 +80,14 @@ export async function qqAlbum(api, owner, id, check, signal) {
     seen.add(fingerprint);
     tracks.push(...page);
     const marker = data.hasmore ?? data.hasMore;
-    const more = marker == null ? (count == null ? rows.length >= size : tracks.length < count) : Number(marker)>0;
+    // A short page alone doesn't prove that a playlist shrank or was cleared.
+    if (count === undefined || (marker != null && ![0,1,'0','1',true,false].includes(marker))) throw Error(incomplete);
+    const more = marker == null ? tracks.length < count : Number(marker) === 1;
     if (!more) {
-      if (count != null && tracks.length !== count) throw Error(incomplete);
+      if (tracks.length !== count) throw Error(incomplete);
       break;
     }
-    if (!rows.length || (count != null && tracks.length >= count)) throw Error(incomplete);
+    if (!rows.length || tracks.length >= count) throw Error(incomplete);
   }
   return {id,name:name || (id==='liked' ? '我喜欢' : 'QQ 音乐歌单'),updated:Date.now(),tracks};
 }
@@ -137,9 +143,8 @@ export function qqLibrary(options) {
     async audio(owner,track) {
       const key = mid(track.file.slice('qq-song:'.length));
       if (!key) return {error:'unavailable'};
-      const result = await api.play(owner,key,mid(track.mediaMid) || key);
-      if (result.error==='unavailable' && track.paid) return {error:'paid'};
-      return result;
+      // pay_play describes the catalog entry, not this account's entitlement.
+      return api.play(owner,key,mid(track.mediaMid) || key);
     },
   });
 }

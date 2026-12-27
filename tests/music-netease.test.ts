@@ -136,7 +136,12 @@ test('QR cancellation, paginated library, restart, read-only aliases, denied str
   await assert.rejects(cloud.media('netease:1','netease-song:42','audio'), /限制了请求/);
   assert.deepEqual(await cloud.media('netease:1','netease-song:42','audio'),{error:'limited'});
   assert.equal(streamCalls,2,'cooldown must prevent immediate repeat requests');
+  assert.equal(await cloud.refreshSaved(),1);
+  assert.equal(cloud.summaries()[0]?.refreshState,'failed');
+  await assert.rejects(cloud.refresh('netease:1'),/限制/);
   time += 61000;
+  assert.equal(await cloud.refreshSaved(),0);
+  assert.equal(cloud.summaries()[0]?.refreshState,undefined);
   assert.deepEqual(await cloud.media('netease:1','netease-song:42','audio'),{error:'trial'});
   assert.equal(streamCalls,3,'after cooldown use fresh eligibility');
   assert.equal(cloud.status().signedIn,true);

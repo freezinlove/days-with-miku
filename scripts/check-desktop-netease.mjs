@@ -1,8 +1,11 @@
 // Isolated desktop test. Replace only the community client and CDN, never use a real account.
 import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { session } from 'electron';
+import { checkMusicRequest } from './check-music-request.mjs';
 
 export function installFixture() {
   registerHooks({ resolve(specifier, context, next) {
@@ -96,6 +99,7 @@ function tone() {
 }
 
 export async function checkNetease(win, capture) {
+  await checkMusicRequest();
   const page = win.webContents, read = code => page.executeJavaScript(code, true);
   const click = selector => read(`document.querySelector(${JSON.stringify(selector)}).click()`);
   async function until(expression) {
@@ -121,7 +125,7 @@ export async function checkNetease(win, capture) {
     return new Response(audio.subarray(start),{ status:range ? 206 : 200, headers });
   });
   const qqTransfers = [];
-  let qqSongs = [5,6,7], qqCatalogRequests = 0, holdCatalog, failCatalog = false, holdDetail;
+  let qqSongs = [5,6,7], qqCatalogRequests = 0, holdCatalog, failCatalog = false, holdDetail, partial = false;
   session.fromPartition('miku-qq-api').protocol.handle('https',async req=>{
     const path = new URL(req.url).pathname;
     if (path.endsWith('fcg_get_profile_homepage.fcg')) return Response.json({code:0,data:{creator:{nick:'测试 QQ'}}});
@@ -135,6 +139,7 @@ export async function checkNetease(win, capture) {
     if (path.endsWith('fcg_get_profile_order_asset.fcg')) return Response.json({code:0,data:{cdlist:[{dissid:22,dissname:'QQ 收藏',songnum:3}]}});
     const {method,param}=(await req.json()).req_0;
     if (method==='CgiGetDiss' && holdDetail) await holdDetail.promise;
+    if (method==='CgiGetDiss' && partial) return Response.json({code:0,req_0:{code:0,data:{songlist:[]}}});
     const songs = param.dirid===201 ? [5] : qqSongs;
     const data = method==='CgiGetDiss' ? {total_song_num:songs.length,dirinfo:{title:'QQ 自建'},songlist:songs.map(i=>({
       mid:'Key'+i,file:{media_mid:'File'+i},name:'QQ 曲目 '+i,singer:[{name:'QQ 歌手'}],pay:{pay_play:i===5?1:0},
@@ -552,7 +557,7 @@ export async function checkNetease(win, capture) {
   assert.equal(await read('testAudio.src'),neteaseSrc);
   await capture('both-music-accounts');
   await select('qq:10');
-  await until("mikuCheck.music().index===1 && mikuCheck.music().tracks[0].reason==='需付费'");
+  await until("mikuCheck.music().index===1 && mikuCheck.music().tracks[0].reason==='不可用'");
   assert.ok(await read("testAudio.src.includes('/qq/audio/') && mikuCheck.music().tracks[1].artist==='QQ 歌手'"));
   assert.deepEqual(qqTransfers.slice(0,2),['aqqmusic.tc.qq.com','test.stream.qqmusic.qq.com']);
   const originalSrc = await read('testAudio.src');
@@ -562,8 +567,18 @@ export async function checkNetease(win, capture) {
   await until("document.querySelector('.cloud-albums label:has(input[value=\"10\"]) small')?.textContent.includes('4 首')");
   await click('.music-picker [data-cancel]');
   assert.equal(await read('mikuCheck.music().tracks.length'),3);
+  const sync = "document.querySelector('[data-album=\"qq:10\"] .album-sync')";
+  await until(sync+".dataset.state==='loading'");
+  partial = true;
   holdDetail.resolve();
+  await until(sync+".dataset.state==='failed' && "+sync+".checkVisibility()");
+  assert.equal(await read('mikuCheck.music().tracks.length'),3);
+  assert.equal(await read('testAudio.src'),originalSrc);
+  partial = false;
+  await click('[data-album="qq:10"] [data-album-menu]');
+  await click('[data-album="qq:10"] [data-refresh-album]');
   await until("mikuCheck.music().tracks.length===4 && document.querySelector('[data-album=\"qq:10\"] [data-count]').textContent==='4 首'");
+  await until(sync+'.hidden');
   qqSongs = [5,6,7,9];
   await click('[data-refresh-all]');
   await until("mikuCheck.music().tracks.at(-1).file==='qq-song:Key9' && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
@@ -607,8 +622,12 @@ export async function checkNetease(win, capture) {
   await click('.cloud-albums input[value=liked]'); await click('.music-picker [data-add]');
   await until("!!document.querySelector('[data-album=\"qq:liked\"]')");
   await click('[data-album="qq:liked"] [data-select-album]');
-  await until("mikuCheck.music().tracks.length===1 && mikuCheck.music().playbackError==='这首歌需要付费权限'");
+  await until("mikuCheck.music().tracks.length===1 && mikuCheck.music().playbackError==='这首歌暂不可用，点击重试'");
+  const logs = readFileSync(join(process.env.MIKU_HOME,'server.log'),'utf8').split(/\r?\n/).filter(s=>s.startsWith('[music] '));
+  assert.ok(logs.some(s=>s.endsWith('qq stream network 503')));
+  assert.ok(logs.every(s=>/^\[music\] [\dT:Z.-]+ (qq|netease) (stream|prepare) [a-z]+ (\d{3}|-)$/.test(s)),
+    '播放日志只记录时间、平台、阶段、分类和可用的响应码');
   await click('[data-logout=qq]');await click('[data-confirm-logout]');
   await until("!mikuCheck.music().online && mikuCheck.music().playlists.length===1");
-  console.log('QQ 音乐模拟服务通过 · 账号、歌单、付费跳过、播放、切歌、同 ID 隔离、另一平台退出、数字 ID');
+  console.log('QQ 音乐模拟服务通过 · 账号、刷新失败与恢复、权限判断、播放、切歌、同 ID 隔离、另一平台退出、数字 ID');
 }

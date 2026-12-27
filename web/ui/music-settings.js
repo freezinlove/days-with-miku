@@ -42,7 +42,7 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
     row.dataset.album = p.folder;
     row.innerHTML = `<div class="album-row"><button data-select-album class="album-choice">
         <span class="album-copy"><span class="album-title"></span>
-          <small>${p.bundled ? '内置' : p.source === 'netease' ? '网易云' : services[p.source] || '本地'} · <span data-count>…</span></small>
+          <small>${p.bundled ? '内置' : p.source === 'netease' ? '网易云' : services[p.source] || '本地'} · <span data-count>…</span><span class="album-sync" role="img" hidden></span></small>
         </span><span class="album-play"></span>
       </button><button class="ib" data-album-menu popovertarget="${id}">${icon('dots')}</button></div>
       <div class="menu album-menu" id="${id}" popover>
@@ -96,6 +96,17 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
       }
       if (selected) count(row, unavailable ? null : tracks.length);
       else if (p.source) count(row,p.count);
+      const status = row.querySelector('.album-sync');
+      if (status.dataset.state !== p.refreshState) {
+        status.hidden = !p.refreshState;
+        if (p.refreshState) {
+          status.dataset.state = p.refreshState;
+          const failed = p.refreshState === 'failed';
+          status.title = failed ? '更新失败，已保留上次的歌单。可在「…」中重试。' : '正在更新歌单';
+          status.setAttribute('aria-label',status.title);
+          status.innerHTML = icon(failed ? 'info' : 'refresh');
+        } else delete status.dataset.state;
+      }
     }
     for (const row of rows.values()) row.remove();
     if (scan) void scanLocal().catch(() => {});

@@ -11,8 +11,8 @@ const errors = {
   denied:'QQ 音乐未授权访问，请检查账号和歌单权限。',
   transient:'暂时连不上 QQ 音乐，请稍后重试。',
 };
-function problem(code) {
-  throw Object.assign(Error(errors[code]), {code});
+function problem(code,status) {
+  throw Object.assign(Error(errors[code]), {code,status});
 }
 
 function validate(value) {
@@ -56,9 +56,9 @@ export function qqApi(request) {
     options.signal = signal ? AbortSignal.any([timeout,signal]) : timeout;
     const response = await request(url.toString(),options).catch(()=>null);
     signal?.throwIfAborted();
-    if (response?.status === 401) problem('expired');
-    if (response?.status === 429) problem('limited');
-    if (!response?.ok) problem('transient');
+    if (response?.status === 401) problem('expired',401);
+    if (response?.status === 429) problem('limited',429);
+    if (!response?.ok) problem('transient',response?.status);
     const data = await response.json().catch(()=>null);
     if (!data) problem('transient');
     validate(data);
@@ -93,14 +93,13 @@ export function qqApi(request) {
         filename:['M500'+mediaMid+'.mp3'],
       });
       const item = data.midurlinfo?.[0];
-      if (!item || (item.songmid && item.songmid !== mid)) return {error:'unavailable'};
+      if (!item || (item.songmid && item.songmid !== mid)) return {error:'invalid'};
+      const code = Number(item.result ?? 0);
+      if ([301,401,1000].includes(code)) problem('expired');
+      if (code === 429) problem('limited');
       if (Number(item.trial) || Number(item.is_trial) || /^\/?L4/i.test(item.purl)) return {error:'trial'};
-      if (!item.purl || Number(item.result ?? 0) !== 0) {
-        if ([301,401,1000].includes(Number(item.result))) problem('expired');
-        if (Number(item.result) === 429) problem('limited');
-        return {error:'unavailable'};
-      }
-      if (typeof item.purl !== 'string' || !/^\/?M500[\w-]+\.mp3(?:\?|$)/i.test(item.purl)) return {error:'unavailable'};
+      if (!item.purl || code !== 0) return {error:'unavailable'};
+      if (typeof item.purl !== 'string' || !/^\/?M500[\w-]+\.mp3(?:\?|$)/i.test(item.purl)) return {error:'invalid'};
       let first;
       for (const base of data.sip ?? []) {
         const url = URL.parse(item.purl,base);

@@ -156,6 +156,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     }
     resumeAt = buffer.player.currentTime || resumeAt;
     if (reason === 'expired' || expired) return fail(loginRequired);
+    if (reason === 'invalid') return fail(platformName()+'返回异常，点击重试');
     if (reason === 'limited') return fail(platformName()+'暂时限制了请求，请稍后再试');
     if (retried || !wantsPlayback) return fail(platformName()+'连接失败，点击重试');
     retried = true;

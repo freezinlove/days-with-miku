@@ -817,6 +817,9 @@ export async function checkCompanionFlow(window, shotsDir) {
       await click('#ws [data-nav=close]');
       await until('!document.body.classList.contains("panel-open")','返回聊天');
       const photos = [1,2,3,4,5].map(n => join(root,'web/media/stickers/0'+n+'.jpg'));
+      const copy = join(data,'gallery-refresh.jpg');
+      writeFileSync(copy,readFileSync(photos[4]));
+      photos[4] = copy;
       dialog.showOpenDialog = async () => ({canceled:false,filePaths:photos});
       try {
         await click('#attach-btn'); await click('[data-pick=file]');
@@ -831,6 +834,15 @@ export async function checkCompanionFlow(window, shotsDir) {
         document.querySelector('.gallery-strip [aria-current=true]')?.dataset.photo === "${n-1}" &&
         document.querySelector('#ws .page-img')?.naturalWidth`, '显示第 '+n+' 张图片');
       await selected(5);
+      const thumb = "document.querySelector('.gallery-strip [aria-current=true] img')";
+      await until(thumb+"?.naturalWidth",'第五张缩略图');
+      const originalThumb = await read(thumb+'.src');
+      writeFileSync(copy,readFileSync(photos[0]));
+      await until(thumb+"?.naturalWidth && "+thumb+".src !== "+js(originalThumb),'文件变化同步当前缩略图');
+      writeFileSync(copy,readFileSync(join(root,'web/media/stickers/05.jpg')));
+      await click('#ws [data-retry-file]');
+      await selected(5);
+      await until(thumb+"?.src === "+js(originalThumb),'手动刷新还原当前缩略图');
       await read('Promise.all(document.querySelector("#ws").getAnimations().map(a=>a.finished.catch(()=>{})))');
       assert.ok(await read(`(() => {
         const box = selector => document.querySelector('#ws ' + selector).getBoundingClientRect();

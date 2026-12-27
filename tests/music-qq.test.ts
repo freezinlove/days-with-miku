@@ -51,6 +51,52 @@ test('QQ albums page by actual row count, preserve unavailable rows, reject chan
   }
 });
 
+test('QQ only replaces a saved list after a consistent total, including a confirmed empty list',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  let detail:unknown=page([song(1),song(2),song(3)]);
+  let calls=0, now=Date.now();
+  const api={profile:async()=>({creator:{nick:user.name}}),page:async()=>{calls++;return detail;}};
+  const options={directory:tmp.root,api,safeStorage:storage,changed:noop,now:()=>now,begin:()=>({poll:async()=>user})};
+  const cloud=await qqLibrary(options);
+  await cloud.poll((await cloud.startLogin()).serial);
+  await cloud.add(['liked']);
+  // Simulate a stale list before the refresh fails. A subsequent notification
+  // must not start the same automatic refresh a second time.
+  now+=3600000;
+  for (detail of [
+    {songlist:[]}, {songlist:[song(1)]}, {songlist:[],totalNum:''},
+    {...page([song(2)]),dirinfo:{songnum:3}}, {...page([]),totalNum:1},
+    {...page([song(1)]),hasmore:1}, {...page([song(1)],2),hasMore:false},
+  ]) {
+    assert.equal(await cloud.refreshSaved(),1);
+    assert.equal(cloud.summaries()[0]?.refreshState,'failed');
+    assert.equal((await (await qqLibrary({...options,now:Date.now})).listing('qq:liked'))?.tracks?.length,3);
+  }
+  const before=calls;
+  await cloud.listing('qq:liked');
+  assert.equal(calls,before);
+  now=Date.now();
+  detail={songlist:[song(2)],totalNum:'1',dirinfo:{songnum:1}};
+  await cloud.refresh('qq:liked');
+  assert.equal(cloud.summaries()[0]?.refreshState,undefined);
+  assert.equal((await cloud.listing('qq:liked'))?.tracks?.length,1);
+  detail=page([]);
+  assert.equal(await cloud.refreshSaved(),0);
+  assert.equal((await (await qqLibrary({...options,now:Date.now})).listing('qq:liked'))?.tracks?.length,0);
+});
+
+test('catalog payment metadata cannot turn an unavailable response into an entitlement error',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const api={profile:async()=>({creator:{nick:user.name}}),page:async()=>page([{...song(1),pay:{pay_play:1}}]),
+    play:async()=>({error:'unavailable'})};
+  const cloud=await qqLibrary({directory:tmp.root,api,safeStorage:storage,changed:noop,begin:()=>({poll:async()=>user})});
+  await cloud.poll((await cloud.startLogin()).serial);
+  await cloud.add(['liked']);
+  assert.deepEqual(await cloud.media('qq:liked','qq-song:Ab1','audio'),{error:'unavailable'});
+});
+
 test('QQ account cache, cancellation, limits and logout remain independent of NetEase',async t=>{
   const tmp=temporary();
   t.after(tmp.cleanup);
@@ -194,7 +240,8 @@ test('only account-authorized full QQ streams qualify; platform errors do not le
   });
   assert.equal((await api.play(user,'Ab1','Cd1')).url,'https://mock.stream.qqmusic.qq.com/M500Cd1.mp3?ticket=mock');
   for (const [data,error] of [[{purl:'',result:104003},'unavailable'],[{purl:'M500a.mp3',trial:true},'trial'],
-    [{purl:'https://evil.example/track'},'unavailable'],[{purl:'M500a.mp3',songmid:'other'},'unavailable']] as const) {
+    [{purl:'https://evil.example/track'},'invalid'],[{purl:'M500a.mp3',songmid:'other'},'invalid'],
+    [{purl:'C400a.m4a'},'invalid']] as const) {
     item=data;
     assert.equal((await api.play(user,'Ab1','Cd1')).error,error);
   }

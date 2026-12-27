@@ -20,7 +20,7 @@ export async function mountPlayer(holder,kind) {
   return holder.querySelector(kind);
 }
 
-export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,previousHeight,scrollTop = 0, pagePosition,onMissing,onPreview,renderMarkdown = markdown}) {
+export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,previousHeight,scrollTop = 0, pagePosition,onMissing,onPreview,onImageChange,renderMarkdown = markdown}) {
   let closed = false, url, detach, media, reading, refreshError, hasText = false;
   const kind = fileKind(file), isText = ['table','document','code'].includes(kind);
   // Keep the list or previous tab's space until this preview can size itself.
@@ -177,7 +177,11 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
   async function reload() {
     if (closed || !url) return;
     if (kind === 'page') holder.querySelector('iframe')?.setAttribute('src',url);
-    else if (kind === 'image') { const img = holder.querySelector('img'); if (img) img.src = url + '?v=' + Date.now(); }
+    else if (kind === 'image') {
+      const img = holder.querySelector('img');
+      if (img) img.src = url + '?v=' + Date.now();
+      onImageChange?.();
+    }
     else if (isText) await showText();
   }
   const stopWatching = desktop.preview.onChanged?.(host => { if (url && new URL(url).hostname === host) void reload(); });
