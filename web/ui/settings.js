@@ -181,7 +181,9 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         return true;
       };
       const resize = new ResizeObserver(([entry]) => {
-        const narrow = entry.contentRect.width < 570;
+        // At the minimum UI font size the category column takes 146px.
+        // Leave about 304px for the page, including its padding and scrollbar.
+        const narrow = entry.contentRect.width < 450;
         if (compact === narrow) return;
         compact = narrow;
         if (!compact && !page) void show('general');

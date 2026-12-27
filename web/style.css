@@ -437,11 +437,13 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 .general-section .i{width:var(--icon-sm);height:var(--icon-sm)}
 /* Playlist controls use the same paper palette and action sizes as the other settings. */
 .music-prefs,.music-shelf,.music-step{--focus-color:var(--paper-ink)}
-.music-account,.album-row,.album-choice,.album-play,.music-step footer{display:flex;align-items:center;gap:var(--space-2)}
+.music-account,.album-actions,.album-row,.album-choice,.album-play,.music-step footer{display:flex;align-items:center;gap:var(--space-2)}
 .music-account{min-width:0;max-width:100%;margin-left:auto;gap:var(--space-4)}
 .music-account small,.album-title,.cloud-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .music-account button{flex:none}
 .music-prefs .setting-row{gap:var(--space-2)}
+.music-prefs .setting-row:has(.music-account){flex-wrap:nowrap}
+.music-prefs .setting-row>span{flex:none}
 .music-prefs+.music-shelf{padding-top:var(--space-6)}
 .music-shelf [data-playlists]{display:grid;gap:var(--row-gap);grid-template-columns:minmax(0,1fr)}
 /* One paint surface spans the name, Play and More. Selecting a row wins over hover. */
@@ -461,6 +463,10 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 .music-step footer button{min-width:5em}
 .music-scan{display:grid;justify-items:center;gap:var(--space-4);padding:var(--space-4) 0;overflow-y:auto;text-align:center}
 .music-qr{width:clamp(132px,min(12em,34vh),224px);aspect-ratio:1;display:grid;grid-template:100% / 100%;place-items:center;background:var(--paper-hover);border-radius:var(--radius-control);overflow:hidden}
+.qr-methods{font-size:var(--text-label)}
+.qr-methods button{min-width:6em}
+.qr-methods+.music-qr img{height:100%;object-fit:contain;padding:var(--space-3)}
+.music-id-source{align-self:flex-start}
 .music-qr img,.qr-indicator{grid-area:1/1}
 .music-qr img{display:block;width:100%;image-rendering:pixelated;opacity:0}
 .music-qr[data-state=waiting]{background:white}
@@ -477,8 +483,18 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 }
 @media(prefers-reduced-motion:reduce){.qr-indicator .spin{animation:none}}
 .music-step .fld input{width:100%;min-width:0}
+.music-step .cloud-search{flex-direction:row;align-items:center}
+.cloud-search input{flex:1}
+.set :is(.cloud-search,.album-actions) .ib[aria-busy=true]{color:var(--action-bg);cursor:progress}
+.set :is(.cloud-search,.album-actions) .ib[aria-busy=true]>.i{visibility:visible}
 .cloud-albums{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
-.cloud-albums:empty,.cloud-albums:not(:has(label:not([hidden]))){display:none}
+.cloud-albums:empty,.cloud-albums:not(:has(label:not([hidden]),.album-placeholder)){display:none}
+.album-placeholder{display:grid;gap:var(--row-gap);padding-inline:var(--space-3)}
+.album-placeholder i{height:var(--settings-row);display:flex;align-items:center;gap:var(--space-3)}
+.album-placeholder i::before,.album-placeholder i::after{content:"";background:var(--paper-line);border-radius:var(--radius-sm)}
+.album-placeholder i::before{width:var(--check-size);height:var(--check-size)}
+.album-placeholder i::after{width:54%;height:.78em}
+.album-placeholder i:nth-child(even)::after{width:37%}
 .cloud-albums label{display:flex;gap:var(--space-3);align-items:center;min-height:var(--settings-row);padding-inline:var(--space-3);font-size:var(--text-body);border-radius:var(--radius-control);cursor:pointer}
 .cloud-albums label+label{margin-top:var(--row-gap)}
 .cloud-albums label:has(:enabled):is(:hover,:focus-within){background:var(--control-hover)}
@@ -495,6 +511,13 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 }
 @media(prefers-reduced-motion:no-preference){
   .music-step{animation:music-open var(--duration-quick) var(--ease-out)}
+  .set :is(.cloud-search,.album-actions) .ib[aria-busy=true] .i{animation:sp 1s linear infinite}
+  .album-placeholder i{animation:album-pulse 1.4s ease-in-out infinite}
+  .album-placeholder i:nth-child(2){animation-delay:.12s}
+  .album-placeholder i:nth-child(3){animation-delay:.24s}
+  .album-placeholder i:nth-child(4){animation-delay:.36s}
+  @keyframes album-pulse{50%{opacity:.32}}
+  .cloud-albums label{animation:music-open var(--duration-quick) var(--ease-out)}
   @keyframes music-open{from{opacity:.58;translate:0 var(--space-1)}}
 }
 .album-name{min-width:0;width:12em;max-width:100%}

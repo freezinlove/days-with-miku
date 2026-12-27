@@ -87,6 +87,8 @@ README 封面与页尾插画使用 [Krea 2 Turbo](https://huggingface.co/krea/Kr
 | 许可 | 项目 |
 | --- | --- |
 | MIT | [NeteaseCloudMusicApi 4.34.1](https://www.npmjs.com/package/NeteaseCloudMusicApi/v/4.34.1)（网易云音乐社区接口）· Copyright (c) 2013-2022 Binaryify，许可随模块提供 |
+| MIT / Apache-2.0 | [qqmusic-api-enhanced 1.0.11](https://www.npmjs.com/package/qqmusic-api-enhanced/v/1.0.11)（QQ 音乐扫码登录）· Copyright (c) 2026 BakaGame，许可与第三方声明随模块提供 |
+| MIT | [Undici](https://github.com/nodejs/undici)（系统代理请求）· Copyright (c) Matteo Collina and Undici contributors |
 | MIT | [electron-updater](https://github.com/electron-userland/electron-builder/tree/master/packages/electron-updater)（应用更新）、[electron-builder](https://github.com/electron-userland/electron-builder/tree/master/packages/electron-builder)（Windows 打包）、[@napi-rs/canvas](https://github.com/Brooooooklyn/canvas)（构建安装器界面） |
 | MIT | [Pi 的 pi-ai、pi-coding-agent 与 pi-tui](https://github.com/earendil-works/pi)、[pi-web-access](https://github.com/nicobailon/pi-web-access)、[Three.js](https://github.com/mrdoob/three.js)、[Croner](https://github.com/Hexagon/croner)、[Papa Parse](https://github.com/mholt/PapaParse)、[parse5](https://github.com/inikulin/parse5)、[TypeBox](https://github.com/sinclairzx81/typebox)、[Electron](https://github.com/electron/electron)、[tsx](https://github.com/privatenumber/tsx)、[@types/node](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node) |
 | Apache-2.0 | [Photon](https://github.com/silvia-odwyer/photon)、[Video.js](https://github.com/videojs/video.js)、[PDF.js](https://github.com/mozilla/pdf.js)、[TypeScript](https://github.com/microsoft/TypeScript) |

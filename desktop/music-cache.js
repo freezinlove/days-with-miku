@@ -4,10 +4,14 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const validId = id => typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id);
-const validAlbum = a => validId(a?.id) && typeof a.name === 'string' &&
+export const validAccount = (source,id) => source === 'qq' ? typeof id === 'string' && /^[qw][1-9]\d{0,19}$/.test(id)
+  : source === 'netease' && validId(id);
+export const validPlaylist = (source,id) => source === 'qq' ? id === 'liked' || validId(id) && Number.isSafeInteger(Number(id)) : validId(id);
+const validAlbum = (source,a) => validPlaylist(source,a?.id) && typeof a.name === 'string' &&
   (a.alias == null || typeof a.alias === 'string');
-function validTracks(rows) {
-  return Array.isArray(rows) && rows.every(t => typeof t?.file === 'string' && /^netease-song:[1-9]\d{0,18}$/.test(t?.file) &&
+function validTracks(rows,source) {
+  const file = source === 'qq' ? /^qq-song:[a-zA-Z0-9_-]{1,64}$/ : /^netease-song:[1-9]\d{0,18}$/;
+  return Array.isArray(rows) && rows.every(t => typeof t?.file === 'string' && file.test(t.file) &&
     typeof t.title === 'string' && typeof t.artist === 'string' &&
     (t.cover == null || typeof t.cover === 'string') && (t.blocked == null || typeof t.blocked === 'boolean'));
 }
@@ -24,9 +28,9 @@ export async function saveFile(path, bytes, check) {
   }
 }
 
-export async function openMusicCache(directory, uid) {
-  if (!validId(uid)) throw Error('无效的音乐账号。');
-  const dir = join(directory, 'netease', 'accounts', uid);
+export async function openMusicCache(directory, uid, source='netease') {
+  if (!validAccount(source,uid)) throw Error('无效的音乐账号。');
+  const dir = join(directory, source, 'accounts', uid);
   const index = join(dir, 'playlists.json');
   const legacy = join(directory, 'netease-playlists.json');
   const file = ({id, alternate}) => join(dir, 'playlist-' + id + (alternate ? '.alt.json' : '.json'));
@@ -38,6 +42,7 @@ export async function openMusicCache(directory, uid) {
     entries = next;
   }
   async function put(album, check) {
+    if (!validAlbum(source,album) || !validTracks(album.tracks,source)) throw Error('无效的歌单数据。');
     const { id, name, alias, updated, tracks, alternate = false } = album;
     await mkdir(dir, { recursive:true });
     await saveFile(file(album), JSON.stringify({ id, tracks }), check);
@@ -50,15 +55,15 @@ export async function openMusicCache(directory, uid) {
   // the original until all files and the new index are durable.
   try {
     const saved = JSON.parse(await readFile(index, 'utf8'));
-    if (saved.uid === uid && Array.isArray(saved.albums)) entries = saved.albums.filter(validAlbum);
+    if (saved.uid === uid && Array.isArray(saved.albums)) entries = saved.albums.filter(a=>validAlbum(source,a));
   } catch (error) {
-    if (error.code !== 'ENOENT') return store;
+    if (source !== 'netease' || error.code !== 'ENOENT') return store;
     try {
       const saved = JSON.parse(await readFile(legacy, 'utf8'));
       if (saved.uid === uid && Array.isArray(saved.albums)) {
         const migrated = [];
-        for (const a of saved.albums.filter(validAlbum)) {
-          migrated.push(validTracks(a.tracks) ? await put(a) : { id:a.id, name:a.name, alias:a.alias });
+        for (const a of saved.albums.filter(a=>validAlbum(source,a))) {
+          migrated.push(validTracks(a.tracks,source) ? await put(a) : { id:a.id, name:a.name, alias:a.alias });
         }
         await saveIndex(migrated);
         await rm(legacy,{force:true});
@@ -72,7 +77,7 @@ export async function openMusicCache(directory, uid) {
     if (loaded?.id === id) return loaded.tracks;
     try {
       const data = JSON.parse(await readFile(file(entry), 'utf8'));
-      if (data.id !== id || !validTracks(data.tracks) || data.tracks.length !== entry.count) return;
+      if (data.id !== id || !validTracks(data.tracks,source) || data.tracks.length !== entry.count) return;
       if (entry === find(id)) loaded = data;
       return data.tracks;
     } catch { return undefined; }
@@ -119,6 +124,7 @@ export async function openMusicCache(directory, uid) {
     entries = [];
     loaded = undefined;
     await rm(dir, { recursive:true, force:true });
+    if (source !== 'netease') return;
     const previous = await readFile(legacy, 'utf8').then(JSON.parse).catch(() => null);
     if (previous?.uid === uid) await rm(legacy,{force:true});
   }
