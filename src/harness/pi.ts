@@ -21,7 +21,8 @@ import { getSupportedThinkingLevels, clampThinkingLevel, type AssistantMessage, 
 import { progressLine, stepsFromMessages, taskCaption, taskDisplayText, toolDetail } from './steps.js';
 import { readSession } from './history.js';
 import { knownTokens } from './usage.js';
-import { compressImages, media } from './media.js';
+import { compressImages, media, recallImages } from './media.js';
+import { imageFile, modelPixels } from '../images.js';
 import { configureSessionShell } from './shell.js';
 import { applyCompanionContextWindow, companionContext, companionInputIndex, companionMaintenance, companionSummarizer, environmentType, labelChatSearchResults, outreachType, reviewInput, workUpdateType, type CompanionAttachmentInput } from './companion-context.js';
 
@@ -580,13 +581,15 @@ export class PiSessionFactory implements ExecutionFactory {
       return cached.handle;
     }
     if (cached) await cached.handle.dispose();
-    // This index only supplies attachment labels. Its lifetime is the live Pi session.
+    // Only committed chat replies establish which pictures were published.
+    const published = new Map<string, string[]>();
     const activeInputs: CompanionAttachmentInput[] = [];
     const inputs = companionInputIndex([], activeInputs);
     let through: string | undefined;
     async function refreshInputs(next: OpenOptions) {
       if (!next.companionInputs) return;
       const batch = await next.companionInputs(through);
+      for (const group of batch.published ?? []) for (const id of group) published.set(id,group);
       inputs.append(batch.completed);
       through = batch.through;
       activeInputs.length = 0;
@@ -654,7 +657,8 @@ export class PiSessionFactory implements ExecutionFactory {
         if (toolName === 'bash' || toolName === 'powershell') await this.beforeShell!();
       });
     });
-    if (options.memoryReview || !isolatedResources) extensionFactories.push(media);
+    const canRecall = isMain && !!options.tools?.some(t=>t.name==='chat_view_image');
+    if (options.memoryReview || !isolatedResources) extensionFactories.push(media(canRecall,published));
     if (options.memoryReview && options.aboutYou) extensionFactories.push(pi => {
       // Only a subsequent model step can use a read as its basis, never another
       // tool call generated alongside that read. An edit's own disk read doesn't count.
@@ -736,7 +740,13 @@ export class PiSessionFactory implements ExecutionFactory {
     const customTools: ToolDefinition[] = (options.tools ?? []).map(tool => ({
       name: tool.name, label: tool.name, description: tool.description,
       promptSnippet: tool.description, parameters: tool.parameters as TSchema,
-      execute: async (_id, args) => {
+      execute: async (_id, args, signal) => {
+        if (tool.name==='chat_view_image') {
+          if (!canRecall || speakingFirst || current.speakingFirst) throw Error('当前会话无法回看主聊天图片。');
+          if (!session.model?.input?.includes('image')) throw Error('当前模型不支持查看图片，只能参考历史文字和图片名称。');
+          const selection=await tool.execute(args as Record<string,unknown>);
+          return recallImages(manager,selection,signal);
+        }
         const result = await tool.execute(args as Record<string, unknown>);
         const text = typeof result === 'string' ? result : JSON.stringify(result);
         return { content: [{ type: 'text', text: isMain && tool.name === 'chat_search' ? labelChatSearchResults(text) : text }], details: {} };
@@ -844,6 +854,7 @@ export class PiSessionFactory implements ExecutionFactory {
         emit({ type: 'next-reply', text: previous });
       }
       if (event.type === 'message_end') {
+        if (isMain && event.message.role === 'user') emit({type:'input-received'});
         if (event.message.role === 'assistant') {
           lastAssistant = event.message;
           this.recordResponse(event.message);
@@ -928,7 +939,7 @@ export class PiSessionFactory implements ExecutionFactory {
         await access(path);
         const file = await stat(path);
         if (!file.isFile()) throw new Error(`附件不是普通文件：${path}`);
-        if (!await detectSupportedImageMimeTypeFromFile(path)) sizes.set(path, file.size);
+        if (!imageFile.test(path) && !await detectSupportedImageMimeTypeFromFile(path)) sizes.set(path, file.size);
         signal?.throwIfAborted();
       }
       // Share one Pi read budget across text attachments. Keep small inputs and
@@ -939,7 +950,20 @@ export class PiSessionFactory implements ExecutionFactory {
         if (size <= remaining) remaining -= size;
         else references.add(path);
       }
-      const files = await native.files.processFileArguments(attachments.filter(path => !references.has(path)), { autoResizeImages: false });
+      const files = {text:'', images:[] as import('@earendil-works/pi-ai').ImageContent[]};
+      for (const path of attachments) {
+        if (references.has(path)) continue;
+        signal?.throwIfAborted();
+        if (!sizes.has(path)) {
+          const {bytes,mimeType}=await modelPixels(await readFile(path,{signal}));
+          files.images.push({type:'image',mimeType,data:bytes.toString('base64')});
+          files.text+='<file name="'+resolve(path)+'"></file>\n';
+        } else {
+          const file=await native.files.processFileArguments([path],{autoResizeImages:false});
+          files.text+=file.text;
+          files.images.push(...file.images);
+        }
+      }
       signal?.throwIfAborted();
       for (const path of references) {
         files.text += `<file name="${resolve(path)}">附件共 ${sizes.get(path)} 字节，正文未展开，可按需读取原文件。</file>\n`;
@@ -1019,6 +1043,7 @@ export class PiSessionFactory implements ExecutionFactory {
           return { text: output, sharedPictures, evidence: end && !options.skillReview && end !== start ? { start: start ?? undefined, end, toolIterations, modelIterations: iterations, skillManaged,
             model: session.model ? { provider: session.model.provider, id: session.model.id } : undefined } : undefined };
         } finally {
+          for (const picture of pictures) picture.release?.();
           pictures.clear();
           speakingFirst = false;
           if (running === turn) running = undefined;

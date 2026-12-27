@@ -399,6 +399,13 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 .settings-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3)}
 .set .fld .settings-path{gap:var(--space-3)}
 .settings-path .ib{width:var(--control-min);height:var(--control-min)}
+.cache-settings .help-label .text-action{margin-inline-start:auto;font-size:var(--text-label)}
+.cache-settings .setting-row small{margin-inline-start:auto;font-variant-numeric:tabular-nums}
+.cache-settings .settings-path input{min-width:0;text-overflow:ellipsis}
+.cache-settings .settings-path button{flex:none}
+.cache-settings [data-fallback]{overflow-wrap:anywhere;color:var(--amber-ink)}
+.cache-settings [data-cache][aria-busy=true]{cursor:progress}
+.cache-settings [data-cache=open][aria-busy=true]>.i{visibility:visible}
 .general-section{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2);min-width:0}
 .general-section+.general-section,.pet-options{border-top:1px solid var(--paper-line);padding-top:var(--space-8)}
 .set :is(.general-section,.general-line,.provider-head,.res-head)>b,

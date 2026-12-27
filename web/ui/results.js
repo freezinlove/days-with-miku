@@ -4,7 +4,7 @@ import { escapeHtml as esc, markdown } from './markdown.js';
 
 export const fileName = path => path.split(/[\\/]/).pop();
 const groups = {
-  page: ['html','htm'], image: ['png','jpg','jpeg','gif','webp','svg','avif'],
+  page: ['html','htm'], image: ['png','jpg','jpeg','gif','webp','svg','avif','bmp'],
   video: ['mp4','webm','mov','ogv'], audio: ['mp3','ogg','wav','m4a','flac','opus','aac'],
   code: ['js','mjs','cjs','jsx','ts','tsx','css','scss','py','sh','ps1','rs','go','java','c','cpp','h','cs','json','yaml','yml','toml','sql','vue','svelte'],
   table: ['csv','tsv'], document: ['md','markdown','txt'], pdf: ['pdf'],

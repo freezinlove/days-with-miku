@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,6 +13,31 @@ import { WorkStore } from '../src/work/store.js';
 import { Pomodoro } from '../src/pomodoro.js';
 import { releaseUpdates } from '../desktop/updates.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
+import { packageInputs } from '../scripts/release-source.mjs';
+
+test('preview resolves only imported modules while release rejects missing, untracked and mismatched inputs',t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const dir=tmp.dir('release-fixture');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:dir,stdio:'ignore'});
+  git('init','--quiet');
+  const manifest={version:'0.3.0',dependencies:{fixture:'1.0.0'}};
+  writeFileSync(join(dir,'package.json'),JSON.stringify(manifest));
+  writeFileSync(join(dir,'package-lock.json'),JSON.stringify({version:manifest.version,packages:{'':manifest}}));
+  const web=tmp.dir('release-fixture/web');
+  writeFileSync(join(web,'settings.js'),"import './cache-settings.js';");
+  git('add','--','web/settings.js');
+  const preview=()=>packageInputs({dir,development:true}).inputs;
+  assert.throws(preview,/cache-settings/);
+  writeFileSync(join(web,'cache-settings.js'),'export {};');
+  writeFileSync(join(web,'personal.js'),'');
+  assert.deepEqual(preview(),['web/settings.js','web/cache-settings.js']);
+  assert.throws(()=>packageInputs({dir}),/cache-settings/);
+  git('add','--','web/cache-settings.js');
+  assert.throws(()=>packageInputs({dir}),/干净/);
+  writeFileSync(join(dir,'package.json'),JSON.stringify({...manifest,version:'0.3.1'}));
+  assert.throws(preview,/锁文件/);
+});
 
 test('maintenance refuses outstanding work and incorrect owners, then releases the lock when idle', async () => {
   const tmp = temporary(), dir = tmp.dir('state'), factory = new ControlledFactory();
@@ -37,6 +63,25 @@ test('maintenance refuses outstanding work and incorrect owners, then releases t
     await until(() => !existsSync(join(dir, 'server.lock')));
     assert.equal(existsSync(join(dir, 'server.json')), false);
   } finally { await service.close(); tmp.cleanup(); }
+});
+
+test('maintenance lets an outstanding desktop read finish before checking idle again',async t=>{
+  const tmp=temporary(), dir=tmp.dir('state');
+  const service=await startServer(loadConfig(dir),new ControlledFactory());
+  try {
+    let reading=false;
+    t.mock.method(service.work,'history',async()=>{
+      reading=true;
+      await new Promise(done=>setTimeout(done,150));
+      return 'history';
+    });
+    const read=request<{text:string}>(dir,'/sessions/'+service.work.companionId+'/history');
+    await until(()=>reading);
+    const [history,reply]=await Promise.all([read,request(dir,'/maintenance',{pid:process.pid})]);
+    assert.equal(history.text,'history');
+    assert.deepEqual(reply,{accepted:true});
+    await until(()=>!existsSync(join(dir,'server.lock')));
+  } finally {await service.close();tmp.cleanup();}
 });
 
 test('desktop exit asks before interrupting work and closes both active and queued runs on confirmation', async () => {

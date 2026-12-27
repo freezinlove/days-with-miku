@@ -1,9 +1,30 @@
 import { BrowserWindow, session } from 'electron';
 import { fileURLToPath } from 'node:url';
+import { imageMime, maxWebImageBytes } from '../dist/images.js';
 
 const preload = fileURLToPath(new URL('./web-observer.cjs',import.meta.url));
 const types = new Set(['mainFrame','script','stylesheet','xhr']);
 const assets = new Set(['image','font','stylesheet']);
+
+// The web plugin only exposes a resized thumbnail. Read explicit image URLs
+// once in the same isolated session, before any decoding or JPEG conversion.
+async function originalImage(profile,url) {
+  const response=await profile.fetch(url,{credentials:'omit',cache:'no-store'});
+  const mimeType=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase().replace(/^image\/jpg$/,'image/jpeg');
+  const tooLarge=Number(response.headers.get('content-length'))>maxWebImageBytes;
+  if (!response.ok || !response.body || !imageMime.test(mimeType) || tooLarge) {
+    await response.body?.cancel();
+    return {error:!response.ok?'http':tooLarge?'image-size':'image',status:response.ok?undefined:response.status};
+  }
+  const parts=[];
+  let total=0;
+  for await (const part of response.body) {
+    if ((total+=part.length)>maxWebImageBytes) return {error:'image-size'};
+    parts.push(part);
+  }
+  return {title:'',text:'',links:'',truncated:false,status:response.status,
+    original:{type:'image',mimeType,data:Buffer.concat(parts,total).toString('base64')}};
+}
 
 export async function readDocument({url,proxy,view='text',region,origins=[]}) {
   const site = new URL(url);
@@ -11,6 +32,7 @@ export async function readDocument({url,proxy,view='text',region,origins=[]}) {
   const allowed = (target,type)=>{
     const u = URL.parse(target);
     if (!u || u.protocol!=='https:' || u.port || u.username || u.password) return false;
+    if (view==='original') return u.origin===site.origin;
     if (visual && assets.has(type) && origins.includes(u.origin)) return true;
     return u.origin===site.origin && (!type || types.has(type) || (visual && assets.has(type)));
   };
@@ -23,6 +45,7 @@ export async function readDocument({url,proxy,view='text',region,origins=[]}) {
   profile.webRequest.onBeforeRequest((request,done)=>{
     done({cancel:request.method!=='GET' || !allowed(request.url,request.resourceType)});
   });
+  if (view==='original') return originalImage(profile,url);
   const cdn=visual ? origins.join(' ') : '';
   const policy = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' "+cdn+"; " +
     "connect-src 'self'; base-uri 'self'; form-action 'none'; worker-src 'none'; frame-src 'none'"+

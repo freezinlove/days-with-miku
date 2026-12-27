@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { lookup } from 'node:dns/promises';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { isIPv4, isIP } from 'node:net';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { networkInterfaces } from 'node:os';
+import { temporaryDirectory, releaseTemporary, prepareWebCache } from '../cache.js';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
@@ -75,7 +76,7 @@ export type Reply = {result: Result; saved?: unknown};
 // short-lived thread keeps a single verified address out of all other calls.
 async function isolatedRead(directory: string, job: Read, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const dir = await mkdtemp(join(tmpdir(), 'miku-web-'));
+  const dir = temporaryDirectory('web');
   let thread: Worker | undefined;
   try {
     const policy = 'url' in job ? {
@@ -85,7 +86,7 @@ async function isolatedRead(directory: string, job: Read, signal?: AbortSignal) 
     await writeFile(join(dir, 'web-search.json'), JSON.stringify({toolActivation:'eager', ...policy}), {flag:'wx', mode:0o600});
     signal?.throwIfAborted();
     const entry = import.meta.url.endsWith('.ts') ? './web-reader.ts' : './web-reader.js';
-    const env: Record<string,string> = {PI_CODING_AGENT_DIR:dir, PI_WEB_ACCESS_CACHE_ROOT:process.env.PI_WEB_ACCESS_CACHE_ROOT || directory};
+    const env: Record<string,string> = {PI_CODING_AGENT_DIR:dir, PI_WEB_ACCESS_CACHE_ROOT:prepareWebCache()};
     for (const name of ['SystemRoot','TEMP','TMP','Path','NO_PROXY','NODE_EXTRA_CA_CERTS']) {
       if (process.env[name]) env[name] = process.env[name];
     }
@@ -99,7 +100,7 @@ async function isolatedRead(directory: string, job: Read, signal?: AbortSignal) 
     }),signal);
   } finally {
     await thread?.terminate();
-    await rm(dir,{recursive:true,force:true}).catch(() => {});
+    releaseTemporary(dir);
   }
 }
 

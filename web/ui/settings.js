@@ -10,6 +10,7 @@ import { replayResultTour } from './result-tour.js';
 import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
 import { activityCalendar } from './activity.js';
 import { musicSettings } from './music-settings.js';
+import { cacheSettings } from './cache-settings.js';
 import { helpIcon } from './tooltips.js';
 
 const normalized = text => text.replace(/\r\n?/g, '\n');
@@ -475,11 +476,10 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           pg.innerHTML = `<section class="general-section"><b>本地数据</b>
             <div class="fld"><div class="help-label"><label for="settings-data-folder">数据位置</label>${helpIcon('数据位置说明', '对话、记忆、月笔记和任务记录都存放在这里。')}</div>
               <div class="row settings-path"><input id="settings-data-folder" readonly value="${esc(info.dataDir)}"><button class="ib" data-open-data aria-label="打开数据文件夹">${icon('folder')}</button></div></div>
-          </section>
-          <section class="general-section"><b>备份与迁移</b>
             <div class="setting-row">备份数据<button class="b2" data-maintain="backup">备份</button></div>
             ${info.canMove ? '<div class="setting-row">迁移数据<button class="b2" data-maintain="move">迁移</button></div>' : '<small>数据位置由 MIKU_HOME 指定。</small>'}
             <div data-note role="status"></div></section>`;
+          cacheSettings(pg,desktop.app,signal);
         },
         async help(signal) {
           const info = await desktop.app.info();

@@ -1,5 +1,9 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile, unlink } from 'node:fs/promises';
+import { randomUUID,createHash } from 'node:crypto';
+import { mkdir, writeFile, unlink, readFile } from 'node:fs/promises';
+import { resizeImage } from '@earendil-works/pi-coding-agent';
+import { imageMime, pictureInfo, modelPixels, maxWebImageBytes, imageTooLarge } from '../images.js';
+import { temporaryDirectory, releaseTemporary, cacheLimit, pictureBudget } from '../cache.js';
+import { identity } from '../storage-files.js';
 import { join } from 'node:path';
 import { parse, type DefaultTreeAdapterMap } from 'parse5';
 import { webTarget, type Result } from './web-network.js';
@@ -8,7 +12,8 @@ import type { SharedPicture } from './index.js';
 
 export type ShareTarget = {stage:(pictures:Saved[])=>void};
 type Image = Extract<Result['content'][number],{type:'image'}>;
-export type Saved = {image:Image; source:string; label:string; created:number};
+type Original = {size:number;digest:string;file:string; version:string; dispose:()=>void};
+export type Saved = {id:string;digest:string;image:Image; source:string; label:string; created:number; original?:Original; selected?:boolean; release?:()=>void};
 
 export function regionOf(value:unknown):Region|undefined {
   if (!value || typeof value!=='object') return;
@@ -37,7 +42,7 @@ export function candidates(base:string, input:Picture[]) {
       old.height ||= picture.height;
     }
   }
-  return [...unique.values()].slice(0,24);
+  return [...unique.values()];
 }
 
 type Node = DefaultTreeAdapterMap['node'];
@@ -89,15 +94,17 @@ export function pagePictures(html:string,base:string) {
   return {pictures,assets:[...assets]};
 }
 
-export function pictureList(items:Picture[]) {
+export function pictureList(items:Picture[],offset=0,id?:string) {
   const lines:string[]=[];
   let length=0;
-  for (const p of items) {
-    const line=[lines.length+1+'.',p.label,p.width && p.height ? p.width+'×'+p.height : '',p.context,p.url].filter(Boolean).join(' ');
+  for (const p of items.slice(offset,offset+24)) {
+    const line=[offset+lines.length+1+'.',p.label,p.width && p.height ? p.width+'×'+p.height : '',p.context,p.url].filter(Boolean).join(' ');
     if (length+line.length>24000) break;
     lines.push(line);
     length+=line.length+1;
   }
+  const next=offset+lines.length;
+  if (next<items.length) lines.push('还有 '+(items.length-next)+' 张候选。使用同一网址和 view="images", imageOffset='+next+(id?' 和 imageListId="'+id+'"':'')+' 继续查看。');
   return lines.join('\n');
 }
 
@@ -113,58 +120,114 @@ export function embeddedPictures(base:string,text:string) {
   return candidates(base,entries);
 }
 
-// Decoded Pi images and screenshots live only in this session. Persist only
-// an explicit selection, never a URL, path or image payload supplied by the model.
+// One session owns both the gallery snapshots and its temporary originals.
+// Durable attachments live separately and are never swept here.
+const pictureLifetime=60*60_000;
+const galleryLifetime=15*60_000;
 export class WebImages {
   private readonly recent=new Map<string,Saved>();
   private readonly sources=new Map<string,string>();
+  private readonly galleries=new Map<string,{id:string;items:Picture[];created:number}>();
+  private budget=cacheLimit;
+  private checkedAt=0;
   constructor(readonly target?:ShareTarget) {}
-  clear() { this.recent.clear(); this.sources.clear(); }
+  clear() {
+    for (const item of this.recent.values()) if (!item.selected) item.release?.();
+    this.recent.clear();
+    this.sources.clear();
+    this.galleries.clear();
+  }
   note(page:string,pictures:Picture[]) {
     for (const p of pictures) this.sources.set(p.url,page);
     while (this.sources.size>256) this.sources.delete(this.sources.keys().next().value!);
   }
+  gallery(page:string,items:Picture[]) {
+    this.galleries.delete(page);
+    for (const [key,g] of this.galleries) {
+      if (Date.now()-g.created>=galleryLifetime || this.galleries.size>=8) this.galleries.delete(key);
+    }
+    this.galleries.set(page,{id:'gallery-'+randomUUID(),items,created:Date.now()});
+    return this.page(page,0)!;
+  }
+  page(page:string,offset:number,id?:unknown) {
+    const gallery=this.galleries.get(page);
+    if (!gallery || (id!==undefined && gallery.id!==id) || Date.now()-gallery.created>=galleryLifetime) return;
+    this.note(page,gallery.items.slice(offset,offset+24));
+    return gallery.items.length>offset ? pictureList(gallery.items,offset,gallery.id) : '没有更多合适的图片。';
+  }
+  async checkBudget() {
+    if (Date.now()-this.checkedAt<30_000) return;
+    this.checkedAt=Date.now();
+    this.budget=await pictureBudget();
+  }
   private trim() {
-    let bytes=0;
-    for (const [id,item] of [...this.recent].reverse()) {
-      if (Date.now()-item.created>15*60_000 || (bytes+=item.image.data.length)>40_000_000) this.recent.delete(id);
+    let memory=0, disk=0;
+    for (const item of this.recent.values()) if (item.selected) disk+=item.original?.size ?? 0;
+    for (const item of [...this.recent.values()].reverse()) {
+      if (item.selected) continue;
+      if (Date.now()-item.created>=pictureLifetime || (item.original
+          ? (disk+=item.original.size)>this.budget
+          : (memory+=item.image.data.length)>40_000_000)) item.release?.();
     }
   }
-  remember(image:Image,url:string,kind='图片') {
-    if (!this.target || !webTarget(url) || !/^image\/(jpeg|png|gif|webp)$/.test(image.mimeType) || !image.data) return;
-    const id='pic-'+randomUUID().slice(0,12);
+  remember(image:Image,url:string,kind='图片',original?:Original) {
+    if (!this.target || !webTarget(url) || !imageMime.test(image.mimeType) || !image.data) return;
+    const id='pic-'+randomUUID();
     const source=kind==='图片'?this.sources.get(url)||url:url;
     const label=kind+' · '+new URL(source).hostname;
-    this.recent.set(id,{image,source,label,created:Date.now()});
+    const digest=original?.digest ?? createHash('sha256').update(image.data,'base64').digest('hex');
+    const saved:Saved={image:original?{...image,data:''}:image,source,label,created:Date.now(),original,id,digest};
+    const expire=setTimeout(()=>{ if (!saved.selected) saved.release?.(); },pictureLifetime);
+    expire.unref();
+    saved.release=()=>{
+      clearTimeout(expire);
+      this.recent.delete(id);
+      original?.dispose();
+    };
+    this.recent.set(id,saved);
     this.trim();
     return this.recent.has(id)?id:undefined;
   }
   async share(ids:unknown,signal?:AbortSignal):Promise<Result> {
     const fail=(error:string):Result=>({isError:true,content:[{type:'text',text:error}],details:{error}});
     const target=this.target;
-    if (!target || !Array.isArray(ids) || !ids.length || ids.length>10) return fail('主聊天一次可分享 1 到 10 张已读取的图片。');
+    if (!target || !Array.isArray(ids) || !ids.length) return fail('请在主聊天里指定已读取的图片编号。');
     this.trim();
-    const selected=[...new Set(ids)].map(id=>this.recent.get(id));
-    if (selected.some(item=>!item)) return fail('图片编号无效或已过期，请重新读取。');
+    const chosen=new Map<string,Saved>();
+    const staged=new Set([...this.recent.values()].filter(p=>p.selected).map(p=>p.digest));
+    for (const id of ids) {
+      const item=this.recent.get(id);
+      if (!item) return fail('图片编号无效或已过期，请重新读取。');
+      if (!chosen.has(item.digest) && !staged.has(item.digest)) chosen.set(item.digest,item);
+    }
     signal?.throwIfAborted();
-    target.stage(selected as Saved[]);
-    return {content:[{type:'text',text:'已选中 '+selected.length+' 张图片，将随本轮回复一起发送。'}],
-      details:{shared:selected.length},structuredContent:{responseId:null,urls:[]}};
+    const selected=[...chosen.values()];
+    if (selected.length) target.stage(selected);
+    for (const item of selected) item.selected=true;
+    const text=selected.length?'已选中 '+selected.length+' 张图片，将随本轮回复一起发送。':'已选过这些图片，本轮只发送一次。';
+    return {content:[{type:'text',text}],details:{shared:selected.length,selectedPictureIds:selected.map(p=>p.id)},
+      structuredContent:{responseId:null,urls:[]}};
   }
 }
 
-// Keep the selection in memory until Pi has a final reply. No draft files
-// survive failed requests, aborted tool calls or a worker process crash.
+// Publish only after a final reply. Remove just this attempt's files on failure.
 export async function savePictures(directory:string, selected:Set<Saved>, signal:AbortSignal) {
   const files:SharedPicture[]=[];
   try {
     signal.throwIfAborted();
     await mkdir(directory,{recursive:true});
-    for (const {image,label,source} of selected) {
+    for (const {id,image,label,source,original} of selected) {
+      signal.throwIfAborted();
+      let bytes:Buffer;
+      if (original) {
+        if (identity(original.file).version!==original.version) throw Error('图片文件已变化。');
+        bytes=await readFile(original.file,{signal});
+        if (identity(original.file).version!==original.version) throw Error('图片文件已变化。');
+      } else bytes=Buffer.from(image.data,'base64');
       const ext=image.mimeType.split('/')[1];
       const file=join(directory,'miku-web-'+randomUUID()+'.'+ext);
-      files.push({file,label,source});
-      await writeFile(file,Buffer.from(image.data,'base64'),{flag:'wx',mode:0o600,signal}).catch(e=>{
+      files.push({file,label,source,pictureId:id});
+      await writeFile(file,bytes,{flag:'wx',mode:0o600,signal}).catch(e=>{
         if (e.code==='EEXIST') files.pop();
         throw e;
       });
@@ -178,10 +241,44 @@ export async function savePictures(directory:string, selected:Set<Saved>, signal
   }
 }
 
-export function imageReply(result:Result, url:string, images:WebImages, vision:boolean, kind?:string) {
+// Keep the exact network bytes off the Pi transcript. Only the independently
+// resized preview goes into the model's tool result.
+export async function originalReply(url:string, raw:Image, images:WebImages, vision:boolean,signal?:AbortSignal):Promise<Result> {
+  const bytes=Buffer.from(raw.data,'base64');
+  if (bytes.length>maxWebImageBytes) throw Error(imageTooLarge);
+  const info=pictureInfo(bytes);
+  const mime=info.mimeType;
+  if (mime!==raw.mimeType) throw Error('此链接未返回可用的图片。');
+  const pixels=await modelPixels(bytes,info);
+  const preview=await resizeImage(pixels.bytes,pixels.mimeType);
+  signal?.throwIfAborted();
+  if (!preview) throw Error('无法解码这张图片。');
+  const label='原图 '+info.width+'×'+info.height+'，预览 '+preview.width+'×'+preview.height;
+  const image:Image={type:'image',mimeType:preview.mimeType,data:preview.data};
+  const row={url,title:'图片',content:label,mimeType:mime,error:null};
+  const result:Result={content:[{type:'text',text:label},image],details:{},structuredContent:{responseId:null,urls:[row]}};
+  if (!images.target) return imageReply(result,url,images,vision);
+  await images.checkBudget();
+  signal?.throwIfAborted();
+  const dir=temporaryDirectory('pictures');
+  const file=join(dir,'original.'+mime.slice(6));
+  try {
+    await writeFile(file,bytes,{flag:'wx',mode:0o600,signal});
+    signal?.throwIfAborted();
+    const version=identity(file).version;
+    const digest=createHash('sha256').update(bytes).digest('hex');
+    const original={file,version,digest,size:bytes.length,dispose:()=>{
+      try { if (identity(file).version===version) releaseTemporary(dir); } catch { /* file replaced */ }
+    }};
+    return imageReply(result,url,images,vision,undefined,original,mime);
+  } catch (error) { releaseTemporary(dir); throw error; }
+}
+
+export function imageReply(result:Result, url:string, images:WebImages, vision:boolean, kind?:string,original?:Original,originalMime?:string) {
   const image=result.content.find((part):part is Image=>part.type==='image');
   if (!image || result.isError) return result;
-  const id=images.remember(image,url,kind);
+  const id=images.remember(originalMime?{...image,mimeType:originalMime}:image,url,kind,original);
+  if (!id) original?.dispose();
   const tag=(id?'图片编号 '+id+'。':'')+(vision?'':'当前模型仅接收文字，未传入图片像素。');
   const content=vision?[...result.content]:result.content.filter(p=>p.type!=='image');
   if (tag) content.push({type:'text',text:tag});
@@ -192,10 +289,12 @@ export function visualParameters(share:boolean) {
   return {
     view:{type:'string',enum:['images','image','screenshot'],description:
       'images: discover image URLs and captions on one public HTTPS page without downloading pictures. image: inspect direct image URL(s). screenshot: capture one public HTTPS page (1280×800 viewport). Omit for normal reads.'},
+    imageListId:{type:'string',description:'Use the returned list ID with imageOffset to continue a gallery snapshot. Omit both to refresh.'},
+    imageOffset:{type:'integer',minimum:0,description:'For view=images, continue at the next offset returned by the previous page.'},
     region:{type:'object',description:'Optional screenshot crop in CSS pixels measured from top left.',
       required:['x','y','width','height'],additionalProperties:false,properties:{
         x:{type:'integer',minimum:0},y:{type:'integer',minimum:0},width:{type:'integer',minimum:1},height:{type:'integer',minimum:1}}},
-    ...(share?{share:{type:'array',items:{type:'string'},minItems:1,maxItems:10,description:
+    ...(share?{share:{type:'array',items:{type:'string'},minItems:1,description:
       'Attach selected picture IDs from earlier fetch_content results to this chat reply. Use alone, only for pictures you want the user to see. No URL or file path.'}}:{}),
   };
 }

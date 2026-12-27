@@ -69,6 +69,7 @@ if (desktopPage) contextBridge.exposeInMainWorld('miku', {
   }),
   shell: { open: target => ipcRenderer.invoke('shell:open', target), show: target => ipcRenderer.invoke('shell:show', target) },
   app: { onAudio: callback => listen('app:audio', callback),
+    cache: action => ipcRenderer.invoke('app:cache',action),
     onMaintenance: callback => listen('app:maintenance', callback),
     info: () => ipcRenderer.invoke('app:info'), update: (action, version) => ipcRenderer.invoke('app:update', action, version),
     setFullScreen: active => ipcRenderer.invoke('app:fullscreen', active),

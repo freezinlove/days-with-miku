@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { defaultDataDir, loadConfig } from '../src/config.js';
-import { WorkService } from '../src/work/index.js';
+import { confirmDataIdentity, defaultDataDir, loadConfig, registerDataDir } from '../src/config.js';
+import { checkRegisteredHome, WorkService } from '../src/work/index.js';
 import { WorkStore } from '../src/work/store.js';
 import { ControlledFactory, temporary } from './helpers.js';
 
@@ -37,6 +37,35 @@ test('registering legacy data preserves configuration, session identity, cwd and
     assert.match(readFileSync(ref, 'utf8'), /existing history/);
     assert.equal(work.getSession(mainId).cwd, join(legacy, 'companion-workspace'));
   } finally { await work.close(); tmp.cleanup(); }
+});
+
+test('registered homes reject same-path empty, corrupted and different profiles before creating new history',async t=>{
+  const tmp=temporary(), root=tmp.dir('fixed'), data=tmp.dir('external'), other=tmp.dir('another');
+  t.after(tmp.cleanup);
+  const init=async(dataDir:string)=>{
+    const w=new WorkService({dataDir,companionPrompt:'',factory:new ControlledFactory(),notifyCompanion:false});
+    await w.close();
+    return w.companionId;
+  };
+  const oldId=await init(data), otherId=await init(other);
+  registerDataDir(data,root);
+  checkRegisteredHome(data,root);
+  confirmDataIdentity(data,oldId,root);
+  const original=join(tmp.root,'original');
+  renameSync(data,original);
+  mkdirSync(data);
+  assert.throws(()=>defaultDataDir(root),/空白身份/);
+  assert.throws(()=>checkRegisteredHome(data,root),/缺失/);
+  assert.ok(!existsSync(join(data,'work.sqlite')));
+  writeFileSync(join(data,'work.sqlite'),'corrupt');
+  assert.throws(()=>checkRegisteredHome(data,root),/不可读/);
+  renameSync(data,join(tmp.root,'broken'));
+  renameSync(other,data);
+  assert.throws(()=>checkRegisteredHome(data,root),/不一致/);
+  assert.equal(readFileSync(join(root,'data-identity'),'utf8').trim(),oldId);
+  registerDataDir(data,root,otherId); // explicitly confirmed relocation
+  checkRegisteredHome(data,root);
+  assert.ok(existsSync(join(original,'work.sqlite')));
 });
 
 test('a fresh fixed location stays fixed; an unavailable registered directory never creates a new identity', () => {

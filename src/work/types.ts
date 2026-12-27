@@ -64,6 +64,8 @@ export interface RunRecord {
   directives: string[];
   /** Companion steering attachments, indexed alongside directives. */
   directiveAttachments?: (string[] | null)[];
+  /** User inputs acknowledged by the main Pi session, including steers. */
+  receivedInputs?: number;
   /** Number of leading directives included in the initial user prompt, before any steering. */
   mergedDirectives?: number;
   /** Earlier visible answers within a single Pi run, ordered among user interruptions. */

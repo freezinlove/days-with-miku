@@ -1,5 +1,6 @@
 import { VERSION, type DefaultPackageManager, type InlineExtension, type ProjectTrustContext, type ProjectTrustStore, type DefaultProjectTrust, type LoadExtensionsResult, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
 import type { McpCheck } from '../protocol.js';
+import { prepareWebCache } from '../cache.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
@@ -65,9 +66,14 @@ export const webAccessExtension = {
       try { legacy = needsLegacyWeb(JSON.parse(readFileSync(join(directory, 'web-search.json'), 'utf8'))); }
       catch { /* Missing or malformed settings are handled by the extension. */ }
     }
-    const factory = legacy ? (await import('pi-web-access-legacy/dist/index.js')).default : await originalWebPlugin();
     if (!directory) throw new Error('未初始化联网扩展目录。');
-    await factory(withWebNetwork(pi,directory,undefined,target,legacy || process.platform!=='win32'));
+    prepareWebCache();
+    const guard=()=>{ prepareWebCache(); };
+    pi.on('session_start',guard);
+    pi.on('session_tree',guard);
+    pi.on('session_shutdown',guard);
+    const factory = legacy ? (await import('pi-web-access-legacy/dist/index.js')).default : await originalWebPlugin();
+    await factory(withWebNetwork(pi,directory,undefined,target,legacy || process.platform!=='win32',prepareWebCache));
   },
 } satisfies InlineExtension;
 

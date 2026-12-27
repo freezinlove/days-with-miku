@@ -3,14 +3,15 @@ import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earend
 import type { TObject } from 'typebox';
 import { blockedAddress, network, webTarget, type Result } from './web-network.js';
 import { pageIssue, type Page } from './web-page.js';
-import { webViews, type ViewRequest } from './web-views.js';
-import { imageReply, candidates, embeddedPictures, pictureList, WebImages, visualParameters, regionOf, type ShareTarget } from './web-images.js';
+import { webViews, galleryPage, type ViewRequest } from './web-views.js';
+import { imageFile, imageTooLarge } from '../images.js';
+import { imageReply, originalReply, candidates, embeddedPictures, pictureList, WebImages, visualParameters, regionOf, type ShareTarget } from './web-images.js';
 import { renderPage, type Rendered } from './web-render.js';
 import { cleanWebData, cleanWebResult, webProblem } from './web-problem.js';
 import { cancellable, routePolicy, searchPlan, webConfig, type WebConfig, type Route } from './web-route.js';
 
 type Params = Record<string, unknown>;
-type WebNetwork = typeof network & {render?:typeof renderPage};
+type WebNetwork = typeof network & {render?:typeof renderPage; original?:typeof renderPage};
 type Reference = {url:string; responseId?:string; urlIndex:number; error?:string};
 type Batch = { id:string; pages:Reference[] };
 const batchType = 'miku-web-pages';
@@ -59,7 +60,7 @@ function normalizePage(input:Params,config:WebConfig,urls:string[]):Params {
       !urls.length || urls.some(raw=>{
         const url=webTarget(raw,true);
         return !url || /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|vimeo\.com)$/i.test(url.hostname) ||
-          /\.(mp[34]|m4v|mov|webm|avi|mkv|wav|ogg|png|jpe?g|gif|webp|pdf)$/i.test(url.pathname);
+          imageFile.test(url.pathname) || /\.(mp[34]|m4v|mov|webm|avi|mkv|wav|ogg|pdf)$/i.test(url.pathname);
       })) return input;
   if (input.mode!=='answer' && !(input.prompt && (!input.mode || input.mode==='readable'))) return input;
   const {prompt:_prompt,answerModel:_answerModel,model:_model,...rest}=input;
@@ -95,7 +96,7 @@ function batchResult(pi:ExtensionAPI, urls:string[], results:Result[], shared?:R
     return row ?? {url, title:'', content:'', error:error || null};
   });
   const successful = pages.filter(p=>!p.error).length;
-  const responseId = successful ? 'pages-' + randomUUID() : undefined;
+  const responseId = pages.some(p=>p.responseId && !p.error) ? 'pages-' + randomUUID() : undefined;
   if (responseId) pi.appendEntry(batchType,cleanWebData({id:responseId,pages}));
   const lines = rows.map((row,i) => {
     const info = pages[i]!.error || (row.extraction ? JSON.stringify(row.extraction) : row.title || '已读取');
@@ -103,14 +104,16 @@ function batchResult(pi:ExtensionAPI, urls:string[], results:Result[], shared?:R
   });
   if (responseId) lines.push('使用 get_search_content 的 responseId "' + responseId + '" 和 urlIndex 按序号读取原文。');
   const content:Result['content']=[{type:'text',text:lines.join('\n')}];
+  const pictureIds:(string|null)[]=[];
   results.forEach((result,i)=>{
     const id=(result.details as {pictureId?:string})?.pictureId;
     const pixels=result.content.filter(p=>p.type==='image');
+    for (const pixel of pixels) pictureIds.push(id??null);
     if (id || pixels.length) content.push({type:'text',text:'['+i+'] '+(id?'图片编号 '+id:'图片')+(pixels.length?'':'（未传入像素）')},...pixels);
   });
   return {content, isError:successful === 0,
     structuredContent:{responseId:responseId ?? null, urls:rows} as Result['structuredContent'],
-    details:{responseId,urls,urlCount:urls.length,successful,totalChars:rows.reduce((n,row)=>n+row.content.length,0)}};
+    details:{responseId,urls,urlCount:urls.length,successful,...(pictureIds.length && {pictureIds}),totalChars:rows.reduce((n,row)=>n+row.content.length,0)}};
 }
 
 async function readEach(count:number, readOne:(index:number)=>Promise<Result>, signal?:AbortSignal) {
@@ -193,7 +196,7 @@ async function readPages(urls:string[], opts:Params, fetch:(args:Params)=>Promis
   // Only retry the individual pages rejected for synthetic addresses.
   let shared:Result | undefined;
   const first = routes[0];
-  const splitImages=visual && readable && (visual.view==='image' || targets.some(u=>u && /\.(png|jpe?g|gif|webp)$/i.test(u.pathname)));
+  const splitImages=visual && readable && (visual.view==='image' || targets.some(u=>u && imageFile.test(u.pathname)));
   if (!splitImages && urls.length > 1 && first && first.kind !== 'unknown' &&
       routes.every(r=>r?.kind === first.kind && proxyFor(r) === proxyFor(first))) {
     try { shared = await request({urls},proxyFor(first)); }
@@ -210,11 +213,20 @@ async function readPages(urls:string[], opts:Params, fetch:(args:Params)=>Promis
     const url = targets[index], route = routes[index];
     if (route?.kind === 'unknown') return failure(noRoute);
     const proxy = proxyFor(route);
+    const original = net.original && visual && readable && url?.protocol==='https:' ?
+      async () => {
+        const doc=await net.original!(url,proxy,undefined,signal,{view:'original'});
+        if ('error' in doc) return failure(doc.status ? 'HTTP '+doc.status : doc.error==='image-size'? imageTooLarge : doc.error==='image' ?
+          '此链接未返回可用的图片。' : webProblem(doc.error));
+        if (!doc.original) return failure('此链接未返回可用的图片。');
+        return originalReply(url.href,doc.original,visual.images,visual.vision,signal);
+      } : undefined;
+    if (original && (visual?.view==='image' || imageFile.test(url!.pathname))) return original();
     let result = shared ?? await request({url:urls[index]},proxy);
     if (!url) return result;
     let row = urlsOf(result)?.[shared ? index : 0];
     // Native batches omit the pixels for image URLs without a filename extension.
-    if (shared && visual && readable && row?.mimeType?.startsWith('image/') && !row.error) {
+    if (!original && shared && visual && readable && row?.mimeType?.startsWith('image/') && !row.error) {
       result = await request({url:urls[index]},proxy);
       row = urlsOf(result)?.[0];
     }
@@ -242,7 +254,7 @@ async function readPages(urls:string[], opts:Params, fetch:(args:Params)=>Promis
         return webViews(visual,row,url,proxy,address,net.render,signal);
       }
       if (readable && row.mimeType?.startsWith('image/'))
-        return imageReply(result,url.href,visual.images,visual.vision);
+        return original ? original() : imageReply(result,url.href,visual.images,visual.vision);
       if (visual.view==='image') return failure('此链接未返回可用的图片。');
       if (readable && !shared) visual.images.note(url.href,embeddedPictures(url.href,row.content));
     }
@@ -277,7 +289,7 @@ async function routedCall(call:Call, params:Params, urls:URL[], route:typeof net
   return call(first.kind==='proxy' ? {...params,proxy:first.url} : params);
 }
 
-export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={...network,render:renderPage},target?:ShareTarget,legacy=false):ExtensionAPI {
+export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={...network,render:renderPage,original:renderPage},target?:ShareTarget,legacy=false,checkCache?:()=>void):ExtensionAPI {
   let initial:WebConfig={};
   try {initial=webConfig(directory);} catch { /* Invalid settings are rejected before execution. */ }
   const aliases=initial.toolNames;
@@ -291,6 +303,7 @@ export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={
   function adapt(tool:ToolDefinition,name:string):ToolDefinition['execute'] {
     return async (id,value,signal,update,context)=>{
       signal?.throwIfAborted();
+      checkCache?.();
       if (!value || typeof value!=='object') return failure('联网工具参数无效。');
       const input={...value} as Params;
       delete input.proxy;
@@ -305,7 +318,7 @@ export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={
       const config=webConfig(directory);
       const policy=routePolicy(config,net.route);
       if (policy.invalid) return failure('联网配置无效');
-      const visual=fetching && (input.view!==undefined || input.region!==undefined);
+      const visual=fetching && (input.view!==undefined || input.region!==undefined || input.imageOffset!==undefined || input.imageListId!==undefined);
       const restricted=legacy || policy.restricted;
       if (visual && restricted) return failure('当前网页访问策略不支持内置视觉读取。');
       const render:WebNetwork['render']=net.render===renderPage ? ((u,p,a,s,v)=>renderPage(u,p,a,s,v,policy.route)) : net.render;
@@ -321,18 +334,23 @@ export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={
         const page=normalizePage(input,config,urls);
         const region=regionOf(page.region);
         const view=page.view;
+        if (page.imageListId!==undefined && (typeof page.imageListId!=='string' || !page.imageOffset))
+          return failure('图片分页参数无效。');
+        if (page.imageOffset!==undefined && (view!=='images' || !Number.isSafeInteger(page.imageOffset) || Number(page.imageOffset)<0))
+          return failure('图片分页参数无效。');
         if (visual && (!urls.length || !urls.every(u=>webTarget(u)) || !ordinaryPage(page) ||
           (page.mode && page.mode!=='readable') || !['image','images','screenshot'].includes(String(view)) ||
           (view!=='image' && urls.length!==1) || (page.region!==undefined && (!region || view!=='screenshot'))))
           return failure('请使用公开 HTTPS 链接。截图区域需在 1280×800 视口内。');
         if (policy.nativeOnly) return call(page);
+        if (view==='images' && page.imageOffset) return galleryPage(images,new URL(urls[0]!).href,Number(page.imageOffset),page.imageListId);
         if (!ordinaryPage(page) || !urls.length || !urls.every(u=>webTarget(u,true)) ||
             (!page.mode && config.fetch?.defaultMode && config.fetch.defaultMode!=='readable')) {
           const targets=urls.map(u=>URL.parse(u)).filter((u):u is URL=>!!u && /^https?:$/.test(u.protocol));
           return routedCall(call,page,targets,policy.route,signal);
         }
         const options={...page};
-        delete options.url;delete options.urls;delete options.view;delete options.region;
+        delete options.url;delete options.urls;delete options.view;delete options.region;delete options.imageOffset;
         if (visual) options.redirects='same-origin';
         if (view==='images' || view==='screenshot') options.mode='raw';
         return read(urls,options,restricted?undefined:{images,view,region,vision:context.model?.input?.includes('image')??true});

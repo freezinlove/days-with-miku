@@ -1,18 +1,17 @@
 import { spawn } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { temporaryDirectory, releaseTemporary } from '../cache.js';
 import { createRequire } from 'node:module';
 import { BlockList, isIP } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cancellable } from './web-route.js';
 import { network, verifyTunnel, webTarget } from './web-network.js';
 
 export type Picture = {url:string; label?:string; context?:string; width?:number; height?:number};
 export type Region = {x:number;y:number;width:number;height:number};
-export type Visual = {view:'images'|'screenshot'; region?:Region; assets?:string[]};
-export type Rendered = { title:string; text:string; links:string; truncated:boolean; status:number; images?:Picture[]; screenshot?:string } |
+export type Visual = {view:'images'|'screenshot'|'original'; region?:Region; assets?:string[]};
+export type Rendered = { title:string; text:string; links:string; truncated:boolean; status:number; images?:Picture[]; screenshot?:string;
+  original?:{type:'image';mimeType:string;data:string} } |
   {error:string; status?:number};
 
 const reserved = new BlockList();
@@ -68,7 +67,7 @@ export async function renderPage(url:URL, proxy?:string, verified?:string, signa
   let executable:string;
   try { executable = process.versions.electron ? process.execPath : createRequire(import.meta.url)('electron'); }
   catch { return {error:'unavailable'}; }
-  const home = await mkdtemp(join(tmpdir(),'miku-reader-'));
+  const home = temporaryDirectory('reader');
   try {
     active.throwIfAborted();
     const env:NodeJS.ProcessEnv = {MIKU_WEB_READER:home, HOME:home};
@@ -95,6 +94,6 @@ export async function renderPage(url:URL, proxy?:string, verified?:string, signa
       await exited;
     }
   } finally {
-    await rm(home,{recursive:true,force:true,maxRetries:4}).catch(()=>{});
+    releaseTemporary(home);
   }
 }

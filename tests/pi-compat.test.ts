@@ -80,7 +80,7 @@ test('wire requests preserve the companion persona and worker instructions witho
     }
     const commands = (names: string[]) => names.filter(t => !['powershell','bash'].includes(t));
     assert.deepEqual(commands(main.tools), [...shared, 'task_start','task_send','task_stop','task_status',
-      'task_schedule','chat_search','arcade_scores','skill_review'].sort());
+      'task_schedule','chat_search','chat_view_image','arcade_scores','skill_review'].sort());
     assert.deepEqual(commands(worker.tools), [...shared, 'skills_list','skill_view','skill_manage','work_deliver'].sort());
   } finally { await work.close(); await f.close(); }
 });

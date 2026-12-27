@@ -10,7 +10,8 @@ import { workingDirectory } from './directory.js';
 import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
-export { verifyDataCopy } from './relocate.js';
+import { chatPictures, imageIndices } from './chat-images.js';
+export { checkRegisteredHome, dataIdentity, verifyDataCopy } from './relocate.js';
 import { arcadeInput, companionRole, environmentLine, firstHello, focusInput, greetingInput, outreachInput, ownTimeRole, reflectionPrompt, taskEndPrefix, taskStatuses, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode } from '../companion/index.js';
 import { Arcade, type ArcadeStanding } from '../arcade.js';
 import { WorkMemory } from './personal-memory.js';
@@ -1135,7 +1136,9 @@ export class WorkService {
     const active = labels(current ? [current] : []);
     return async (through?: string) => {
       const runs = this.store.memoryRuns(this.companionId, through);
-      return { through: runs.at(-1)?.id ?? through, completed: labels(runs), active };
+      const published = runs.filter(r=>r.status==='returned' && r.sharedPictures?.length)
+        .map(r=>r.sharedPictures!.flatMap(p=>p.pictureId ? [p.pictureId] : []));
+      return { through: runs.at(-1)?.id ?? through, completed: labels(runs), active, published };
     };
   }
 
@@ -1157,10 +1160,50 @@ export class WorkService {
         .filter(({ prompt }, index) => (index === 0 || index > (run.mergedDirectives ?? 0)) && prompt.trim()));
   }
 
-  async searchCompanionChat({ query, from, to, limit = 20 }: { query?: string; from?: string; to?: string; limit?: number }) {
+  chatImageFiles(args:Record<string,unknown>) {
+    const messageId=String(args.messageId);
+    const indices=imageIndices(args);
+    if (messageId.startsWith('pi:')) return {entry:messageId.slice(3),indices};
+    const [id]=messageId.split(':');
+    const run=id && this.store.run(id);
+    if (!run || run.sessionId!==this.companionId || run.source==='review') throw Error('找不到这条聊天图片记录。');
+    const row=chatPictures(run).find(r=>r.messageId===messageId);
+    return indices.map(i=>{
+      const image=row?.images[i-1];
+      if (!image) throw Error('图片序号超出这条消息的范围。');
+      return {file:image.file,label:image.label};
+    });
+  }
+
+  async searchCompanionChat({ query, from, to, limit = 20, imagesOnly }: { query?: string; from?: string; to?: string; limit?: number; imagesOnly?:boolean }) {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('limit 必须为正整数。');
     for (const date of [from, to]) if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date))
       throw new Error('日期格式为 YYYY-MM-DD。');
+    if (imagesOnly) {
+      // SQLite has the attachment metadata, including steers and published
+      // web pictures. Don't open the Pi transcript or decode any pixels here.
+      const words=query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const matches:string[]=[];
+      let before:string|undefined;
+      do {
+        const page=this.conversationPage(before);
+        for (const run of page.runs.reverse()) {
+          if (!run.startedAt) continue;
+          const date=new Date(run.startedAt);
+          const day=[date.getFullYear(),date.getMonth()+1,date.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+          if (run.source==='review' || (from && day<from) || (to && day>to)) continue;
+          for (const row of chatPictures(run).reverse()) {
+            const names=row.images.map((img,i)=>(i+1)+'. '+img.label.replace(/[\r\n]/g,' ')).join('、');
+            if (!words.every(w=>(row.text+' '+names).toLowerCase().includes(w))) continue;
+            matches.push(day+' '+row.sender+' ['+row.messageId+'] '+row.text.replace(/\s+/g,' ').slice(0,100)+'\n'+names);
+            if (matches.length===limit) return matches.join('\n');
+          }
+        }
+        before=page.before;
+        if (before) await yieldToIO();
+      } while (before);
+      return matches.join('\n') || '没找到图片。';
+    }
     const ref = this.getSession(this.companionId).ref;
     const history = ref && await this.options.factory.readChat?.(ref) || [];
     const introduction = this.store.life<string>('introduction');
@@ -1548,6 +1591,11 @@ export class WorkService {
   }
 
   private executionEvent(sessionId: string, event: HarnessEvent): void {
+    if (event.type === 'input-received') {
+      const run = this.active.get(sessionId)?.record;
+      if (run && sessionId===this.companionId) run.receivedInputs=(run.receivedInputs ?? 0)+1;
+      return;
+    }
     if (event.type === 'environment-saved') {
       const active = this.active.get(sessionId);
       if (active?.confirmEnvironment) {
@@ -1754,7 +1802,7 @@ export class WorkService {
         if (run.status === 'returned' && run.result?.trim()) run.sharedPictures = pictures;
         else for (const {file} of pictures) {
           if (dirname(file)!==resolve(this.options.dataDir,'attachments') ||
-              !/^miku-web-[a-f\d-]{36}\.(png|jpeg|gif|webp)$/.test(basename(file))) continue;
+              !/^miku-web-[a-f\d-]{36}\.(png|jpeg|gif|webp|avif|bmp)$/.test(basename(file))) continue;
           try { unlinkSync(file); } catch { /* The attachment was already removed or is in use. */ }
         }
       }
