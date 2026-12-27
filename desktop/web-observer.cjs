@@ -56,7 +56,8 @@ addEventListener('DOMContentLoaded',()=>{
     const key = images ? JSON.stringify(images) : text.slice(0,120000) + (visual ? ':'+root.scrollHeight+':'+target.length : '');
     if (key!==previous) { previous=key; changed=now; }
     const ready=available && (images || !loading.test(text)) && (!pending || now-start>=3500);
-    if (ready && (now-changed>=500 || now-start>=6500)) {
+    // A page can paint its static cover before inserting the gallery.
+    if (ready && (now-changed>=500 && (!images || now-start>=1500) || now-start>=6500)) {
       finish({title,text:text.slice(0,120000),truncated:text.length>120000,
         images:images || pictures(),links:collect(root)});
     } else if (now-start>8000) finish({error:'empty'});

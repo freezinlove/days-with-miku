@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { TObject } from 'typebox';
 import { blockedAddress, network, webTarget, type Result } from './web-network.js';
@@ -8,8 +6,8 @@ import { pageIssue, type Page } from './web-page.js';
 import { webViews, type ViewRequest } from './web-views.js';
 import { imageReply, candidates, embeddedPictures, pictureList, WebImages, visualParameters, regionOf, type ShareTarget } from './web-images.js';
 import { renderPage, type Rendered } from './web-render.js';
-import { webProblem } from './web-problem.js';
-import { cancellable, type Route } from './web-route.js';
+import { cleanWebData, cleanWebResult, webProblem } from './web-problem.js';
+import { cancellable, routePolicy, searchPlan, webConfig, type WebConfig, type Route } from './web-route.js';
 
 type Params = Record<string, unknown>;
 type WebNetwork = typeof network & {render?:typeof renderPage};
@@ -51,25 +49,35 @@ function renderedResult(pi:ExtensionAPI, url:string, doc:Rendered, images?:WebIm
     details:{responseId,urls:[url],urlCount:1,successful:1,totalChars:row.content.length,title:row.title,rendered:true}};
 }
 
-async function defaultRouting(directory: string) {
-  if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.ALL_PROXY) return false;
-  try {
-    const config = JSON.parse(await readFile(join(directory,'web-search.json'),'utf8'));
-    return config && !Array.isArray(config) && typeof config === 'object' &&
-      Object.keys(config).every(key => key === 'searchRouting');
-  } catch { return false; }
+// An explicit auxiliary model or media request retains its native semantics.
+function nativeAnswer(config:WebConfig) {
+  return config.fetch?.defaultMode==='answer' || config.fetch?.allowedModes?.includes('answer');
 }
 
-// Leave authentication, caller-selected proxies, media analysis and model calls to Pi.
-// Optional defaults supplied by tool bridges have the same meaning as omitted fields.
-function pageUrls(input: Params) {
+function normalizePage(input:Params,config:WebConfig,urls:string[]):Params {
+  if (nativeAnswer(config) || input.timestamp || input.forceClone ||
+      !urls.length || urls.some(raw=>{
+        const url=webTarget(raw,true);
+        return !url || /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|vimeo\.com)$/i.test(url.hostname) ||
+          /\.(mp[34]|m4v|mov|webm|avi|mkv|wav|ogg|png|jpe?g|gif|webp|pdf)$/i.test(url.pathname);
+      })) return input;
+  if (input.mode!=='answer' && !(input.prompt && (!input.mode || input.mode==='readable'))) return input;
+  const {prompt:_prompt,answerModel:_answerModel,model:_model,...rest}=input;
+  return {...rest,mode:'readable'};
+}
+
+function urlsFrom(input:Params) {
+  const urls = Array.isArray(input.urls) ? input.urls.filter((s): s is string => typeof s === 'string' && !!s.trim()).map(s=>s.trim()) : [];
+  if (!urls.length && typeof input.url === 'string' && input.url.trim()) urls.push(input.url.trim());
+  return [...new Set(urls)];
+}
+
+function ordinaryPage(input: Params) {
   if (input.forceClone || input.auth || [input.prompt,input.timestamp,input.model,input.answerModel].some(p=>typeof p === 'string' && p.trim()) ||
       (input.frames && input.frames !== 1) ||
       (input.redirects !== undefined && input.redirects !== 'same-origin') ||
       (input.mode !== undefined && !['readable','raw','extract'].includes(String(input.mode)))) return;
-  const urls = Array.isArray(input.urls) ? input.urls.filter((s): s is string => typeof s === 'string' && !!s.trim()).map(s=>s.trim()) : [];
-  if (!urls.length && typeof input.url === 'string' && input.url.trim()) urls.push(input.url.trim());
-  if (urls.length) return [...new Set(urls)];
+  return true;
 }
 
 // Keep Pi's individual page caches. Only a small ordered index, never a
@@ -81,13 +89,14 @@ function batchResult(pi:ExtensionAPI, urls:string[], results:Result[], shared?:R
     const urlIndex = result === shared ? i : 0;
     const row = urlsOf(result)?.[urlIndex];
     const url = urls[i]!;
-    const error = meta?.error || row?.error || (result.isError ? '页面读取失败' : undefined);
+    const cause = meta?.error || row?.error || (result.isError ? '页面读取失败' : undefined);
+    const error = cause && webProblem(cause);
     pages.push({url, responseId:meta?.responseId, urlIndex, error});
     return row ?? {url, title:'', content:'', error:error || null};
   });
   const successful = pages.filter(p=>!p.error).length;
   const responseId = successful ? 'pages-' + randomUUID() : undefined;
-  if (responseId) pi.appendEntry(batchType,{id:responseId,pages});
+  if (responseId) pi.appendEntry(batchType,cleanWebData({id:responseId,pages}));
   const lines = rows.map((row,i) => {
     const info = pages[i]!.error || (row.extraction ? JSON.stringify(row.extraction) : row.title || '已读取');
     return '[' + i + '] ' + row.url + ' · ' + info;
@@ -151,15 +160,19 @@ async function retrieve(input:Params, context:ExtensionToolContext, call:(p:Para
   }
   signal?.throwIfAborted();
   const original = await call(params);
-  if (details(original)?.error !== 'Not found' || !params.responseId) return original;
+  // Native research retrieval may return an arbitrary slice of serialized
+  // errors. Page through the sanitized session entry in that case.
+  const research=(original.details as {type?:string})?.type==='research';
+  if ((!research && details(original)?.error !== 'Not found') || !params.responseId) return cleanWebResult(original);
   // The original plugin instance sees a worker's new cache references after reload.
   const entry = context.sessionManager.getBranch().findLast(e => {
     if (e.type !== 'custom' || e.customType !== 'web-search-results') return false;
-    const data = e.data as {id?:string; fetchCache?:unknown; urls?:unknown} | undefined;
-    return data?.id === params.responseId && (data?.fetchCache || data?.id?.startsWith('render-') && Array.isArray(data.urls));
+    const data = e.data as {id?:string; fetchCache?:unknown; urls?:unknown; artifact?:{errors?:unknown[]}} | undefined;
+    if (data?.id !== params.responseId) return false;
+    return research ? !!data?.artifact?.errors?.length : data?.fetchCache || data?.id?.startsWith('render-') && Array.isArray(data.urls);
   });
-  if (!entry) return original;
-  try { return (await net.read(directory, {entry,params}, signal)).result; }
+  if (!entry) return cleanWebResult(original);
+  try { return cleanWebResult((await net.read(directory, {entry:cleanWebData(entry),params}, signal)).result); }
   catch (error) { signal?.throwIfAborted(); return failure('无法读取网页缓存（' + webProblem(error) + '）。'); }
 }
 
@@ -217,7 +230,7 @@ async function readPages(urls:string[], opts:Params, fetch:(args:Params)=>Promis
       if (opts.mode === 'extract') options.fields = opts.fields;
       const reply = await net.read(directory,{url,address,proxy,params:options},signal);
       signal?.throwIfAborted();
-      if (reply.saved) pi.appendEntry('web-search-results',reply.saved);
+      if (reply.saved) pi.appendEntry('web-search-results',cleanWebData(reply.saved));
       result = reply.result;
       row = urlsOf(result)?.[0];
     }
@@ -247,77 +260,136 @@ async function readPages(urls:string[], opts:Params, fetch:(args:Params)=>Promis
   return urls.length === 1 ? results[0]! : batchResult(pi,urls,results,shared);
 }
 
-export function withWebNetwork(pi: ExtensionAPI, directory: string, net:WebNetwork = {...network,render:renderPage}, target?:ShareTarget): ExtensionAPI {
+type Call = (args:Params)=>Promise<Result>;
+const routesDiffer = '目标需要不同的网络路径，请分别请求。';
+const unknownService = '无法确认搜索服务的网络路径，请检查联网配置。';
+
+async function routedCall(call:Call, params:Params, urls:URL[], route:typeof network.route, signal?:AbortSignal, primary?:string) {
+  if (!urls.length) return call(params);
+  const choices=await Promise.all(urls.map(u=>route(u,signal)));
+  signal?.throwIfAborted();
+  const first=choices[0]!;
+  if (first.kind==='unknown') return failure(noRoute);
+  if (choices.some(c=>c.kind!==first.kind || c.kind==='proxy' && first.kind==='proxy' && c.url!==first.url)) {
+    if (!primary) return failure(routesDiffer);
+    params={...params,provider:primary};
+  }
+  return call(first.kind==='proxy' ? {...params,proxy:first.url} : params);
+}
+
+export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={...network,render:renderPage},target?:ShareTarget,legacy=false):ExtensionAPI {
+  let initial:WebConfig={};
+  try {initial=webConfig(directory);} catch { /* Invalid settings are rejected before execution. */ }
+  const aliases=initial.toolNames;
+  const names=new Map(Object.entries({webSearch:'web_search',fetchContent:'fetch_content',sourceCheck:'source_check',getSearchContent:'get_search_content'})
+    .map(([key,name])=>[aliases?.[key]?.trim()||name,name]));
   const images=new WebImages(target);
   pi.on?.('session_tree',()=>images.clear());
   pi.on?.('session_shutdown',()=>images.clear());
-  let fetchPage: ToolDefinition | undefined;
-  function adapt(tool: ToolDefinition): ToolDefinition['execute'] {
-    return async (id, value, signal, update, context) => {
-      const call = (params: unknown) => tool.execute(id, params, signal, update, context);
-      if (!value || typeof value !== 'object') return call(value);
-      const input = value as Params;
-      if (tool.name === 'get_search_content') return retrieve(input, context, call, directory, net, signal);
-      const fetching = tool.name==='fetch_content';
+  let fetchPage:ToolDefinition|undefined;
+
+  function adapt(tool:ToolDefinition,name:string):ToolDefinition['execute'] {
+    return async (id,value,signal,update,context)=>{
+      signal?.throwIfAborted();
+      if (!value || typeof value!=='object') return failure('联网工具参数无效。');
+      const input={...value} as Params;
+      delete input.proxy;
+      const progress:typeof update=update ? event=>update(cleanWebResult(event)) : undefined;
+      const call:Call=p=>tool.execute(id,p,signal,progress,context);
+      const fetching=name==='fetch_content';
+      if (name==='get_search_content') return retrieve(input,context,call,directory,net,signal);
       if (fetching && input.share!==undefined) {
         if (Object.keys(input).some(key=>key!=='share' && input[key]!==undefined)) return failure('分享图片时只传 share 编号。');
         return images.share(input.share,signal);
       }
-      const visual = fetching && (input.view!==undefined || input.region!==undefined);
-      if (visual && (input.proxy!==undefined || !await defaultRouting(directory))) return failure('自定义网络设置下不使用内置视觉读取。');
-      const search = tool.name === 'web_search', check = tool.name === 'source_check';
-      if ((search && !input.includeContent) || (check && !input.fetchContent) ||
-          (input.proxy !== undefined && input.proxy !== false) || !fetchPage) return call(input);
-      if (!visual && !await defaultRouting(directory)) return call(input);
-      signal?.throwIfAborted();
-
+      const config=webConfig(directory);
+      const policy=routePolicy(config,net.route);
+      if (policy.invalid) return failure('联网配置无效');
+      const visual=fetching && (input.view!==undefined || input.region!==undefined);
+      const restricted=legacy || policy.restricted;
+      if (visual && restricted) return failure('当前网页访问策略不支持内置视觉读取。');
+      const render:WebNetwork['render']=net.render===renderPage ? ((u,p,a,s,v)=>renderPage(u,p,a,s,v,policy.route)) : net.render;
+      const routed:WebNetwork={...net,route:policy.route,render};
+      if (restricted) {
+        routed.render=undefined;
+        routed.tunnel=async()=>undefined;
+      }
       const read = (urls:string[], opts:Params = {}, view?:ViewRequest) => readPages(urls,opts,
-        args=>fetchPage!.execute(id,args,signal,update,context),pi,directory,net,signal,view);
-      if (!search && !check) {
-        const urls = pageUrls(input);
-        const region=regionOf(input.region);
-        const view=input.view;
-        if (visual && (!urls || !urls.every(u=>webTarget(u)) || (input.mode && input.mode!=='readable') ||
-          !['image','images','screenshot'].includes(String(view)) || (view!=='image' && urls.length!==1) ||
-          (input.region!==undefined && (!region || view!=='screenshot'))))
+        args=>fetchPage!.execute(id,args,signal,progress,context),pi,directory,routed,signal,view);
+      if (fetching) {
+        const urls=urlsFrom(input);
+        const page=normalizePage(input,config,urls);
+        const region=regionOf(page.region);
+        const view=page.view;
+        if (visual && (!urls.length || !urls.every(u=>webTarget(u)) || !ordinaryPage(page) ||
+          (page.mode && page.mode!=='readable') || !['image','images','screenshot'].includes(String(view)) ||
+          (view!=='image' && urls.length!==1) || (page.region!==undefined && (!region || view!=='screenshot'))))
           return failure('请使用公开 HTTPS 链接。截图区域需在 1280×800 视口内。');
-        if (!urls || !urls.some(u=>webTarget(u,true))) return call(input);
-        const options = {...input}; delete options.url; delete options.urls;
-        delete options.view; delete options.region;
+        if (policy.nativeOnly) return call(page);
+        if (!ordinaryPage(page) || !urls.length || !urls.every(u=>webTarget(u,true)) ||
+            (!page.mode && config.fetch?.defaultMode && config.fetch.defaultMode!=='readable')) {
+          const targets=urls.map(u=>URL.parse(u)).filter((u):u is URL=>!!u && /^https?:$/.test(u.protocol));
+          return routedCall(call,page,targets,policy.route,signal);
+        }
+        const options={...page};
+        delete options.url;delete options.urls;delete options.view;delete options.region;
         if (visual) options.redirects='same-origin';
         if (view==='images' || view==='screenshot') options.mode='raw';
-        return read(urls,options,{images,view,region,vision:context.model?.input?.includes('image')??true});
+        return read(urls,options,restricted?undefined:{images,view,region,vision:context.model?.input?.includes('image')??true});
       }
 
-      // The plugin's automatic page fetches do not call the registered fetch_content tool.
-      // Keep the search/assessment itself native; route the optional page reads here.
-      const result = await call({...input,[search?'includeContent':'fetchContent']:false});
-      if (result.isError) return result;
-      const content = result.structuredContent as {fetchId?:string;queries?:{results:{url:string}[]}[]} | undefined;
+      const search=name==='web_search';
+      const flag=search?'includeContent':'fetchContent';
+      if (policy.nativeOnly) return call(input);
+      const plan=searchPlan(config,input.provider);
+      if (!plan && !policy.explicit) return failure(unknownService);
+      const supplement=!!input[flag];
+      if (supplement) input[flag]=false;
+      if (plan?.pin) input.provider=plan.pin;
+      const result=await routedCall(call,input,plan?.targets ?? [],policy.route,signal,plan?.primary);
+      if (!supplement || !fetchPage || result.isError) return result;
+      const content=result.structuredContent as {fetchId?:string;queries?:{results:{url:string}[]}[]} | undefined;
       if (search && content?.fetchId) return result;
-      const links = search ? content?.queries?.flatMap(q=>q.results.map(r=>r.url))
+      const links=search ? content?.queries?.flatMap(q=>q.results.map(r=>r.url))
         : details(result)?.artifact?.sources?.slice(0,5).map(source=>source.url);
-      const urls = [...new Set(links?.filter(link=>webTarget(link,true)))];
+      const urls=[...new Set(links?.filter(link=>webTarget(link,true)))];
       if (!urls.length) return result;
-      const pages = await read(urls).catch(error => {
-        signal?.throwIfAborted();
-        return failure(webProblem(error));
-      });
-      const fetchId = pages.isError ? undefined : details(pages)?.responseId;
-      const intro = pages.isError ? '网页正文读取失败，仅保留搜索结果。' :
+      // When custom access rules apply, keep the native fetcher on each
+      // page and never give it the search service's route.
+      const pages=cleanWebResult(await read(urls));
+      const fetchId=pages.isError ? undefined : details(pages)?.responseId;
+      const intro=pages.isError ? '网页正文读取失败，仅保留搜索结果。' :
         search ? '以下为网页读取结果。' : '以下为网页读取结果，原核查结论仅基于搜索结果。';
       return {...result,
         content:[...result.content,{type:'text',text:intro}, ...pages.content],
-        details:{...details(result),fetchId, includeContent:!!fetchId},
+        details:{...details(result),fetchId,includeContent:!!fetchId},
         structuredContent:search && content ? {...content,fetchId:fetchId ?? null} : result.structuredContent};
     };
   }
-  return {...pi, registerTool(definition) {
-    const tool = definition as unknown as ToolDefinition;
-    if (tool.name === 'fetch_content') fetchPage = tool;
-    if (!['fetch_content','get_search_content','web_search','source_check'].includes(tool.name)) return pi.registerTool(definition);
-    const parameters=tool.name==='fetch_content' && tool.parameters ?
-      {...tool.parameters,properties:{...(tool.parameters as TObject).properties,...visualParameters(!!target)}} : tool.parameters;
-    pi.registerTool({...tool,parameters,execute:adapt(tool)});
-  }};
+  return {...pi,
+    appendEntry(type,data){pi.appendEntry(type,type==='web-search-results'?cleanWebData(data):data);},
+    registerTool(definition) {
+      const tool=definition as unknown as ToolDefinition;
+      const name=names.get(tool.name);
+      if (!name) return pi.registerTool(definition);
+      const fetch=name==='fetch_content';
+      if (fetch) fetchPage=tool;
+      const properties={...(tool.parameters as TObject|undefined)?.properties} as Record<string,any>;
+      delete properties.proxy;
+      if (fetch) {
+        if (!legacy && !routePolicy(initial,net.route).restricted) Object.assign(properties,visualParameters(!!target));
+        if (!nativeAnswer(initial) && properties.mode?.enum?.includes('answer')) {
+          properties.mode={...properties.mode,enum:properties.mode.enum.filter((v:string)=>v!=='answer'),
+            description:'readable: page text. raw: exact response body. extract: structured fields when enabled.'};
+          delete properties.answerModel;
+          if (properties.prompt) properties.prompt={...properties.prompt,description:'Question for video analysis.'};
+        }
+      }
+      const execute=adapt(tool,name);
+      const parameters:ToolDefinition['parameters']={...tool.parameters,properties} as TObject;
+      pi.registerTool({...tool,parameters,async execute(...args) {
+        try {return cleanWebResult(await execute(...args));}
+        catch (error){args[2]?.throwIfAborted();return failure(webProblem(error));}
+      }});
+    }};
 }

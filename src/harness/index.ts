@@ -39,7 +39,6 @@ export interface AppTool {
 export interface SharedPicture { file:string; label:string; source:string }
 
 export type HarnessEvent =
-  | { type:'web-images'; images:SharedPicture[] }
   | ({ type: 'model-usage' } & ModelUsage)
   | { type: 'environment-saved' }
   | { type: 'review-usage'; iterations: number; inputTokens: number }
@@ -64,6 +63,7 @@ export type EvidenceRange = TurnEvidence | { startedAt: string; endedAt: string 
 export interface RunResult {
   reviewLimit?: string;
   text: string;
+  sharedPictures?: SharedPicture[];
   evidence?: TurnEvidence;
 }
 

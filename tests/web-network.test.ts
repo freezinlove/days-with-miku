@@ -11,7 +11,7 @@ import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earend
 import { checkPages } from '../scripts/check-web-network.mjs';
 import { webProblem } from '../src/harness/web-problem.js';
 import { withWebNetwork } from '../src/harness/web-tools.js';
-import { createRouteLookup, parseRoute, type Route } from '../src/harness/web-route.js';
+import { createRouteLookup, parseRoute, routePolicy, type Route } from '../src/harness/web-route.js';
 import { htmlIssue, pageIssue } from '../src/harness/web-page.js';
 import { renderAddress, renderPage } from '../src/harness/web-render.js';
 import { network, tunnelAddress, webTarget, type Result } from '../src/harness/web-network.js';
@@ -100,10 +100,10 @@ test('concurrent routes share one query by origin, but cancellation is per calle
 function profile(t:TestContext) {
   const tmp = temporary(), dir = tmp.dir('pi'), config = join(dir,'web-search.json');
   t.after(tmp.cleanup);
-  for (const key of ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY']) {
+  for (const key of ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY']) {
     const previous = process.env[key];
     delete process.env[key];
-    t.after(()=>{if (previous !== undefined) process.env[key] = previous;});
+    t.after(()=>{if (previous !== undefined) process.env[key] = previous; else delete process.env[key];});
   }
   const initial = '{"searchRouting":{"providers":["exa","parallel-mcp"],"fallbackOn":["network"]}}';
   writeFileSync(config,initial);
@@ -114,8 +114,91 @@ function profile(t:TestContext) {
   } as unknown as ExtensionAPI;
   const run = (params:unknown, name='fetch_content', signal?:AbortSignal) =>
     tools.get(name)!.execute('test',params,signal,undefined,{sessionManager:{getBranch:()=>entries}} as unknown as ExtensionToolContext);
-  return {pi,dir,initial,config,run,entries};
+  return {pi,dir,initial,config,run,entries,tools};
 }
+
+test('user settings, environment and NO_PROXY precede system lookup without guessing unsupported routes',async()=>{
+  const system=async():Promise<Route>=>({kind:'unknown'});
+  const proxy='http://proxy.example.org:8888';
+  const env={HTTPS_PROXY:proxy,HTTP_PROXY:'http://other.example.org:8123'};
+  assert.deepEqual(await routePolicy({},system,env).route(url),{kind:'proxy',url:proxy});
+  assert.deepEqual(await routePolicy({proxy:env.HTTP_PROXY,lockProxy:true},system,env).route(url),
+    {kind:'proxy',url:env.HTTP_PROXY});
+  for (const NO_PROXY of ['.example.org','docs.example.org:443','*'])
+    assert.equal((await routePolicy({},system,{...env,NO_PROXY}).route(url)).kind,'direct');
+  for (const ALL_PROXY of ['DIRECT','socks://invalid','not a URL','http://user:secret@localhost/'])
+    assert.equal((await routePolicy({},system,{ALL_PROXY}).route(url)).kind,'unknown');
+  assert.equal((await routePolicy({},system,{...env,NO_PROXY:'docs.example.org:80'}).route(url)).kind,'unknown');
+  assert.equal((await routePolicy({},system,{...env,NO_PROXY:'ample.org'}).route(url)).kind,'proxy');
+  assert.equal(routePolicy({proxy:'socks5://example.org'},system,{}).nativeOnly,true);
+});
+
+test('renamed tools hide proxy, ignore stale overrides and normalize ordinary answer requests only',async t=>{
+  const {pi,dir,config,tools,run}=profile(t);
+  const proxy='http://proxy.example.org:8888';
+  writeFileSync(config,JSON.stringify({toolActivation:'eager',toolNames:{fetchContent:'read_site'}}));
+  const api=withWebNetwork(pi,dir,{...network,route:async()=>({kind:'proxy',url:proxy})});
+  const calls:Record<string,unknown>[]=[];
+  for (const name of ['read_site','web_search','source_check']) {
+    api.registerTool({name,parameters:{type:'object',properties:{proxy:{type:'string'},
+      mode:{enum:['readable','raw','answer']},answerModel:{type:'string'}}},
+      execute:async(_id:string,args:Record<string,unknown>)=>{
+        calls.push(args);
+        return page(url.href,'ok');
+      }} as unknown as ToolDefinition);
+    const properties=(tools.get(name)!.parameters as any).properties;
+    assert.ok(!('proxy' in properties));
+    if (name==='read_site') {
+      assert.ok('view' in properties);
+      assert.ok(!('answerModel' in properties));
+      assert.deepEqual(properties.mode.enum,['readable','raw']);
+    }
+    for (const value of ['', 'http://untrusted.example.org:9000']) {
+      await run({url:url.href,query:'abc',claim:'abc',proxy:value},name);
+      assert.equal(calls.at(-1)?.proxy,proxy);
+    }
+  }
+  const answer={url:url.href,prompt:'question',mode:'answer',answerModel:'other'};
+  await run(answer,'read_site');
+  assert.deepEqual(calls.at(-1),{url:url.href,mode:'readable',proxy});
+  const video={...answer,url:'https://www.youtube.com/watch?v=test'};
+  await run(video,'read_site');
+  assert.deepEqual(calls.at(-1),{...video,proxy});
+  writeFileSync(config,JSON.stringify({fetch:{allowedModes:['readable','answer']}}));
+  await run(answer,'read_site');
+  assert.deepEqual(calls.at(-1),{...answer,proxy});
+  const count=calls.length;
+  writeFileSync(config,'{"fetchContent":{"domainPolicy":{"deny":["example.org"]}}}');
+  assert.equal((await run({view:'images',url:url.href},'read_site')).isError,true);
+  assert.equal(calls.length,count);
+});
+
+test('search chooses routes per service and per result, without direct retry on proxy failure',async t=>{
+  const {pi,dir,run}=profile(t);
+  const proxy='http://proxy.example.org:8888';
+  const calls:Record<string,unknown>[]=[];
+  let stopped=false;
+  const api=withWebNetwork(pi,dir,{...network,route:async u=>u.hostname==='mcp.exa.ai' ?
+    stopped ? {kind:'unknown'} : {kind:'proxy',url:proxy} : {kind:'direct'}});
+  const links=[{url:url.href}];
+  for (const name of ['web_search','source_check']) register(api,name,p=>{
+    calls.push(p);
+    if (p.query==='fail') throw Error('ECONNREFUSED '+proxy);
+    return {content:[],details:{artifact:{sources:links}},structuredContent:{queries:[{results:links}]}};
+  });
+  register(api,'fetch_content',p=>{calls.push(p);return page(url.href,'page');});
+  for (const [name,key] of [['web_search','includeContent'],['source_check','fetchContent']] as const) {
+    const result=await run({[key]:true,proxy:''},name);
+    assert.ok(!result.isError);
+    assert.deepEqual(calls.at(-2),{[key]:false,provider:'exa',proxy});
+    assert.deepEqual(calls.at(-1),{url:url.href});
+  }
+  const failed=await run({query:'fail'},'web_search');
+  assert.deepEqual(failed.details,{error:'连接被拒绝'});
+  stopped=true;
+  assert.equal((await run({query:'blocked'},'web_search')).isError,true);
+  assert.equal(calls.length,5);
+});
 
 test('only the selected read uses the Windows route; changes, cancellation and user settings take precedence', async t => {
   const {pi,dir,initial,config,run} = profile(t);
@@ -159,21 +242,31 @@ test('only the selected read uses the Windows route; changes, cancellation and u
   assert.equal(reads,3);
   await assert.rejects(run(input,'fetch_content',AbortSignal.abort()),{name:'AbortError'});
   assert.equal(readFileSync(config,'utf8'),initial);
-  for (const args of [{...input,auth:true},{...input,proxy:''},{...input,mode:'answer'},
+  proxy='http://127.0.0.1:7891';
+  for (const args of [{...input,auth:true},{...input,proxy:''},{...input,mode:'answer',prompt:'summarize'},
     {url:'https://192.168.1.1/'}]) {
     await run(args);
-    assert.deepEqual(attempts.at(-1),args);
+    assert.equal((attempts.at(-1) as {proxy:string}).proxy,proxy);
   }
-  await run(input,'web_search');
-  for (const custom of ['{','{"ssrf":{}}','{"fetchContent":{"domainPolicy":{"deny":["example.org"]}}}','{"proxy":""}']) {
+  const used=attempts.length;
+  writeFileSync(config,'{');
+  assert.equal((await run(input)).isError,true);
+  assert.equal(attempts.length,used);
+  for (const custom of ['{"ssrf":{}}','{"fetchContent":{"domainPolicy":{"deny":["example.org"]}}}']) {
     writeFileSync(config,custom);
     await run(input);
     assert.equal(readFileSync(config,'utf8'),custom);
+    assert.deepEqual(attempts.at(-1),{...input,proxy});
   }
+  const before=routed;
+  writeFileSync(config,'{"proxy":""}');
+  await run(input);
+  assert.deepEqual(attempts.at(-1),input);
   writeFileSync(config,initial);
   process.env.HTTPS_PROXY='http://127.0.0.1:8888';
   await run(input);
-  assert.equal(routed,3);
+  assert.deepEqual(attempts.at(-1),{...input,proxy:process.env.HTTPS_PROXY});
+  assert.equal(routed,before);
   assert.equal(reads,3);
 });
 
@@ -293,8 +386,9 @@ test('search and source checks route only requested pages and keep the original 
   assert.equal((check.details as {fetchId:string}).fetchId,'fetched');
   assert.deepEqual(reads,[url.href,url.href]);
   await run({claim:'override',fetchContent:true,proxy:''},'source_check');
-  assert.equal(inputs.at(-1)?.fetchContent,true);
-  assert.deepEqual(reads,[url.href,url.href]);
+  assert.equal(inputs.at(-1)?.fetchContent,false);
+  assert.equal('proxy' in inputs.at(-1)!,false);
+  assert.deepEqual(reads,[url.href,url.href,url.href]);
   links.push({url:'https://other.example.org/'});
   const partial = await run({query:'keep the snippets',includeContent:true},'web_search');
   assert.deepEqual(partial.structuredContent,{queries:[{results:links}],fetchId:null});
@@ -381,6 +475,32 @@ test('web failures preserve the cause without recording exception text, endpoint
   }
   threw=false;
   assert.deepEqual((await run({url:url.href})).details,{error:'连接被重置'});
+});
+
+test('partial native results keep successful text and scrub repeated transport errors in progress, history and details',async t=>{
+  const {pi,dir,tools,entries}=profile(t);
+  const api=withWebNetwork(pi,dir,{...network,route:async()=>({kind:'direct'})});
+  const bad='https://other.example.org/doc?key=secret';
+  const error='curl exited with code 35 via http://user:pass@127.0.0.1:7897/: schannel: failed Cookie: private';
+  const urls=[{url:url.href,title:'Title',content:'original article',error:null},{url:bad,title:'',content:'',error}];
+  const raw:Result={content:[{type:'text',text:'original article\n'+bad+' '+error}],
+    details:{urls:[url.href,bad],successful:1},structuredContent:{urls}};
+  const updates:unknown[]=[];
+  api.registerTool({name:'fetch_content',execute:async(_id:string,_params:unknown,_signal:unknown,update:(p:Result)=>void)=>{
+    update(raw);
+    api.appendEntry('web-search-results',{urls});
+    return raw;
+  }} as unknown as ToolDefinition);
+  const result=await tools.get('fetch_content')!.execute('id',{urls:[url.href,bad]},undefined,
+    value=>updates.push(value),{} as ExtensionToolContext);
+  assert.equal(updates.length,1);
+  assert.equal(entries.length,1);
+  for (const item of [result,...updates,...entries]) {
+    const text=JSON.stringify(item);
+    assert.match(text,/original article/);
+    assert.match(text,/TLS 连接失败（curl 35）/);
+    assert.doesNotMatch(text,/secret|pass@|private|127\.0\.0\.1|7897/);
+  }
 });
 
 test('HTTP, extraction, challenges and cache validation are separate results in the live checker', async () => {
@@ -471,7 +591,7 @@ test('only readable public HTML is rendered, with real Pi continuation and searc
   });
   register(api,'fetch_content',()=>({isError:!!row.error,content:[],structuredContent:{urls:[row]},details:{error:row.error}}));
   register(api,'get_search_content',()=>({isError:true,content:[],details:{error:'Not found'}}));
-  for(const opts of [{mode:'raw'},{mode:'extract'},{mode:'answer'},{proxy:''},{auth:true},{forceClone:true}])
+  for(const opts of [{mode:'raw'},{mode:'extract'},{auth:true},{forceClone:true}])
     await run({url:url.href,...opts});
   for(const error of ['HTTP 403','HTTP 429','ECONNRESET','The operation was aborted.','Blocked internal address for docs.example.org: 127.0.0.1']) {
     row={...row,error};
@@ -481,7 +601,7 @@ test('only readable public HTML is rendered, with real Pi continuation and searc
   assert.deepEqual((await run({url:url.href})).details,{error:'站点验证页'});
   assert.equal(renders,0);
   row=dynamic(url.href);
-  const result=await run({url:url.href});
+  const result=await run({url:url.href,mode:'answer',answerModel:'stale',prompt:'summarize'});
   assert.equal(renders,1);
   const {responseId,rendered}=result.details as {responseId:string;rendered:boolean};
   assert.ok(rendered);
@@ -529,4 +649,24 @@ test('the browser follows a verified tunnel and cancellation never publishes a l
   await assert.rejects(run({url:url.href},'fetch_content',controller.signal),{name:'AbortError'});
   assert.deepEqual(seen,[[url.href,proxy,ip]]);
   assert.deepEqual(entries,[]);
+});
+
+
+test('a cached partial result does not repeat a native proxy failure in listings or research slices',async t=>{
+  const {pi,dir,run}=profile(t);
+  const api=withWebNetwork(pi,dir,{...network,route:async()=>({kind:'direct'})});
+  const error='ECONNREFUSED http://127.0.0.1:7711\nCookie: secret';
+  const artifact={id:'test-research',timestamp:Date.now(),sources:[],errors:[{query:'test',error}]};
+  api.appendEntry('web-search-results',{type:'research',id:artifact.id,timestamp:artifact.timestamp,artifact});
+  register(api,'get_search_content',args=>args.responseId===artifact.id ?
+    {content:[{type:'text',text:JSON.stringify(artifact)}],details:{type:'research'}} :
+    {content:[{type:'text',text:'0: Article (100 chars)\n1: Other?key=secret (error: '+error+')\n2: More (100 chars)'}],
+      details:{title:'3 stored URLs'}});
+  for (const responseId of ['batch',artifact.id]) {
+    const reply=await run({responseId},'get_search_content');
+    const text=JSON.stringify(reply.content);
+    assert.doesNotMatch(text,/secret|127\.0\.0\.1|7711/);
+    assert.match(text,/连接被拒绝/);
+    if (responseId==='batch') assert.match(text,/Article.*More/);
+  }
 });

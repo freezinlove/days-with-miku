@@ -12,6 +12,7 @@ import type { AppConfig } from '../config.js';
 import { modelRedactor, readApiKey, redactError } from '../config.js';
 import type { ChatEntry, ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, ModelPreset, ModelUsage } from './index.js';
 import { piCredentials, piNative, webExtension, webAccessId } from './native.js';
+import { savePictures, type Saved } from './web-images.js';
 import { PiLogins } from './accounts.js';
 import { configurePiDirectory } from './resources.js';
 import { cloudCredentials, configureModel, presetDirectory, registerConnections, restoreSelections } from './models.js';
@@ -628,11 +629,11 @@ export class PiSessionFactory implements ExecutionFactory {
     const native = await piNative();
     const summarize = companionSummarizer(runtime, this.recordResponse);
     const webAccess = this.webAccess && !privateReview;
+    const pictures = new Set<Saved>();
     const extensionsWithWeb = webAccess ? [...native.extensions, webExtension(isMain ? {
-      directory:resolve(this.config.dataDir,'attachments'),
-      publish:images=>{
-        if (!running || running.signal.aborted || speakingFirst) throw Error('当前会话无法分享图片');
-        emit({type:'web-images',images});
+      stage:items=>{
+        if (!running || running.signal.aborted || speakingFirst || current.speakingFirst) throw Error('当前会话无法分享图片');
+        for (const item of items) pictures.add(item);
       },
     } : undefined)] : native.extensions;
     const review = options.memoryReview ? reviewInput(options.cwd, native.resolveToolPath) : undefined;
@@ -1013,9 +1014,12 @@ export class PiSessionFactory implements ExecutionFactory {
             notice(message, 'warning');
           }
           const end = manager.getLeafId();
-          return { text: output, evidence: end && !options.skillReview && end !== start ? { start: start ?? undefined, end, toolIterations, modelIterations: iterations, skillManaged,
+          const sharedPictures = pictures.size && output.trim() && !(current.workUpdate && output.trim() === 'NO_REPLY')
+            ? await savePictures(resolve(this.config.dataDir, 'attachments'), pictures, turn.signal) : undefined;
+          return { text: output, sharedPictures, evidence: end && !options.skillReview && end !== start ? { start: start ?? undefined, end, toolIterations, modelIterations: iterations, skillManaged,
             model: session.model ? { provider: session.model.provider, id: session.model.id } : undefined } : undefined };
         } finally {
+          pictures.clear();
           speakingFirst = false;
           if (running === turn) running = undefined;
         }

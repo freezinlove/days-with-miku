@@ -6,9 +6,9 @@ import { webTarget, type Result } from './web-network.js';
 import type { Picture, Region } from './web-render.js';
 import type { SharedPicture } from './index.js';
 
-export type ShareTarget = {directory:string; publish:(pictures:SharedPicture[])=>void};
+export type ShareTarget = {stage:(pictures:Saved[])=>void};
 type Image = Extract<Result['content'][number],{type:'image'}>;
-type Saved = {image:Image; source:string; label:string; created:number};
+export type Saved = {image:Image; source:string; label:string; created:number};
 
 export function regionOf(value:unknown):Region|undefined {
   if (!value || typeof value!=='object') return;
@@ -49,7 +49,7 @@ function caption(n:Node):string {
 
 export function pagePictures(html:string,base:string) {
   const items:Picture[]=[], assets=new Set<string>();
-  let resolved=base, hasBodyImage=false;
+  let resolved=base;
   function visit(node:Node, nearby='') {
     if ('tagName' in node) {
       const name=node.tagName;
@@ -71,7 +71,6 @@ export function pagePictures(html:string,base:string) {
         if (src) {
           const link=URL.parse(src,resolved);
           if (link && webTarget(link.href)) {
-            if (!meta) hasBodyImage=true;
             assets.add(link.origin);
             items.push({url:link.href,label:a.alt||a.title,context:nearby,width:Number(a.width),height:Number(a.height)});
           }
@@ -87,7 +86,7 @@ export function pagePictures(html:string,base:string) {
   visit(parse(html));
   const pictures=candidates(base,items);
   assets.delete(new URL(base).origin);
-  return {pictures,assets:[...assets],hasBodyImage};
+  return {pictures,assets:[...assets]};
 }
 
 export function pictureList(items:Picture[]) {
@@ -147,25 +146,35 @@ export class WebImages {
     this.trim();
     const selected=[...new Set(ids)].map(id=>this.recent.get(id));
     if (selected.some(item=>!item)) return fail('图片编号无效或已过期，请重新读取。');
-    const files:SharedPicture[]=[];
-    try {
-      signal?.throwIfAborted();
-      await mkdir(target.directory,{recursive:true});
-      for (const item of selected) {
-        const {image,label,source}=item!;
-        const ext=image.mimeType.split('/')[1];
-        const file=join(target.directory,'miku-web-'+randomUUID()+'.'+ext);
-        await writeFile(file,Buffer.from(image.data,'base64'),{flag:'wx',mode:0o600});
-        files.push({file,label,source});
-        signal?.throwIfAborted();
-      }
-      target.publish(files);
-      return {content:[{type:'text',text:'已将 '+files.length+' 张图片附在本次聊天回复中。'}],details:{shared:files.length},structuredContent:{responseId:null,urls:[]}};
-    } catch {
-      await Promise.allSettled(files.map(p=>unlink(p.file)));
-      signal?.throwIfAborted();
-      return fail('图片保存失败。');
+    signal?.throwIfAborted();
+    target.stage(selected as Saved[]);
+    return {content:[{type:'text',text:'已选中 '+selected.length+' 张图片，将随本轮回复一起发送。'}],
+      details:{shared:selected.length},structuredContent:{responseId:null,urls:[]}};
+  }
+}
+
+// Keep the selection in memory until Pi has a final reply. No draft files
+// survive failed requests, aborted tool calls or a worker process crash.
+export async function savePictures(directory:string, selected:Set<Saved>, signal:AbortSignal) {
+  const files:SharedPicture[]=[];
+  try {
+    signal.throwIfAborted();
+    await mkdir(directory,{recursive:true});
+    for (const {image,label,source} of selected) {
+      const ext=image.mimeType.split('/')[1];
+      const file=join(directory,'miku-web-'+randomUUID()+'.'+ext);
+      files.push({file,label,source});
+      await writeFile(file,Buffer.from(image.data,'base64'),{flag:'wx',mode:0o600,signal}).catch(e=>{
+        if (e.code==='EEXIST') files.pop();
+        throw e;
+      });
+      signal.throwIfAborted();
     }
+    return files;
+  } catch (error) {
+    await Promise.allSettled(files.map(p=>unlink(p.file)));
+    signal.throwIfAborted();
+    throw Error('图片保存失败。');
   }
 }
 

@@ -18,7 +18,7 @@ app.whenReady().then(async()=>{
       scriptFinished=true;
       return new Response('void 0',{headers:{'Content-Type':'text/javascript'}});
     }
-    if (url.pathname==='/gallery') return new Response('<body><script>setTimeout(()=>{document.body.innerHTML=\'<img alt="photo" data-src="/large.png">\'},200)</script></body>',{headers:{'Content-Type':'text/html'}});
+    if (url.pathname==='/gallery') return new Response('<body><img alt="cover" data-src="/cover.png"><script>setTimeout(()=>{document.body.innerHTML+=\'<img alt="photo" data-src="/large.png">\'},900)</script></body>',{headers:{'Content-Type':'text/html'}});
     if (url.pathname==='/screen') return new Response('<body style="background:#ff0000">Screen<img src="https://cdn.example.org/test.png"><img src="https://elsewhere.example.org/ignored.png"></body>',{headers:{'Content-Type':'text/html'}});
     if (url.pathname==='/test.png') return new Response(nativeImage.createFromBitmap(Buffer.from([0,0,255,255]),{width:1,height:1}).toPNG(),{headers:{'Content-Type':'image/png'}});
     return new Response('<title>公开网页</title><article>加载中…</article><script>' +
@@ -36,7 +36,7 @@ app.whenReady().then(async()=>{
   assert.equal(scriptFinished,false,'slow asset must not hold up text');
   assert.deepEqual(seen,['GET docs.example.org/','GET docs.example.org/slow.js','GET docs.example.org/news']);
   const gallery=await readDocument({url:'https://docs.example.org/gallery',view:'images'});
-  assert.equal(gallery.images[0].url,'https://docs.example.org/large.png');
+  assert.deepEqual(gallery.images.map(i=>i.url),['https://docs.example.org/cover.png','https://docs.example.org/large.png']);
   assert.equal(seen.some(s=>s.endsWith('large.png')),false);
   const shot=await readDocument({url:'https://docs.example.org/screen',view:'screenshot',origins:['https://cdn.example.org'],
     region:{x:35,y:65,width:360,height:200}});
