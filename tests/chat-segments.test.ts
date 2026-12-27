@@ -32,12 +32,24 @@ test('a mixed message retains all original paths, collapses long groups and esca
   const items = messageAttachments({attachments:files});
   const html = attachmentHtml(items);
   assert.equal(html.match(/class="attachment photo"/g)?.length,4);
-  assert.match(html,/aria-label="预览 d.webp，另有 1 张图片"/);
-  assert.match(html,/\+1<\/span>/);
+  assert.match(html,/data-attachment="3" aria-label="预览 d.webp"/);
+  assert.match(html,/class="attachment-extra" data-attachment="4"[^>]*>\+1<\/button>/);
+  assert.match(html,/class="attachment-extra" data-attachment="3"[^>]*>\+2<\/button>/);
   assert.ok(html.includes('A&amp;B.pdf') && html.includes('&lt;script&gt;.txt') && !html.includes('<script>'));
   assert.match(html,/其余 1 个文件/);
   assert.ok(html.includes('data-attachment="7"'));
   assert.equal(attachmentHtml(items,true).match(/data-remove-attachment=/g)?.length,files.length);
+});
+
+test('overflow opens the first hidden photo, skipping interleaved files and annotations', () => {
+  const files = ['a.jpg','note.txt','b.jpg','c.jpg','d.jpg','report.pdf','e.jpg','f.jpg'];
+  const items = files.map(file=>({file}));
+  assert.ok(!attachmentHtml(items.slice(0,6)).includes('attachment-extra'));
+  items.splice(4,0,{file:'marked.png',notes:['note']} as typeof items[number]);
+  const html=attachmentHtml(items);
+  assert.match(html,/class="attachment-extra" data-attachment="7"[^>]*>\+2<\/button>/);
+  assert.match(html,/class="attachment-extra" data-attachment="5"[^>]*>\+3<\/button>/);
+  assert.ok(!attachmentHtml(items,true).includes('attachment-extra'));
 });
 
 test('initial, steered and historical annotations only use the screenshots for that message', () => {

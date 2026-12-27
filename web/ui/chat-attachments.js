@@ -4,7 +4,7 @@ import { fileName, fileKind } from './results.js';
 
 const paste = /^miku-paste-[\da-f-]+\.png$/i;
 const label = item => item.label || (paste.test(fileName(item.file)) ? '粘贴的图片.png' : fileName(item.file));
-const photo = item => !item.notes && fileKind(item.file) === 'image' && !/\.svg$/i.test(item.file);
+export const photo = item => !item.notes && fileKind(item.file) === 'image' && !/\.svg$/i.test(item.file);
 const noteText = n => (n.sel ? '[' + n.sel + '] ' : '') + (n.text || '见截图');
 
 // The final attachment of each annotation group is its numbered screenshot.
@@ -51,16 +51,16 @@ function typeIcon(name) {
   const ext = /\.([a-z\d]{1,5})$/i.exec(name)?.[1];
   return '<span class="attachment-type">' + (ext ? esc(ext.toUpperCase()) : icon('file')) + '</span>';
 }
-function tile(item, index, draft, extra = 0) {
+function tile(item, index, draft) {
   const name = label(item), picture = photo(item), note = item.notes;
   const thumb = picture || note ? '<span class="attachment-thumb">' + icon('image') + '</span>' : typeIcon(name);
-  const title = name + (note ? ' · ' + note.length + ' 条批注' : '') + (extra ? '，另有 ' + extra + ' 张图片' : '');
+  const title = name + (note ? ' · ' + note.length + ' 条批注' : '');
   const heading = '<b><span>' + esc(name) + '</span>' + (note ? '<em>' + note.length + ' 条批注</em>' : '') + '</b>';
   const description = '<span class="attachment-copy">' + heading + '<small>' +
     (note ? esc(note[0]) : picture ? '' : '文件') + '</small></span>';
   return '<button class="attachment ' + (note ? 'marks' : picture ? 'photo' : 'document') +
     '" data-attachment="' + index + '" aria-label="预览 ' + esc(title) + '" title="' + esc(title) + '">' +
-    thumb + description + (extra ? '<span class="attachment-extra">+' + extra + '</span>' : '') +
+    thumb + description +
     (!draft && !picture ? icon('back') : '') + '</button>';
 }
 
@@ -71,8 +71,14 @@ export function attachmentHtml(items, draft = false) {
     '<button class="remove-attachment" data-remove-attachment="' + i + '" aria-label="移除 ' +
     esc(label(item)) + (item.notes ? ' 的批注' : '') + '">' + icon('x') + '</button></div>').join('') + '</div>';
   const photos = items.filter(photo), rows = items.filter(item => !photo(item));
+  // Keep the first hidden photo as the destination even when documents are interleaved.
+  const more = count => {
+    const extra = photos.length - count;
+    return `<button class="attachment-extra" data-attachment="${items.indexOf(photos[count])}"
+      aria-label="查看其余 ${extra} 张图片，从第 ${count+1} 张开始" title="查看其余 ${extra} 张图片">+${extra}</button>`;
+  };
   const grid = photos.length ? '<div class="attachment-grid">' +
-    photos.slice(0,4).map((item,i) => tile(item,items.indexOf(item),false,i === 3 ? photos.length - 4 : 0)).join('') + '</div>' : '';
+    photos.slice(0,4).map(item => tile(item,items.indexOf(item),false)).join('') + (photos.length > 4 ? more(4) + more(3) : '') + '</div>' : '';
   const files = rows.map(item => tile(item,items.indexOf(item),false));
   return grid + files.slice(0,2).join('') + (files.length > 2 ?
     '<details class="attachment-rest"><summary>其余 ' + (files.length - 2) + ' 个文件</summary>' + files.slice(2).join('') + '</details>' : '');
@@ -117,7 +123,7 @@ export function attachmentViews(desktop, open, warn) {
     bind(root, items) {
       for (const button of root.querySelectorAll('[data-attachment]')) {
         groups.set(button, items);
-        observer.observe(button);
+        if (!button.classList.contains('attachment-extra')) observer.observe(button);
       }
     },
     clear(root) {

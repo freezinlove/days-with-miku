@@ -62,6 +62,11 @@ test('wire requests preserve the companion persona and worker instructions witho
       assert.ok(!worker.system.includes(text));
     }
     assert.ok(main.system.indexOf(companionRole) < main.system.indexOf(prompt));
+    const ownReads = '由你自己找图、看图挑选';
+    assert.ok(main.system.includes(ownReads));
+    assert.ok(!worker.system.includes(ownReads));
+    assert.ok(main.system.includes('第一步是调用 task_start，已有任务用 task_send'));
+    assert.ok(main.system.includes('启动后简短回应就结束这轮'));
     assert.ok(!main.system.includes(progress));
     assert.ok(worker.system.includes(progress));
     assert.ok(!worker.system.includes('<companion>'));

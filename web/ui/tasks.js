@@ -3,6 +3,7 @@
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { chatFilePath, documentMarkdown, resolveHere } from './chat.js';
 import { showResult } from './results.js';
+import { photo } from './chat-attachments.js';
 import { changesHtml, expandWrittenFile, fileTab, openTaskResult, removeBackgroundTab, resultHeader } from './result-tabs.js';
 import { operation, taskProgress } from './task-progress.js';
 import { header, icon, rerender } from './panel.js';
@@ -394,6 +395,16 @@ export function cardPanel({desktop,chat}) {
   }};
 }
 
+function galleryNav(photos, index) {
+  const thumbs = photos.map((item,i) => `<button data-photo="${i}" aria-current="${index === i}"
+    aria-label="第 ${i+1} 张，共 ${photos.length} 张" title="${esc(item.label || '')}">${icon('image')}</button>`).join('');
+  return `<div class="gallery-nav" role="group" aria-label="浏览图片">
+    <button class="ib" data-photo-step="-1" aria-label="上一张">${icon('back')}</button>
+    <div class="gallery-strip">${thumbs}</div>
+    <button class="ib" data-photo-step="1" aria-label="下一张">${icon('back')}</button>
+  </div>`;
+}
+
 export function localFilePanel({desktop,chat,onPlayback}) {
   return { render(el,params,nav) {
     const tabs = params.tabs ??= [{ file:params.file, position:{} }];
@@ -402,29 +413,64 @@ export function localFilePanel({desktop,chat,onPlayback}) {
     const {file,notes} = tab;
     const detail = notes?.length ? '<ol class="result-notes" aria-label="批注">' +
       notes.map(note=>'<li>'+esc(note)+'</li>').join('') + '</ol>' : '';
-    el.innerHTML = resultHeader({tabs,active:tab,files}) + '<div class="wb" data-result></div>' + detail;
+    // The immutable attachment order survives closing and reopening a mixed-file tab.
+    const photos = files.filter(photo), index = photos.indexOf(tab);
+    const gallery = photos.length > 1 && index >= 0;
+    const photoIndex = gallery && photos.length === files.length ? index : undefined;
+    el.innerHTML = resultHeader({tabs,active:tab,files,photoIndex}) + '<div class="wb" data-result></div>' +
+      (gallery ? galleryNav(photos,index) : '') + detail;
     const holder = el.querySelector('[data-result]');
     const current = el.querySelector('.file-tab[data-current=true]');
-    current.scrollIntoView({block:'nearest',inline:'nearest'});
+    current?.scrollIntoView({block:'nearest',inline:'nearest'});
+    const strip = el.querySelector('.gallery-strip');
+    let resize;
+    if (strip) {
+      strip.scrollLeft = params.stripLeft || 0;
+      const selected = strip.querySelector('[aria-current=true]');
+      resize = new ResizeObserver(() => {
+        selected.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+      });
+      resize.observe(strip);
+      strip.onwheel = event => {
+        if (event.ctrlKey || event.deltaX || !event.deltaY || strip.scrollWidth <= strip.clientWidth) return;
+        event.preventDefault();
+        strip.scrollLeft += event.deltaY;
+      };
+      strip.querySelectorAll('[data-photo]').forEach(async (button,i) => {
+        const item = photos[i];
+        const {thumbnail} = await (item.info ??= desktop.files.info(item.file).catch(() => ({})));
+        if (!thumbnail || !button.isConnected) return;
+        const img = new Image();
+        img.alt = ''; img.src = thumbnail;
+        button.replaceChildren(img);
+      });
+    }
     const close = showResult(holder,{file,desktop,onPlayback,pagePosition:tab.position,scrollTop:tab.scrollTop,
       renderMarkdown: text => documentMarkdown(text, file),
       onMissing(value) {
         tab.missing = value;
-        current.dataset.missing = String(value);
+        if (current) current.dataset.missing = String(value);
         el.querySelector('.file-actions').classList.toggle('missing',value);
       }});
-    function select(index) {
-      params.selected = tabs[index];
+    function select(next, focus) {
+      if (next === tab) return;
+      if (!tabs.includes(next)) tabs.push(next);
+      params.selected = next;
       nav.refresh();
-      el.querySelector('.file-tab[data-current=true] [data-tab]').focus({preventScroll:true});
+      (el.querySelector(focus || '[data-photo][aria-current=true]') ??
+        el.querySelector('.file-tab[data-current=true] [data-tab]'))?.focus({preventScroll:true});
+    }
+    function stepPhoto(step, focus) {
+      select(photos[(index + step + photos.length) % photos.length], focus);
     }
     el.onkeydown = event => {
-      if (tabs.length < 2 || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+      if ((!gallery && tabs.length < 2) || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
           event.target.closest('input,textarea,video,audio,.media-result,.cm,.image-scroll.zoomed')) return;
       const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
       if (step) {
         event.preventDefault();
-        select((tabs.indexOf(tab) + step + tabs.length) % tabs.length);
+        if (gallery && !event.target.closest('.file-tabs,.result-menu')) stepPhoto(step);
+        else select(tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length], '.file-tab[data-current=true] [data-tab]');
       }
     };
     quoteSelection(el,text => note => { chat.reference({file,quote:text,note}); chat.focus(); });
@@ -434,21 +480,24 @@ export function localFilePanel({desktop,chat,onPlayback}) {
       const button = event.target.closest('button');
       if (button?.hasAttribute('data-pick-file')) {
         el.querySelector('#result-picker').hidePopover();
-        const picked = files[Number(button.dataset.pickFile)];
-        if (!tabs.includes(picked)) tabs.push(picked);
-        if (picked !== tab) select(tabs.indexOf(picked));
+        select(files[Number(button.dataset.pickFile)]);
         return;
       }
+      if (button?.hasAttribute('data-photo-step')) {
+        const step = Number(button.dataset.photoStep);
+        stepPhoto(step, `[data-photo-step="${step}"]`);
+        return;
+      }
+      if (button?.hasAttribute('data-photo')) return select(photos[Number(button.dataset.photo)]);
       if (button?.hasAttribute('data-tab')) {
-        const index = Number(button.dataset.tab);
-        if (tabs[index] !== tab) select(index);
+        select(tabs[Number(button.dataset.tab)], '.file-tab[data-current=true] [data-tab]');
         return;
       }
       if (button?.hasAttribute('data-close-tab')) {
         if (tabs.length === 1) return nav.close();
         const index = Number(button.dataset.closeTab);
         tabs.splice(index,1);
-        if (!tabs.includes(tab)) return select(Math.min(index,tabs.length-1));
+        if (!tabs.includes(tab)) return select(tabs[Math.min(index,tabs.length-1)]);
         removeBackgroundTab(el,index);
         current.querySelector('[data-tab]').focus({preventScroll:true});
         return;
@@ -461,6 +510,8 @@ export function localFilePanel({desktop,chat,onPlayback}) {
     };
     return () => {
       tab.scrollTop = holder.scrollTop;
+      resize?.disconnect();
+      if (strip) params.stripLeft = strip.scrollLeft;
       close(); el.onclick = el.onkeydown = el.onmouseup = el.oncontextmenu = null;
       CSS.highlights?.delete('miku-quote');
     };

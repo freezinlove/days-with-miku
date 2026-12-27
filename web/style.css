@@ -160,7 +160,9 @@ img.sticker{width:6rem;height:6rem;object-fit:contain;border-radius:.7rem;backgr
 
 /* Keep the composer's thumbnail size when a message is sent. */
 .m .bub.with-attachments{max-width:min(100%,max(19rem,14em));padding:var(--space-3);white-space:normal}
-.her .attachment-grid .photo:focus-visible{outline-color:var(--paper-ink)}
+.m:has(.attachment-extra){container:chat-images / inline-size;max-width:100%}
+.m .bub.with-attachments:has(.attachment-extra){max-width:min(100%,max(20.5rem,16.5em))}
+.her .attachment-grid button:focus-visible{outline-color:var(--paper-ink)}
 .with-attachments:has(.document,.marks){width:100%}
 .with-attachments .rf{padding-inline:var(--space-1)}
 .attachment-caption{padding:var(--space-2) var(--space-1) 0;white-space:pre-wrap}
@@ -174,7 +176,16 @@ img.sticker{width:6rem;height:6rem;object-fit:contain;border-radius:.7rem;backgr
 .attachment-thumb{position:relative;display:grid;place-items:center;overflow:hidden;color:var(--muted);background:var(--night);border-radius:var(--radius-control);flex:none}
 .attachment-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .photo .attachment-thumb{width:var(--thumb);height:var(--thumb)}
-.attachment-extra{position:absolute;inset:0;display:grid;place-items:center;background:var(--scrim);color:var(--ink);font:var(--font-quantity)}
+.attachment-extra{flex:none;min-width:var(--hit-min);padding:0 var(--space-2);border-radius:var(--radius-control);color:inherit;background:var(--dark-hover);font:var(--font-quantity)}
+.attachment-extra:hover{background:var(--dark-selected)}
+.attachment-extra:focus-visible{outline-offset:-3px}
+.her .attachment-extra{background:var(--paper-hover)}
+.her .attachment-extra:hover{background:var(--paper-selected)}
+.attachment-extra:last-child{display:none}
+@container chat-images (width < 265px){
+  .attachment-grid .photo:nth-child(4),.attachment-extra:not(:last-child){display:none}
+  .attachment-extra:last-child{display:block}
+}
 .photo:not(.fallback) .attachment-copy,.attachment-grid .attachment-copy{display:none}
 .attachment-grid .missing .attachment-thumb{color:var(--rose-light)}
 .attachment-type{flex:none;display:grid;place-items:center;min-width:var(--hit-min);min-height:var(--control-min);padding-inline:var(--space-1);font-size:var(--text-meta);font-weight:var(--weight-medium);background:var(--avatar-bg);border-radius:var(--radius-sm);clip-path:polygon(0 0,72% 0,100% 25%,100% 100%,0 100%)}
@@ -1249,6 +1260,35 @@ body.chat-full #pomodoro,body[data-shot=crt] #pomodoro{display:none}
 .result-bar,.file-actions{display:flex;align-items:center;gap:var(--space-2);flex:none;padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--paper-line);min-height:3rem}
 .file-tabs{display:flex;align-items:stretch;flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none;gap:var(--space-2)}
 .result-bar [data-nav="close"]{margin-inline-start:auto}
+.ws:has(.gallery-nav){bottom:2.2rem}
+.gallery-title,.gallery-count{display:flex;align-items:center;gap:var(--space-2);font-size:var(--text-body)}
+.gallery-title{padding-inline-start:var(--space-2);font-weight:var(--weight-medium)}
+.gallery-count{position:absolute;left:50%;translate:-50% 0;color:var(--paper-mid);font-variant-numeric:tabular-nums}
+.ws:has(.gallery-nav)>[data-result]{flex:1;min-height:0;max-height:none;width:100%;background:var(--paper-2)}
+.ws:has(.gallery-nav)>[data-result].wb[aria-busy="true"]:empty::before{content:none}
+.gallery-nav{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;flex:none;gap:var(--space-1);padding-inline:var(--space-3);border-top:1px solid var(--paper-line)}
+.gallery-nav [data-photo-step="1"] .i{rotate:180deg}
+/* Only the thumbnails scroll. Fit whole cells between the two fixed controls. */
+.gallery-strip{
+  --thumb:max(2.8rem,var(--hit-min));--gap:max(8px,var(--space-3));
+  justify-self:center;display:flex;align-items:center;justify-content:safe center;
+  width:round(down,100%,var(--thumb) + var(--gap));min-width:min(100%,var(--thumb));padding-block:var(--space-3);
+  overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-snap-type:x mandatory;
+}
+.gallery-strip button{
+  flex:none;display:grid;place-items:center;position:relative;width:var(--thumb);aspect-ratio:1;
+  margin-inline:calc(var(--gap)/2);scroll-margin-inline:calc(var(--gap)/2);scroll-snap-align:start;
+  border-radius:var(--radius-control);color:var(--paper-soft);background:var(--paper-selected);overflow:hidden;
+  opacity:.72;transition:opacity var(--duration-quick)
+}
+.gallery-strip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.gallery-strip button:is(:hover,:focus-visible,[aria-current=true]){opacity:1}
+.gallery-strip button[aria-current=true]{box-shadow:0 0 0 2px var(--paper),0 0 0 3.5px var(--control-accent)}
+.gallery-strip button:focus-visible{outline-offset:-4px;outline-color:var(--paper)}
+@media(prefers-reduced-motion:no-preference){
+  .image-result:has(+.gallery-nav):not([aria-busy]) .page-img{animation:attachment-in var(--duration-normal) var(--ease-out)}
+}
+@keyframes attachment-in{from{opacity:0}}
 .file-tab,.changes-tab,.file-tab>button:first-child{display:flex;align-items:center;gap:var(--space-3);white-space:nowrap}
 .file-tab,.changes-tab{position:relative;flex:none;min-height:2.25rem;max-width:70%;border-radius:var(--radius-control);font-size:var(--text-label);color:var(--paper-mid)}
 .file-tab{max-width:min(19rem,100%)}
