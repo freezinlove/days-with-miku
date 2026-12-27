@@ -44,9 +44,9 @@ export function removeBackgroundTab(el, index) {
 
 const tabName = tab => tab.notes ? tab.label + ' · 批注' : tab.label || fileName(tab.file);
 
-export function resultHeader({tabs, active, files, changes, viewingChanges, taskTitle, cwd}) {
+export function resultHeader({tabs, active, files, changes, viewingChanges, taskTitle, cwd, photoIndex}) {
   const names = tabs.map(tabName);
-  const items = tabs.map((tab,i) => {
+  const items = photoIndex !== undefined ? '' : tabs.map((tab,i) => {
     const name = names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] :
       tab.source ? names[i]+' ('+(i+1)+')' : tab.file;
     return `<div class="file-tab" data-current="${tab === active}" data-missing="${!!tab.missing}">
@@ -55,7 +55,7 @@ export function resultHeader({tabs, active, files, changes, viewingChanges, task
   }).join('');
   const local = active && !active.id;
   const pickerTitle = local ? '附件' : '成果';
-  const picker = files.length ? `<button class="ib txt" popovertarget="result-picker" aria-label="查看全部${pickerTitle}">${pickerTitle}${icon('back')}</button>` +
+  const picker = files.length && photoIndex === undefined ? `<button class="ib txt" popovertarget="result-picker" aria-label="查看全部${pickerTitle}">${pickerTitle}${icon('back')}</button>` +
     '<div popover id="result-picker" class="menu result-menu">' + files.map((item,i) => {
       const file = local ? item.file : item;
       return `<button data-pick-file="${local ? i : esc(file)}" aria-current="${file === active?.file}">${icon('file')}${esc(local ? tabName(item) : file)}</button>`;
@@ -68,9 +68,12 @@ export function resultHeader({tabs, active, files, changes, viewingChanges, task
   const location = source?.protocol==='https:' && !source.username && !source.password
     ? `<a class="file-path web-source" href="#" data-href="${esc(source.href)}" title="${esc(source.href)}">来源 · ${esc(source.hostname)} ${icon('ext')}</a>`
     : `<span class="file-path" title="${esc(path || '')}"><bdi>${parts.map(esc).join(' / ')}${parts.length ? ' / ' : ''}<strong>${esc(name || '')}</strong></bdi></span>`;
+  const navigation = photoIndex !== undefined ?
+    `<span class="gallery-title">${icon('image')}图片</span><span class="gallery-count" role="status">${photoIndex+1} / ${files.length}</span>` :
+    `<div class="result-switch">${picker}${changesTab}<div class="file-tabs">${items || (changes ? '' : '<span class="result-title">'+esc(taskTitle)+'</span>')}</div></div>`;
   return `<div class="result-bar">
-    ${active && !active.id ? '' : button('data-back-to-tasks','返回任务列表','back')}
-    <div class="result-switch">${picker}${changesTab}<div class="file-tabs">${items || (changes ? '' : '<span class="result-title">'+esc(taskTitle)+'</span>')}</div></div>
+    ${local ? '' : button('data-back-to-tasks','返回任务列表','back')}
+    ${navigation}
     ${button('data-nav="close"','关闭面板','x')}</div>` +
     (path ? `<div class="file-actions">${location}
       <div class="file-tools">

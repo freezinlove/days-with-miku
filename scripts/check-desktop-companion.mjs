@@ -815,6 +815,34 @@ export async function checkCompanionFlow(window, shotsDir) {
       await click('#ws [data-tab="0"]');
       await until(has('#ws .plain-text','这是附件里的文字'),'在原面板切到同一条消息的文档');
       await click('#ws [data-nav=close]');
+      await until('!document.body.classList.contains("panel-open")','返回聊天');
+      const photos = [1,2,3,4,5].map(n => join(root,'web/media/stickers/0'+n+'.jpg'));
+      dialog.showOpenDialog = async () => ({canceled:false,filePaths:photos});
+      try {
+        await click('#attach-btn'); await click('[data-pick=file]');
+        await until('document.querySelectorAll("#ctx .photo img").length===5','五张图片草稿');
+      } finally { dialog.showOpenDialog = original; }
+      await send('R2-GALLERY');
+      const more = '#stream .me .attachment-extra:not(:last-child)';
+      await until(has(more,'+1'),'独立的剩余图片按钮');
+      await read('document.querySelector('+js(more)+').scrollIntoView({block:"center"})');
+      await click(more);
+      const selected = n => until(`document.querySelector('.gallery-count')?.textContent === "${n} / 5" &&
+        document.querySelector('.gallery-strip [aria-current=true]')?.dataset.photo === "${n-1}" &&
+        document.querySelector('#ws .page-img')?.naturalWidth`, '显示第 '+n+' 张图片');
+      await selected(5);
+      await read('Promise.all(document.querySelector("#ws").getAnimations().map(a=>a.finished.catch(()=>{})))');
+      assert.ok(await read(`(() => {
+        const box = selector => document.querySelector('#ws ' + selector).getBoundingClientRect();
+        const prev = box('.gallery-nav [data-photo-step="-1"]'), next = box('.gallery-nav [data-photo-step="1"]');
+        const strip = box('.gallery-strip'), image = box('.image-result'), action = box('.file-tools [data-retry-file]');
+        return prev.top >= image.bottom && next.top >= image.bottom && prev.right <= strip.left && next.left >= strip.right &&
+          prev.height === action.height && next.height === action.height;
+      })()`), '切图按钮与文件操作按钮同高，位于图像下方、缩略图两侧');
+      await click('#ws [data-photo-step="-1"]'); await selected(4);
+      key('Right'); await selected(5);
+      await click('#ws [data-photo="0"]'); await selected(1);
+      await click('#ws [data-nav=close]');
     },{needsChat:true});
     assert.deepEqual({ failed, blocked }, { failed: [], blocked: [] });
   } finally {
