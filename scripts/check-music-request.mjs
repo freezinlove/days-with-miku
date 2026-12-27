@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { session } from 'electron';
 import { musicRequest, loginTransport } from '../desktop/music-request.js';
-import { streamMedia } from '../desktop/music-stream.js';
+import { qqStream, streamMedia } from '../desktop/music-stream.js';
 
 export async function checkMusicRequest() {
   const profile = session.fromPartition('music-network-check',{cache:false});
@@ -17,6 +17,10 @@ export async function checkMusicRequest() {
     } else if (req.url === '/media') {
       res.writeHead(206,{'Content-Type':'audio/wav','Content-Range':'bytes 5-8/9'});
       res.write('test');
+    } else if (req.url === '/stall') {
+      res.writeHead(206,{'Content-Type':'audio/mpeg'});
+      res.flushHeaders();
+      return;
     } else if (req.url === '/pending') {
       res.writeHead(200,{'Content-Type':'audio/wav'});
       res.write('start');
@@ -62,6 +66,13 @@ export async function checkMusicRequest() {
       assert.equal(headers.authorization,undefined);
     }
     const ctrl = new AbortController();
+    const ticket = {url:'https://aqqmusic.tc.qq.com/stall',backup:'https://mock.stream.qqmusic.qq.com/media',
+      controller:new AbortController()};
+    const switched = await qqStream(ticket, request, (url,init)=>musicRequest(profile,base+new URL(url).pathname,init),500);
+    assert.equal(await switched.text(),'test');
+    assert.deepEqual(received.slice(-2).map(x=>x.path),['/stall','/media']);
+    assert.equal(received.at(-1).headers.range,'bytes=5-');
+    assert.equal(received.at(-1).headers.cookie,undefined);
     const pending = await musicRequest(profile,base+'/pending',{...options,signal:ctrl.signal});
     const bytes = pending.text();
     ctrl.abort();

@@ -19,7 +19,7 @@ export function trackFrom(file, tags) {
 export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const row = document.getElementById('music');
   const buffer = musicBuffer(desktop.music, bindPlayer);
-  let slow = false, delay, retried = false, resumeAt = 0;
+  let slow = false, delay, startup, retried = false, resumeAt = 0;
   const loginRequired = '请在设置的「歌单」中重新登录';
   let volume = .5, savedVolume = .5, playlists = [];
   const output = sounds.output, context = output.context;
@@ -121,12 +121,20 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   function update() {
     render(); publish(); report();
   }
-  function setPending(value) {
-    if (pending === value) return;
+  function setPending(value, newTrack = false) {
+    if (pending === value && !newTrack) return;
     clearTimeout(delay);
+    clearTimeout(startup);
     slow = false;
     pending = value;
     if (pending) delay = setTimeout(() => { slow = true; render(); }, 450);
+    // Bound the whole wait, including authorization, both CDNs and the
+    // interval between Chromium receiving headers and actually playing.
+    if (pending && source === 'qq') startup = setTimeout(() => {
+      ++selection;
+      resumeAt = buffer.player.currentTime || resumeAt;
+      fail('QQ 音乐加载超时，点击重试');
+    }, 20000);
   }
   const randomStep = () => 1 + Math.floor(Math.random() * (tracks.length - 1));
   function prepareNext() {
@@ -156,6 +164,9 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     }
     resumeAt = buffer.player.currentTime || resumeAt;
     if (reason === 'expired' || expired) return fail(loginRequired);
+    if (reason === 'timeout') return fail(platformName()+'加载超时，点击重试');
+    if (reason === 'denied') return fail(platformName()+'播放地址失效，点击重试');
+    if (reason === 'transfer') return fail(platformName()+'连接失败，点击重试');
     if (reason === 'invalid') return fail(platformName()+'返回异常，点击重试');
     if (reason === 'limited') return fail(platformName()+'暂时限制了请求，请稍后再试');
     if (retried || !wantsPlayback) return fail(platformName()+'连接失败，点击重试');
@@ -170,7 +181,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (!retry) { retried = false; resumeAt = 0; }
     index = i;
     const track = tracks[index];
-    setPending(!!track && online && wantsPlayback);
+    setPending(!!track && online && wantsPlayback, !retry);
     if (!track) return buffer.reset();
     void desktop.prefs.set({ track:track.file });
     if (online) {
@@ -327,8 +338,11 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       const ticket = selection;
       let reason = 'network';
       if (player.error.code === MediaError.MEDIA_ERR_DECODE) reason = 'unavailable';
-      else if (player.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED)
+      else if (player.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED || source === 'qq') {
+        const networkError = player.error.code === MediaError.MEDIA_ERR_NETWORK;
         reason = await desktop.music.problem(player.getAttribute('src')).catch(() => 'network');
+        if (networkError && reason === 'unavailable') reason = 'network';
+      }
       void problem(reason, ticket);
     });
     player.addEventListener('ended', () => {

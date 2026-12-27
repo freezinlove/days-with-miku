@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { qqAlbum, qqLibrary, qqPlaylistId } from '../desktop/music-qq.js';
 import { qqApi } from '../desktop/qq-api.js';
-import { streamMedia } from '../desktop/music-stream.js';
+import { qqStream, streamMedia } from '../desktop/music-stream.js';
 import { openMusicCache } from '../desktop/music-cache.js';
 import { temporary } from './helpers.js';
 
@@ -269,4 +269,101 @@ test('QQ streaming rechecks redirected hosts and only forwards range requests wi
   assert.equal(primary.status,206);
   for(const url of ['https://other.tc.qq.com/t','https://aqqmusic.tc.qq.com.example/t','https://music.163.com/','https://y.gtimg.cn/music/photo_new/x','https://example.org'])
     assert.equal((await streamMedia(url,req,'audio',async()=>assert.fail(), 'qq')).status,502);
+});
+
+const primary='https://aqqmusic.tc.qq.com/M500file.mp3';
+const backup='https://test.stream.qqmusic.qq.com/M500file.mp3';
+const playTicket=()=>({url:primary,backup,controller:new AbortController()});
+const rangeRequest=(start=0)=>new Request('https://app.local/track',{headers:{Range:'bytes='+start+'-'}});
+function fragment(data:ConstructorParameters<typeof Response>[0], start=0, total=2000) {
+  return new Response(data,{status:206,headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8',
+    'Content-Range':'bytes '+start+'-'+(total-1)+'/'+total,'Accept-Ranges':'bytes'}});
+}
+
+test('QQ recognises split MPEG or ID3 headers without changing the streamed bytes and validates subsequent seeks',async()=>{
+  for (const prefix of [[255,251,144,0],[73,68,51,4,0,0,0,0,0,6]]) {
+    const bytes=Uint8Array.from([...prefix,...Array(24).fill(0)]);
+    const ticket=playTicket();
+    const reply=await qqStream(ticket,rangeRequest(),async()=>fragment(new ReadableStream({
+      start(c){c.enqueue(bytes.slice(0,1));c.enqueue(bytes.slice(1,5));c.enqueue(bytes.slice(5));c.close();}
+    })));
+    assert.equal(reply.status,206);
+    assert.equal(reply.headers.get('content-type'),'audio/mpeg');
+    assert.equal(reply.headers.get('content-range'),'bytes 0-1999/2000');
+    assert.deepEqual(new Uint8Array(await reply.arrayBuffer()),bytes);
+    const seek=await qqStream(ticket,rangeRequest(120),async()=>fragment('continuation',120));
+    assert.equal(seek.status,206);
+    assert.equal(await seek.text(),'continuation');
+    for (const [start,total] of [[120,4000],[119,2000]]) {
+      assert.equal((await qqStream(ticket,rangeRequest(120),async()=>fragment('bad',start,total))).status,415);
+    }
+    assert.equal((await qqStream(playTicket(),rangeRequest(120),async()=>fragment('not verified',120))).status,415);
+  }
+});
+
+test('QQ never forwards error documents or accepts mislabeled payloads from unrelated sources',async()=>{
+  for(const invalid of ['error=401','<html>error page</html>','{"code":403}', 'ID3not-a-real-tag',new Uint8Array([255,255,255,255])]){
+    assert.equal((await qqStream(playTicket(),rangeRequest(),async()=>fragment(invalid))).status,415);
+  }
+  const fake=()=>fragment(new Uint8Array([255,251,144,0,0,0,0,0,0,0]));
+  assert.ok(!(await streamMedia('https://m.music.126.net/M500file.mp3',rangeRequest(),'audio',fake)).ok);
+  assert.ok(!(await streamMedia(primary,rangeRequest(),'cover',fake,'qq')).ok);
+  assert.ok(!(await streamMedia(primary.replace('M500file.mp3','denied.html'),rangeRequest(),'audio',fake,'qq')).ok);
+  assert.ok(!(await streamMedia(primary,new Request('https://app.local/',{method:'HEAD'}),'audio',fake,'qq')).ok);
+});
+
+test('QQ changes CDN once per range on rejection or stalls, preserves the range and sticks to the successful endpoint',async()=>{
+  for (const failure of ['denied','network','timeout','silent','invalid','missing']) {
+    const ticket=playTicket();
+    const calls:string[]=[];
+    const fetchMedia=async (url:string,options:RequestInit)=>{
+      calls.push(url);
+      assert.equal(new Headers(options.headers).get('range'),'bytes=0-');
+      assert.equal(options.credentials,'omit');
+      if(url===backup)return response(206);
+      if(failure==='denied')return new Response(null,{status:401});
+      if(failure==='missing')return new Response(null,{status:404});
+      if(failure==='invalid')return fragment('status=503');
+      if(failure==='network')throw Error('offline');
+      if(failure==='silent')return new Response(new ReadableStream(),{headers:{'content-type':'audio/mpeg'}});
+      return new Promise<Response>((_,reject)=>options.signal!.addEventListener('abort',()=>reject(Error('timeout')),{once:true}));
+    };
+    const result=await qqStream(ticket,rangeRequest(),fetchMedia,35);
+    assert.equal(await result.text(),'bytes');
+    assert.deepEqual(calls,[primary,backup]);
+    assert.equal(ticket.url,backup);
+    assert.equal((await qqStream(ticket,rangeRequest(),fetchMedia,35)).status,206);
+    assert.deepEqual(calls,[primary,backup,backup]);
+  }
+});
+
+test('QQ cancellation and rate limits never trigger an alternate request and startup deadlines never cut off playback',async()=>{
+  for (const halt of ['switch','cancel','limited']) {
+    const ticket=playTicket(), cancel=new AbortController();
+    let calls=0;
+    const task=qqStream(ticket,new Request('https://app.local/',{signal:cancel.signal}),async()=>{
+      calls++;
+      if (halt==='limited')return new Response(null,{status:429});
+      return new Response(new ReadableStream(),{headers:{'content-type':'audio/mpeg'}});
+    },100);
+    if(halt==='limited')assert.equal((await task).status,429);
+    else {
+      await new Promise(done=>setImmediate(done));
+      (halt==='switch'?ticket.controller:cancel).abort();
+      await assert.rejects(task,{name:'AbortError'});
+    }
+    assert.equal(calls,1);
+  }
+  const timed=await qqStream(playTicket(),rangeRequest(),async()=>fragment(new ReadableStream()),30);
+  assert.equal(timed.status,504);
+  let interrupted=false;
+  const running=await qqStream(playTicket(),rangeRequest(),async (_:string,opts:RequestInit)=>{
+    opts.signal!.addEventListener('abort',()=>{interrupted=true;});
+    return new Response(new ReadableStream({start(c){
+      c.enqueue(Uint8Array.of(1));
+      setTimeout(()=>{c.enqueue(Uint8Array.of(2));c.close();},70);
+    }}),{headers:{'content-type':'audio/mpeg'}});
+  },30);
+  assert.deepEqual(new Uint8Array(await running.arrayBuffer()),Uint8Array.of(1,2));
+  assert.equal(interrupted,false);
 });
