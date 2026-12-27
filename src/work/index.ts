@@ -77,6 +77,12 @@ function initialInput(run: RunRecord): string {
   return run.mergedDirectives ? [run.input, ...run.directives.slice(0, run.mergedDirectives)].join('\n\n') : run.input;
 }
 
+function referencedInput(run: RunRecord, index=0) {
+  const text = index ? run.directives[index-1]! : initialInput(run);
+  const folders = run.folderRefs?.[index];
+  return folders?.length ? '用户引用的文件夹（仅路径）：\n' + folders.join('\n') + '\n\n' + text : text;
+}
+
 interface CompanionInput { prompt: string; attachments?: string[]; context?: string; }
 
 function panelInput(prompt: string, panel: TaskMessage): CompanionInput {
@@ -1124,7 +1130,7 @@ export class WorkService {
     const index = run.directives.length;
     if (!index && run.source !== 'user') return;
     const initial = index <= (run.mergedDirectives ?? 0);
-    const prompt = initial ? initialInput(run) : run.directives[index - 1]!;
+    const prompt = referencedInput(run, initial ? 0 : index);
     const message = run.taskMessages?.[index];
     if (message) return message.taskId === taskId ? panelInput(prompt, message) : undefined;
     return { prompt, attachments: initial ? run.attachments : run.directiveAttachments?.[index - 1] ?? undefined };
@@ -1151,7 +1157,7 @@ export class WorkService {
 
   private quoteInputs(runs: RunRecord[]) {
     return runs.flatMap(run =>
-      [run.source === 'user' ? initialInput(run) : '', ...run.directives]
+      [run.source === 'user' ? referencedInput(run) : '', ...run.directives.map((_,i)=>referencedInput(run,i+1))]
         .map((prompt, index) => {
           const panel = run.taskMessages?.[index];
           const attachments = index === 0 ? run.attachments : run.directiveAttachments?.[index - 1] ?? panel?.attachments;
@@ -1315,7 +1321,7 @@ export class WorkService {
   }
 
   async send(sessionId: string, input: string | { queuedRunId: string }, mode?: MessageMode, source: RunRecord['source'] = 'user',
-    attachments?: string[], message?: TaskMessage, roomAction?: RoomAction): Promise<MessageReceipt> {
+    attachments?: string[], message?: TaskMessage, roomAction?: RoomAction, folders?: string[]): Promise<MessageReceipt> {
     if (this.closing) throw new Error('后台正在关闭');
     if (this.storageError) throw new Error(this.storageError);
     const session = this.getSession(sessionId);
@@ -1337,6 +1343,11 @@ export class WorkService {
     attachments = queued?.attachments ?? attachments;
     message = queued?.taskMessages?.[0] ?? message;
     validateAttachments(attachments);
+    folders = queued ? queued.folderRefs?.[0] ?? undefined : folders;
+    if (folders !== undefined && (sessionId !== this.companionId || source !== 'user' ||
+        !Array.isArray(folders) || !folders.length || folders.some(p=>typeof p!=='string' || !isAbsolute(p) || /[\r\n\0]/.test(p)) ||
+        folders.length + (attachments?.length ?? 0) - (message?.annotationGroups?.length ?? 0) > 10))
+      throw Error('请选择有效的文件夹，普通文件与文件夹合计最多 10 个。');
     if (session.role === 'companion' && /^\/(compact|fork)(\s|$)/.test(text)) throw new Error('主 Agent 自动管理上下文；手动压缩与历史分支用于普通 session 和 worker');
     if (!text.trim()) throw new Error('输入不能为空');
     const active = this.active.get(sessionId);
@@ -1344,11 +1355,11 @@ export class WorkService {
       throw new Error('该会话正在停止；停止完成后可继续发送消息');
     this.checkSessionModel(session);
     if (!active) {
-      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message, roomAction });
+      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message, roomAction, folders });
       this.pumpQueue();
       return { runId: queued.id, delivery: this.getRun(queued.id).status === 'queued' ? 'queued' : 'started' };
     }
-    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message, roomAction });
+    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message, roomAction, folders });
     if (mode === 'followUp' || !active.accepting || this.isOutreach(active.record)) return enqueue();
     // Serialize input delivery only, never other sessions or the shared directory.
     const delivery = active.deliveries.then(async (): Promise<MessageReceipt> => {
@@ -1363,6 +1374,10 @@ export class WorkService {
       const index = active.record.directives.length;
       const directive = pending ? initialInput(pending) : text;
       const next = { ...active.record, directives: [...active.record.directives, directive] };
+      if (folders) {
+        next.folderRefs = [...next.folderRefs ?? []];
+        next.folderRefs[index+1] = folders;
+      }
       if (sessionId === this.companionId && attachments?.length) {
         next.directiveAttachments = [...next.directiveAttachments ?? []];
         next.directiveAttachments[index] = attachments;
@@ -1402,15 +1417,16 @@ export class WorkService {
     const index = run.directives.length - (active.pending.length || 1);
     let failure: unknown;
     try {
-      if (await active.handle!.steer(text, attachments)) return { runId: run.id, delivery: 'steering' };
+      if (await active.handle!.steer(referencedInput(run,index+1), attachments)) return { runId: run.id, delivery: 'steering' };
     } catch (error) { failure = error ?? new Error('引导未确认送达'); }
     // Only an explicit refusal can fall back to a queued turn. Keep the old
     // directive until its replacement is durable, including during startup.
     const next = { ...run, directives: run.directives.toSpliced(index, 1),
+      folderRefs: run.folderRefs?.toSpliced(index+1,1),
       directiveAttachments: run.directiveAttachments?.toSpliced(index, 1),
       taskMessages: run.taskMessages?.toSpliced(index + 1, 1) };
     if (failure === undefined && !run.stopRequested && !active.shutdown && !this.closing) {
-      return this.queueMessage(sessionId, text, source, { existingId: queuedId, attachments, message,
+      return this.queueMessage(sessionId, text, source, { existingId: queuedId, attachments, message, folders:run.folderRefs?.[index+1] ?? undefined,
         fallback: { run, next, replyAfterMs } });
     }
     // A buffered input already has a receipt. Keep its only copy on the failed run.
@@ -1427,18 +1443,19 @@ export class WorkService {
   }
 
   private queueMessage(sessionId: string, text: string, source: RunRecord['source'], options: {
-    existingId?: string; attachments?: string[]; message?: TaskMessage; roomAction?: RoomAction; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns' | 'noticeOffsets'>;
+    existingId?: string; attachments?: string[]; folders?:string[]; message?: TaskMessage; roomAction?: RoomAction; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns' | 'noticeOffsets'>;
     fallback?: { run: RunRecord; next: RunRecord; replyAfterMs?: number };
   } = {}): MessageReceipt {
     const { existingId, attachments, message, notice, fallback } = options;
     const wait = sessionId === this.companionId && source === 'user';
-    const latest = wait && !existingId && this.waitingUserRuns.size && canMergeInput(text, attachments, message)
+    const latest = wait && !options.folders && !existingId && this.waitingUserRuns.size && canMergeInput(text, attachments, message)
       ? this.store.queued(sessionId).findLast(item => item.source === 'user') : undefined;
-    const run: RunRecord = latest && this.waitingUserRuns.has(latest.id) && canMergeInput(latest.input, latest.attachments, latest.taskMessages?.[0])
+    const run: RunRecord = latest && !latest.folderRefs && this.waitingUserRuns.has(latest.id) && canMergeInput(latest.input, latest.attachments, latest.taskMessages?.[0])
       ? { ...latest, directives: [...latest.directives, text], mergedDirectives: latest.directives.length + 1 }
       : existingId
         ? { ...this.getRun(existingId), status: 'queued', endedAt: undefined, error: undefined }
-        : { id: randomUUID(), sessionId, input: text, attachments, ...(message && { taskMessages: [message] }), ...notice, source, status: 'queued', startedAt: '', queuedAt: this.timestamp(), directives: [] };
+        : { id: randomUUID(), sessionId, input: text, attachments, ...(options.folders && {folderRefs:[options.folders]}),
+          ...(message && { taskMessages: [message] }), ...notice, source, status: 'queued', startedAt: '', queuedAt: this.timestamp(), directives: [] };
     const session = this.getSession(sessionId);
     const touch = source !== 'notification' && source !== 'review';
     if (session.autoTitle === true && source === 'user') {
@@ -1712,7 +1729,7 @@ export class WorkService {
           if (!active.handle?.compact) throw new Error('当前执行器不支持手动压缩');
           return { text: await active.handle.compact(compact[1]) };
         })() : (() => {
-          const text = initialInput(run);
+          const text = referencedInput(run);
           const environment = session.id === this.companionId && text.trim() !== '/reload'
             ? this.environment(active) : undefined;
           if (!active.privateInput) return active.handle!.run(text, run.attachments, environment);
@@ -1892,14 +1909,20 @@ export class WorkService {
       if (run.files?.length) lines.push('交付的文件：' + run.files.join('、'));
       if ((run.status === 'failed' || run.status === 'interrupted') && run.error) lines.push('出错：' + run.error);
       if (run.stopError) lines.push('停止失败：' + run.stopError);
-      if (run.result) lines.push('工作结果：\n' + run.result);
-      return [task.runId, lines.join('\n')] as const;
+      // A short status belongs in the bubble. Offer a link only for substantive text-only replies.
+      const reusable = run.status==='returned' && (run.result?.trim().length ?? 0)>=120 &&
+        !run.files?.length && !changes.length && !run.changedFiles;
+      return [task.runId, (number:number) => {
+        if (reusable) lines.push('原文已保存。若这份讲解或说明可以直接交付，简短回应并单独一段发 [成果标题](miku:result/'+number+')，只换标题，不要重复写一篇。');
+        if (run.result) lines.push('工作结果：\n' + run.result);
+        return lines.join('\n');
+      }] as const;
     })).then(blocks => {
       // A user message or another turn of the worker may have started while reading Pi history.
       const results = new Map(blocks);
       const current = this.pendingNotifications()?.filter(task => results.has(task.runId));
       if (!current?.length) return;
-      const { input, ...notice } = batchNotice(current, results);
+      const { input, ...notice } = batchNotice(current,new Map(current.map((t,i)=>[t.runId,results.get(t.runId)!(i+1)])));
       this.queueMessage(this.companionId, input, 'notification', { notice });
     }).catch(error => { if (!this.closing) this.failStorage(error); }).finally(() => {
       this.notificationReading = undefined;

@@ -183,7 +183,7 @@ async function readPages(urls:string[], opts:Params, fetch:(args:Params)=>Promis
     directory:string, net:WebNetwork, signal?:AbortSignal, visual?:ViewRequest):Promise<Result> {
   const targets = urls.map(raw=>webTarget(raw,true));
   const routes = await Promise.all(targets.map(async (url): Promise<Route | undefined> => {
-    if (!url) return;
+    if (!url || visual?.failed?.has(url.href)) return;
     try { return await net.route(url,signal); }
     catch { signal?.throwIfAborted(); return {kind:'unknown'}; }
   }));
@@ -268,7 +268,14 @@ async function readPages(urls:string[], opts:Params, fetch:(args:Params)=>Promis
     if ('error' in doc && doc.error==='unavailable') return row?.error ? result : failure(reason);
     return renderedResult(pi,urls[index]!,doc,visual?.images);
   };
-  const results = await readEach(urls.length,readOne,signal);
+  const results = await readEach(urls.length,async index=>{
+    const url=urls[index]!;
+    if (visual?.failed?.has(url)) return failure('HTTP 404');
+    const result=await readOne(index);
+    if (visual?.failed && webProblem(details(result)?.error || urlsOf(result)?.[0]?.error)==='HTTP 404')
+      visual.failed.add(url);
+    return result;
+  },signal);
   return urls.length === 1 ? results[0]! : batchResult(pi,urls,results,shared);
 }
 
@@ -318,7 +325,7 @@ export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={
       const config=webConfig(directory);
       const policy=routePolicy(config,net.route);
       if (policy.invalid) return failure('联网配置无效');
-      const visual=fetching && (input.view!==undefined || input.region!==undefined || input.imageOffset!==undefined || input.imageListId!==undefined);
+      const visual=fetching && (input.view!==undefined || input.region!==undefined || input.imageOffset!==undefined || input.imageListId!==undefined || input.indices!==undefined);
       const restricted=legacy || policy.restricted;
       if (visual && restricted) return failure('当前网页访问策略不支持内置视觉读取。');
       const render:WebNetwork['render']=net.render===renderPage ? ((u,p,a,s,v)=>renderPage(u,p,a,s,v,policy.route)) : net.render;
@@ -330,6 +337,14 @@ export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={
       const read = (urls:string[], opts:Params = {}, view?:ViewRequest) => readPages(urls,opts,
         args=>fetchPage!.execute(id,args,signal,progress,context),pi,directory,routed,signal,view);
       if (fetching) {
+        if (input.indices!==undefined || (input.view==='image' && input.imageListId!==undefined)) {
+          if (input.view!=='image' || policy.nativeOnly || !input.imageListId ||
+              Object.keys(input).some(k=>!['view','imageListId','indices'].includes(k) && input[k]!==undefined))
+            return failure('请只用 view="image"、imageListId 和 indices 选择图片。');
+          const {urls,failed}=images.pick(input.imageListId,input.indices);
+          return read(urls,{mode:'readable',redirects:'same-origin'},
+            {images,view:'image',failed,vision:context.model?.input?.includes('image')??true});
+        }
         const urls=urlsFrom(input);
         const page=normalizePage(input,config,urls);
         const region=regionOf(page.region);

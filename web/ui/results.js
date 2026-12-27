@@ -1,3 +1,4 @@
+import { imageViewport } from './gallery.js';
 import { icon } from './panel.js';
 import { showPdf } from './pdf.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
@@ -58,21 +59,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
       holder.className = kind === 'page' ? 'canvas' : 'image-result';
       let canvas = holder, resize;
       if (kind === 'image') {
-        holder.innerHTML = '<div class="image-scroll"><div class="canvas"></div></div>';
-        const actions = holder.parentElement.querySelector('.file-actions');
-        actions.querySelector('[data-file-open]').insertAdjacentHTML('beforebegin','<button class="ib image-zoom" aria-label="放大图片">'+icon('search')+'</button>');
-        const viewport = holder.querySelector('.image-scroll'), zoom = actions.querySelector('.image-zoom');
-        canvas = viewport.firstElementChild;
-        const fit = () => {
-          canvas.style.width = viewport.clientWidth + 'px'; canvas.style.height = viewport.clientHeight + 'px';
-        };
-        fit(); resize = new ResizeObserver(fit); resize.observe(viewport);
-        if (!task) canvas.onclick = () => zoom.click();
-        zoom.onclick = () => {
-          const enlarge = canvas.style.zoom !== '2';
-          viewport.classList.toggle('zoomed',enlarge);
-          canvas.style.zoom = enlarge ? '2' : '1'; zoom.setAttribute('aria-label',enlarge ? '适应面板' : '放大图片');
-        };
+        ({canvas,resize}=imageViewport(holder,task));
       }
       canvas.innerHTML = kind === 'page' ? '<iframe class="page-frame" title="网页成果" sandbox="allow-scripts allow-same-origin"></iframe>' : '<img class="page-img" alt="图片成果">';
       const surface = canvas.firstElementChild;

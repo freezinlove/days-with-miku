@@ -83,6 +83,7 @@ if (!process.argv[2]) {
     for (const { path } of importsOf(file)) {
       if (layer === 'desktop' && (path === 'electron' || path.startsWith('node:'))) continue;
       if (from === 'web/ui/pdf.js' && path === '/pdfjs/build/pdf.min.mjs') continue;
+      if (from === 'web/ui/math.js' && path === '/katex/katex.mjs') continue;
       if (from === 'web/ui/results.js' && path === '/syntax/highlight.min.js') continue;
       if (from === 'desktop/netease-api.js' && path === 'NeteaseCloudMusicApi') continue;
       if (from === 'desktop/qq-login.js' && /^qqmusic-api-enhanced\/module\/login_qr_(create|check)\.js$/.test(path)) continue;

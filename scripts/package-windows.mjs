@@ -49,6 +49,7 @@ const fonts = ['400.css', '500.css'].flatMap(css => {
   return [css, ...files];
 });
 const webModules = [
+  ['katex','dist/katex.mjs','dist/katex.min.css','dist/fonts/*.woff2'],
   ['@fontsource/noto-sans-sc', ...fonts],
   ['@highlightjs/cdn-assets', 'es/highlight.min.js'],
   ['@videojs/cdn', ...player],

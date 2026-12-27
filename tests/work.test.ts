@@ -406,6 +406,32 @@ test('a user message arriving during notification startup is queued as a separat
   } finally { release(); await work.close(); tmp.cleanup(); }
 });
 
+test('directory references reach the companion and the original worker as paths, including steered input',async t=>{
+  const tmp=temporary(),factory=new ControlledFactory(),clock=workClock();
+  t.after(tmp.cleanup);
+  const w=new WorkService({dataDir:tmp.dir('home'),factory,companionPrompt:'',now:clock.now,notifyCompanion:false});
+  const dir=tmp.dir('My notes/结构力学'), second=tmp.dir('My notes/week 2');
+  const sid=w.companionId;
+  try {
+    const {runId}=await w.send(sid,'看看','followUp','user',undefined,undefined,undefined,[dir]);
+    clock.tick(w);await until(()=>factory.pending.has(sid));
+    assert.equal(w.getRun(runId).input,'看看');
+    assert.deepEqual(w.getRun(runId).folderRefs,[[dir]]);
+    assert.ok(factory.inputs[0]!.text.includes(dir));
+    const tool=companionTools(w).find(t=>t.name==='task_start')!;
+    await tool.execute({title:'folder',brief:'read',cwd:tmp.root});
+    await until(()=>factory.inputs.length>=2);
+    assert.ok(factory.inputs[1]!.text.includes(dir));
+    assert.equal(w.getSession(factory.inputs[1]!.id).cwd,tmp.root);
+    const queued=await w.send(sid,'也看看','followUp','user',undefined,undefined,undefined,[second]);
+    await w.send(sid,{queuedRunId:queued.runId},'steer');
+    assert.ok(factory.steering.at(-1)!.text.includes(second));
+    assert.deepEqual(w.getRun(runId).folderRefs,[[dir],[second]]);
+    await assert.rejects(w.send(sid,'test','followUp','user',undefined,undefined,undefined,['relative']),/文件夹/);
+    await assert.rejects(w.send(sid,'test','followUp','user',undefined,undefined,undefined,Array(11).fill(dir)),/10/);
+  } finally {await w.close();}
+});
+
 test('completed workers deliver full final replies in one idle-time notice without tool logs', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
   const clock = workClock();
@@ -428,7 +454,7 @@ test('completed workers deliver full final replies in one idle-time notice witho
     const notices = factory.inputs.filter(input => input.text.startsWith('任务结束：'));
     assert.equal(notices.length, 1);
     assert.equal(notices[0]!.text,
-      `任务结束：「first」（taskId: ${first.id}）\n状态：本轮已结束\n工作结果：\n${finalReply}\n\n任务结束：「second」（taskId: ${second.id}）\n状态：本轮已结束\n工作结果：\nanother detail`);
+      `任务结束：「first」（taskId: ${first.id}）\n状态：本轮已结束\n原文已保存。若这份讲解或说明可以直接交付，简短回应并单独一段发 [成果标题](miku:result/1)，只换标题，不要重复写一篇。\n工作结果：\n${finalReply}\n\n任务结束：「second」（taskId: ${second.id}）\n状态：本轮已结束\n工作结果：\nanother detail`);
     assert.doesNotMatch(notices[0]!.text, /PRIVATE_INTERMEDIATE_TEXT|PRIVATE_TOOL_TRACE|do first/);
     assert.equal(work.taskResult(first.id).run.result, finalReply);
     assert.equal(work.snapshot().runs.find(run => run.source === 'notification')!.input, notices[0]!.text);

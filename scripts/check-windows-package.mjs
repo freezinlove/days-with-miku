@@ -40,6 +40,7 @@ for (const name of Object.keys(lock.files)) assert.ok(existsSync(join(app, 'scen
 for (const module of ['three/examples/jsm/loaders/GLTFLoader.js', 'three/examples/jsm/utils/BufferGeometryUtils.js',
   'three/build/three.module.js', 'three/build/three.core.js',
   '@videojs/cdn/video-neutral.js', '@videojs/cdn/audio-neutral.js', '@videojs/cdn/locales/zh-CN.js',
+  'katex/dist/katex.mjs','katex/dist/katex.min.css','katex/dist/fonts/KaTeX_Main-Regular.woff2',
   'pdfjs-dist/build/pdf.worker.min.mjs', '@highlightjs/cdn-assets/es/highlight.min.js', 'papaparse/papaparse.min.js'])
   assert.ok(existsSync(join(app, 'node_modules', module)), module);
 const modules = join(app, 'node_modules');

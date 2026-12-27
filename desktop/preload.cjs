@@ -58,6 +58,7 @@ if (desktopPage) contextBridge.exposeInMainWorld('miku', {
     // Dropped files carry their path only through webUtils; main tells files from folders.
     dropped: files => ipcRenderer.invoke('files:kinds', [...files].map(file => webUtils.getPathForFile(file)).filter(Boolean)),
     info: path => ipcRenderer.invoke('files:info', path),
+    openFolder: path => ipcRenderer.invoke('files:open-folder',path),
     paste: bytes => ipcRenderer.invoke('files:paste', bytes),
     capture: rect => ipcRenderer.invoke('files:capture', rect) },
   preview: { missing: path => ipcRenderer.invoke('preview:missing', path),

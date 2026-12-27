@@ -10,7 +10,7 @@ import { checkRegisteredHome, dataIdentity, verifyDataCopy } from './work/index.
 const incomplete = '.miku-incomplete';
 const ephemeral = new Set(['server.json', 'server.lock', 'server.log', 'server.log.1', 'server.log.2', 'server.log.archives', 'server.log.rotating', 'data-directory', 'data-identity', 'cache-directory', '.miku-cache']);
 const paths = new Set(['cwd', 'ref', 'path', 'file', 'main', 'apiKeyFile', 'personaPath', 'filePath', 'source']);
-const lists = new Set(['attachments', 'directiveAttachments', 'writtenFiles', 'files', 'createdDirectories', 'packages', 'skills', 'extensions', 'prompts', 'themes']);
+const lists = new Set(['attachments', 'directiveAttachments', 'folderRefs', 'writtenFiles', 'files', 'createdDirectories', 'packages', 'skills', 'extensions', 'prompts', 'themes']);
 
 function inside(root: string, path: string) {
   const part = relative(root, path);

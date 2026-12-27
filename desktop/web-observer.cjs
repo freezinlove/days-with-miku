@@ -19,10 +19,11 @@ function pictures(all=false) {
   // Sample a small prefix while waiting for layout; collect the full gallery
   // only once, when the caller explicitly asked to list images.
   return Array.from(document.images).slice(0,all ? undefined : 160).map(img=>{
-    const source=img.dataset.src || img.dataset.original || img.dataset.lazySrc ||
-      img.currentSrc || img.src || img.srcset.split(',')[0]?.trim().split(/\s+/)[0];
+    const source=(img.currentSrc && !img.currentSrc.startsWith('data:') && img.currentSrc) ||
+      img.dataset.src || img.dataset.original || img.dataset.lazySrc || img.src;
     const figure=img.closest('figure');
     return {url:source && URL.parse(source,document.baseURI)?.href.slice(0,2049),
+      priority:img.closest('nav,header,footer,aside')?-5:img.closest('main,article,figure')?2:0,
       label:(img.alt || img.title || '').slice(0,160),
       context:(figure?.querySelector('figcaption')?.textContent || img.closest('p')?.innerText || '').slice(0,180),
       width:img.naturalWidth || img.width, height:img.naturalHeight || img.height};

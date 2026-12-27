@@ -172,6 +172,7 @@ function mounts() {
     pdfjs: join(root, 'node_modules/pdfjs-dist'), syntax: join(root,'node_modules/@highlightjs/cdn-assets/es'),
     videojs: join(root, 'node_modules/@videojs/cdn'), csv: join(root, 'node_modules/papaparse'),
     fonts: join(root, 'node_modules/@fontsource/noto-sans-sc'),
+    katex: join(root,'node_modules/katex/dist'),
   };
 }
 protocol.registerSchemesAsPrivileged([{ scheme: 'miku', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
@@ -271,6 +272,11 @@ handle('files:pick', async event => {
 handle('files:pick-folder', async event => {
   const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), { properties: ['openDirectory'] });
   return result.canceled ? null : result.filePaths[0] ?? null;
+});
+handle('files:open-folder', async (_, path) => {
+  if (typeof path !== 'string' || !/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(path) || !(await stat(path).catch(()=>null))?.isDirectory())
+    throw Error('文件夹已移动或不可用。');
+  if (await shell.openPath(path)) throw Error('无法打开文件夹。');
 });
 handle('files:kinds', async (_event, paths) => Promise.all((Array.isArray(paths) ? paths : []).filter(path => typeof path === 'string')
   .map(async path => ({ path, directory: await stat(path).then(info => info.isDirectory(), () => false) }))));
