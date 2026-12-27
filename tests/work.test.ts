@@ -737,7 +737,7 @@ test('main task tools expose task IDs, status summaries, and apply existing hist
     steps: options?.range ? trace.slice(-1) : trace, changes: [{ kind: 'write', path: 'check.txt' }],
   });
   try {
-    assert.deepEqual(tools.map(tool => tool.name), ['task_start', 'task_send', 'task_status', 'task_stop', 'task_schedule', 'arcade_scores', 'chat_search', 'skill_review']);
+    assert.deepEqual(tools.map(tool => tool.name), ['task_start', 'task_send', 'task_status', 'task_stop', 'task_schedule', 'arcade_scores', 'chat_search', 'chat_view_image', 'skill_review']);
     assert.equal(await tool('task_status').execute({}), '对话里还没有任务。');
     const missing = cwd + '-missing';
     await assert.rejects(tool('task_start').execute({ cwd: missing, title: '核对', brief: '看结果' }),

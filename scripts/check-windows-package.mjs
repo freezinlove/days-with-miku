@@ -9,9 +9,11 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import ts from 'typescript';
 import { request } from '../dist/client.js';
+import { packageInputs, verifyPackageFiles } from './release-source.mjs';
 
 const root = resolve(process.argv[2] ?? 'release/win-unpacked');
 const executable = join(root, 'Days with Miku.exe'), app = join(root, 'resources/app');
+verifyPackageFiles(app,packageInputs({development:true}).inputs);
 const python = join(root, 'resources/python/python.exe');
 const state = mkdtempSync(join(realpathSync.native(tmpdir()), 'miku-发布验收 '));
 const data = join(state, '私人目录'), backup = join(state, '备份'), project = join(state, '示例 工程');

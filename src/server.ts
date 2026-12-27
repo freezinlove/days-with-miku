@@ -2,11 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, readApiKey, redactError, type AppConfig } from './config.js';
+import { confirmDataIdentity, loadConfig, readApiKey, redactError, type AppConfig } from './config.js';
+import { configureCache, manageCache } from './cache.js';
+import { rotateLog } from './log.js';
 import { companionTools, contextMessage, loadCharacter, loadCompanionPrompt, parseRoomAction, type MessageContext } from './companion/index.js';
 import { configuredModel, PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
-import { WorkService } from './work/index.js';
+import { checkRegisteredHome, WorkService } from './work/index.js';
 import { deleteConnection, desktopProviders, discoverDraft, providerAuthChanged, requireActiveModel, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
 import { ConnectionChecks } from './connection-checks.js';
 import { connectionError } from './connection-errors.js';
@@ -56,6 +59,7 @@ function acquireLock(path: string): void {
 }
 
 export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number) {
+  checkRegisteredHome(config.dataDir);
   const activeKey = readApiKey(config);
   const formatError = (error: unknown) => redactError(error, config, activeKey);
   const checks = new ConnectionChecks(config, factory);
@@ -123,13 +127,17 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       ? config.model.apiKeyEnv ? 'environment' : config.model.apiKeyFile ? 'file' : undefined : undefined);
     return { name, relay: !!relay, external, sharedAuth: preset?.sharedAuth, ...work.connectionUsage(provider) };
   }
-  let admitted = 0;
+  let admitted = 0, readers = 0;
   const server = createServer((request, response) => {
     admitted++;
+    if (request.method === 'GET') readers++;
     void handle(request, response).catch(error => {
       if (!response.headersSent) json(response, 400, { error: formatError(error) });
       else response.destroy();
-    }).finally(() => { admitted--; });
+    }).finally(() => {
+      admitted--;
+      if (request.method === 'GET') readers--;
+    });
   });
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -152,6 +160,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId,
         version, protocol: 1, pid: process.pid, desktopExit: true });
+      if (url.pathname === '/cache/idle') return json(response,200,{idle:work.canCloseForMaintenance() && !resources.busy});
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
       if (url.pathname === '/activity') {
         await activityHistory;
@@ -238,6 +247,12 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (closed) return json(response, 503, { error: '后台正在关闭' });
       if (url.pathname === '/maintenance') {
         if (input.pid !== process.pid) return json(response, 409, { error: '后台已变化，请重新检查。' });
+        // A reconnect refreshes the desktop models and history asynchronously.
+        // Let in-flight reads finish briefly, then recheck every shutdown guard.
+        if (input.action !== 'desktop-exit' && readers && work.canCloseForMaintenance()) {
+          for (let i = 0; i < 30 && !closed && readers && admitted === readers + 1; i++) await wait(50);
+          if (closed || response.destroyed) return json(response, 503, { error: '后台正在关闭' });
+        }
         const busy = accounts.snapshot().status === 'running' || !work.canCloseForMaintenance();
         if (input.action === 'desktop-exit') {
           if (resources.busy) return json(response, 409, { error: '正在写入资源，请完成后再退出。' });
@@ -561,6 +576,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         .then(() => { if (!historySignal.signal.aborted) activity.finishHistory(); })
         .catch(() => { if (!historySignal.signal.aborted) console.error('部分历史模型用量暂时无法读取'); });
     }
+    confirmDataIdentity(config.dataDir,work.companionId);
     work.startBackground();
     return { connection, work, close };
   } catch (error) { await work.close(); activity.close(); pomodoro.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
@@ -568,8 +584,20 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
+  const cache = configureCache(config.dataDir);
   try {
     const app = await startServer(config, new PiFactory(config, { webAccess: true }));
+    if (cache) {
+      const cleanWhenIdle = () => {
+        if (!app.work.canCloseForMaintenance()) {
+          setTimeout(cleanWhenIdle,60_000).unref();
+          return;
+        }
+        void manageCache(cache,'auto').catch(()=>{});
+      };
+      setTimeout(cleanWhenIdle,15_000).unref();
+    }
+    setInterval(() => { try { rotateLog(config.dataDir); } catch { /* retry later */ } },60_000).unref();
     console.log(`Days with Miku 后台已启动（PID ${process.pid}，仅本机）。`);
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void app.close(); });
   } catch (error) {

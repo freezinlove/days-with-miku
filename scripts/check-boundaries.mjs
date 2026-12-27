@@ -69,7 +69,7 @@ if (!process.argv[2]) {
   const rules = {
     web: target => target.startsWith('web/') || ['scene/stage.js', 'scene/crt-screen.js', 'scene/frame-pacing.js', 'dist/preview.js', 'dist/model-limits.js', 'dist/note-limits.js', 'shared/stickers.json'].includes(target),
     scene: target => target.startsWith('scene/'),
-    desktop: target => target.startsWith('desktop/') || ['dist/client.js', 'dist/config.js'].includes(target),
+    desktop: target => target.startsWith('desktop/') || ['dist/client.js', 'dist/config.js', 'dist/cache.js', 'dist/storage-files.js', 'dist/log.js', 'dist/images.js'].includes(target),
   };
   const jsFiles = [];
   const collect = dir => { for (const entry of readdirSync(dir, { withFileTypes: true })) {

@@ -439,7 +439,7 @@ export function localFilePanel({desktop,chat,onPlayback}) {
       img.alt = ''; img.src = thumbnail;
       button.replaceChildren(img);
     }
-    let resize;
+    let resize, visible;
     if (strip) {
       strip.scrollLeft = params.stripLeft || 0;
       const selected = strip.querySelector('[aria-current=true]');
@@ -452,7 +452,18 @@ export function localFilePanel({desktop,chat,onPlayback}) {
         event.preventDefault();
         strip.scrollLeft += event.deltaY;
       };
-      strip.querySelectorAll('[data-photo]').forEach((button,i) => void thumbnail(button,photos[i],i === index));
+      visible = new IntersectionObserver(entries => {
+        for (const {target:button,isIntersecting} of entries) {
+          if (!button.isConnected) continue;
+          const i = Number(button.dataset.photo);
+          if (isIntersecting) void thumbnail(button,photos[i],i === index);
+          else if (i !== index && photos[i].info) {
+            delete photos[i].info;
+            button.innerHTML = icon('image');
+          }
+        }
+      }, {root:strip, rootMargin:'0px 112px'});
+      for (const button of strip.querySelectorAll('[data-photo]')) visible.observe(button);
     }
     const close = showResult(holder,{file,desktop,onPlayback,pagePosition:tab.position,scrollTop:tab.scrollTop,
       renderMarkdown: text => documentMarkdown(text, file),
@@ -521,6 +532,7 @@ export function localFilePanel({desktop,chat,onPlayback}) {
     return () => {
       tab.scrollTop = holder.scrollTop;
       resize?.disconnect();
+      visible?.disconnect();
       if (strip) params.stripLeft = strip.scrollLeft;
       close(); el.onclick = el.onkeydown = el.onmouseup = el.oncontextmenu = null;
       CSS.highlights?.delete('miku-quote');

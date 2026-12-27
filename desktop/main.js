@@ -3,7 +3,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Tray, Notification, net, powerMonitor, protocol, session, shell } from 'electron';
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
-import { appendFileSync, constants, closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, constants, closeSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { openLog } from '../dist/log.js';
 import { access, appendFile, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -17,6 +18,7 @@ import { desktopPet } from './pet.js';
 import { isMusicFile } from './music-folder.js';
 import { keepAttachments, registerChatAttachments } from './chat-attachments.js';
 import { desktopMusic } from './music-library.js';
+import { desktopCache } from './cache.js';
 import { events, request, sendRoomAction, sendTyping } from '../dist/client.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -95,7 +97,7 @@ async function requestExit() {
   } finally { maintaining = false; if (!exiting) pet?.pause(false); }
 }
 
-let config, updates, maintaining = false, exiting = false;
+let config, updates, cache, maintaining = false, exiting = false;
 const prefsPath = () => join(app.getPath('userData'), 'desktop.json');
 const desktopUrl = 'miku://app/web/index.html';
 let pomodoro, presence, mainWindow, composerId;
@@ -145,7 +147,7 @@ async function ensureBackend() {
       if (!await replaceLegacyBackend(config.dataDir)) return false;
     } else await stopWhenIdle(config.dataDir);
   }
-  const log = openSync(resolve(config.dataDir, 'server.log'), 'a');
+  const log = openLog(config.dataDir);
   const child = spawn(process.execPath, [join(root, 'dist/server.js')], {
     detached: true, windowsHide: true, stdio: ['ignore', log, log],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', MIKU_HOME: config.dataDir,
@@ -240,6 +242,9 @@ handle('directory:cancel', (_event, id) => discoveries.get(id)?.abort());
 handle('api:request', async (_event, path, body) => {
   if (typeof path !== 'string' || !path.startsWith('/')) throw new Error('无效的请求路径');
   if (['/maintenance', '/shutdown', '/presence'].includes(new URL('http://127.0.0.1' + path).pathname)) throw Error('请通过桌面应用操作后台。');
+  // A subscription snapshot can arrive while the new backend is still
+  // being verified. Hold reads and the transient music state until resume.
+  if (servicing && (body === undefined || path === '/listening')) await servicing.promise;
   if (path === '/typing') return sendTyping(config.dataDir, body, composerId);
   // Visibility can change while the window or backend is already closing.
   if (path === '/room-action') return composerId ? sendRoomAction(config.dataDir, body?.action, composerId).catch(() => null) : null;
@@ -269,7 +274,7 @@ handle('files:pick-folder', async event => {
 });
 handle('files:kinds', async (_event, paths) => Promise.all((Array.isArray(paths) ? paths : []).filter(path => typeof path === 'string')
   .map(async path => ({ path, directory: await stat(path).then(info => info.isDirectory(), () => false) }))));
-registerChatAttachments(handle);
+registerChatAttachments(handle,() => cache?.current());
 const resultRequest = path => request(config.dataDir, path);
 async function openResultPath(taskId, file, runId, reveal) {
   const path = await resultOpenPath(resultRequest, taskId, file, runId);
@@ -344,9 +349,9 @@ handle('app:update', (_event, action, version) => {
   if (!updates || maintaining || exiting) throw Error('暂时无法更新。');
   return updates.action(action, version);
 });
-let servicing = false;
+let servicing;
 function beginMaintenance() {
-  servicing = true;
+  servicing ??= Promise.withResolvers();
   pet?.pause(true);
   mainWindow.webContents.send('app:maintenance', true);
 }
@@ -384,23 +389,28 @@ async function installUpdate(version, confirmed) {
   app.quit();
 }
 
-handle('app:maintain', async (_event, action, version, confirmed) => {
+async function withMaintenance(action) {
   if (maintaining || exiting) throw Error('操作进行中，请稍候。');
   maintaining = true;
-  try {
-    if (action === 'install') return await installUpdate(version, confirmed);
-    if (updates?.get().phase === 'downloading') throw Error('正在下载更新，请稍后重试。');
-    return await maintain(mainWindow, action, config.dataDir, ensureBackend, () => { exiting = true; }, pauseForMaintenance);
-  } finally {
+  try { return await action(); }
+  finally {
     if (servicing && !exiting) {
-      servicing = false;
+      servicing.resolve();
+      servicing = undefined;
       pet?.pause(false);
       mainWindow?.webContents.send('app:maintenance', false);
       pomodoro.resumePolling();
     }
     maintaining = false;
   }
-});
+}
+handle('app:cache', (_,action) => action === 'info' || action === 'open'
+  ? cache.action(action) : withMaintenance(() => cache.action(action)));
+handle('app:maintain', (_,action,version,confirmed) => withMaintenance(() => {
+  if (action === 'install') return installUpdate(version,confirmed);
+  if (updates?.get().phase === 'downloading') throw Error('正在下载更新，请稍后重试。');
+  return maintain(mainWindow, action, config.dataDir, ensureBackend, () => { exiting = true; }, pauseForMaintenance);
+}));
 handle('prefs:get', async () => prefs());
 handle('pet:settings', () => pet?.status());
 handle('pet:attention', (_event,badge,text) => pet?.letter(badge,text));
@@ -546,6 +556,7 @@ app.whenReady().then(async () => {
   pomodoro = desktopPomodoro((path, body) => request(config.dataDir, path, body, 2500), showWindow);
   presence = desktopPresence(body => request(config.dataDir, '/presence', body, 2500),
     powerMonitor, () => pet?.state() ?? 'away');
+  cache = desktopCache(config.dataDir,updates,()=>mainWindow,pauseForMaintenance,ensureBackend);
   if (!await ensureBackend()) return app.quit();
   await open();
   app.on('activate', showWindow);

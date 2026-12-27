@@ -1,4 +1,5 @@
 import type { Result } from './web-network.js';
+import { imageTooLarge,pixelLimit } from '../images.js';
 
 // Only fixed descriptions and known error codes may reach diagnostics. A
 // transport exception can contain a proxy URL, credentials or a local path.
@@ -12,7 +13,12 @@ const reasons: [RegExp,string][] = [
   [/请使用公开 HTTPS/, '请使用公开 HTTPS 链接。截图区域需在 1280×800 视口内。'],
   [/图片编号无效/, '图片编号无效或已过期，请重新读取。'],
   [/分享图片时只传/, '分享图片时只传 share 编号。'],
-  [/主聊天一次可分享/, '主聊天一次可分享 1 到 10 张已读取的图片。'],
+  [/请在主聊天里指定/, '请在主聊天里指定已读取的图片编号。'],
+  [/图片分页参数无效/, '图片分页参数无效。'],
+  [/图片列表已过期/, '图片列表已过期，请重新获取。'],
+  [/图片超过 20 MiB/,imageTooLarge],
+  [/图片像素尺寸过大/,pixelLimit],
+  [/无法解码这张图片/, '无法解码这张图片。'],
   [/未返回可用的图片/, '此链接未返回可用的图片。'],
   [/网页截图失败|未显示可用内容|未启用网页渲染/, '未取得可用的网页画面'],
   [/网页序号超出范围|Index out of range/i, '网页序号超出范围。'],

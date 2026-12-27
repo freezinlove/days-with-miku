@@ -1,27 +1,31 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { temporaryDirectory, releaseTemporary } from '../dist/cache.js';
+import { imageFile } from '../dist/images.js';
 import { copyFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { app, nativeImage } from 'electron';
 
 // Only images made by this app need a private copy. Edits can produce several
 // draft captures before the user sends one. Keep drafts out of backups.
-let drafts;
+const drafts = new Map();
+let cache;
 async function stage(kind, bytes) {
-  if (!drafts) {
-    drafts = mkdtempSync(join(app.getPath('temp'), 'miku-drafts-'));
-    app.once('will-quit', () => { try { rmSync(drafts, {recursive:true, force:true}); } catch { /* Still in use. */ } });
+  const location = cache?.();
+  if (!drafts.has(location?.path)) {
+    const dir = temporaryDirectory('drafts',location);
+    drafts.set(location?.path,dir);
+    app.once('will-quit', () => releaseTemporary(dir));
   }
-  const path = join(drafts, 'miku-' + kind + '-' + randomUUID() + '.png');
+  const path = join(drafts.get(location?.path), 'miku-' + kind + '-' + randomUUID() + '.png');
   await writeFile(path, bytes, {flag:'wx', mode:0o600});
   return path;
 }
 
 export async function keepAttachments(dataDir, paths) {
-  if (!drafts || !Array.isArray(paths)) return paths;
+  if (!drafts.size || !Array.isArray(paths)) return paths;
   const dir = join(dataDir, 'attachments');
   return Promise.all(paths.map(async path => {
-    if (typeof path !== 'string' || dirname(path) !== drafts) return path;
+    if (typeof path !== 'string' || ![...drafts.values()].includes(dirname(path))) return path;
     await mkdir(dir, {recursive:true});
     const saved = join(dir, basename(path));
     await copyFile(path, saved);
@@ -37,7 +41,7 @@ export async function attachmentInfo(path) {
   const info = await stat(path).catch(() => null);
   if (!info?.isFile()) return { missing:true };
   const size = info.size;
-  if (!/\.(?:png|jpe?g|webp|gif|avif)$/i.test(path)) return {size};
+  if (!imageFile.test(path)) return {size};
   const key = JSON.stringify([path, size, info.mtimeMs]);
   if (!thumbnails.has(key)) {
     if (thumbnails.size >= 64) thumbnails.delete(thumbnails.keys().next().value);
@@ -47,7 +51,8 @@ export async function attachmentInfo(path) {
   return {size, thumbnail:await thumbnails.get(key)};
 }
 
-export function registerChatAttachments(handle) {
+export function registerChatAttachments(handle,getCache) {
+  cache = getCache;
   handle('files:info', (_, path) => attachmentInfo(path));
   handle('files:capture', async (event, rect) => {
     const image = await event.sender.capturePage(rect);

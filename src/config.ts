@@ -40,30 +40,56 @@ export function userDataDir(): string {
 
 export class MissingDataDirectory extends Error {}
 
-export function registerDataDir(directory: string, root = userDataDir()) {
-  const location = resolve(root, 'data-directory');
+function saveRegistration(location:string,value:string) {
   const temporary = location + '.' + randomUUID();
-  writeFileSync(temporary, directory + '\n', { flag: 'wx', mode: 0o600, flush: true });
+  writeFileSync(temporary, value + '\n', { flag: 'wx', mode: 0o600, flush: true });
   renameSync(temporary, location);
+}
+
+export function registerDataDir(directory: string, root = userDataDir(), companion?:string) {
+  if (companion) saveRegistration(resolve(root,'data-identity'),companion);
+  saveRegistration(resolve(root,'data-directory'),directory);
+}
+
+export function registration(directory:string,root=userDataDir()) {
+  const path=resolve(root,'data-directory');
+  if (!existsSync(path) || resolve(readFileSync(path,'utf8').trim())!==resolve(directory)) return;
+  const id=resolve(root,'data-identity');
+  return {id:existsSync(id) ? readFileSync(id,'utf8').trim() : undefined};
+}
+
+export function confirmDataIdentity(directory:string,id:string,root=userDataDir()) {
+  const current=registration(directory,root);
+  if (!current || current.id===id) return;
+  if (current.id!==undefined && current.id!=='initializing') throw new MissingDataDirectory('当前目录与登记的 Miku 身份不一致。');
+  saveRegistration(resolve(root,'data-identity'),id);
 }
 
 export function defaultDataDir(root = userDataDir(), legacy = resolve(installationDir, '.miku')): string {
   root = resolve(root); legacy = resolve(legacy);
   const location = resolve(root, 'data-directory');
+  const identity = resolve(root,'data-identity');
   if (!existsSync(location)) {
+    if (existsSync(identity)) throw new MissingDataDirectory('原数据位置登记缺失，请重新选择已有的私人目录。');
     mkdirSync(root, { recursive: true });
     const entries = readdirSync(root);
     const fresh = entries.length === 0;
     const directory = fresh && existsSync(legacy) && readdirSync(legacy).length > 0 ? legacy
       : process.platform === 'win32' && entries.every(name => name === 'Data') ? resolve(root, 'Data') : root;
     if (directory !== legacy) mkdirSync(directory, { recursive: true });
-    try { writeFileSync(location, directory + '\n', { flag: 'wx', mode: 0o600 }); }
+    try {
+      writeFileSync(location, directory + '\n', { flag: 'wx', mode: 0o600 });
+      if (!existsSync(resolve(directory,'work.sqlite')))
+        writeFileSync(identity,'initializing\n',{flag:'wx',mode:0o600,flush:true});
+    }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
   const directory = readFileSync(location, 'utf8').trim();
   if (!isAbsolute(directory) || !existsSync(directory) || !statSync(directory).isDirectory()) {
     throw new MissingDataDirectory(`已登记的 Miku 数据目录不可用；请检查 ${location}，不会自动创建空白身份。`);
   }
+  if (!existsSync(resolve(directory,'work.sqlite')) && registration(directory,root)?.id!=='initializing')
+    throw new MissingDataDirectory('登记位置缺少原来的聊天数据库，不会自动创建空白身份。');
   return directory;
 }
 

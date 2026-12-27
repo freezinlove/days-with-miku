@@ -12,6 +12,12 @@ app.whenReady().then(async()=>{
   profile.protocol.handle('https',async request=>{
     const url = new URL(request.url);
     seen.push(request.method+' '+url.host+url.pathname);
+    if (url.pathname==='/big.png' || url.pathname==='/overflow.png') {
+      const length=20*1024*1024+Number(url.pathname==='/overflow.png');
+      return new Response(Buffer.alloc(length,0x42),{headers:{'Content-Type':'image/png'}});
+    }
+    if (url.pathname==='/advertised.png') return new Response('short',{headers:{
+      'Content-Type':'image/png','Content-Length':String(21*1024*1024)}});
     if (url.pathname==='/news') return new Response('动态加载的新闻');
     if (url.pathname==='/slow.js') {
       await new Promise(done=>setTimeout(done,4000));
@@ -47,6 +53,11 @@ app.whenReady().then(async()=>{
   assert.ok(image.toBitmap()[2]>245);
   assert.ok(seen.includes('GET cdn.example.org/test.png'));
   assert.equal(seen.some(s=>s.includes('elsewhere')),false);
+  const original=name=>readDocument({url:'https://docs.example.org/'+name+'.png',view:'original'});
+  const large=await original('big');
+  assert.equal(Buffer.byteLength(large.original.data,'base64'),20*1024*1024);
+  assert.equal((await original('overflow')).error,'image-size');
+  assert.equal((await original('advertised')).error,'image-size');
   console.log('PASS isolated Chromium: dynamic text, absolute links, GET and same-origin restrictions');
   app.exit(0);
 }).catch(error=>{console.error(error); app.exit(1);});

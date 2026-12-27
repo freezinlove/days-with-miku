@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
+import { temporaryDirectory, releaseTemporary } from '../cache.js';
 import { basename, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { contextSources, contextSummaryFallback, contextSummaryInput, contextSummaryLimit,
@@ -100,9 +100,10 @@ export function reviewInput(cwd: string, pathFor: (path: string, cwd: string) =>
       const lines = conversation.split('\n').flatMap(line => Buffer.byteLength(line) <= DEFAULT_MAX_BYTES
         ? [line] : line.match(/.{1,8192}/gsu)!);
       const unread = Uint8Array.from(lines, line => line.length ? 1 : 0);
-      const path = join(tmpdir(),'miku-review-' + randomUUID() + '.txt');
-      await writeFile(path,lines.join('\n'),{flag:'wx',mode:0o600});
+      const dir = temporaryDirectory('review');
+      const path = join(dir,'miku-review-' + randomUUID() + '.txt');
       try {
+        await writeFile(path,lines.join('\n'),{flag:'wx',mode:0o600});
         pending = { path, lines, unread, next: unread.indexOf(1) };
         signal.throwIfAborted();
         await session.prompt('这次回顾的材料太长，放在这里了。分段读到最后，再写手记。\n' + path,{expandPromptTemplates:false});
@@ -110,7 +111,7 @@ export function reviewInput(cwd: string, pathFor: (path: string, cwd: string) =>
         incomplete = pending.next >= 0;
       } finally {
         pending = undefined;
-        await rm(path,{force:true});
+        releaseTemporary(dir);
       }
     }
     const last = session.messages.at(-1);

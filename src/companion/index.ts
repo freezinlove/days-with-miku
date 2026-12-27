@@ -222,14 +222,25 @@ export function companionTools(work: WorkService): AppTool[] {
     },
     {
       name: 'chat_search',
-      description: '按关键词或日期查主聊原话、回复和任务通知，包括已压缩的对话。用户消息的 ID 可用于 quotes，通知里的 taskId 可用于查询和续做。',
+      description: '按关键词或日期查主聊原话、回复和任务通知，包括已压缩的对话。用户消息的 ID 可用于 quotes。找旧图片时用 imagesOnly 获取图片消息编号和序号，再用 chat_view_image 按需查看。',
       parameters: schema({
+        imagesOnly: {type:'boolean',description:'只列含图片的消息和附件名称，不读取图片像素。'},
         query: field('（可选）要找的词，几个词用空格隔开。'),
         from: field('（可选）从哪天开始，如 2026-12-01。'),
         to: field('（可选）到哪天为止。'),
         limit: { type: 'integer', minimum: 1, default: 20, description: '（可选）最多返回几条，默认 20。' },
       }, []),
-      execute: args => work.searchCompanionChat(args as { query?: string; from?: string; to?: string; limit?: number }),
+      execute: args => work.searchCompanionChat(args),
+    },
+    {
+      name:'chat_view_image',
+      description:'按需回看主聊天中的旧图。只传 chat_search 的图片消息编号或图片省略提示中的 pi: 编号，选择所需序号，不要重读全部历史。',
+      parameters:schema({
+        messageId:field('图片消息编号，不含方括号。'),
+        imageIndex:{type:'integer',minimum:1,description:'查看一张，从 1 开始。'},
+        imageIndices:{type:'array',items:{type:'integer',minimum:1},minItems:1,description:'同时比较多张。与 imageIndex 二选一。'},
+      },['messageId']),
+      execute:async args=>work.chatImageFiles(args),
     },
     {
       name: 'skill_review',

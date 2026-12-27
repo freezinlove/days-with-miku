@@ -36,11 +36,12 @@ export interface AppTool {
   execute(args: Record<string, unknown>): Promise<unknown>;
 }
 
-export interface SharedPicture { file:string; label:string; source:string }
+export interface SharedPicture { file:string; label:string; source:string; pictureId?:string }
 
 export type HarnessEvent =
   | ({ type: 'model-usage' } & ModelUsage)
   | { type: 'environment-saved' }
+  | { type: 'input-received' }
   | { type: 'review-usage'; iterations: number; inputTokens: number }
   | ({ type: 'skill-used' } & ({ path: string } | { name: string }))
   | { type: 'text'; text: string }
@@ -87,6 +88,7 @@ export interface ExecutionSession {
 export interface ChatEntry { id: string; at: string; role: 'user' | 'assistant' | 'notification'; text: string }
 
 export interface CompanionInputBatch {
+  published?: string[][];
   through?: string;
   completed: CompanionAttachmentInput[];
   active: CompanionAttachmentInput[];

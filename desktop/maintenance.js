@@ -17,7 +17,14 @@ function transfer(action, source, destination) {
 
 export async function startupConfig() {
   for (;;) {
-    try { return loadConfig(); }
+    try {
+      const config = loadConfig();
+      if (process.env.MIKU_HOME === undefined && existsSync(join(config.dataDir,'work.sqlite'))) {
+        try { await transfer('verify',config.dataDir,''); }
+        catch (error) { throw new MissingDataDirectory(error.message); }
+      }
+      return config;
+    }
     catch (error) {
       if (!(error instanceof MissingDataDirectory)) throw error;
       const { response } = await dialog.showMessageBox({ type: 'warning', message: '找不到 Miku 的私人目录',
@@ -26,6 +33,10 @@ export async function startupConfig() {
       if (response === 1) {
         const choice = await dialog.showOpenDialog({ properties: ['openDirectory'] });
         if (!choice.canceled) {
+          const confirm = await dialog.showMessageBox({type:'question',message:'确认使用这个私人目录？',
+            detail:choice.filePaths[0]+'\n如果这里属于另一个身份，确认后将切换到该身份。原目录会保留。',
+            buttons:['取消','确认使用'],defaultId:0,cancelId:0});
+          if (confirm.response !== 1) continue;
           try { await transfer('locate', '', choice.filePaths[0]); }
           catch (problem) { dialog.showErrorBox('未切换数据目录', problem.message); }
         }

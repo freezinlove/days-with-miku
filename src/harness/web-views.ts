@@ -1,10 +1,15 @@
-import { candidates, imageReply, pagePictures, pictureList, type WebImages } from './web-images.js';
+import { candidates, imageReply, pagePictures, type WebImages } from './web-images.js';
 import type { Result } from './web-network.js';
 import { htmlIssue, type Page } from './web-page.js';
 import { webProblem } from './web-problem.js';
 import type { Region, renderPage } from './web-render.js';
 
 export type ViewRequest = {images:WebImages; view?:unknown; region?:Region; vision:boolean};
+
+export function galleryPage(images:WebImages,url:string,offset:number,id?:unknown) {
+  const text=images.page(url,offset,id);
+  return text ? reply(url,'来源 '+url+'\n'+text) : reply(url,'图片列表已过期，请重新获取。',true);
+}
 
 function reply(url:string,text:string,error=false):Result {
   const row={url,title:'',content:error?'':text,error:error?text:null};
@@ -45,6 +50,5 @@ export async function webViews(request:ViewRequest,row:Page,url:URL,proxy:string
     } else pictures.push(...doc.images || []);
   }
   const found=candidates(url.href,pictures);
-  request.images.note(url.href,found);
-  return reply(url.href,'来源 '+url.href+'\n'+(found.length ? pictureList(found) : '没有发现合适的图片。'));
+  return reply(url.href,'来源 '+url.href+'\n'+request.images.gallery(url.href,found));
 }

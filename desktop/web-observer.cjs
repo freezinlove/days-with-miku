@@ -15,8 +15,10 @@ function collect(root) {
   return [...links].map(([url,label])=>label+' — '+url).join('\n').slice(0,12000);
 }
 
-function pictures() {
-  return Array.from(document.images).slice(0,160).map(img=>{
+function pictures(all=false) {
+  // Sample a small prefix while waiting for layout; collect the full gallery
+  // only once, when the caller explicitly asked to list images.
+  return Array.from(document.images).slice(0,all ? undefined : 160).map(img=>{
     const source=img.dataset.src || img.dataset.original || img.dataset.lazySrc ||
       img.currentSrc || img.src || img.srcset.split(',')[0]?.trim().split(/\s+/)[0];
     const figure=img.closest('figure');
@@ -53,13 +55,13 @@ addEventListener('DOMContentLoaded',()=>{
     const pending = visual && (target.some(img=>!img.complete) || document.fonts.status==='loading');
     const available = images ? images.some(img=>img.url && !img.url.startsWith('data:')) :
       !!text || (visual && (target.some(img=>img.naturalWidth) || root.querySelector('canvas,svg')));
-    const key = images ? JSON.stringify(images) : text.slice(0,120000) + (visual ? ':'+root.scrollHeight+':'+target.length : '');
+    const key = images ? document.images.length+JSON.stringify(images) : text.slice(0,120000) + (visual ? ':'+root.scrollHeight+':'+target.length : '');
     if (key!==previous) { previous=key; changed=now; }
     const ready=available && (images || !loading.test(text)) && (!pending || now-start>=3500);
     // A page can paint its static cover before inserting the gallery.
     if (ready && (now-changed>=500 && (!images || now-start>=1500) || now-start>=6500)) {
       finish({title,text:text.slice(0,120000),truncated:text.length>120000,
-        images:images || pictures(),links:collect(root)});
+        images:pictures(view==='images'),links:collect(root)});
     } else if (now-start>8000) finish({error:'empty'});
   }
   timer=setInterval(sample,125);

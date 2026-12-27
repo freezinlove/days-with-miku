@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PiSessionFactory } from '../src/harness/pi.js';
-import { webAccessExtension } from '../src/harness/native.js';
+import { loadPhoton, webAccessExtension } from '../src/harness/native.js';
 import { savePictures, type Saved, type ShareTarget } from '../src/harness/web-images.js';
 import { WorkService } from '../src/work/index.js';
+import { companionTools } from '../src/companion/index.js';
 import { fixture as modelFixture, answer } from './model-fixture.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { pagePictures, WebImages } from '../src/harness/web-images.js';
+import { originalReply, pagePictures, WebImages } from '../src/harness/web-images.js';
 import { withWebNetwork } from '../src/harness/web-tools.js';
 import type { Result } from '../src/harness/web-network.js';
 import type { Visual } from '../src/harness/web-render.js';
@@ -51,8 +52,9 @@ function fixture(t:TestContext, main=true) {
       p.url.includes('fail')?'HTTP 403':null;
     const content=image?'Image fetched':p.url.endsWith('dynamic')?'<html><script src="/load"></script></html>':
       p.url.endsWith('mixed')?html+'<script src="/gallery.js"></script>':html;
-    const row={url:p.url,title:'Test',content,status:error?403:200,error,mimeType:image?'image/png':'text/html'};
-    return {content:image && !error?[{type:'image',mimeType:'image/png',data:bytes}]:[{type:'text',text:content}],
+    const row={url:p.url,title:'Test',content:p.url.endsWith('/many')?Array.from({length:55},(_,i)=>'<img src="picture-'+i+'.png">').join(''):content,status:error?403:200,error,mimeType:image?'image/png':'text/html'};
+    const data=/\/\d+\.png$/.test(p.url)?Buffer.from(p.url).toString('base64'):bytes;
+    return {content:image && !error?[{type:'image',mimeType:'image/png',data}]:[{type:'text',text:content}],
       structuredContent:{urls:[row]},details:{responseId:'test'+calls.length,error},isError:!!error};
   }} as unknown as ToolDefinition);
   const run=(args:object,vision=true)=>tool.execute('id',args,undefined,undefined,
@@ -132,7 +134,7 @@ test('worker cannot share and expired or cleared picture IDs cannot write files'
   assert.equal((await run({share:['pic-123']})).isError,true);
   const cache=new WebImages({stage:()=>assert.fail()});
   const id=cache.remember({type:'image',data:bytes,mimeType:'image/png'},picture);
-  const later=Date.now()+16*60*1000;
+  const later=Date.now()+61*60*1000;
   t.mock.method(Date,'now',()=>later);
   assert.equal((await cache.share([id])).isError,true);
   const next=cache.remember({type:'image',data:bytes,mimeType:'image/png'},picture);
@@ -188,13 +190,14 @@ for (const fail of [false,true]) test(fail?'Pi discards selected pictures when t
     t.after(()=>{if (previous!==undefined) process.env[key]=previous;});
   }
   writeFileSync(join(f.pi,'web-search.json'),'{}');
-  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAEElEQVR4AQEFAPr/ABR4AP8CvAGMY/4w4QAAAABJRU5ErkJggg==';
+  const other=readFileSync(new URL('./fixtures/alpha-screenshot.png',import.meta.url)).toString('base64');
   t.mock.method(webAccessExtension,'factory',(pi:ExtensionAPI,target?:ShareTarget)=>{
     const api=withWebNetwork(pi,f.pi,{route:async()=>({kind:'direct'}),read:async()=>assert.fail(),tunnel:async()=>undefined},target);
     api.registerTool({name:'fetch_content',label:'Fetch',description:'Read',parameters:{
       type:'object',properties:{urls:{type:'array',items:{type:'string'}}}},
       execute:async(_id:string,p:{url:string})=>({
-        content:[{type:'image',mimeType:'image/png',data:png}],
+        content:[{type:'image',mimeType:'image/png',data:p.url===second?png:other}],
         structuredContent:{urls:[{url:p.url,title:'photo',content:'image',mimeType:'image/png',error:null}]},
         details:{responseId:'test'},
       })} as unknown as ToolDefinition);
@@ -222,6 +225,185 @@ for (const fail of [false,true]) test(fail?'Pi discards selected pictures when t
     assert.equal(readFileSync(saved[0]!.file).toString('base64'),png);
     await work.close();
     work=open();
+    work.setCompanionTools(companionTools(work));
     assert.deepEqual(work.getRun(sent.runId).sharedPictures,saved);
+    // The API can supply a larger batch than the desktop composer. When
+    // crossing 50, only the published photo should survive from the pair.
+    const file=join(f.cwd,'new.png');
+    writeFileSync(file,Buffer.from(png,'base64'));
+    const follow=await work.send(work.companionId,'compare','followUp','user',Array(49).fill(file));
+    clock.tick(work);
+    await work.wait(work.companionId);
+    const actual=work.getRun(follow.runId);
+    assert.equal(actual.status,'returned',actual.error);
+    assert.equal(requests,4);
+    const packet=JSON.stringify(f.requests.at(-1)!.messages);
+    assert.equal(packet.match(/"type":"image_url"/g)?.length,50);
+    assert.ok(!packet.includes(other) && packet.includes('chat_view_image: pi:'));
   } finally { await work.close(); }
+});
+
+test('gallery continues at the next candidate and shares more than ten distinct IDs at once',async t=>{
+  const {run,tool,shared,calls}=fixture(t);
+  const url=root+'/many';
+  const page=async(imageOffset:number)=>JSON.stringify((await run({url,view:'images',imageOffset})).content);
+  const first=await page(0);
+  assert.match(first,/imageOffset=24/);
+  const imageListId=first.match(/gallery-[a-f0-9-]+/)![0];
+  assert.match(await page(24),/picture-24\.png.*imageOffset=48/);
+  assert.match(await page(48),/picture-54\.png/);
+  assert.deepEqual(calls,[url]);
+  await page(0);
+  assert.equal((await run({url,view:'images',imageOffset:24,imageListId})).isError,true);
+  assert.equal(calls.length,2);
+  assert.equal((await run({url,view:'images',imageOffset:-1})).isError,true);
+  const files=Array.from({length:12},(_,n)=>root+'/'+n+'.png');
+  const result=await run({urls:files,view:'image'});
+  const ids=JSON.stringify(result.content).match(/pic-[a-f0-9-]+/g)!;
+  assert.equal(ids.length,12);
+  assert.equal((tool.parameters as any).properties.share.maxItems,undefined);
+  assert.ok(!(await run({share:[...ids,ids[0]]})).isError);
+  assert.equal(shared.length,12);
+});
+
+test('main chat searches persisted metadata and reopens only the chosen photo, including after restart',async t=>{
+  let stage=0, messageId='', listing='', seen=0;
+  const f=await modelFixture({},(input,res)=>{
+    const messages=JSON.stringify(input.messages);
+    if (++stage===1) return answer(res,'Recorded.');
+    if (stage===2) return answer(res,{name:'chat_search',args:{imagesOnly:true,query:'holiday'}});
+    if (stage===3) {
+      listing=messages;
+      messageId=messages.match(/\[([^\[\]\s"]+:u0)\]/)?.[1] ?? '';
+      return answer(res,{name:'chat_view_image',args:{messageId,imageIndex:2}});
+    }
+    seen=(messages.match(/"type":"image_url"/g)??[]).length;
+    return answer(res,'Compared.');
+  });
+  t.after(()=>f.close());
+  const clock=workClock();
+  const open=()=>{
+    const factory=new PiSessionFactory(f.config,undefined,true);
+    t.mock.method(factory,'readChat',async()=>assert.fail('image search must not open the transcript'));
+    const work=new WorkService({dataDir:f.config.dataDir,companionPrompt:'persona',now:clock.now,factory});
+    work.setCompanionTools(companionTools(work));
+    return work;
+  };
+  let work=open();
+  try {
+    const files=['opaque','alpha'].map(name=>{
+      const file=join(f.cwd,name+'.png');
+      writeFileSync(file,readFileSync(new URL('./fixtures/'+name+'-screenshot.png',import.meta.url)));
+      return file;
+    });
+    const sent=await work.send(work.companionId,'holiday','followUp','user',files);
+    clock.tick(work);
+    await work.wait(work.companionId);
+    await work.close();
+    work=open();
+    const {renameSync}=await import('node:fs');
+    renameSync(files[0]!,files[0]+'.moved');
+    await work.send(work.companionId,'compare the second one');
+    clock.tick(work);
+    await work.wait(work.companionId);
+    assert.equal(stage,4);
+    assert.equal(messageId,sent.runId+':u0');
+    assert.ok(listing.includes('1. opaque.png') && listing.includes('2. alpha.png'));
+    assert.equal(seen,(listing.match(/"type":"image_url"/g)??[]).length+1);
+    assert.deepEqual(work.chatImageFiles({messageId,imageIndices:[2,2]}),[{file:files[1],label:'alpha.png'}]);
+    assert.throws(()=>work.chatImageFiles({messageId,imageIndex:0}));
+    assert.throws(()=>work.chatImageFiles({messageId,imageIndex:3}));
+    assert.throws(()=>work.chatImageFiles({messageId:files[1],imageIndex:1}));
+  } finally {await work.close();}
+});
+
+test('a wide original stays byte-identical on disk while the tool result only contains its smaller preview',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const photon=await loadPhoton();
+  assert.ok(photon);
+  const raw=new photon.PhotonImage(new Uint8Array(2500*100*4).fill(255),2500,100);
+  const data=Buffer.from(raw.get_bytes()).toString('base64');
+  raw.free();
+  const staged=new Set<Saved>();
+  const cache=new WebImages({stage:items=>items.forEach(item=>staged.add(item))});
+  try {
+    const result=await originalReply(picture,{type:'image',mimeType:'image/png',data},cache,true);
+    assert.ok(!JSON.stringify(result).includes(data));
+    const preview=result.content.find(part=>part.type==='image');
+    assert.ok(preview && preview.type==='image');
+    const decoded=photon.PhotonImage.new_from_byteslice(Buffer.from(preview.data,'base64'));
+    assert.equal(decoded.get_width(),2000);
+    decoded.free();
+    const id=(result.details as {pictureId:string}).pictureId;
+    await cache.share([id]);
+    const saved=[...staged][0]!;
+    assert.ok(saved.original && existsSync(saved.original.file));
+    const published=await savePictures(tmp.root,staged,new AbortController().signal);
+    assert.equal(readFileSync(published[0]!.file).toString('base64'),data);
+    saved.release?.();
+    assert.ok(!existsSync(saved.original.file));
+    assert.ok((await cache.share([id])).isError);
+    await assert.rejects(originalReply(picture,{type:'image',mimeType:'image/png',data:bytes},cache,true));
+  } finally {for (const item of staged) item.release?.();cache.clear();}
+});
+
+test('canceling a queued photo prevents both history discovery and direct retrieval',async t=>{
+  const tmp=temporary(),clock=workClock(),factory=new ControlledFactory();
+  t.after(tmp.cleanup);
+  const file=join(tmp.root,'private.png');
+  writeFileSync(file,readFileSync(new URL('./fixtures/alpha-screenshot.png',import.meta.url)));
+  const work=new WorkService({dataDir:tmp.root,companionPrompt:'',now:clock.now,factory,
+    defaultModel:()=>({provider:'fixture',id:'fixture'}),automaticSkillReviews:false});
+  const sid=work.companionId;
+  try {
+    await work.send(sid,'hold');
+    clock.tick(work);
+    await until(()=>factory.pending.has(sid));
+    const {runId}=await work.send(sid,'private','followUp','user',[file]);
+    const view=()=>work.chatImageFiles({messageId:runId+':u0',imageIndex:1});
+    assert.throws(view);
+    work.cancelQueued(sid,runId);
+    factory.finish(sid);
+    await work.wait(sid);
+    assert.throws(view);
+    assert.equal(await work.searchCompanionChat({imagesOnly:true}),'没找到图片。');
+    assert.ok(existsSync(file));
+    const open=factory.open.bind(factory);
+    t.mock.method(factory,'open',(options:Parameters<typeof open>[0])=>open({...options,workUpdate:false}));
+    const update=await work.send(sid,'worker update','followUp','notification');
+    clock.tick(work);
+    await until(()=>factory.pending.has(sid));
+    assert.equal((await work.send(sid,'added photo','steer','user',[file])).delivery,'steering');
+    factory.opened.at(-1)!.onEvent({type:'input-received'});
+    factory.finish(sid);
+    await work.wait(sid);
+    const listing=await work.searchCompanionChat({imagesOnly:true});
+    assert.ok(listing.includes(update.runId+':u1') && !listing.includes(runId) && !listing.includes('NaN'));
+    assert.deepEqual(work.chatImageFiles({messageId:update.runId+':u1',imageIndex:1}),[{file,label:'private.png'}]);
+  } finally {await work.close();}
+});
+
+test('equal original bytes share only once across calls and selected files survive expiry until publication',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const staged=new Set<Saved>();
+  const cache=new WebImages({stage:items=>items.forEach(item=>staged.add(item))});
+  const data=readFileSync(new URL('./fixtures/alpha-screenshot.png',import.meta.url)).toString('base64');
+  const get=async(url:string)=>((await originalReply(url,{type:'image',data,mimeType:'image/png'},cache,true)).details as {pictureId:string}).pictureId;
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  try {
+    const a=await get(picture),b=await get(second),c=await get(root+'/other.png');
+    now+=59*60_000;
+    assert.ok(!(await cache.share([a,b])).isError);
+    assert.ok(!(await cache.share([b])).isError);
+    assert.equal(staged.size,1);
+    now+=60_000;
+    assert.ok((await cache.share([c])).isError);
+    const saved=await savePictures(tmp.root,staged,new AbortController().signal);
+    for(const item of staged) item.release?.();
+    cache.clear();
+    assert.equal(readFileSync(saved[0]!.file).toString('base64'),data);
+  } finally {for(const item of staged) item.release?.();cache.clear();}
 });

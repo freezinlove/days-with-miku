@@ -1,3 +1,4 @@
+import { configureCache } from '../cache.js';
 import { PiSessionFactory } from './pi.js';
 import { piNative } from './native.js';
 import type { CompanionInputBatch, ExecutionFactory, ExecutionSession } from './index.js';
@@ -37,6 +38,7 @@ async function dispatch(input: ProcessRequest): Promise<unknown> {
   const [first, second, third, webAccess] = input.args;
   if (input.method === 'open') {
     config = first as AppConfig;
+    if (webAccess) configureCache(config.dataDir);
     activeKey = typeof third === 'string' ? third : undefined;
     factory ??= new PiSessionFactory(config, activeKey, webAccess === true,
       process.platform === 'win32' ? () => callWork({ type: 'before-shell' }) : undefined);
