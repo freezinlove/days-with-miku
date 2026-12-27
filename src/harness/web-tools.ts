@@ -325,7 +325,7 @@ export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={
       const config=webConfig(directory);
       const policy=routePolicy(config,net.route);
       if (policy.invalid) return failure('联网配置无效');
-      const visual=fetching && (input.view!==undefined || input.region!==undefined || input.imageOffset!==undefined || input.imageListId!==undefined || input.indices!==undefined);
+      const visual=fetching && (input.view!==undefined || input.region!==undefined || input.imageOffset!==undefined || input.imageListId!==undefined || input.indices!==undefined || input.dynamic!==undefined);
       const restricted=legacy || policy.restricted;
       if (visual && restricted) return failure('当前网页访问策略不支持内置视觉读取。');
       const render:WebNetwork['render']=net.render===renderPage ? ((u,p,a,s,v)=>renderPage(u,p,a,s,v,policy.route)) : net.render;
@@ -349,7 +349,9 @@ export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={
         const page=normalizePage(input,config,urls);
         const region=regionOf(page.region);
         const view=page.view;
-        if (page.imageListId!==undefined && (typeof page.imageListId!=='string' || !page.imageOffset))
+        if (page.dynamic!==undefined && (view!=='images' || typeof page.dynamic!=='boolean' ||
+            page.dynamic && (page.imageOffset!==undefined || policy.nativeOnly))) return failure('图片分页参数无效。');
+        if (page.imageListId!==undefined && (typeof page.imageListId!=='string' || (!page.imageOffset && !page.dynamic)))
           return failure('图片分页参数无效。');
         if (page.imageOffset!==undefined && (view!=='images' || !Number.isSafeInteger(page.imageOffset) || Number(page.imageOffset)<0))
           return failure('图片分页参数无效。');
@@ -358,6 +360,15 @@ export function withWebNetwork(pi:ExtensionAPI,directory:string,net:WebNetwork={
           (view!=='image' && urls.length!==1) || (page.region!==undefined && (!region || view!=='screenshot'))))
           return failure('请使用公开 HTTPS 链接。截图区域需在 1280×800 视口内。');
         if (policy.nativeOnly) return call(page);
+        if (page.dynamic) {
+          const url=new URL(urls[0]!).href;
+          const snapshot=images.snapshot(url,page.imageListId);
+          if (page.imageListId!==undefined && !snapshot) return failure('图片列表已过期，请重新获取。');
+          if (snapshot?.dynamic) return galleryPage(images,url,0,snapshot.id);
+          return read(urls,{mode:'raw',redirects:'same-origin'},
+            {images,view,dynamic:true,extend:snapshot?.id,vision:false});
+        }
+        delete page.dynamic;
         if (view==='images' && page.imageOffset) return galleryPage(images,new URL(urls[0]!).href,Number(page.imageOffset),page.imageListId);
         if (!ordinaryPage(page) || !urls.length || !urls.every(u=>webTarget(u,true)) ||
             (!page.mode && config.fetch?.defaultMode && config.fetch.defaultMode!=='readable')) {

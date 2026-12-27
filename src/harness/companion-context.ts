@@ -167,11 +167,12 @@ export const outreachType = 'miku-outreach-message';
 
 function panelMessage(text: string) {
   // Pi's CLI attachment handling prepends <file> blocks to the user text.
-  const prompt = text.replace(/^(?:<file name="[^"]+">[\s\S]*?<\/file>\n)+/, '');
+  const prompt = text.replace(/^(?:<file name="[^"]+">[\s\S]*?<\/file>\n)+/, '')
+    .replace(/^用户引用的文件夹（仅路径）：\r?\n(?:[^\r\n]+\r?\n)+\r?\n/,'');
   return /^（用户在看任务「[\s\S]*?」，taskId：[^\r\n]+。）(?:\r?\n|$)/.test(prompt);
 }
 
-export interface CompanionAttachmentInput { prompt: string; attachments?: string[]; }
+export interface CompanionAttachmentInput { prompt: string; attachments?: string[]; fromPanel?: boolean; }
 
 export function companionInputIndex<T extends CompanionAttachmentInput>(inputs: T[], active: T[] = []) {
   const byPrompt = new Map<string, T[]>();
@@ -198,7 +199,8 @@ export function companionInputIndex<T extends CompanionAttachmentInput>(inputs: 
         const attached = new Set(input.attachments?.map(path => resolve(path)));
         return attached.size === paths.length && paths.every(path => attached.has(path));
       });
-      return { ...match, input: matching[0] ?? (candidates.length === 1 ? candidates[0] : undefined), latest: candidates.at(-1)! };
+      return { ...match, input: matching[0] ?? (candidates.length === 1 ? candidates[0] : undefined),
+        candidates: matching.length ? matching : candidates, latest: candidates.at(-1)! };
     },
   };
 }
@@ -238,7 +240,7 @@ function labelUserMessages(messages: Message[], manager: ExtensionContext['sessi
   }
 }
 
-function summaryMaterial(messages: Message[]) {
+function summaryMaterial(messages: Message[], inputs?: ReturnType<typeof companionInputIndex>) {
   const lines: string[] = [], userLines: string[] = [];
   for (const message of messages) {
     const d = new Date(message.timestamp);
@@ -247,7 +249,7 @@ function summaryMaterial(messages: Message[]) {
     };
     if (message.role === 'user') {
       const text = contentText(message.content);
-      const source = panelMessage(text) ? 'panel' : 'user';
+      const source = inputs?.match(text)?.input?.fromPanel || panelMessage(text) ? 'panel' : 'user';
       line(source, text);
       if (source === 'user' && text.trim()) userLines.push(clip(text, 100));
     } else if (message.role === 'custom') {
@@ -277,7 +279,8 @@ function summaryMaterial(messages: Message[]) {
 }
 
 // Never sends a synthetic turn or tools through the live agent.
-export function companionSummarizer(runtime: ModelRuntime, recordResponse: (reply: AssistantMessage) => void) {
+export function companionSummarizer(runtime: ModelRuntime, recordResponse: (reply: AssistantMessage) => void,
+    inputs?: ReturnType<typeof companionInputIndex>) {
   async function reflect(model: Model | undefined, prompt: string, material: string, signal: AbortSignal) {
     signal.throwIfAborted();
     if (!model) throw new Error('主对话还没有模型');
@@ -297,7 +300,7 @@ export function companionSummarizer(runtime: ModelRuntime, recordResponse: (repl
     const previous = withoutNote(prepared.previousSummary);
     let userLines: string[] = [], body: string;
     try {
-      const material = summaryMaterial(messages);
+      const material = summaryMaterial(messages,inputs);
       userLines = material.userLines;
       if (!automatic && !material.earlier.trim()) return undefined;
       body = withoutNote(await reflect(model, contextSummaryPrompt, contextSummaryInput(material.earlier, previous), signal));

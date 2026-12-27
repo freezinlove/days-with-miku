@@ -159,7 +159,7 @@ const galleryLifetime=15*60_000;
 export class WebImages {
   private readonly recent=new Map<string,Saved>();
   private readonly sources=new Map<string,string>();
-  private readonly galleries=new Map<string,{id:string;items:Picture[];created:number;failed:Set<string>}>();
+  private readonly galleries=new Map<string,{id:string;items:Picture[];created:number;failed:Set<string>;dynamic:boolean}>();
   private budget=cacheLimit;
   private checkedAt=0;
   constructor(readonly target?:ShareTarget) {}
@@ -173,19 +173,38 @@ export class WebImages {
     for (const p of pictures) this.sources.set(p.url,page);
     while (this.sources.size>256) this.sources.delete(this.sources.keys().next().value!);
   }
-  gallery(page:string,items:Picture[]) {
+  snapshot(page:string, id?:unknown) {
+    const g=this.galleries.get(page);
+    if (!g || Date.now()-g.created>=galleryLifetime || (id!==undefined && g.id!==id)) return;
+    return g;
+  }
+  gallery(page:string,items:Picture[],dynamic=false,extend?:string) {
+    if (extend) {
+      const existing=this.snapshot(page,extend);
+      if (!existing) throw Error('图片列表已过期，请重新获取。');
+      // Never re-sort a list the model has already seen. Preserve its ID,
+      // indices, known failures and expiry while appending new URLs.
+      const known=new Set(existing.items.map(p=>p.url));
+      const before=existing.items.length;
+      for (const item of items) if (!known.has(item.url)) existing.items.push(item);
+      existing.dynamic=true;
+      const added=existing.items.length-before;
+      return (added ? '动态补充了 '+added+' 张。\n':'动态检查完毕，没有新增图片。\n')+
+        this.page(page,added?before:0,extend);
+    }
     this.galleries.delete(page);
     for (const [key,g] of this.galleries) {
       if (Date.now()-g.created>=galleryLifetime || this.galleries.size>=8) this.galleries.delete(key);
     }
-    this.galleries.set(page,{id:'gallery-'+randomUUID(),items,created:Date.now(),failed:new Set()});
+    this.galleries.set(page,{id:'gallery-'+randomUUID(),items,created:Date.now(),failed:new Set(),dynamic});
     return this.page(page,0)!;
   }
   page(page:string,offset:number,id?:unknown) {
-    const gallery=this.galleries.get(page);
-    if (!gallery || (id!==undefined && gallery.id!==id) || Date.now()-gallery.created>=galleryLifetime) return;
+    const gallery=this.snapshot(page,id);
+    if (!gallery) return;
     this.note(page,gallery.items.slice(offset,offset+24));
-    return gallery.items.length>offset ? pictureList(gallery.items,offset,gallery.id) : '没有更多合适的图片。';
+    const list=gallery.items.length>offset ? pictureList(gallery.items,offset,gallery.id) : '没有更多合适的图片。';
+    return gallery.dynamic ? list : list+'\n以上是静态候选。如需补充动态图片，用同一网址、view="images"、dynamic=true 和原 imageListId。';
   }
   pick(id:unknown,indices:unknown) {
     const entry=[...this.galleries].find(([,g])=>g.id===id);
@@ -332,6 +351,7 @@ export function visualParameters(share:boolean) {
     view:{type:'string',enum:['images','image','screenshot'],description:
       'images: discover image URLs and captions on one public HTTPS page without downloading pictures. image: inspect direct image URL(s). screenshot: capture one public HTTPS page (1280×800 viewport). Omit for normal reads.'},
     imageListId:{type:'string',description:'Use with view=image and indices to inspect exact listed images, or with view=images, url and imageOffset to continue the snapshot.'},
+    dynamic:{type:'boolean',description:'For view=images only. Set true with the same URL and imageListId to append JavaScript-loaded pictures if the static list was insufficient. Omit list ID and dynamic for a fresh list.'},
     indices:{type:'array',items:{type:'integer',minimum:1},minItems:1,description:'For view=image, choose 1-based indices from imageListId instead of passing URLs. Prefer this for discovered images.'},
     imageOffset:{type:'integer',minimum:0,description:'For view=images, continue at the next offset returned by the previous page.'},
     region:{type:'object',description:'Optional screenshot crop in CSS pixels measured from top left.',

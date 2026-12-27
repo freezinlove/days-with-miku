@@ -66,6 +66,8 @@ export interface RunRecord {
   directiveAttachments?: (string[] | null)[];
   /** Directory references are plain paths, never file inputs to Pi. Index 0 is the original message. */
   folderRefs?: (string[] | null)[];
+  /** Original Pi prompt paths, captured once when the first relocation changes them. */
+  sentFolderRefs?: (string[] | null)[];
   /** User inputs acknowledged by the main Pi session, including steers. */
   receivedInputs?: number;
   /** Number of leading directives included in the initial user prompt, before any steering. */

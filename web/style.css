@@ -1322,7 +1322,7 @@ body.chat-full #pomodoro,body[data-shot=crt] #pomodoro{display:none}
   opacity:.72;transition:opacity var(--duration-quick)
 }
 .gallery-strip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.gallery-strip button:is(:hover,:focus-visible,[aria-current=true]){opacity:1}
+.gallery-strip button:is(:hover,:focus-visible,[aria-current=true],[aria-busy=true]){opacity:1}
 .gallery-strip button[aria-current=true]{box-shadow:0 0 0 2px var(--paper),0 0 0 3.5px var(--control-accent)}
 .gallery-strip button:focus-visible{outline-offset:-4px;outline-color:var(--paper)}
 .file-tab,.changes-tab,.file-tab>button:first-child{display:flex;align-items:center;gap:var(--space-3);white-space:nowrap}

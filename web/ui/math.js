@@ -1,17 +1,40 @@
-// Protect formulas before Markdown interprets *, | and backslashes. The
-// original source remains selectable even if the optional renderer fails.
-export function mathTokens(source, inlineToken, escape) {
+// The same tokenizer is used before splitting bubbles and before Markdown.
+// Without an escape function the caller gets the original source back.
+export function mathTokens(source, inlineToken, escape, done=true) {
   const tokens=[];
+  source=source.replace(/[\u0001\u0002]/g,'');
   const pattern=new RegExp('^\x60\x60\x60[^\\n]*\\n[\\s\\S]*?(?:^\x60\x60\x60[^\\n]*|(?![\\s\\S]))|'+inlineToken.source+
-    String.raw`|https?:\/\/\S+|\\[\\$]|\\\[[\s\S]*?\\\]|\\\([^\n]*?\\\)|\$\$[\s\S]*?\$\$|(?<!\$)\$(?![\s$])(?:\\\$|[^$\n])+?(?<!\s)\$(?![\d$])`,'gim');
-  const text=source.replace(/[\u0001\u0002]/g,'').replace(pattern,raw=>{
-    const display=raw.startsWith('$$') || raw.startsWith('\\[');
-    if (!display && !raw.startsWith('\\(') && !raw.startsWith('$')) return raw;
-    if (raw.length>16000 || /^\$[\d,.]+(?:\s*(?:USD|元))?\$$/i.test(raw)) return raw;
-    tokens.push('<miku-math'+(display?' class="math-block"':'')+'>'+escape(raw)+'</miku-math>');
-    return '\u0001'+(tokens.length-1)+'\u0002';
-  });
-  return {text,restore:html=>html.replace(/\u0001(\d+)\u0002/g,(_,i)=>tokens[i])};
+    String.raw`|https?:\/\/\S+|\\[\\$]|\\\[|\$\$|\\\([^\n]*?\\\)|(?<!\$)\$(?![\s$])(?:\\\$|[^$\n])+?(?<!\s)\$(?![\d$])`,'gim');
+  let text='', previous=0, match;
+  while ((match=pattern.exec(source))) {
+    let raw=match[0];
+    const display=raw==='$$' || raw==='\\[';
+    if (!display && !raw.startsWith('\\(') && !raw.startsWith('$')) continue;
+    if (display) {
+      // A new card or code fence ends a malformed block. At end of stream
+      // release the original lines for normal paragraph parsing.
+      const rest=source.slice(pattern.lastIndex,pattern.lastIndex+16000);
+      const limit=rest.search(/\n[ \t]*(?:\x60{3}|:::|\[表情[:：]|\[[^\]\n]+\]\()/);
+      const end=rest.indexOf(raw==='$$'?'$$':'\\]');
+      // Recover at a fresh opener rather than consuming the next equation.
+      if (end>=0 && (raw==='$$' ? /\n[ \t]*$/.test(rest.slice(0,end)) &&
+          /^\$\$[^\s$]/.test(rest.slice(end)) && rest.indexOf('$$',end+2)>=0
+        : rest.slice(0,end).includes('\\['))) continue;
+      if (limit>=0 && (end<0 || limit<end)) continue;
+      if (end<0 && (done || rest.length===16000)) continue;
+      pattern.lastIndex+=end<0 ? rest.length : end+2;
+      raw=source.slice(match.index,pattern.lastIndex);
+    } else if (/^\$\d+(?:[,.]\d+)*(?:[，。；！？、：]|[,.](?!\d)|\s*\p{Script=Han}|\s+[a-z]{2,}\b)/iu.test(raw)) {
+      // The closing $ could be the opener of the next formula.
+      pattern.lastIndex--;
+      continue;
+    }
+    if (raw.length>16000) continue;
+    text+=source.slice(previous,match.index)+'\u0001'+tokens.length+'\u0002';
+    previous=pattern.lastIndex;
+    tokens.push(escape?'<miku-math'+(display?' class="math-block"':'')+'>'+escape(raw)+'</miku-math>':raw);
+  }
+  return {text:text+source.slice(previous),restore:html=>html.replace(/\u0001(\d+)\u0002/g,(_,i)=>tokens[i])};
 }
 
 let renderer;

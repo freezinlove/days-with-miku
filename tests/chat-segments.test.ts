@@ -226,6 +226,26 @@ test('display math survives streaming, table pipes, literal prices, code, links 
   assert.ok(!markdown('行内 $未闭合').includes('<miku-math'));
 });
 
+test('prices and unfinished math leave subsequent formulas and delivery cards readable',()=>{
+  for (const price of ['$100，再算','$20.50再算','$1,000 for ']) {
+    const html=markdown(price+'$x+1$，以及 $2x$。');
+    assert.ok(html.includes(price+'<miku-math>$x+1$</miku-math>'));
+    assert.equal(html.match(/<miku-math/g)?.length,2);
+  }
+  for (const open of ['$$','\\[']) {
+    const next=open==='$$'?'$$y$$':'\\[y\\]';
+    const bad=open+'x\n\n';
+    assert.deepEqual(segments(bad+next,true).parts.map(p=>p.text),[open+'x',next]);
+    assert.ok(markdown(bad+next).includes('class="math-block">'+next+'</miku-math>'));
+    for (const done of [true,false]) {
+      const result=segments(bad+'[讲解](miku:result/1)\n\n'+next+'\n\n',done);
+      assert.deepEqual(result.parts.map(p=>p.kind),['bubble','card','bubble']);
+      assert.deepEqual(result.parts[1],{kind:'card',title:'讲解',result:1,text:''});
+    }
+  }
+  assert.equal(segments('前言\n\n\`$$\`\n\n结尾',true).parts.length,3);
+});
+
 test('only a standalone result card can use its own notification and exact historical delivery',()=>{
   const item=segments('[讲解](miku:result/2)',true).parts[0]!;
   assert.deepEqual(item,{kind:'card',title:'讲解',result:2,text:''});

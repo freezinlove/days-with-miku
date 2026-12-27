@@ -163,7 +163,8 @@ test('threshold compaction labels Pi messages, and review still receives the ori
     await send('DB_INPUT');
     await submit(notice, 'notification');
     await send(literal);
-    await work.send(id, panel, 'followUp', 'user', [join(f.cwd, attachment)], { ...panelContext, title: panelTask.title, text: panelWords });
+    await work.send(id, panel, 'followUp', 'user', [join(f.cwd, attachment)],
+      { ...panelContext, title: panelTask.title, text: panelWords }, undefined, [f.cwd]);
     offset += 3000; work.backgroundTick();
     await work.wait(id);
     await submit(outreachOpening, 'review');
@@ -214,7 +215,8 @@ test('threshold compaction labels Pi messages, and review still receives the ori
         assert.ok(wireUsers.includes(entry.content));
       } else if (entry.message?.role === 'user') {
         const content = text(entry.message);
-        const isPanel = content.includes(panel) || content.includes(steeredPanel);
+        const isPanel = content.includes(panelWords) || content.includes(steeredPanel);
+        if (content.includes(panelWords)) assert.ok(content.includes(panel.split('\n')[0]+'\n用户引用的文件夹（仅路径）：\n'+f.cwd));
         exactLine(isPanel ? '面板消息' : '用户', content, entry.message.timestamp);
         const label = '[u' + entry.id + (isPanel ? ' · 附件：' + attachment : '') + '] ';
         assert.ok(wireUsers.includes(label + content), content.slice(0, 100));
