@@ -29,13 +29,22 @@ test('the pinned Pi packages agree and their CLI adapters are callable', async (
 
 test('wire requests preserve the companion persona and worker instructions without mixing their tools', async () => {
   const f = await fixture({ defaultProjectTrust: 'never' }), clock = workClock();
-  const prompt = loadCompanionPrompt(f.config.personaPath);
+  const prompt = loadCompanionPrompt(f.config);
   const work = new WorkService({ dataDir: f.config.dataDir, factory: new PiFactory(f.config, { webAccess: true }),
     companionPrompt: prompt, personalMemory: true, notifyCompanion: false, automaticSkillReviews: false, now: clock.now });
   work.setCompanionTools(companionTools(work));
   const capture = (request: Packet) => {
     const system = request.messages.filter((m: Packet) => ['system', 'developer'].includes(m.role))
       .map((m: Packet) => m.content).join('\n') as string;
+    for (const {function:tool} of request.tools) {
+      if (!['web_search','source_check','fetch_content'].includes(tool.name)) continue;
+      const fields=tool.parameters.properties;
+      assert.ok(!Object.hasOwn(fields,'proxy'));
+      if (tool.name==='fetch_content') {
+        assert.ok(!fields.mode.enum.includes('answer'));
+        assert.ok(!Object.hasOwn(fields,'answerModel'));
+      }
+    }
     const tools = request.tools.map((t: Packet) => t.function.name).sort() as string[];
     return { system, tools };
   };
@@ -53,6 +62,11 @@ test('wire requests preserve the companion persona and worker instructions witho
       assert.ok(!worker.system.includes(text));
     }
     assert.ok(main.system.indexOf(companionRole) < main.system.indexOf(prompt));
+    const ownReads = '由你自己找图、看图挑选';
+    assert.ok(main.system.includes(ownReads));
+    assert.ok(!worker.system.includes(ownReads));
+    assert.ok(main.system.includes('第一步是调用 task_start，已有任务用 task_send'));
+    assert.ok(main.system.includes('启动后简短回应就结束这轮'));
     assert.ok(!main.system.includes(progress));
     assert.ok(worker.system.includes(progress));
     assert.ok(!worker.system.includes('<companion>'));
@@ -66,7 +80,7 @@ test('wire requests preserve the companion persona and worker instructions witho
     }
     const commands = (names: string[]) => names.filter(t => !['powershell','bash'].includes(t));
     assert.deepEqual(commands(main.tools), [...shared, 'task_start','task_send','task_stop','task_status',
-      'task_schedule','chat_search','arcade_scores','skill_review'].sort());
+      'task_schedule','chat_search','chat_view_image','arcade_scores','skill_review'].sort());
     assert.deepEqual(commands(worker.tools), [...shared, 'skills_list','skill_view','skill_manage','work_deliver'].sort());
   } finally { await work.close(); await f.close(); }
 });
@@ -83,6 +97,7 @@ test('a pre-upgrade search route still loads, without editing the user configura
     const search = f.requests[0]!.tools.find((tool: Packet) => tool.function.name === 'web_search');
     assert.ok(search);
     assert.ok(!Object.hasOwn(search.function.parameters.properties, 'objective'));
+    assert.ok(!Object.hasOwn(search.function.parameters.properties, 'proxy'));
     assert.equal(readFileSync(path, 'utf8'), original);
   } finally { await factory.close(); await f.close(); }
 });

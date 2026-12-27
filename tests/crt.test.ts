@@ -94,6 +94,16 @@ test('desk cover has no tabs, while the close-up exposes the real scroll window,
   assert.ok(d.labels.includes('音乐文件夹暂时无法读取'));
 });
 
+test('a buffering song is selectable and distinct from both paused and playing on the CRT', () => {
+  const d = display();
+  const state = { tracks:[{title:'Song',artist:'Artist'}], index:0, playing:false, pending:true, unavailable:false };
+  d.cover(state, undefined, 0);
+  assert.ok(d.labels.includes('LOADING') && !d.labels.includes('PAUSED') && !d.labels.includes('STEREO'));
+  d.menu(state, 'radio', 0, 0, false, null, undefined);
+  assert.ok(d.labels.includes('...'));
+  assert.deepEqual(d.hit(220, 73), { track:0 });
+});
+
 test('playlist switch buttons, indicator, song hits and tabs coexist in the close-up', () => {
   const d = display();
   const playlists = [{folder:'a',name:'Local'},{folder:'b',name:'Online'}];

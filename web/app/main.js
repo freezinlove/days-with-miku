@@ -89,6 +89,7 @@ async function start() {
     store, api, desktop, currentAction, attention,
     onExpand: (open, manual) => tour?.chat(open, manual),
     onOpenTask: params => openTaskResult(nav,params),
+    onOpenAttachments: params => nav.open('localFile', params),
     onOpenCard: card => nav.open('card', card, { replace: true }),
     onSent: () => { userSendAt = Date.now(); sounds.play('send'); },
     onHer: firstBubbleOf => {

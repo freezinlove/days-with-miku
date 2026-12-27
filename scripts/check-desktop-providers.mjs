@@ -7,13 +7,29 @@ import { request } from '../dist/client.js';
 
 const provider = 'qwen-token-plan', key = 'desktop-providers-fixture-key';
 const id = 'fixture-qwen-chat', second = 'fixture-qwen-work';
+const account = 'fixture-login';
 const longId = 'zz-fixture-long-model-' + 'catalog-name-'.repeat(10);
 
 export async function prepareProviderFixture(dir) {
   const calls = [];
   const probe = { status: 401 };
+  // 0 drops the connection, like being offline. Anything else is the login service's answer to a renewal.
+  const login = { renewal: 0 };
   let pagesReturned = 0;
   const relay = createServer(async (req, res) => {
+    if (req.url === '/v1/oauth') {
+      res.setHeader('Content-Type', 'application/json').end(JSON.stringify({ authorizationEndpoint: 'http://127.0.0.1:' + relay.address().port + '/authorize' }));
+      return;
+    }
+    if (req.url === '/v1/oauth/token') {
+      const parts = [];
+      for await (const part of req) parts.push(part);
+      const signIn = new URLSearchParams(Buffer.concat(parts).toString()).get('grant_type') === 'authorization_code';
+      if (!signIn && !login.renewal) { req.socket.destroy(); return; }
+      res.writeHead(signIn ? 200 : login.renewal, { 'Content-Type': 'application/json' }).end(JSON.stringify(signIn
+        ? { access_token: 'renewed-access', refresh_token: 'renewed-refresh', expires_in: 3600 } : { error: 'invalid_grant' }));
+      return;
+    }
     if (req.method === 'GET') {
       const url = new URL(req.url, 'http://127.0.0.1'), page = Number(url.searchParams.get('page') ?? 1);
       const secret = req.headers.authorization;
@@ -38,7 +54,13 @@ export async function prepareProviderFixture(dir) {
     }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    calls.push({ method: req.method, id: JSON.parse(Buffer.concat(chunks).toString()).model });
+    const { model } = JSON.parse(Buffer.concat(chunks).toString());
+    if (model === account && req.headers.authorization === 'Bearer renewed-access') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        .end('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"登录好啦"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      return;
+    }
+    calls.push({ method: req.method, id: model });
     res.writeHead(401, { 'Content-Type': 'application/json' })
       .end(JSON.stringify({ error: { message: 'invalid_api_key ' + key } }));
   });
@@ -48,8 +70,8 @@ export async function prepareProviderFixture(dir) {
   writeFileSync(join(dir, 'pi', 'models.json'), JSON.stringify({ providers: { [provider]: {
     baseUrl, api: 'openai-completions', models: [id, second].map(id => ({ id,
       input: ['text'], reasoning: false, contextWindow: 65536, maxTokens: 2048 })),
-  } } }));
-  return { baseUrl, calls, probe, close() { relay.closeAllConnections(); relay.close(); } };
+  }, [account]: { name: '本地账号', oauth: 'radius', baseUrl, api: 'openai-completions', models: [{ id: account }] } } }));
+  return { baseUrl, calls, probe, login, close() { relay.closeAllConnections(); relay.close(); } };
 }
 
 export async function checkProviderFlow(window, dir, fixture, capture) {
@@ -77,8 +99,8 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
     page.sendInputEvent({ ...key, type: 'keyUp' });
     await wait(80);
   };
-  async function until(condition, name) {
-    const deadline = Date.now() + 15000;
+  async function until(condition, name, ms = 15000) {
+    const deadline = Date.now() + ms;
     while (!await read(condition)) {
       if (Date.now() > deadline) throw Error('等不到' + name + ' · ' + await read(`JSON.stringify({
         focus: document.activeElement.outerHTML.slice(0, 180), visible: document.visibilityState,
@@ -437,4 +459,69 @@ export async function checkProviderFlow(window, dir, fixture, capture) {
       ? [alternate ? (id === 'radius' ? 'device-code' : 'device_code') : 'browser'] : [],id);
   }
   console.log('模拟账号授权通过', logins.join(', '));
+  await checkExpiredLogin();
+
+  // A saved login that can no longer renew: offline, rejected, then signed in again. Loopback only.
+  async function checkExpiredLogin() {
+    writeFileSync(join(dir, 'pi', 'auth.json'), JSON.stringify({ [account]: { type: 'oauth', gateway: new URL(fixture.baseUrl).origin,
+      access: 'old-access', refresh: 'old-refresh', expires: 0 } }));
+    await apply('/desktop-model', { role: 'companion', provider: account, id: account });
+    window.setContentSize(1280, 800);
+    const loaded = new Promise(resolve => page.once('did-finish-load', resolve));
+    page.reload();
+    await loaded;
+    await until(`document.querySelector('#loading').hidden && document.querySelector('#connect').hidden && !document.body.classList.contains('opening')`, '账号模型就绪');
+    const say = text => read(`(() => {
+      if (document.querySelector('#chat').classList.contains('closed')) document.querySelector('#chat-open').click();
+      const input = document.querySelector('#input');
+      input.value = ${JSON.stringify(text)};
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('#send-btn').click();
+    })()`);
+    const shows = text => `document.querySelector('#stream').textContent.includes(${JSON.stringify(text)})`;
+    const link = '#stream a[data-href="miku:settings/model"]';
+    const item = '.provider-row:has([data-provider-edit="' + account + '"])';
+    const state = `document.querySelector(${JSON.stringify(item + ' [data-provider-status]')})?.textContent`;
+
+    await say('在吗');
+    await until(shows('连不上登录服务，暂时无法续期登录。请检查网络后重试。'), '断网提示', 40000); // Pi retries a dropped connection first
+    assert.equal(await read(`!!document.querySelector('${link}')`), false, '断网不能引导去改模型设置');
+    assert.equal((await apply('/desktop-providers')).native.find(p => p.id === account).loginExpired, undefined);
+
+    fixture.login.renewal = 401;
+    await say('再试试');
+    await until(shows('本地账号 登录已失效，请重新登录。'), '登录失效提示');
+    await click(link);
+    await until(state + "?.includes('登录已失效，需要重新登录')", '设置标出登录失效');
+    await capture?.('login-expired-settings');
+    await click(item + ' [data-provider-check]');
+    await click('.provider-check:popover-open [data-model]');
+    await until(`document.querySelector('.provider-check:popover-open [data-model-result]').textContent.includes('本地账号 登录已失效，请重新登录。')`, '测试模型提示登录失效');
+    await press('Escape');
+
+    await click(item + ' [data-provider-edit]');
+    const flow = "document.querySelector('[data-auth-flow]')";
+    assert.equal(await read("document.querySelector('[data-oauth]').textContent"), '重新登录');
+    assert.match(await read(flow + '.textContent'), /登录已失效/);
+    await capture?.('login-expired-editor');
+    await click('[data-oauth]');
+    await until(`!!document.querySelector('[data-auth-flow] select')`, '登录方式');
+    assert.equal(await read(flow + ".classList.contains('bad')"), false, '重新登录时不能留着失败的样子');
+    await read(`(() => { ${flow}.querySelector('select').value = 'browser'; ${flow}.querySelector('select + button').click(); })()`);
+    // Stand in for the browser: approve by calling the loopback address this sign-in is waiting on.
+    let started;
+    for (const end = Date.now() + 15000; !(started = (await apply('/auth')).link); await wait(70)) if (Date.now() > end) throw Error('等不到登录链接');
+    const authorize = new URL(started.url), back = new URL(authorize.searchParams.get('redirect_uri'));
+    assert.equal(back.hostname, '127.0.0.1');
+    back.searchParams.set('code', 'fixture');
+    back.searchParams.set('state', authorize.searchParams.get('state'));
+    await fetch(back);
+    await until(flow + "?.textContent.includes('已登录')", '重新登录完成');
+    await click('[data-nav=back]');
+    await until(state + "?.includes('已登录')", '失效状态清除');
+    await click('#ws [data-nav=close]');
+    await say('现在呢');
+    await until(shows('登录好啦'), '重新登录后恢复聊天');
+    console.log('登录失效、断网和重新登录通过');
+  }
 }

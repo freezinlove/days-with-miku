@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { WorkService } from '../src/work/index.js';
 import { companionTools } from '../src/companion/index.js';
 import { WorkStore } from '../src/work/store.js';
+import { transferData } from '../src/data-transfer.js';
+import { registerDataDir } from '../src/config.js';
 import { Pomodoro } from '../src/pomodoro.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
@@ -406,6 +408,65 @@ test('a user message arriving during notification startup is queued as a separat
   } finally { release(); await work.close(); tmp.cleanup(); }
 });
 
+test('directory references reach the companion and the original worker as paths, including steered input',async t=>{
+  const tmp=temporary(),factory=new ControlledFactory(),clock=workClock();
+  t.after(tmp.cleanup);
+  const w=new WorkService({dataDir:tmp.dir('home'),factory,companionPrompt:'',now:clock.now,notifyCompanion:false});
+  const dir=tmp.dir('My notes/结构力学'), second=tmp.dir('My notes/week 2');
+  const sid=w.companionId;
+  try {
+    const {runId}=await w.send(sid,'看看','followUp','user',undefined,undefined,undefined,[dir]);
+    clock.tick(w);await until(()=>factory.pending.has(sid));
+    assert.equal(w.getRun(runId).input,'看看');
+    assert.deepEqual(w.getRun(runId).folderRefs,[[dir]]);
+    assert.ok(factory.inputs[0]!.text.includes(dir));
+    const tool=companionTools(w).find(t=>t.name==='task_start')!;
+    await tool.execute({title:'folder',brief:'read',cwd:tmp.root});
+    await until(()=>factory.inputs.length>=2);
+    assert.ok(factory.inputs[1]!.text.includes(dir));
+    assert.equal(w.getSession(factory.inputs[1]!.id).cwd,tmp.root);
+    const queued=await w.send(sid,'也看看','followUp','user',undefined,undefined,undefined,[second]);
+    await w.send(sid,{queuedRunId:queued.runId},'steer');
+    assert.ok(factory.steering.at(-1)!.text.includes(second));
+    assert.deepEqual(w.getRun(runId).folderRefs,[[dir],[second]]);
+    await assert.rejects(w.send(sid,'test','followUp','user',undefined,undefined,undefined,['relative']),/文件夹/);
+    await assert.rejects(w.send(sid,'test','followUp','user',undefined,undefined,undefined,Array(11).fill(dir)),/10/);
+  } finally {await w.close();}
+});
+
+test('folder quotes still match immutable Pi entries after two moves and point to the current folder', async t => {
+  const tmp=temporary(), clock=workClock(), fixed=tmp.dir('locator'), source=tmp.dir('data');
+  t.after(tmp.cleanup);
+  const internal=tmp.dir('data/My notes'), external=tmp.dir('other/Notes');
+  const history:{id:string; parentId:null; role:'user'; text:string; at:string}[]=[];
+  registerDataDir(source,fixed);
+  const open=(dataDir:string)=>{
+    const factory=Object.assign(new ControlledFactory(),{readEntries:async()=>history,readChat:async()=>history});
+    const work=new WorkService({dataDir,factory,companionPrompt:'',now:clock.now,notifyCompanion:false});
+    return {work,factory};
+  };
+  const {work,factory}=open(source);
+  try {
+    await work.send(work.companionId,'教材','followUp','user',undefined,undefined,undefined,[internal,external]);
+    clock.tick(work);
+    await until(()=>factory.pending.has(work.companionId));
+    history.push({id:'folder',parentId:null,role:'user',text:factory.inputs[0]!.text,at:new Date().toISOString()});
+    factory.finish(work.companionId);
+    await work.wait(work.companionId);
+  } finally {await work.close();}
+  const moved=join(tmp.root,'moved'), final=join(tmp.root,'final');
+  await transferData('move',source,moved,fixed);
+  await transferData('move',moved,final,fixed);
+  const {work:restored}=open(final);
+  try {
+    const results=await restored.searchCompanionChat({query:'教材'});
+    assert.ok(results.includes('[ufolder]'));
+    const [quote]=await restored.companionQuotes(['ufolder']);
+    assert.equal(quote?.prompt,history[0]!.text.replace(internal,join(final,'My notes')));
+    assert.ok(history[0]!.text.includes(internal) && quote?.prompt.includes(external));
+  } finally {await restored.close();}
+});
+
 test('completed workers deliver full final replies in one idle-time notice without tool logs', async () => {
   const tmp = temporary(), factory = new ControlledFactory();
   const clock = workClock();
@@ -428,7 +489,7 @@ test('completed workers deliver full final replies in one idle-time notice witho
     const notices = factory.inputs.filter(input => input.text.startsWith('任务结束：'));
     assert.equal(notices.length, 1);
     assert.equal(notices[0]!.text,
-      `任务结束：「first」（taskId: ${first.id}）\n状态：本轮已结束\n工作结果：\n${finalReply}\n\n任务结束：「second」（taskId: ${second.id}）\n状态：本轮已结束\n工作结果：\nanother detail`);
+      `任务结束：「first」（taskId: ${first.id}）\n状态：本轮已结束\n原文已保存。若这份讲解或说明可以直接交付，简短回应并单独一段发 [成果标题](miku:result/1)，只换标题，不要重复写一篇。\n工作结果：\n${finalReply}\n\n任务结束：「second」（taskId: ${second.id}）\n状态：本轮已结束\n工作结果：\nanother detail`);
     assert.doesNotMatch(notices[0]!.text, /PRIVATE_INTERMEDIATE_TEXT|PRIVATE_TOOL_TRACE|do first/);
     assert.equal(work.taskResult(first.id).run.result, finalReply);
     assert.equal(work.snapshot().runs.find(run => run.source === 'notification')!.input, notices[0]!.text);
@@ -737,7 +798,7 @@ test('main task tools expose task IDs, status summaries, and apply existing hist
     steps: options?.range ? trace.slice(-1) : trace, changes: [{ kind: 'write', path: 'check.txt' }],
   });
   try {
-    assert.deepEqual(tools.map(tool => tool.name), ['task_start', 'task_send', 'task_status', 'task_stop', 'task_schedule', 'arcade_scores', 'chat_search', 'skill_review']);
+    assert.deepEqual(tools.map(tool => tool.name), ['task_start', 'task_send', 'task_status', 'task_stop', 'task_schedule', 'arcade_scores', 'chat_search', 'chat_view_image', 'skill_review']);
     assert.equal(await tool('task_status').execute({}), '对话里还没有任务。');
     const missing = cwd + '-missing';
     await assert.rejects(tool('task_start').execute({ cwd: missing, title: '核对', brief: '看结果' }),

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { cleanHead, receipt } from './release-source.mjs';
+import { cleanHead, receipt, packageInputs, verifyPackageFiles } from './release-source.mjs';
 import { mirrorUrl } from '../desktop/updates.js';
 
 // Only upload the four locally verified assets, never the entire build directory.
@@ -23,6 +23,7 @@ if (!checkMirror) {
   const head = cleanHead();
   if (!head || saved.commit !== head || saved.checksums !== receipt(head, contents).checksums)
     throw Error('安装包缺少当前提交的构建记录或校验清单不一致，请在干净的工作区重新运行 npm run pack:win。');
+  verifyPackageFiles(join('release','win-unpacked','resources','app'),packageInputs().inputs);
 }
 const sums = contents.trim().split(/\r?\n/);
 if (sums.length !== 3) throw Error('校验清单应包含三个文件');

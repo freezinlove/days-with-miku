@@ -19,7 +19,7 @@ export function trackFrom(file, tags) {
 export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const row = document.getElementById('music');
   const buffer = musicBuffer(desktop.music, bindPlayer);
-  let slow = false, delay, retried = false, resumeAt = 0;
+  let slow = false, delay, startup, retried = false, resumeAt = 0;
   const loginRequired = '请在设置的「歌单」中重新登录';
   let volume = .5, savedVolume = .5, playlists = [];
   const output = sounds.output, context = output.context;
@@ -59,8 +59,11 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   let playbackError = false, pending = false, selection = 0, online = false, revision, expired;
   let mode = 'order', history = [];
   const modes = ['order', 'shuffle', 'repeat'];
-  const state = () => ({ tracks, playlists, index, playbackError, pending, playbackMode:mode, online, expired, playing: !buffer.player.paused, progress: buffer.player.duration ? buffer.player.currentTime / buffer.player.duration : 0, folder, unavailable });
-  let reported = '', coverKey = '', artwork;
+  // play() clears paused before the stream has any playable data.
+  const isPlaying = () => !pending && !buffer.player.paused;
+  const state = () => ({ tracks, playlists, index, playbackError, pending, playbackMode:mode, online, expired, playing: isPlaying(), progress: buffer.player.duration ? buffer.player.currentTime / buffer.player.duration : 0, folder, unavailable });
+  let reported = '', coverKey = '', artwork, source;
+  const platformName = () => source === 'qq' ? 'QQ 音乐' : '网易云音乐';
   function publish() {
     const track = tracks[index];
     const key = track?.cover ? track.file : '';
@@ -72,14 +75,14 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
         image.onload = () => {
           if (coverKey === key) { artwork = image; publish(); }
         };
-        image.src = '/netease/cover/' + encodeURIComponent(key);
+        image.src = '/' + source + '/cover/' + encodeURIComponent(key);
       }
     }
     onChange({ ...state(), artwork });
   }
   function report() {
     const track = tracks[index];
-    const body = track ? { file: track.file, title: track.title, artist: track.artist || undefined, playing: !buffer.player.paused }
+    const body = track ? { file: track.file, title: track.title, artist: track.artist || undefined, playing: isPlaying() }
       : { file: '', title: '', playing: false };
     const key = JSON.stringify(body);
     if (key === reported) return;
@@ -118,6 +121,21 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   function update() {
     render(); publish(); report();
   }
+  function setPending(value, newTrack = false) {
+    if (pending === value && !newTrack) return;
+    clearTimeout(delay);
+    clearTimeout(startup);
+    slow = false;
+    pending = value;
+    if (pending) delay = setTimeout(() => { slow = true; render(); }, 450);
+    // Bound the whole wait, including authorization, both CDNs and the
+    // interval between Chromium receiving headers and actually playing.
+    if (pending && source === 'qq') startup = setTimeout(() => {
+      ++selection;
+      resumeAt = buffer.player.currentTime || resumeAt;
+      fail('QQ 音乐加载超时，点击重试');
+    }, 20000);
+  }
   const randomStep = () => 1 + Math.floor(Math.random() * (tracks.length - 1));
   function prepareNext() {
     if (!online || pending || buffer.nextFile || tracks.length < 2 || buffer.player.paused ||
@@ -126,45 +144,50 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (!tracks[i].blocked) void buffer.preload(folder,tracks[i].file);
   }
   function fail(message) {
-    pending = false;
+    setPending(false);
     playbackError = message;
     buffer.reset();
     update();
   }
   async function problem(reason, ticket) {
     if (ticket !== selection || !tracks[index]) return;
-    if (reason === 'changed') return update();
-    if (reason === 'trial' || reason === 'unavailable') {
-      tracks[index].reason = reason === 'trial' ? '试听' : '不可用';
+    if (reason === 'changed') {
+      setPending(false);
+      return update();
+    }
+    if (reason === 'trial' || reason === 'paid' || reason === 'unavailable') {
+      tracks[index].reason = reason === 'trial' ? '试听' : reason === 'paid' ? '需付费' : '不可用';
+      if (tracks.length === 1) {
+        return fail(reason === 'trial' ? '这首歌仅可试听' : reason === 'paid' ? '这首歌需要付费权限' : '这首歌暂不可用，点击重试');
+      }
       return skipFailed();
     }
     resumeAt = buffer.player.currentTime || resumeAt;
     if (reason === 'expired' || expired) return fail(loginRequired);
-    if (reason === 'limited') return fail('网易云音乐暂时限制了请求，请稍后再试');
-    if (retried || !wantsPlayback) return fail('网易云音乐连接失败，点击重试');
-    retried = pending = true;
+    if (reason === 'timeout') return fail(platformName()+'加载超时，点击重试');
+    if (reason === 'denied') return fail(platformName()+'播放地址失效，点击重试');
+    if (reason === 'transfer') return fail(platformName()+'连接失败，点击重试');
+    if (reason === 'invalid') return fail(platformName()+'返回异常，点击重试');
+    if (reason === 'limited') return fail(platformName()+'暂时限制了请求，请稍后再试');
+    if (retried || !wantsPlayback) return fail(platformName()+'连接失败，点击重试');
+    retried = true;
+    setPending(true);
     update();
     await new Promise(done => setTimeout(done, 350));
     if (ticket === selection && wantsPlayback) void select(index, true);
   }
   async function select(i, retry = false) {
     const ticket = ++selection;
-    clearTimeout(delay);
     if (!retry) { retried = false; resumeAt = 0; }
     index = i;
-    pending = slow = false;
     const track = tracks[index];
+    setPending(!!track && online && wantsPlayback, !retry);
     if (!track) return buffer.reset();
     void desktop.prefs.set({ track:track.file });
     if (online) {
       if (!wantsPlayback) return buffer.reset();
-      pending = true;
-      delay = setTimeout(() => {
-        if (ticket === selection && pending) { slow = true; render(); }
-      }, 450);
       const result = track.blocked ? { error:'unavailable' } : await buffer.take(folder,track.file);
       if (ticket !== selection) return;
-      pending = false;
       if (result.error) return problem(result.error, ticket);
       delete tracks[index].reason;
       if (!result.buffered) buffer.player.src = result.src;
@@ -178,7 +201,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (wantsPlayback) await player.play().catch(error => {
       // Media errors are handled by the element once, including decoder failures.
       if (ticket === selection && online && !player.error && error.name !== 'AbortError')
-        fail('网易云音乐播放失败，点击重试');
+        fail(platformName()+'播放失败，点击重试');
     });
   }
   function play(i) {
@@ -206,7 +229,11 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (index < 0) return;
     if (pending) {
       ++selection;
-      pending = wantsPlayback = false;
+      wantsPlayback = false;
+      setPending(false);
+      // Cancel a cold start, but keep the position when pausing mid-song buffering.
+      if (buffer.player.currentTime && !buffer.player.error) buffer.player.pause();
+      else buffer.reset();
       return update();
     }
     if (online && playbackError && resumeAt) {
@@ -235,7 +262,8 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     const changed = revision !== listing.updated || expired !== listing.expired;
     revision = listing.updated;
     expired = listing.expired;
-    online = listing.source === 'netease';
+    source = listing.source;
+    online = source === 'netease' || source === 'qq';
     const playlistChanged = nextFiles && (changed || !sameFolder || nextFiles.length !== previous.length || nextFiles.some((file, i) => file !== previous[i].file));
     if (folder === listing.folder && unavailable === !!listing.unavailable && !playlistChanged &&
         JSON.stringify(playlists) === JSON.stringify(listing.playlists)) return;
@@ -310,14 +338,27 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       const ticket = selection;
       let reason = 'network';
       if (player.error.code === MediaError.MEDIA_ERR_DECODE) reason = 'unavailable';
-      else if (player.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED)
+      else if (player.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED || source === 'qq') {
+        const networkError = player.error.code === MediaError.MEDIA_ERR_NETWORK;
         reason = await desktop.music.problem(player.getAttribute('src')).catch(() => 'network');
+        if (networkError && reason === 'unavailable') reason = 'network';
+      }
       void problem(reason, ticket);
     });
     player.addEventListener('ended', () => {
       if (buffer.player === player && player.ended) void advance(false, true);
     });
     player.addEventListener('pause', () => { if (buffer.player === player) update(); });
+    player.addEventListener('waiting', () => {
+      if (buffer.player !== player || !online || !wantsPlayback || pending || player.paused || player.ended) return;
+      setPending(true);
+      update();
+    });
+    player.addEventListener('playing', () => {
+      if (buffer.player !== player || !pending || player.paused || player.error) return;
+      setPending(false);
+      update();
+    });
     player.addEventListener('play', () => {
       if (buffer.player !== player) return;
       if (!connected) {
@@ -344,7 +385,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
   /** The speaker and CRT share one sample. The frequency bins are reused on the next tick. */
   function level() {
-    if (!analyser || buffer.player.paused) return { loud: 0, beat: 0 };
+    if (!analyser || !isPlaying()) return { loud: 0, beat: 0 };
     analyser.getByteFrequencyData(bins);
     const mean = (from, to) => { let sum = 0; for (let i = from; i < to; i++) sum += bins[i]; return sum / (to - from) / 255; };
     const all = mean(1, 200), bass = mean(1, 8);

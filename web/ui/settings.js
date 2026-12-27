@@ -1,4 +1,5 @@
 // Settings keep the same categories and detail pages at both panel widths.
+import { aboutYouEdit, memoryUndoMs } from '../../dist/note-limits.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { animate } from './motion.js';
 import { feedback } from './settings-feedback.js';
@@ -9,9 +10,9 @@ import { replayResultTour } from './result-tour.js';
 import { clearAvatar, hasAvatar, setAvatar } from './avatar.js';
 import { activityCalendar } from './activity.js';
 import { musicSettings } from './music-settings.js';
+import { cacheSettings } from './cache-settings.js';
 import { helpIcon } from './tooltips.js';
 
-const memoryLimit = 1500;
 const normalized = text => text.replace(/\r\n?/g, '\n');
 const restartHint = '<small>改动在后台重启后生效。可从系统托盘退出，再打开应用。</small>';
 // Preserve original offsets for deletion, including blank lines and Markdown headings.
@@ -44,9 +45,11 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
     ['data', '数据管理', 'folder'], ['help', '帮助与更新', 'info'],
   ];
   const details = {
-    profile: ['miku', '她的档案'],
+    background: ['miku', '她的背景'], profile: ['miku', '她的档案'], self: ['miku', '现在的她'],
     memory: ['me', '管理记忆'],
   };
+  // Both texts share one page layout, editor and save flow.
+  const characterTexts = { background: ['/background', '背景'], profile: ['/persona', '档案'] };
   // A resource detail temporarily replaces the settings panel. Keep drafts only
   // for this visit, including provider forms that hold unsaved credentials.
   const drafts = new Map();
@@ -179,7 +182,9 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         return true;
       };
       const resize = new ResizeObserver(([entry]) => {
-        const narrow = entry.contentRect.width < 570;
+        // At the minimum UI font size the category column takes 146px.
+        // Leave about 304px for the page, including its padding and scrollbar.
+        const narrow = entry.contentRect.width < 450;
         if (compact === narrow) return;
         compact = narrow;
         if (!compact && !page) void show('general');
@@ -194,10 +199,10 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         positions.set(page, pg.scrollTop);
         view?.abort();
         view = new AbortController();
-        const memory = save === 'about';
+        const memory = save === 'about' ? record : null;
         pg.innerHTML = `<div class="long-edit">
-          ${memory ? '<small>每行一条，可直接输入文字。</small>' : ''}
-          <textarea data-long aria-label="${memory ? '编辑记忆' : '编辑她的档案'}"></textarea>
+          ${memory ? '<small>每行一条。超出上限时，可以分次缩短。</small>' : ''}
+          <textarea data-long aria-label="${memory ? '编辑记忆' : '编辑' + details[page][1]}"></textarea>
           <div class="long-acts"><button class="b1" data-long-save>保存</button><button class="b2" data-long-cancel>取消</button>
             ${memory ? '<span data-count></span>' : ''}</div><div data-note role="status"></div></div>`;
         pg.dataset.editing = save;
@@ -206,17 +211,42 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         if (memory) {
           const count = pg.querySelector('[data-count]'), button = pg.querySelector('[data-long-save]');
           field.oninput = () => {
-            const length = Array.from(field.value).length;
-            count.textContent = length + ' / ' + memoryLimit;
-            count.classList.toggle('bad', length > memoryLimit);
-            field.setAttribute('aria-invalid', String(length > memoryLimit));
-            button.disabled = length > memoryLimit || button.hasAttribute('aria-busy');
+            const { size, limit, valid } = aboutYouEdit(field.value, memory.text);
+            count.textContent = size + ' / ' + limit;
+            count.classList.toggle('bad', !valid);
+            field.setAttribute('aria-invalid', String(!valid));
+            button.disabled = !valid || button.hasAttribute('aria-busy');
           };
           field.oninput();
         }
         field.focus();
       };
+      const characterView = key => async signal => {
+        const [route, name] = characterTexts[key];
+        const text = await api(route);
+        if (signal.aborted) return;
+        record = text;
+        const actions = text.externalPath
+          ? `<div class="general-line"><b>外部档案（只读）</b>
+              <button class="b2" data-show-persona>${icon('folder')}打开所在文件夹</button></div>
+            <small>档案由 personaPath 指定。请在原文件中修改。</small>`
+          : `<div class="general-line"><b>${text.custom ? '自定义' : '默认'}${name}</b>
+          ${text.custom ? `<button class="ib" data-reset-persona aria-label="恢复默认${name}">${icon('undo')}</button>` : ''}
+          <button class="b2" data-edit-persona aria-label="编辑${details[key][1]}">${icon('edit')}编辑</button></div>
+          <small>换成别的角色时，背景和档案要一起改。${key === 'background' ? '不需要背景可以清空。' : ''}</small>`;
+        const empty = key === 'background' ? '背景是空的，她只按档案来。' : '档案是空的。';
+        pg.innerHTML = `${actions}${text.active && !text.externalPath ? '' : restartHint}
+          <div data-note role="status"></div><article class="doc md profile">${text.text.trim() ? markdown(text.text) : `<p class="from">${empty}</p>`}</article>`;
+      };
       const views = {
+        background: characterView('background'),
+        profile: characterView('profile'),
+        async self(signal) {
+          const { text } = await api('/self');
+          if (signal.aborted) return;
+          pg.innerHTML = `<small>和你相处以后，她慢慢变成的样子。由她自己写，这里只能看。</small>
+            <article class="doc md profile">${text ? markdown(text) : '<p class="from">她还没写下什么，相处久了会慢慢有。</p>'}</article>`;
+        },
         async model(signal) {
           const mount = document.createElement('div');
           pg.replaceChildren(mount);
@@ -254,7 +284,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
         },
         ext(signal) { return mountResources(pg, { api, desktop, store, nav, signal }); },
         async miku(signal) {
-          const [own, profile] = await Promise.all([api('/own-time'), api('/persona')]);
+          const [own, background, profile, self] = await Promise.all([api('/own-time'), api('/background'), api('/persona'), api('/self')]);
           if (signal.aborted) return;
           const levels = [['off','关'], ['low','少'], ['normal','正常']];
           const { dailyLimits = { normal:3, low:2 }, focusMinutes = 5 } = own;
@@ -265,18 +295,10 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
                 `<button role="radio" aria-checked="${own.level === value}" data-own-time="${value}">${name}</button>`).join('')}</div></div>
             <small>使用你的模型，可能产生费用。</small><div data-note role="status"></div></section>
             <section class="general-section"><b>人格</b>
-              ${detailLink('profile', drafts.has('profile') ? '有草稿' : profile.custom ? '自定义' : '默认')}
-              ${profile.active ? '' : restartHint}</section>`;
-        },
-        async profile(signal) {
-          const profile = await api('/persona');
-          if (signal.aborted) return;
-          record = profile;
-          pg.innerHTML = `<div class="general-line"><b>${profile.custom ? '自定义档案' : '默认档案'}</b>
-            ${profile.custom ? `<button class="ib" data-reset-persona aria-label="恢复默认档案">${icon('undo')}</button>` : ''}
-            <button class="b2" data-edit-persona aria-label="编辑她的档案">${icon('edit')}编辑</button></div>
-            ${profile.active ? '' : restartHint}
-            <div data-note role="status"></div><article class="doc md profile">${markdown(profile.text)}</article>`;
+              ${detailLink('background', drafts.has('background') ? '有草稿' : background.custom ? '自定义' : '默认')}
+              ${detailLink('profile', drafts.has('profile') ? '有草稿' : profile.externalPath ? '外部文件' : profile.custom ? '自定义' : '默认')}
+              ${detailLink('self', self.text ? '' : '还没写')}
+              ${background.active && profile.active ? '' : restartHint}</section>`;
         },
         me(signal) {
           pg.innerHTML = `<section class="general-section"><b>个人资料</b>
@@ -315,14 +337,17 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           const pet=await desktop.pet.settings();
           if (signal.aborted) return;
           pg.innerHTML = `<section class="general-section"><b>显示</b>
-            <label class="sw"><div><b>启用 fufu</b><span>切出房间时出现，全屏时也保持置顶。</span></div>
+            <label class="sw"><div><b>启用 fufu</b><span data-pet-hint></span></div>
               <input type="checkbox" role="switch" class="toggle" data-pet="petEnabled"></label>
             <div data-note role="status"></div></section>
             <div class="pet-options" hidden>
-              <section class="general-section"><b>大小与预览</b>
+              <section class="general-section">
+                <div class="general-line"><b>大小与预览</b>
+                  <button type="button" class="text-action" data-pet-position>重置位置</button>
+                </div>
                 <div class="general-line pet-size">
                   <label class="rng"><span>大小</span><input type="range" min="50" max="200" step="1" data-pet-scale><span></span></label>
-                  <button type="button" class="text-action" data-pet-reset>重置</button>
+                  <button type="button" class="text-action" data-pet-reset>重置大小</button>
                 </div>
                 <div class="pet-stage"><canvas class="pet-sample" tabindex="0" aria-label="试用 fufu，点击后按键或移动鼠标"></canvas></div>
                 <small>摸摸 fufu，或点一下预览再按键。</small>
@@ -352,6 +377,9 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           function refresh(next) {
             if (signal.aborted) return;
             current=next;
+            pg.querySelector('[data-pet-hint]').textContent=next.hidden
+              ? '本次已隐藏。右键系统托盘中的应用图标可恢复显示。'
+              : '切出房间时出现，全屏时也保持置顶。';
             previewSize(next.scale);
             for (const control of controls) control.checked=next[fields[control.dataset.pet]];
             group.hidden=!next.enabled;
@@ -374,6 +402,10 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           scale.oninput=()=>previewSize(scale.valueAsNumber);
           scale.onchange=()=>set('petScale',scale.valueAsNumber);
           reset.onclick=()=>{previewSize(100);set('petScale',100);};
+          pg.querySelector('[data-pet-position]').onclick=async()=>{
+            if (await set('petPosition',null) && !signal.aborted)
+              feedback(pg.querySelector('[data-note]'),'已恢复默认位置。');
+          };
           refresh(pet);
           const unsubscribePet=desktop.pet.onSettings(refresh);
           signal.addEventListener('abort',()=>{unsubscribePet();dispose?.();},{once:true});
@@ -454,11 +486,10 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           pg.innerHTML = `<section class="general-section"><b>本地数据</b>
             <div class="fld"><div class="help-label"><label for="settings-data-folder">数据位置</label>${helpIcon('数据位置说明', '对话、记忆、月笔记和任务记录都存放在这里。')}</div>
               <div class="row settings-path"><input id="settings-data-folder" readonly value="${esc(info.dataDir)}"><button class="ib" data-open-data aria-label="打开数据文件夹">${icon('folder')}</button></div></div>
-          </section>
-          <section class="general-section"><b>备份与迁移</b>
             <div class="setting-row">备份数据<button class="b2" data-maintain="backup">备份</button></div>
             ${info.canMove ? '<div class="setting-row">迁移数据<button class="b2" data-maintain="move">迁移</button></div>' : '<small>数据位置由 MIKU_HOME 指定。</small>'}
             <div data-note role="status"></div></section>`;
+          cacheSettings(pg,desktop.app,signal);
         },
         async help(signal) {
           const info = await desktop.app.info();
@@ -466,9 +497,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           pg.innerHTML = `<section class="general-section"><b>版本与更新</b>
             <div class="setting-row">Days with Miku<small>${esc(info.version)}</small></div>
             ${info.update ? '<div class="general-line" data-release></div>' : ''}
-            <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku/releases/latest">GitHub 下载与更新说明${icon('ext')}</button>
-            <button class="general-link" data-url="https://cnb.cool/freezinlove/days-with-miku/-/releases/tag/stable">国内备用下载${icon('ext')}</button>
-            <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku">源代码${icon('ext')}</button>
+            <button class="general-link" data-url="https://github.com/freezinlove/days-with-miku">https://github.com/freezinlove/days-with-miku${icon('ext')}</button>
           </section>
           <section class="general-section"><b>使用引导</b>
             <button class="general-link" data-tour>房间引导<span>重新查看 ${icon('back')}</span></button>
@@ -547,6 +576,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               return;
             } finally { levels.forEach(b => { b.disabled = false; }); }
           }
+          if (t.hasAttribute('data-show-persona')) return await desktop.shell.show(record.externalPath);
           if (t.hasAttribute('data-edit-persona')) return editor(record.text, 'persona');
           if (t.hasAttribute('data-edit-about')) return editor(record.text, 'about');
           if (t.hasAttribute('data-long-cancel')) return show(page);
@@ -555,7 +585,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             const draft = pg.querySelector('[data-long]'), text = draft.value;
             t.disabled = true;
             const profile = record;
-            try { await api('/persona', { text }); }
+            try { await api(characterTexts[page][0], { text: page === 'background' && !text.trim() ? '' : text }); }
             finally { t.disabled = false; }
             if (current()) {
               if (draft.value === text) return saved();
@@ -566,11 +596,12 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             return;
           }
           if (t.hasAttribute('data-reset-persona')) {
+            const key = page, [route, name] = characterTexts[key];
             t.disabled = true;
             try {
-              if (!await confirmChange('恢复默认档案？', '当前自定义档案将被删除，无法撤销。', '恢复默认档案', '取消') || !current()) return;
-              await api('/persona', { reset:true });
-              if (current()) return show('profile');
+              if (!await confirmChange(`恢复默认${name}？`, `当前自定义${name}将被删除，无法撤销。`, `恢复默认${name}`, '取消') || !current()) return;
+              await api(route, { reset:true });
+              if (current()) return show(key);
             }
             finally { t.disabled = false; }
           }
@@ -579,23 +610,26 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             const restoring = t.hasAttribute('data-undo-memory');
             if (restoring && !undo) return;
             const expected = record.text;
-            const text = restoring ? undo.before : expected.split(/(?<=\n)/).filter((_, i) => i !== Number(t.dataset.forget)).join('');
+            const change = restoring ? { text:undo.before, expected, undo:true } : { forget:Number(t.dataset.forget), expected };
             changingMemory = true;
             t.disabled = true;
             positions.set('memory', pg.scrollTop);
             try {
-              await api('/about-you', { text, expected });
+              const { text } = await api('/about-you', change);
               if (!current()) return;
               clearUndo();
               if (!restoring) {
                 undo = { before:expected, after:text };
-                undoTimer = setTimeout(clearUndo, 6000);
+                undoTimer = setTimeout(clearUndo, memoryUndoMs);
               }
               return show('memory');
             } catch (error) {
               const latest = await api('/about-you').catch(() => null);
               if (!current()) return;
-              if (!latest || latest.text === expected) throw error;
+              if (!latest || latest.text === expected) {
+                if (restoring) clearUndo();
+                throw error;
+              }
               clearUndo();
               await show('memory');
               if (page === 'memory') note(restoring ? '记忆已更新，未覆盖新内容。' : '记忆已更新，未删除。请重新选择。');
@@ -612,7 +646,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             } catch (error) {
               const latest = await api('/about-you').catch(() => null);
               if (!current()) return;
-              if (!latest || latest.text === expected) { t.disabled = false; throw error; }
+              if (!latest || latest.text === expected) throw error;
               memory.text = latest.text;
               if (!targetPage.querySelector('[data-latest]')) draft.insertAdjacentHTML('beforebegin',
                 '<label>最新内容（只读）</label><textarea data-latest readonly></textarea><label>你的草稿</label>');
@@ -621,7 +655,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
               active?.syncDrafts();
               draft.focus();
               return;
-            } finally { t.removeAttribute('aria-busy'); }
+            } finally { t.removeAttribute('aria-busy'); draft.oninput(); }
             if (!current()) return;
             if (draft.value !== text) {
               memory.text = text;

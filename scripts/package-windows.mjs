@@ -6,13 +6,15 @@ import { build, Platform, Arch } from 'electron-builder';
 import { buildBlockMap } from 'app-builder-lib/out/targets/blockmap/blockmap.js';
 import ts from 'typescript';
 import { parse, stringify } from 'yaml';
-import { cleanHead, receipt } from './release-source.mjs';
+import { cleanHead, receipt, packageInputs, verifyPackageFiles } from './release-source.mjs';
 import { sceneAssets } from './scene-assets.mjs';
 
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('需要 Windows x64 构建环境');
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('仅支持稳定版版本号');
-const commit = cleanHead();
+const unpacked = process.argv.includes('--dir');
+const {commit,inputs} = packageInputs({development:unpacked});
+const output = unpacked ? '.build-cache/windows-preview' : 'release';
 const bundle = basename(await sceneAssets());
 const cache = resolve('.build-cache');
 mkdirSync(cache, { recursive: true });
@@ -27,8 +29,6 @@ execFileSync('tar.exe', ['-xf', archive, '-C', runtime]);
 const assets = JSON.parse(readFileSync('scene-assets.lock.json', 'utf8')).files;
 const compiled = readdirSync('src', { recursive: true }).filter(name => name.endsWith('.ts') && !name.endsWith('.d.ts'))
   .map(name => 'dist/' + name.replaceAll('\\', '/').replace(/\.ts$/, '.js'));
-const inputs = execFileSync('git', ['ls-files', '-z', '--', 'web', 'scene', 'music', 'vendor/hermes-skills'], { encoding: 'utf8' })
-  .split('\0').filter(Boolean);
 for (const name of [...compiled, ...inputs]) if (!existsSync(name)) throw Error('缺少发行文件：' + name);
 
 // Keep the browser entries in sync with web/index.html and web/ui/results.js.
@@ -49,29 +49,29 @@ const fonts = ['400.css', '500.css'].flatMap(css => {
   return [css, ...files];
 });
 const webModules = [
+  ['katex','dist/katex.mjs','dist/katex.min.css','dist/fonts/*.woff2'],
   ['@fontsource/noto-sans-sc', ...fonts],
   ['@highlightjs/cdn-assets', 'es/highlight.min.js'],
   ['@videojs/cdn', ...player],
 ];
-const unpacked = process.argv.includes('--dir');
 if (!unpacked) await import('./build-installer-ui.mjs');
 await build({
   targets: Platform.WINDOWS.createTarget([unpacked ? 'dir' : 'nsis'], Arch.x64),
   publish: 'never',
   config: {
     appId: 'freezinlove.DaysWithMiku',
-    directories: { output: 'release' },
+    directories: { output },
     // Electron 45 installs its binary lazily on a fresh machine.
     electronDist: dirname((await import('electron')).default),
     asar: false, npmRebuild: false,
-    files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/pet-input.py',
+    files: ['desktop/*.js', 'desktop/preload.cjs', 'desktop/pet-preload.cjs', 'desktop/web-observer.cjs', 'desktop/pet-input.py',
       '!node_modules/**/*.{js.map,mjs.map,cjs.map,d.ts.map,d.mts.map,d.cts.map,d.mts,d.cts}',
       '!node_modules/pi-web-access-legacy/**/*',
       '!node_modules/NeteaseCloudMusicApi/public/**/*',
       ...webModules.map(([name]) => '!node_modules/' + name + '/**/*'),
       'desktop/miku.ico', ...compiled, ...inputs,
       'web/app/attention.js', 'web/director/pet.js', 'web/pet/*.js', 'web/pet/index.html', 'web/pet/pet.css', 'web/pet/keys.json',
-      'personas/miku.md', 'shared/stickers.json', 'shared/pi-legacy-models.json', 'scripts/shell-job.py',
+      'personas/miku.md', 'personas/miku-background.md', 'shared/stickers.json', 'shared/pi-legacy-models.json', 'scripts/shell-job.py',
       'LICENSE', 'THIRD_PARTY_NOTICES.md', 'scene-assets.lock.json', ...Object.keys(assets).map(name => 'scene-assets/' + bundle + '/' + name)],
     extraResources: [
       { from: runtime, to: 'python' },
@@ -96,6 +96,7 @@ await build({
     publish: [{ provider: 'github', owner: 'freezinlove', repo: 'days-with-miku' }],
   },
 });
+verifyPackageFiles(join(output,'win-unpacked','resources','app'),inputs);
 if (!unpacked) {
   const file = 'Days-with-Miku-Setup-' + version + '-x64.exe';
   const path = join('release', file);
@@ -114,6 +115,6 @@ if (!unpacked) {
   }
   const sums = checks.join('\n') + '\n';
   writeFileSync('release/SHA256SUMS.txt', sums);
-  const source = commit && commit === cleanHead() ? commit : null;
-  writeFileSync('release/build.json', JSON.stringify(receipt(source, sums)));
+  if (!commit || commit !== cleanHead()) throw Error('构建期间源码发生变化，请从干净的提交重新构建。');
+  writeFileSync('release/build.json', JSON.stringify(receipt(commit, sums)));
 }

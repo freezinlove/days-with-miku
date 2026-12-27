@@ -263,6 +263,9 @@ export function releaseUpdates(current, prefs, savePrefs, changed, { cacheDir, g
 
   return {
     get: () => state,
+    cacheDir,
+    canClearCache: () => !busy && !checking && !prefs().pendingUpdate &&
+      !['checking','downloading','ready','installing'].includes(state.phase),
     start() {
       setTimeout(() => void check(false, true), 10_000).unref();
       setInterval(() => void check(false), interval).unref();

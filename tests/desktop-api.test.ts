@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -10,22 +10,42 @@ import { request } from '../src/client.js';
 import { groupSteps } from '../web/ui/task-progress.js';
 import { createStore } from '../web/app/store.js';
 import { updateRunPreview } from '../src/preview.js';
-import { companionTools, contextMessage } from '../src/companion/index.js';
+import { companionTools, contextMessage, loadCharacter, loadCompanionPrompt } from '../src/companion/index.js';
 import { PiFactory } from '../src/harness/index.js';
 import { stepsFromMessages, toolDetail } from '../src/harness/steps.js';
 import type { RunRecord, TaskRecord } from '../src/work/index.js';
 import { ControlledFactory, temporary, until, workClock } from './helpers.js';
 
-test('the active persona reflects the text loaded at startup even when the path is unchanged', async () => {
+for (const [route, file] of [['/persona', 'persona.md'], ['/background', 'background.md']] as const)
+test(`the active text of ${route} reflects what was loaded at startup even when the path is unchanged`, async () => {
   const tmp = temporary(), dir = tmp.dir('state');
-  writeFileSync(resolve(dir, 'persona.md'), '自定义档案', 'utf8');
+  writeFileSync(resolve(dir, file), '自定义档案', 'utf8');
   const app = await startServer(loadConfig(dir), new ControlledFactory());
-  const persona = (text?: string) => request<{active:boolean}>(dir, '/persona', text ? {text} : undefined);
+  const persona = (text?: string) => request<{active:boolean}>(dir, route, text ? {text} : undefined);
   try {
     assert.equal((await persona()).active, true);
     assert.equal((await persona('改过的档案')).active, false);
     assert.equal((await persona()).active, false);
     assert.equal((await persona('自定义档案')).active, true);
+  } finally { await app.close(); tmp.cleanup(); }
+});
+
+test('personaPath shows the configured file read-only and preserves local overrides on edit and reset', async () => {
+  const tmp = temporary(), dir = tmp.dir('state'), path = resolve(tmp.root, 'character.md');
+  const local = resolve(dir, 'persona.md');
+  writeFileSync(local, '之前的档案');
+  writeFileSync(path, '外部档案');
+  writeFileSync(resolve(dir, 'config.json'), JSON.stringify({ personaPath:path }));
+  const app = await startServer(loadConfig(dir), new ControlledFactory());
+  try {
+    assert.deepEqual(await request(dir, '/persona'), { text:'外部档案', custom:false, active:true, externalPath:path });
+    for (const edit of [{ text:'改写' }, { reset:true }])
+      await assert.rejects(request(dir, '/persona', edit), /personaPath/);
+    assert.equal(readFileSync(local, 'utf8'), '之前的档案');
+    assert.equal(readFileSync(path, 'utf8'), '外部档案');
+    writeFileSync(path, '已从外部更新');
+    assert.deepEqual(await request(dir, '/persona'), { text:'已从外部更新', custom:false, active:false, externalPath:path });
+    assert.equal((await request<{custom:boolean}>(dir, '/background', { text:'背景仍可编辑' })).custom, true);
   } finally { await app.close(); tmp.cleanup(); }
 });
 
@@ -202,12 +222,16 @@ test('desktop routes: task steps, message context, notification task ids and the
     const inputRun = app.work.snapshot().runs.find(run => run.input === sent)!;
     assert.deepEqual(inputRun.taskMessages?.[0], { title: '报表', text: '文件名用两位月份', taskId: task.id, file:'月报.csv', step: 0, notes: ['蓝色', ''] });
     const attachment = resolve(tmp.root, 'review.png');
+    const annotationGroups = [{file:'报表.png',count:1}];
+    await assert.rejects(request(config.dataDir,'/messages',{text:'',attachments:[attachment],
+      context:{taskId:task.id,notes:['内容','额外一条'],annotationGroups}}), /批注与附件不匹配/);
     const next = await request<{ runId: string }>(config.dataDir, '/messages', {
-      text: '用户原话：保持不变', attachments: [attachment], context: { taskId: task.id, notes: ['保留留白'] },
+      text: '用户原话：保持不变', attachments: [attachment], context: { taskId: task.id, notes: ['保留留白'], annotationGroups },
     });
     assert.deepEqual(app.work.getRun(inputRun.id).directives, []);
     assert.equal(app.work.getRun(next.runId).status, 'queued');
     assert.equal(app.work.getRun(next.runId).taskMessages?.[0]?.text, '用户原话：保持不变');
+    assert.deepEqual(app.work.snapshot(true).runs.find(r=>r.id===next.runId)?.taskMessages?.[0]?.annotationGroups, annotationGroups);
     factory.finish(app.work.companionId); await app.work.wait(app.work.companionId);
     clock.tick(app.work);
     await until(() => factory.inputs.at(-1)?.text.includes('用户原话：保持不变') === true);
@@ -217,6 +241,8 @@ test('desktop routes: task steps, message context, notification task ids and the
     assert.deepEqual(delivered.attachments, [attachment]);
     assert.match(delivered.input, /保留留白/);
     assert.match(delivered.input, /^用户的原话：\n用户原话：保持不变\n\nMiku 的交代：\n修改报表/);
+    factory.finish(app.work.companionId); await app.work.wait(app.work.companionId);
+    assert.deepEqual(app.work.conversationPage().runs.find(r=>r.id===next.runId)?.taskMessages?.[0]?.annotationGroups, annotationGroups);
     const unrelated = app.work.delegate('另一件事', '检查', tmp.dir('other'));
     assert.equal(app.work.companionInputFor(unrelated.id), undefined);
 
@@ -228,5 +254,26 @@ test('desktop routes: task steps, message context, notification task ids and the
     assert.equal(loadConfig(config.dataDir).personaPath, resolve(config.dataDir, 'persona.md'));
     await request(config.dataDir, '/persona', { reset: true });
     assert.equal(existsSync(resolve(config.dataDir, 'persona.md')), false);
+
+    // The background follows the same contract and stays in place under a custom persona.
+    const background = await request<{ text: string; custom: boolean; active: boolean }>(config.dataDir, '/background');
+    assert.deepEqual([background.text, background.custom, background.active], [readFileSync(config.defaultBackgroundPath, 'utf8'), false, true]);
+    await request(config.dataDir, '/persona', { text: '自定义人格' });
+    assert.equal(loadCompanionPrompt(loadConfig(config.dataDir)).startsWith(background.text.trimEnd() + '\n\n自定义人格\n\n'), true);
+    await request(config.dataDir, '/background', { text: '自定义背景' });
+    assert.equal(loadCharacter(loadConfig(config.dataDir)), '自定义背景\n\n自定义人格');
+    // Emptied, it drops out and leaves the persona alone at the top.
+    assert.equal((await request<{ text: string; custom: boolean }>(config.dataDir, '/background', { text: '' })).text, '');
+    assert.equal(loadCompanionPrompt(loadConfig(config.dataDir)).startsWith('自定义人格\n\n'), true);
+    await assert.rejects(request(config.dataDir, '/persona', { text: '' }), /必须为非空文本/);
+    await request(config.dataDir, '/background', { reset: true });
+    // What she has become is read-only here.
+    assert.deepEqual(await request(config.dataDir, '/self'), { text: '' });
+    mkdirSync(resolve(config.dataDir, 'memory'), { recursive: true });
+    writeFileSync(resolve(config.dataDir, 'memory/self.md'), '现在的我\n');
+    assert.deepEqual(await request(config.dataDir, '/self'), { text: '现在的我' });
+    await assert.rejects(request(config.dataDir, '/self', { text: '改掉' }), /接口不存在/);
+    assert.equal(readFileSync(resolve(config.dataDir, 'memory/self.md'), 'utf8'), '现在的我\n');
+    assert.equal(existsSync(resolve(config.dataDir, 'background.md')), false);
   } finally { await app.close(); tmp.cleanup(); }
 });

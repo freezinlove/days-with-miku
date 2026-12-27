@@ -1,11 +1,16 @@
 // Isolated desktop test. Replace only the community client and CDN, never use a real account.
 import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { session } from 'electron';
+import { checkMusicRequest } from './check-music-request.mjs';
 
 export function installFixture() {
   registerHooks({ resolve(specifier, context, next) {
+    if (specifier === './qq-login.js' && context.parentURL.endsWith('/desktop/music-library.js'))
+      return {url:import.meta.url,shortCircuit:true};
     if (specifier === './netease-api.js' && context.parentURL.endsWith('/desktop/music-netease.js'))
       return { url:import.meta.url, shortCircuit:true };
     return next(specifier, context);
@@ -14,6 +19,7 @@ export function installFixture() {
 
 let polls = 0, libraryStarted = false;
 const verify = Promise.withResolvers();
+const firstLibrary = Promise.withResolvers();
 let blockImport, waitForNext, expireAt, brokenSong, offlineSong;
 let preparingNext = false;
 const trackRequests = [];
@@ -32,6 +38,7 @@ export function neteaseApi() {
           return {body:{data:{profile:{userId:7,nickname:'房间试听'}}}};
         case 'user_playlist':
           libraryStarted = true;
+          await firstLibrary.promise;
           return {body:{code:200, playlist:[{ id:10, name:'喜欢的音乐', trackCount:3, userId:7 },
           { id:11, name:'收藏的长歌单 · 用来检查窄窗口中歌单名称的截断', trackCount:3, userId:8 },
           ...Array.from({length:85}, (_,i) => ({ id:12+i, name:'测试歌单 ' + (i + 1), trackCount:1500, userId:7 }))]}};
@@ -58,6 +65,21 @@ export function neteaseApi() {
   };
 }
 
+// Keep the official web sign-in out of offline runs; exercise the real QQ
+// adapter and both media partitions against deterministic responses.
+export function qqLogin(signal, method) {
+  assert.ok(['qq','wx'].includes(method));
+  let step=0;
+  const image='data:image/svg+xml,'+encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><text x="20" y="62">TEST '+method+'</text></svg>');
+  return {image,async poll() {
+    signal.throwIfAborted();
+    if (step++===0) return 'confirm';
+    if (step===2) return 'authorized';
+    return {uid:'q7',name:'QQ 音乐用户',cookie:{qm_keyst:'fixture-only'}};
+  }};
+}
+
 function tone() {
   const bytes = Buffer.alloc(44 + 8000 * 2 * 12);
   bytes.write('RIFF');
@@ -77,6 +99,7 @@ function tone() {
 }
 
 export async function checkNetease(win, capture) {
+  await checkMusicRequest();
   const page = win.webContents, read = code => page.executeJavaScript(code, true);
   const click = selector => read(`document.querySelector(${JSON.stringify(selector)}).click()`);
   async function until(expression) {
@@ -87,17 +110,64 @@ export async function checkNetease(win, capture) {
     throw Error('超时 ' + expression + ' / ' + await read(`JSON.stringify([document.querySelector('[data-cloud-note]')?.textContent, mikuCheck.music().index, mikuCheck.music().playing, mikuCheck.music().playbackError,window.testAudio?.readyState, window.testAudio?.error?.message])`) + ' / ' + requests);
   }
   const audio = tone(), requests = [];
-  session.fromPartition('miku-netease-media').protocol.handle('https', req => {
+  let holdAudio;
+  session.fromPartition('miku-netease-media').protocol.handle('https', async req => {
     const path = new URL(req.url).pathname;
     requests.push(path);
     if (path === offlineSong) return new Response(null,{status:503});
     if (path === brokenSong) return new Response('invalid',{headers:{'content-type':'audio/wav'}});
     if (path === '/cover') return new Response(null,{status:404});
+    if (holdAudio?.path === path) await holdAudio.promise;
     const range = req.headers.get('range');
     const start = Number(/bytes=(\d+)-/.exec(range)?.[1] ?? 0);
     const headers = { 'content-type':'audio/wav', 'content-length':String(audio.length-start), 'accept-ranges':'bytes' };
     if (range) headers['content-range'] = 'bytes ' + start + '-' + (audio.length-1) + '/' + audio.length;
     return new Response(audio.subarray(start),{ status:range ? 206 : 200, headers });
+  });
+  const qqTransfers = [];
+  // Synthetic silent MPEG-1 Layer III frames. Match the mislabelled
+  // range response from QQ without contacting a real media host.
+  const silent = Buffer.alloc(417 * 620);
+  for (let i = 0; i < silent.length; i += 417) silent.set([0xff,0xfb,0x90,0],i);
+  let authorizations = 0, qqOffline = false;
+  let qqSongs = [5,6,7], qqCatalogRequests = 0, holdCatalog, failCatalog = false, holdDetail, partial = false;
+  session.fromPartition('miku-qq-api').protocol.handle('https',async req=>{
+    const path = new URL(req.url).pathname;
+    if (path.endsWith('fcg_get_profile_homepage.fcg')) return Response.json({code:0,data:{creator:{nick:'测试 QQ'}}});
+    if (path.endsWith('fcg_user_created_diss')) {
+      qqCatalogRequests++;
+      if (holdCatalog) await holdCatalog.promise;
+      if (failCatalog) return new Response(null,{status:503});
+      return Response.json({code:0,data:{disslist:[
+        {dirid:201,song_cnt:1},{tid:10,diss_name:'QQ 自建',song_cnt:qqSongs.length}]}});
+    }
+    if (path.endsWith('fcg_get_profile_order_asset.fcg')) return Response.json({code:0,data:{cdlist:[{dissid:22,dissname:'QQ 收藏',songnum:3}]}});
+    const {method,param}=(await req.json()).req_0;
+    if (method === 'CgiGetVkey' && param.songmid[0] === 'Key6') authorizations++;
+    if (method==='CgiGetDiss' && holdDetail) await holdDetail.promise;
+    if (method==='CgiGetDiss' && partial) return Response.json({code:0,req_0:{code:0,data:{songlist:[]}}});
+    const songs = param.dirid===201 ? [5] : qqSongs;
+    const data = method==='CgiGetDiss' ? {total_song_num:songs.length,dirinfo:{title:'QQ 自建'},songlist:songs.map(i=>({
+      mid:'Key'+i,file:{media_mid:'File'+i},name:'QQ 曲目 '+i,singer:[{name:'QQ 歌手'}],pay:{pay_play:i===5?1:0},
+    }))} : {sip:['http://aqqmusic.tc.qq.com/','https://test.stream.qqmusic.qq.com/'],midurlinfo:[{songmid:param.songmid[0],
+      result:param.songmid[0]==='Key5'?104003:0,purl:param.songmid[0]==='Key5'?'':param.filename[0]}]};
+    return Response.json({code:0,req_0:{code:0,data}});
+  });
+  session.fromPartition('miku-qq-media').protocol.handle('https',req=>{
+    assert.equal(req.headers.get('cookie'),null);
+    assert.match(new URL(req.url).pathname,/^\/M500File[67]\.mp3$/);
+    qqTransfers.push(new URL(req.url).hostname);
+    if (qqOffline) return new Response(null,{status:503});
+    if (qqTransfers.length === 1) return new Response(null,{status:401});
+    if (new URL(req.url).pathname === '/M500File6.mp3') {
+      const start = Number(/^bytes=(\d+)-/.exec(req.headers.get('range'))?.[1] || 0);
+      return new Response(silent.subarray(start),{status:206,headers:{
+        'Content-Type':'application/x-www-form-urlencoded',
+        'Content-Range':'bytes '+start+'-'+(silent.length-1)+'/'+silent.length,
+        'Content-Length':String(silent.length-start),'Accept-Ranges':'bytes',
+      }});
+    }
+    return new Response(audio,{headers:{'content-type':'audio/wav'}});
   });
   page.setAudioMuted(true);
   win.setContentSize(960,540);
@@ -110,7 +180,7 @@ export async function checkNetease(win, capture) {
     };
     const paused = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'paused').get;
     Object.defineProperty(HTMLMediaElement.prototype, 'paused', { configurable:true, get() {
-      if(this.src.includes('/netease/audio/')) {
+      if(this.src.includes('/netease/audio/') || this.src.includes('/qq/audio/')) {
         window.testAudio=this;
         if (!this.observed) {
           this.observed=true;
@@ -187,6 +257,11 @@ export async function checkNetease(win, capture) {
   await wait(150);
   assert.ok(libraryStarted, '成功反馈期间已开始加载歌单');
   await capture('netease-success');
+  await until("!!document.querySelector('.album-placeholder') && document.querySelector('[data-refresh-library]').ariaBusy==='true'");
+  await wait(260);
+  assert.ok(await read("document.querySelector('[data-refresh-library] .i').checkVisibility({visibilityProperty:true})"));
+  await capture('netease-library-loading');
+  firstLibrary.resolve();
   await until("document.querySelectorAll('.cloud-albums label').length===87");
   await click('.cloud-albums input');
   await wait(360);
@@ -333,7 +408,33 @@ export async function checkNetease(win, capture) {
   await until('mikuCheck.music().index===2');
   await crtPoint('playlist',1);
   await until('mikuCheck.music().online && mikuCheck.music().index===1 && mikuCheck.music().playing');
-  await wait(2550);
+  // A stream ticket can arrive long before the first audio bytes.
+  async function slowTrack(index, path, cancel) {
+    const before = requests.length;
+    holdAudio = {path, ...Promise.withResolvers()};
+    try {
+      await crtPoint('track',index);
+      for (let i=0; i<100 && !requests.slice(before).includes(path); i++) await wait(50);
+      assert.ok(requests.slice(before).includes(path), '应已取得地址并请求音频');
+      await wait(600);
+      assert.deepEqual(await read(`(() => {
+        const {pending,playing,progress}=mikuCheck.music();
+        return {pending,playing,progress,spinner:!!document.querySelector('#music.connecting'),
+          action:document.querySelector('#music .pp').getAttribute('aria-label')};
+      })()`), {pending:true,playing:false,progress:0,spinner:true,action:'取消加载'}, '等待音频时不能提前显示播放');
+      if (cancel) await click('[data-m=pp]');
+    } finally {
+      holdAudio.resolve();
+      holdAudio = undefined;
+    }
+  }
+  await slowTrack(2,'/7',false);
+  await until("mikuCheck.music().index===2 && mikuCheck.music().playing && mikuCheck.music().progress>0 && !document.querySelector('#music.connecting')");
+  await slowTrack(1,'/6',true);
+  await wait(400);
+  assert.ok(await read("!mikuCheck.music().pending && !mikuCheck.music().playing && testAudio.paused && !document.querySelector('#music.connecting')"), '取消后迟到的音频不应起播');
+  await crtPoint('track',1);
+  await until('mikuCheck.music().index===1 && mikuCheck.music().playing && testAudio.currentTime>2.5');
   await crtPoint('track',2);
   await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
   await read('mikuCheck.leaveCrt()');
@@ -417,4 +518,147 @@ export async function checkNetease(win, capture) {
   await until("!mikuCheck.music().online && mikuCheck.music().playlists.length===1");
   assert.equal(await read('miku.music.account().then(a=>a.signedIn)'),false);
   console.log('网易云模拟服务通过 · 扫码、歌单、试听跳过、音频信号、刷新与暂停、快速切歌、循环、连播、退出');
+
+  await reauthorize();
+  await click('[data-add-menu]');
+  await click('[data-library=netease]');
+  await until("!!document.querySelector('.cloud-albums input')");
+  await click('.cloud-albums input');
+  await click('[data-add]');
+  await until("mikuCheck.music().playlists.some(p=>p.folder==='netease:10')");
+  const select = async key => {
+    await click('[data-album="'+key+'"] [data-select-album]');
+    await until('mikuCheck.music().folder==='+JSON.stringify(key)+' && mikuCheck.music().playing && testAudio.currentTime>.15');
+  };
+  await select('netease:10');
+  const neteaseSrc=await read('testAudio.src');
+  await click('[data-login=qq]');
+  await until("!!document.querySelector('.music-qr[data-state=waiting] img')?.naturalWidth");
+  assert.ok(await read("document.querySelector('[data-qr-method=qq]').getAttribute('aria-pressed')==='true'"));
+  await click('[data-qr-method=wx]');
+  await until("!!document.querySelector('.music-qr[data-state=waiting] img')?.naturalWidth && document.querySelector('[data-cloud-note]').textContent.includes('微信')");
+  await checkPanel();
+  await wait(200);
+  await capture('qq-qr-wechat');
+  await until("!!document.querySelector('.music-qr[data-state=confirm]')");
+  await until("!!document.querySelector('.cloud-albums input[value=liked]')");
+  assert.equal(await read("document.querySelectorAll('.cloud-albums input').length"),3);
+  await until("document.querySelector('[data-source=qq] [data-account]').textContent==='测试 QQ'");
+  await checkPanel();
+  await click('.cloud-albums input[value="10"]');
+  await read("document.querySelector('.cloud-search input').value='自建'; document.querySelector('.cloud-search input').dispatchEvent(new Event('input'))");
+  holdCatalog = Promise.withResolvers();
+  const beforeRefresh = qqCatalogRequests;
+  await read("document.querySelector('.cloud-search input').focus()");
+  page.sendInputEvent({type:'keyDown',keyCode:'Tab'});
+  page.sendInputEvent({type:'keyUp',keyCode:'Tab'});
+  await until("document.activeElement.matches('[data-refresh-library]')");
+  for (const type of ['keyDown','char','keyUp']) page.sendInputEvent({type,keyCode:'Enter'});
+  await until("document.querySelector('[data-refresh-library]').ariaBusy==='true' && document.querySelector('[data-add]').disabled");
+  await click('[data-refresh-library]');
+  assert.ok(await read("document.querySelector('.cloud-albums input:checked').checkVisibility()"));
+  failCatalog = true;
+  holdCatalog.resolve();
+  await until("!!document.querySelector('[data-cloud-note].bad')");
+  assert.equal(qqCatalogRequests,beforeRefresh+1);
+  failCatalog = false;
+  await click('[data-refresh-library]');
+  await until("!document.querySelector('[data-add]').disabled && !document.querySelector('[data-cloud-note].bad')");
+  assert.ok(await read("document.activeElement.matches('[data-refresh-library]')"));
+  assert.equal(await read("document.querySelector('.cloud-search input').value"),'自建');
+  assert.equal(await read("document.querySelectorAll('.cloud-albums label:not([hidden]) input:checked').length"),1);
+  await click('[data-add]');
+  await until("mikuCheck.music().playlists.some(p=>p.folder==='qq:10')");
+  assert.equal(await read('testAudio.src'),neteaseSrc);
+  await capture('both-music-accounts');
+  await select('qq:10');
+  await until("mikuCheck.music().index===1 && mikuCheck.music().tracks[0].reason==='不可用'");
+  assert.ok(await read("testAudio.src.includes('/qq/audio/') && mikuCheck.music().tracks[1].artist==='QQ 歌手'"));
+  assert.deepEqual(qqTransfers.slice(0,2),['aqqmusic.tc.qq.com','test.stream.qqmusic.qq.com']);
+  assert.equal(authorizations,1);
+  const sought=await read("fetch(testAudio.src,{headers:{Range:'bytes=417-'}}).then(async r=>[r.status,r.headers.get('content-type'),(await r.arrayBuffer()).byteLength])");
+  assert.deepEqual(sought,[206,'audio/mpeg',silent.length-417]);
+  console.log('QQ 音乐通过 · 单次授权、主线路 401 自动切换、误标 MP3 实际起播及非零分段续读');
+  const originalSrc = await read('testAudio.src');
+  holdDetail = Promise.withResolvers();
+  qqSongs = [5,6,7,8];
+  await click('[data-add-menu]'); await click('[data-library=qq]');
+  await until("document.querySelector('.cloud-albums label:has(input[value=\"10\"]) small')?.textContent.includes('4 首')");
+  await click('.music-picker [data-cancel]');
+  assert.equal(await read('mikuCheck.music().tracks.length'),3);
+  const sync = "document.querySelector('[data-album=\"qq:10\"] .album-sync')";
+  await until(sync+".dataset.state==='loading'");
+  partial = true;
+  holdDetail.resolve();
+  await until(sync+".dataset.state==='failed' && "+sync+".checkVisibility()");
+  assert.equal(await read('mikuCheck.music().tracks.length'),3);
+  assert.equal(await read('testAudio.src'),originalSrc);
+  partial = false;
+  await click('[data-album="qq:10"] [data-album-menu]');
+  await click('[data-album="qq:10"] [data-refresh-album]');
+  await until("mikuCheck.music().tracks.length===4 && document.querySelector('[data-album=\"qq:10\"] [data-count]').textContent==='4 首'");
+  await until(sync+'.hidden');
+  qqSongs = [5,6,7,9];
+  await click('[data-refresh-all]');
+  await until("mikuCheck.music().tracks.at(-1).file==='qq-song:Key9' && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
+  assert.equal(await read('testAudio.src'),originalSrc);
+  assert.ok(await read('mikuCheck.music().playing'));
+  qqSongs = [5,6,7];
+  await click('[data-refresh-all]');
+  await until("mikuCheck.music().tracks.length===3 && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
+  await click('#ws [data-nav=close]');
+  await read('mikuCheck.openCrt()');
+  await until("mikuCheck.shot()==='crt' && mikuCheck.scene().camera.arrived");
+  await wait(300);
+  await crtPoint('playlist',-1);
+  await until("mikuCheck.music().folder==='netease:10' && testAudio.src.includes('/netease/audio/')");
+  await crtPoint('playlist',1);
+  await until("mikuCheck.music().folder==='qq:10' && testAudio.src.includes('/qq/audio/') && mikuCheck.music().playing");
+  await crtPoint('track',2);
+  await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
+  await crtPoint('track',1);
+  await until('mikuCheck.music().index===1 && mikuCheck.music().playing');
+  await read('mikuCheck.leaveCrt()');
+  await click('[data-open=settings]');
+  await until("!!document.querySelector('[data-page=playlists]')");
+  await click('[data-page=playlists]');
+  await until("!!document.querySelector('[data-logout=netease]')?.checkVisibility()");
+  const qqSrc=await read('testAudio.src');
+  await click('[data-logout=netease]'); await click('[data-confirm-logout]');
+  await until('mikuCheck.music().playlists.length===2');
+  assert.ok(await read("mikuCheck.music().playing && mikuCheck.music().folder==='qq:10'"));
+  assert.equal(await read('testAudio.src'),qqSrc);
+  await click('[data-m=next]');
+  await until("mikuCheck.music().playing && mikuCheck.music().index===2");
+  await click('[data-add-menu]');await click('[data-share]');
+  await read("document.querySelector('.music-picker input').value='123'; document.querySelector('.music-picker input').dispatchEvent(new Event('input'))");
+  assert.ok(await read("document.querySelector('.music-picker [data-add]').disabled"));
+  await click('[data-id-source=qq]');
+  await click('.music-picker [data-add]');
+  await until("mikuCheck.music().playlists.some(p=>p.folder==='qq:123')");
+  // Both approved endpoints fail. Stop the spinner, don't request another
+  // authorization in a loop, and recover only after an explicit retry.
+  qqOffline = true;
+  const before = qqTransfers.length;
+  await click('[data-album="qq:123"] [data-select-album]');
+  await until("mikuCheck.music().folder==='qq:123' && mikuCheck.music().playbackError==='QQ 音乐连接失败，点击重试'");
+  await wait(480);
+  assert.equal(qqTransfers.length,before+2);
+  assert.ok(await read("!mikuCheck.music().pending && !document.querySelector('#music.connecting')"));
+  qqOffline = false;
+  await click('[data-m=pp]');
+  await until("mikuCheck.music().playing && testAudio.currentTime>.15");
+  await click('[data-add-menu]'); await click('[data-library=qq]');
+  await until("!!document.querySelector('.cloud-albums input[value=liked]')");
+  await click('.cloud-albums input[value=liked]'); await click('.music-picker [data-add]');
+  await until("!!document.querySelector('[data-album=\"qq:liked\"]')");
+  await click('[data-album="qq:liked"] [data-select-album]');
+  await until("mikuCheck.music().tracks.length===1 && mikuCheck.music().playbackError==='这首歌暂不可用，点击重试'");
+  const logs = readFileSync(join(process.env.MIKU_HOME,'server.log'),'utf8').split(/\r?\n/).filter(s=>s.startsWith('[music] '));
+  assert.ok(logs.some(s=>s.endsWith('qq stream network 503')));
+  assert.ok(logs.every(s=>/^\[music\] [\dT:Z.-]+ (qq|netease) (stream|prepare) [a-z]+ (\d{3}|-)$/.test(s)),
+    '播放日志只记录时间、平台、阶段、分类和可用的响应码');
+  await click('[data-logout=qq]');await click('[data-confirm-logout]');
+  await until("!mikuCheck.music().online && mikuCheck.music().playlists.length===1");
+  console.log('QQ 音乐模拟服务通过 · 账号、刷新失败与恢复、权限判断、播放、切歌、同 ID 隔离、另一平台退出、数字 ID');
 }

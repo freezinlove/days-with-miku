@@ -20,7 +20,10 @@ export interface ModelConfig {
 export interface AppConfig {
   dataDir: string;
   personaPath: string;
+  externalPersona: boolean;
   defaultPersonaPath: string;
+  backgroundPath: string;
+  defaultBackgroundPath: string;
   model: ModelConfig;
   maxWorkers: number;
   skills?: { creation_nudge_interval: number; write_approval: boolean };
@@ -37,30 +40,56 @@ export function userDataDir(): string {
 
 export class MissingDataDirectory extends Error {}
 
-export function registerDataDir(directory: string, root = userDataDir()) {
-  const location = resolve(root, 'data-directory');
+function saveRegistration(location:string,value:string) {
   const temporary = location + '.' + randomUUID();
-  writeFileSync(temporary, directory + '\n', { flag: 'wx', mode: 0o600, flush: true });
+  writeFileSync(temporary, value + '\n', { flag: 'wx', mode: 0o600, flush: true });
   renameSync(temporary, location);
+}
+
+export function registerDataDir(directory: string, root = userDataDir(), companion?:string) {
+  if (companion) saveRegistration(resolve(root,'data-identity'),companion);
+  saveRegistration(resolve(root,'data-directory'),directory);
+}
+
+export function registration(directory:string,root=userDataDir()) {
+  const path=resolve(root,'data-directory');
+  if (!existsSync(path) || resolve(readFileSync(path,'utf8').trim())!==resolve(directory)) return;
+  const id=resolve(root,'data-identity');
+  return {id:existsSync(id) ? readFileSync(id,'utf8').trim() : undefined};
+}
+
+export function confirmDataIdentity(directory:string,id:string,root=userDataDir()) {
+  const current=registration(directory,root);
+  if (!current || current.id===id) return;
+  if (current.id!==undefined && current.id!=='initializing') throw new MissingDataDirectory('当前目录与登记的 Miku 身份不一致。');
+  saveRegistration(resolve(root,'data-identity'),id);
 }
 
 export function defaultDataDir(root = userDataDir(), legacy = resolve(installationDir, '.miku')): string {
   root = resolve(root); legacy = resolve(legacy);
   const location = resolve(root, 'data-directory');
+  const identity = resolve(root,'data-identity');
   if (!existsSync(location)) {
+    if (existsSync(identity)) throw new MissingDataDirectory('原数据位置登记缺失，请重新选择已有的私人目录。');
     mkdirSync(root, { recursive: true });
     const entries = readdirSync(root);
     const fresh = entries.length === 0;
     const directory = fresh && existsSync(legacy) && readdirSync(legacy).length > 0 ? legacy
       : process.platform === 'win32' && entries.every(name => name === 'Data') ? resolve(root, 'Data') : root;
     if (directory !== legacy) mkdirSync(directory, { recursive: true });
-    try { writeFileSync(location, directory + '\n', { flag: 'wx', mode: 0o600 }); }
+    try {
+      writeFileSync(location, directory + '\n', { flag: 'wx', mode: 0o600 });
+      if (!existsSync(resolve(directory,'work.sqlite')))
+        writeFileSync(identity,'initializing\n',{flag:'wx',mode:0o600,flush:true});
+    }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
   const directory = readFileSync(location, 'utf8').trim();
   if (!isAbsolute(directory) || !existsSync(directory) || !statSync(directory).isDirectory()) {
     throw new MissingDataDirectory(`已登记的 Miku 数据目录不可用；请检查 ${location}，不会自动创建空白身份。`);
   }
+  if (!existsSync(resolve(directory,'work.sqlite')) && registration(directory,root)?.id!=='initializing')
+    throw new MissingDataDirectory('登记位置缺少原来的聊天数据库，不会自动创建空白身份。');
   return directory;
 }
 
@@ -92,12 +121,15 @@ export function loadConfig(dataDir?: string): AppConfig {
   }
   if (model.reasoning !== undefined && typeof model.reasoning !== 'boolean') throw new Error('model.reasoning 必须为布尔值');
   if (model.input !== undefined && (!Array.isArray(model.input) || !model.input.length || model.input.some((value: unknown) => value !== 'text' && value !== 'image'))) throw new Error('model.input 必须为 text／image 数组');
+  const customBackground = resolve(dataDir, 'background.md'), defaultBackgroundPath = resolve(installationDir, 'personas/miku-background.md');
   return {
     dataDir,
     // A persona edited in the desktop settings lives with the user's data, not in the installation.
+    externalPersona: !!input.personaPath,
     personaPath: input.personaPath ? resolve(installationDir, input.personaPath)
       : existsSync(resolve(dataDir, 'persona.md')) ? resolve(dataDir, 'persona.md') : resolve(installationDir, 'personas/miku.md'),
     defaultPersonaPath: resolve(installationDir, 'personas/miku.md'),
+    backgroundPath: existsSync(customBackground) ? customBackground : defaultBackgroundPath, defaultBackgroundPath,
     model: { provider: '', model: '', ...model },
     maxWorkers, skills: { creation_nudge_interval: interval, write_approval: writeApproval }, auxiliary: { background_review: { enabled: background, provider: typeof review.provider === 'string' ? review.provider.trim() : undefined, model: typeof review.model === 'string' ? review.model.trim() : undefined, max_input_tokens: integer(review.max_input_tokens) } },
   };
@@ -122,7 +154,19 @@ export function rememberModelKeys(dir: string, keys: string[]) {
 }
 
 export function redactError(error: unknown, config: AppConfig, activeKey?: string): string {
-  return modelRedactor(config, activeKey)(error instanceof Error ? error.message : String(error));
+  const text = modelRedactor(config, activeKey)(error instanceof Error ? error.message : String(error));
+  return text.includes('OAuth refresh failed for ') ? redactLoginDetail(text) : text;
+}
+
+// OAuth diagnostics may contain a raw JSON body, form fields or free text.
+export function redactLoginDetail(text: string, credential?: Record<string, unknown>) {
+  for (const field of ['access', 'refresh', 'accountId', 'account_id', 'userId', 'email', 'idToken']) {
+    const secret = credential?.[field];
+    if (typeof secret === 'string' && secret) text = text.replaceAll(secret, '[redacted]');
+  }
+  return text.replace(/((?:access|refresh|(?:access|refresh|id)?[_-]?token|(?:chatgpt[_-]?)?(?:account|user)[_ -]?id|email)["']?\s*[:=]\s*["']?)[^"'\s,}&]+/gi, '$1[redacted]')
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[redacted]')
+    .replace(/(?<![\w.+-])[\w.+-]+@[\w.-]+\.\w+/g, '[redacted]');
 }
 
 // Read credentials once when projecting a whole task history.

@@ -2,6 +2,7 @@
 // expanded, scrolling up brings older turns into view. Her reply is one text shown as several
 // messages (bubbles, cards, stickers); extension dialogs and failures are plain system text.
 import { animate } from './motion.js';
+import { attachmentHtml, attachmentViews, draftAttachments, messageAttachments } from './chat-attachments.js';
 import { deliveryContext } from './chat-results.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { plainLine, segments } from './segments.js';
@@ -9,7 +10,7 @@ import { mountStickerPicker, stickerHtml, stickerTag } from './stickers.js';
 import { icon } from './panel.js';
 
 const failed = { failed: '这一轮没有完成', stopped: '已停止', interrupted: '后台重启，这一轮被中断' };
-const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?(?:length|window)|maximum context|image|vision|multimodal|api[ _-]?key|unauthori[sz]ed|authentication|\b40[13]\b/i;
+const modelFixable = /max_(?:completion_)?tokens|max_output_tokens|context[ _-]?(?:length|window)|maximum context|image|vision|multimodal|api[ _-]?key|unauthori[sz]ed|authentication|登录已失效|\b40[13]\b/i;
 const dots = '<div class="dots"><i></i><i></i><i></i></div>';
 const absolute = /^(?:[a-z]:[\\/]|\/|\\\\)/i;
 const baseName = path => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
@@ -47,10 +48,12 @@ export function userWords(input, message) {
 }
 
 // In the user's own words an absolute path shows as a small chip with its name; the text is unchanged.
-const pathPattern = /[a-z]:[\\/][^\s"<>|*?，。；、]*|\\\\[^\s"<>|*?，。；、]+|(?<=^|\s)\/[^\s/，。；、]+(?:\/[^\s/，。；、]+)+/gi;
-function withPathChips(text) {
+const urlOrPath = /(?<![a-z\d+.-])(?<url>[a-z][a-z\d+.-]*:\/\/[^\s"<>，。；、]*)|\b[a-z]:[\\/][^\s"<>|*?，。；、]*|\\\\[^\s"<>|*?，。；、]+|(?<=^|\s)\/[^\s/，。；、]+(?:\/[^\s/，。；、]+)+/gi;
+export function withPathChips(text) {
   let html = '', last = 0;
-  for (const match of text.matchAll(pathPattern)) {
+  for (const match of text.matchAll(urlOrPath)) {
+    // Leave URLs in the escaped text, including any drive paths in their query.
+    if (match.groups.url) continue;
     const path = match[0].replace(/[.,;:!?)）]+$/, '');
     html += esc(text.slice(last, match.index)) +
       `<span class="path-chip" title="${esc(path)}">${icon('folder')}${esc(baseName(path))}</span>`;
@@ -105,11 +108,12 @@ export function documentMarkdown(text, file) {
   return bareUrls(markdown(text, chipLinks(undefined, folder)));
 }
 
-export function createChat({ store, api, desktop, attention, onOpenTask, onOpenCard, onSent, onLink, onHer, currentAction, onExpand }) {
+export function createChat({ store, api, desktop, attention, onOpenTask, onOpenCard, onOpenAttachments, onSent, onLink, onHer, currentAction, onExpand }) {
   const $ = id => document.getElementById(id);
   const chat = $('chat'), stream = $('stream'), input = $('input'), ctxRow = $('ctx'), comp = $('comp');
   const opener = $('chat-open'), badge = opener.querySelector('.badge'), peek = $('chat-peek'), latest = $('chat-latest');
   const nodes = new Map();
+  const media = attachmentViews(desktop, onOpenAttachments, system);
   let interruptTimer;
   let context = null, pinned = true;
   const sendButton = $('send-btn');
@@ -156,8 +160,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
   }
 
   // ---- transcript ----
-  function herReply(list, key, text, done, run, at, history, documents) {
-    const ctx = run ? deliveryContext(store, run, path => checkOriginal(run, path)) : {};
+  function herReply(list, key, text, done, run, at, history, documents, ctx) {
     const cwd = store.state.sessions.get(store.state.companionId)?.cwd;
     const md = source => bareUrls(markdown(source, chipLinks(ctx.renderFile, cwd, ctx.resolveFile)));
     const { parts: all, pending } = segments(text, done);
@@ -172,7 +175,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     });
     // An inline card can contain any remaining task entries. A document opens its own result panel.
     const entries = done && run && !more ? ctx.entries() : '';
-    const lastCard = parts.findLastIndex(part => part.kind === 'card' && !part.href);
+    const lastCard = parts.findLastIndex(part => part.kind === 'card' && !part.href && !part.result);
     const image = lastCard >= 0 && done && run && !more ? ctx.image() : undefined;
     parts.forEach((part, i) => {
       let html, card, documentPath;
@@ -185,7 +188,15 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
         documents.add(id);
         if (bodies[i].startsWith('data-href=')) documentPath = target;
       }
-      if (part.kind === 'sticker') html = stickerHtml(part.tag);
+      if (part.result) {
+        const id='miku:result/'+part.result;
+        if (!documents || documents.has(id)) return;
+        const attrs=ctx.result(part.result);
+        if (attrs) documents.add(id);
+        html=attrs ? `<button class="card" aria-controls="ws" ${attrs}>${icon('file')}<span>${esc(part.title)}</span>${icon('back')}</button>`
+          : `<span class="bub say">${esc(part.title)}（原成果暂不可用）</span>`;
+      }
+      else if (part.kind === 'sticker') html = stickerHtml(part.tag);
       else if (part.kind === 'bubble') html = `<div class="bub say md">${bodies[i]}</div>`;
       else {
         const own = i === lastCard;
@@ -228,11 +239,19 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
   }
   function items(state, older) {
     const list = [];
-    const user = (key, input, message, recorded, history) => {
-      const words = userWords(input, message);
-      const tag = !words.ref && stickerTag(words.text || '');
-      list.push({ key, me: true, at: seenAt(key, recorded, history), html: `<div class="av you"></div>` + (tag ? stickerHtml(tag) :
-        `<div class="bub">${words.ref ? `<span class="rf">${words.ref}</span>` : ''}${withPathChips(words.text || '（看一下这些批注）')}</div>`) });
+    const user = (key, run, index, recorded, history) => {
+      const message = run.taskMessages?.[index];
+      const words = userWords(index ? run.directives[index - 1] : run.input, message);
+      const files = messageAttachments(run,index);
+      const tag = !files.length && !words.ref && stickerTag(words.text || '');
+      const ref = words.ref ? '<span class="rf">' + words.ref + '</span>' : '';
+      const legacy = message?.notes?.length && !files.some(f => f.notes)
+        ? '<details class="attachment-rest"><summary>查看批注</summary><ol>' + message.notes.map(n => '<li>'+esc(n)+'</li>').join('') + '</ol></details>' : '';
+      const text = files.length && !message && words.text === '看一下这些附件' ? '' : words.text;
+      const body = files.length ? attachmentHtml(files) + (text ? '<div class="attachment-caption">' + withPathChips(text) + '</div>' : '')
+        : withPathChips(text || (legacy ? '' : '（看一下这些批注）'));
+      list.push({ key, me:true, files, at:seenAt(key, recorded, history), html:'<div class="av you"></div>' +
+        (tag ? stickerHtml(tag) : '<div class="bub' + (files.length ? ' with-attachments' : '') + '">' + ref + legacy + body + '</div>') });
     };
     // After a message has gone, text in the box means the user is writing the next one: she waits, and says so.
     const userTyping = waitingForUser() && typing.draft;
@@ -260,8 +279,11 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       const preview = store.preview(run.id);
       const liveRun = store.isLive(run);
       const documents = liveRun ? undefined : new Set();
+      // A tool call may move a card into earlierReplies. All parts of this
+      // turn share the same authorized deliveries and deduplication set.
+      const delivery = deliveryContext(store, run, path => checkOriginal(run, path));
       const outreachLike = run.source === 'review';
-      if (run.source === 'user') user(run.id + '/in', run.input, run.taskMessages?.[0], started, history);
+      if (run.source === 'user') user(run.id + '/in', run, 0, started, history);
       const arrived = liveRun ? (outreachLike ? '' : preview?.text) : run.result;
       // Tool calls can move a live reply into earlierReplies before the phone is ready.
       // Keep one hold for the turn and the same bubble key when that happens.
@@ -273,31 +295,41 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       const after = Math.min(preview?.after ?? run.replyAfter ?? run.directives.length, run.directives.length);
       let pending = false, more = false;
       for (let i = 0; i <= run.directives.length; i++) {
-        if (i) user(`${run.id}/d${i}`, run.directives[i - 1], run.taskMessages?.[i], started, history);
+        if (i) user(`${run.id}/d${i}`, run, i, started, history);
         if (!waiting) run.earlierReplies?.forEach((item, n) => {
-          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, run.trigger ? run : undefined, seenAt(`${run.id}/e${n}`, started, history), history, documents).more || more;
+          if (Math.min(item.after, run.directives.length) === i) more = herReply(list, `${run.id}/e${n}`, item.text, true, run.trigger ? run : undefined, seenAt(`${run.id}/e${n}`, started, history), history, documents, delivery).more || more;
         });
         if (after === i && text && !/^\s*NO_REPLY\s*$/.test(text)) {
           split = list.length;
           const key = run.id + '/e' + (run.earlierReplies?.length ?? 0);
-          const shown = herReply(list, key, text, !liveRun || !!preview?.textDone, run, seenAt(key, Date.parse(run.endedAt) || started, history), history, documents);
+          const shown = herReply(list, key, text, !liveRun || !!preview?.textDone, run, seenAt(key, Date.parse(run.endedAt) || started, history), history, documents, delivery);
           pending = shown.pending; more = shown.more || more;
         }
+      }
+      if (!liveRun && !waiting && !more && run.status==='returned' && run.sharedPictures?.length) {
+        split ??= list.length;
+        const key=run.id+'/pictures';
+        const files=run.sharedPictures;
+        list.push({key,her:true,files,at:seenAt(key,Date.parse(run.endedAt)||started,history),
+          peek:files.length===1?'[图片]':'['+files.length+' 张图片]',
+          html:'<div class="av"></div><div class="bub with-attachments">'+attachmentHtml(files)+'</div>'});
       }
       split ??= list.length;
       pacing ||= more;
       if (waiting || more) revealing = true;
       // While a sent message waits for the user to stop writing, she has not started: no dots yet.
-      if (waiting || more || run.status === 'running' && (!text || pending || preview?.textDone) && !outreachLike) {
-        // Only a live turn can be interrupted. Paced history and queued input also show dots.
-        let interrupt = '';
-        if (run.status === 'running' && !run.trigger && !run.stopRequested && !waiting && !more) {
-          const shell = preview?.tool === 'bash' || preview?.tool === 'powershell';
-          const remaining = shell ? 0 : Date.parse(run.startedAt) + 10000 - Date.now();
-          if (remaining > 0) interruptTimer = setTimeout(() => render(store.state), remaining);
-          else interrupt = `<button class="ib interrupt" data-interrupt="${esc(run.id)}" aria-label="停止当前回复" title="停止当前回复">${icon('stop')}</button>`;
+      // The live run owns the stop control, independently of bubble timing.
+      let interrupt = '';
+      if (run.status === 'running' && !run.trigger && !outreachLike) {
+        const remaining = preview?.tool || preview?.outputName || run.stopRequested ? 0 : Date.parse(run.startedAt) + 3000 - Date.now();
+        if (remaining > 0) interruptTimer = setTimeout(() => render(store.state), remaining);
+        else {
+          const label = run.stopRequested ? '正在停止' : '停止当前回复';
+          interrupt = `<button class="ib interrupt" data-interrupt="${esc(run.id)}" aria-label="${label}" title="${label}"${run.stopRequested ? ' disabled' : ''}>${icon('stop')}</button>`;
         }
-        list.push({ key: run.id + '/typing', her: true, html: `<div class="av"></div><div class="bub writing">${dots}${interrupt}</div>` });
+      }
+      if (interrupt || waiting || more || run.status === 'running' && (!text || pending || preview?.textDone) && !outreachLike) {
+        list.push({ key: run.id + '/typing', her: true, stoppable:!!interrupt, html: `<div class="av"></div><div class="bub writing">${dots}</div>${interrupt}` });
         // Model retries and waits are system facts, shown in plain text.
         if (preview?.activity) list.push({ key: run.id + '/activity', sys: true, html: esc(preview.activity) });
       }
@@ -332,7 +364,8 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     segments.sort((a, b) => a.at - b.at);
     // One "she is writing" mark at most, at the bottom.
     const ordered = segments.flatMap(segment => segment.items);
-    const lastTyping = ordered.findLastIndex(item => item.her && item.key.endsWith('/typing'));
+    const activeTyping = ordered.findLastIndex(item => item.stoppable);
+    const lastTyping = activeTyping >= 0 ? activeTyping : ordered.findLastIndex(item => item.her && item.key.endsWith('/typing'));
     ordered.forEach((item, i) => {
       if (!item.her || !item.key.endsWith('/typing') || i === lastTyping) list.push(item);
     });
@@ -408,7 +441,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     const list = items(state, older);
     if (pageError) list.unshift({key:'history-error',sys:true,html:'<button data-retry-history>未能加载更早的消息，点击重试</button>'});
     const keep = new Set(list.map(item => item.key));
-    for (const [key, el] of nodes) if (!keep.has(key)) { el.remove(); nodes.delete(key); }
+    for (const [key, el] of nodes) if (!keep.has(key)) { media.clear(el); el.remove(); nodes.delete(key); }
     let previous = null;
     list.forEach((item, i) => {
       let el = nodes.get(item.key);
@@ -422,7 +455,9 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       const cls = item.time ? 'ts' : item.sys ? 'sys' : item.me ? 'm me' + (list[i + 1]?.me ? '' : ' tail') : 'm her' + (list[i + 1]?.her ? '' : ' tail');
       if (el.className !== cls) el.className = cls;
       if (el.dataset.html !== html) {
+        media.clear(el);
         el.innerHTML = html; el.dataset.html = html;
+        if (item.files?.length) media.bind(el,item.files);
         if (item.documentPath && desktop.preview?.document) {
           const button = el.querySelector('.card');
           button.disabled = true;
@@ -552,6 +587,8 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     if (link) { event.preventDefault(); return onLink(link.dataset.href, opener); }
   }
   stream.addEventListener('click', async event => {
+    const attachment = event.target.closest('[data-attachment]');
+    if (attachment) return media.show(attachment);
     if (event.target.closest('[data-retry-history]')) return loadOlder();
     const interrupt = event.target.closest('[data-interrupt]');
     if (interrupt) {
@@ -645,12 +682,19 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
 
   // ---- composer ----
   const maxAttachments = 10;
-  let attachments = [];
+  let attachments = [], pasting = 0;
+  ctxRow.addEventListener('wheel', event => {
+    const strip = event.target.closest('.attachment-strip');
+    if (!strip || event.ctrlKey || event.deltaX || !event.deltaY || strip.scrollWidth <= strip.clientWidth) return;
+    event.preventDefault();
+    strip.scrollLeft += event.deltaY;
+  }, {passive:false});
   const hint = () => context?.annotations?.length ? '再补一句（可以不写）' : '和 Miku 说点什么';
   function renderContext() {
     ctxRow.hidden = !context && !attachments.length && !unsent.length;
     if (!input.disabled) input.placeholder = hint();
-    if (ctxRow.hidden) return;
+    media.clear(ctxRow);
+    if (ctxRow.hidden) { ctxRow.replaceChildren(); return; }
     let label = '', mark = 'list';
     if (context?.taskId && (context.file || context.step !== undefined || !context.annotations?.length)) {
       const task = store.task(context.taskId);
@@ -661,19 +705,21 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
       label = (label ? label + ' · ' : '') + `引用 <b>${esc(context.quote.slice(0, 22))}${context.quote.length > 22 ? '…' : ''}</b>`
         + (context.note ? ' · ' + esc(context.note.slice(0, 30)) + (context.note.length > 30 ? '…' : '') : '');
     }
-    if (attachments.length && !context) mark = 'file';
-    const attachmentRow = attachments.length ? '<div class="annotation-item"><span>附件 <b>' +
-      esc(attachments.map(f => baseName(f.path)).join('、')) +
-      '</b></span><button class="ib x" data-clear-files aria-label="移除附件">'+icon('x')+'</button></div>' : '';
     const groups = context?.annotations || [];
-    const rows = groups.map((draft,i) => `<div class="annotation-item"><span><b>${esc(draft.file)}</b> · ${draft.notes.length} 条批注</span><button class="ib x" data-remove="${i}" aria-label="移除 ${esc(draft.file)} 的批注">${icon('x')}</button></div>`).join('');
+    const files = draftAttachments(attachments,groups);
     const ordinary = label ? `<div class="annotation-item"><span class="tx">${label}</span><button class="ib x" data-clear aria-label="移除引用">${icon('x')}</button></div>` : '';
     const saved = unsent.map(({value,ctx,files,sticker},i) => {
       const name = value || ctx?.quote || ctx?.file || ctx?.annotations?.[0]?.file || (files.length ? baseName(files[0].path) : '任务引用');
       return `<div class="annotation-item"><button class="tx" data-restore-draft="${i}">${sticker ? '重发表情 '+stickerHtml(stickerTag(value)) : '取回草稿 · '+esc(name)}</button>
         <button class="ib x" data-dismiss-draft="${i}" aria-label="丢弃这条草稿">${icon('x')}</button></div>`;
     }).join('');
-    ctxRow.innerHTML = icon(mark) + '<div class="annotation-list">'+saved+rows+ordinary+attachmentRow+'</div>';
+    const strip = ctxRow.querySelector('.attachment-strip');
+    const left = strip?.scrollLeft || 0;
+    const added = files.length > (strip?.childElementCount || 0);
+    ctxRow.innerHTML = (label ? icon(mark) : '') + '<div class="annotation-list">'+saved+ordinary+attachmentHtml(files,true)+'</div>';
+    media.bind(ctxRow, files);
+    const next = ctxRow.querySelector('.attachment-strip');
+    if (next) next.scrollLeft = added ? next.scrollWidth : left;
     ctxRow.onclick = event => {
       const button = event.target.closest('button');
       if (!button) return;
@@ -688,13 +734,17 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
         unsent.splice(+button.dataset.dismissDraft,1);
         renderContext(); return;
       }
-      if (button.hasAttribute('data-remove')) {
-        // Removing them here removes the marks on the result too.
-        const group = groups[Number(button.dataset.remove)];
-        group.draft.consume(group.notes);
-        return removeAnnotation(group.draft);
+      if (button.hasAttribute('data-attachment')) return media.show(button);
+      if (button.hasAttribute('data-remove-attachment')) {
+        const i = Number(button.dataset.removeAttachment);
+        const group = groups[i - attachments.length];
+        if (group) {
+          group.draft.consume(group.notes);
+          removeAnnotation(group.draft);
+        } else { attachments.splice(i,1); renderContext(); }
+        input.focus({preventScroll:true});
+        return;
       }
-      if (button.hasAttribute('data-clear-files')) { attachments = []; renderContext(); return; }
       if (context) setContext(groups.length ? {taskId:context.taskId,annotations:groups} : null);
     };
   }
@@ -732,25 +782,31 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
   });
   sendButton.onclick = () => send();
 
-  // A folder goes with the message as its path, part of the user's own words; a file is an attachment.
-  function insertPath(path) {
-    const start = input.selectionStart ?? input.value.length, end = input.selectionEnd ?? start;
-    const before = input.value.slice(0, start), text = (before && !/\s$/.test(before) ? ' ' : '') + path + ' ';
-    input.value = before + text + input.value.slice(end);
-    input.selectionStart = input.selectionEnd = start + text.length;
-    syncComposerLayout(); input.focus(); syncDraft();
-  }
   function addPaths(items) {
     let skipped = 0;
+    const key = path => path.replaceAll('\\','/').replace(/\/+$/,'').toLowerCase();
     for (const item of items) {
-      if (item.directory) insertPath(item.path);
-      else if (attachments.some(file => file.path === item.path)) continue;
-      else if (attachments.length < maxAttachments) attachments.push({ path: item.path });
+      if (attachments.some(file => key(file.path) === key(item.path))) continue;
+      if (attachments.length < maxAttachments) attachments.push({ path: item.path, directory:!!item.directory });
       else skipped++;
     }
     renderContext();
     if (skipped) system(`一次最多 ${maxAttachments} 个附件，多出的 ${skipped} 个没有加上。`);
   }
+  input.addEventListener('paste', async event => {
+    const images = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith('image/'));
+    if (!images.length || input.disabled) return;
+    event.preventDefault();
+    pasting++;
+    try {
+      for (const image of images) {
+        if (attachments.length >= maxAttachments) { system('一次最多 10 个附件。'); break; }
+        const path = await desktop.files.paste(new Uint8Array(await image.arrayBuffer()));
+        addPaths([{path}]);
+      }
+    } catch { system('粘贴图片失败，请重新粘贴或选择文件。'); }
+    finally { pasting--; }
+  });
   const menu = $('attach-menu'), picker = $('sticker-pick');
   const place = (pop, anchor) => pop.addEventListener('beforetoggle', event => {
     if (event.newState !== 'open') return;
@@ -766,7 +822,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     if (!kind) return;
     menu.hidePopover();
     try {
-      if (kind === 'folder') { const folder = await desktop.files.pickFolder(); if (folder) insertPath(folder); }
+      if (kind === 'folder') { const path = await desktop.files.pickFolder(); if (path) { addPaths([{path,directory:true}]); input.focus(); } }
       else addPaths((await desktop.files.pick()).map(path => ({ path })));
     } catch (error) { system(error.message); }
   };
@@ -812,6 +868,7 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
   }
   function send(sticker) {
     if (input.disabled) return;
+    if (pasting && !sticker) return system('图片还在添加，请稍后再发送。');
     const item = sticker ? { value: sticker, sticker: true, ctx: null, files: [] } : takeDraft();
     if (!item.value.trim() && !item.ctx?.quote && !item.ctx?.annotations?.length && !item.files.length) return;
     // Capture before waiting for screenshots, prior receipts or the phone reaction.
@@ -840,11 +897,14 @@ export function createChat({ store, api, desktop, attention, onOpenTask, onOpenC
     const notes = groups.flatMap(({file,notes},i) => notes.map(n => file +
       (groups.length > 1 ? '（截图 '+shots[i].split(/[\\/]/).pop()+'）' : '') +
       (n.sel ? ' [' + n.sel + ']' : '') + '：' + (n.text || '见截图')));
-    const body = { text: text || '看一下这些附件', attachments:[...files.map(file => file.path),...shots] };
+    const folders = files.filter(file=>file.directory).map(file=>file.path);
+    const body = { text: text || '看一下这些附件', attachments:[...files.filter(file=>!file.directory).map(file => file.path),...shots] };
+    if (folders.length) body.folders=folders;
     if (roomAction) body.roomAction = roomAction;
     if (!body.attachments.length) delete body.attachments;
     if (ctx?.taskId) {
       body.context = { taskId: ctx.taskId, file: ctx.file || (groups.length === 1 ? groups[0].file : undefined), step: ctx.step, notes };
+      if (groups.length) body.context.annotationGroups = groups.map(({file,notes}) => ({file, count:notes.length}));
       body.text = text;
     }
     if (input.disabled) throw new Error('当前无法发送，请先在设置里选好模型。');

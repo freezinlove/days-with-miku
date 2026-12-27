@@ -1,9 +1,12 @@
 import { VERSION, type DefaultPackageManager, type InlineExtension, type ProjectTrustContext, type ProjectTrustStore, type DefaultProjectTrust, type LoadExtensionsResult, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
 import type { McpCheck } from '../protocol.js';
+import { prepareWebCache } from '../cache.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { withWebNetwork } from './web-tools.js';
+import type { ShareTarget } from './web-images.js';
 
 export const webAccessName = 'web-access';
 export const webAccessId = `builtin:${webAccessName}`;
@@ -39,10 +42,14 @@ export function needsLegacyWeb(config: {
       !Object.hasOwn(config.customFetchProviders ?? {}, id));
 }
 
-export const webAccessExtension: InlineExtension = {
+// The opt-in network checker compares both factories without exposing a
+// route override to the model.
+export const originalWebPlugin = async () => (await import('pi-web-access/dist/index.js')).default;
+
+export const webAccessExtension = {
   name: webAccessName, builtin: true,
   // The package reads PI_CODING_AGENT_DIR on import. Wait until Pi enables the factory.
-  factory: async pi => {
+  factory: async (pi, target?:ShareTarget) => {
     // Keep Pi's self-hosted search preference. Concurrent sessions must never replace a user file.
     const directory = process.env.PI_CODING_AGENT_DIR;
     if (directory && !process.env.SEARXNG_BASE_URL) {
@@ -59,10 +66,20 @@ export const webAccessExtension: InlineExtension = {
       try { legacy = needsLegacyWeb(JSON.parse(readFileSync(join(directory, 'web-search.json'), 'utf8'))); }
       catch { /* Missing or malformed settings are handled by the extension. */ }
     }
-    const { default: factory } = legacy ? await import('pi-web-access-legacy/dist/index.js') : await import('pi-web-access/dist/index.js');
-    await factory(pi);
+    if (!directory) throw new Error('未初始化联网扩展目录。');
+    prepareWebCache();
+    const guard=()=>{ prepareWebCache(); };
+    pi.on('session_start',guard);
+    pi.on('session_tree',guard);
+    pi.on('session_shutdown',guard);
+    const factory = legacy ? (await import('pi-web-access-legacy/dist/index.js')).default : await originalWebPlugin();
+    await factory(withWebNetwork(pi,directory,undefined,target,legacy || process.platform!=='win32',prepareWebCache));
   },
-};
+} satisfies InlineExtension;
+
+export function webExtension(target?:ShareTarget): InlineExtension {
+  return target ? {...webAccessExtension,factory:pi=>webAccessExtension.factory(pi,target)} : webAccessExtension;
+}
 
 // Pi's CLI bootstrap and file preprocessing are not public SDK exports.
 // Keep this version-bound compatibility seam here; never fork those implementations.

@@ -1,10 +1,11 @@
+import { imageViewport } from './gallery.js';
 import { icon } from './panel.js';
 import { showPdf } from './pdf.js';
 import { escapeHtml as esc, markdown } from './markdown.js';
 
 export const fileName = path => path.split(/[\\/]/).pop();
 const groups = {
-  page: ['html','htm'], image: ['png','jpg','jpeg','gif','webp','svg','avif'],
+  page: ['html','htm'], image: ['png','jpg','jpeg','gif','webp','svg','avif','bmp'],
   video: ['mp4','webm','mov','ogv'], audio: ['mp3','ogg','wav','m4a','flac','opus','aac'],
   code: ['js','mjs','cjs','jsx','ts','tsx','css','scss','py','sh','ps1','rs','go','java','c','cpp','h','cs','json','yaml','yml','toml','sql','vue','svelte'],
   table: ['csv','tsv'], document: ['md','markdown','txt'], pdf: ['pdf'],
@@ -20,7 +21,7 @@ export async function mountPlayer(holder,kind) {
   return holder.querySelector(kind);
 }
 
-export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,previousHeight,scrollTop = 0, pagePosition,onMissing,onPreview,renderMarkdown = markdown}) {
+export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,previousHeight,scrollTop = 0, pagePosition,onMissing,onPreview,onImageChange,renderMarkdown = markdown}) {
   let closed = false, url, detach, media, reading, refreshError, hasText = false;
   const kind = fileKind(file), isText = ['table','document','code'].includes(kind);
   // Keep the list or previous tab's space until this preview can size itself.
@@ -45,7 +46,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
     if (closed) return;
     stopPreview();
     holder.className = 'wb';
-    const missing = message.startsWith('原位置找不到');
+    const missing = /^(?:原位置找不到|文件不存在)/.test(message);
     onMissing(missing);
     holder.innerHTML = '<div class="file-state"><b>' + (missing ? '找不到此文件' : esc(message)) +
       '</b><span>' + esc(file) + '</span><button data-retry-file>重试</button></div>';
@@ -58,20 +59,7 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
       holder.className = kind === 'page' ? 'canvas' : 'image-result';
       let canvas = holder, resize;
       if (kind === 'image') {
-        holder.innerHTML = '<div class="image-scroll"><div class="canvas"></div></div>';
-        const actions = holder.parentElement.querySelector('.file-actions');
-        actions.querySelector('[data-file-open]').insertAdjacentHTML('beforebegin','<button class="ib image-zoom" aria-label="放大图片">'+icon('search')+'</button>');
-        const viewport = holder.querySelector('.image-scroll'), zoom = actions.querySelector('.image-zoom');
-        canvas = viewport.firstElementChild;
-        const fit = () => {
-          canvas.style.width = viewport.clientWidth + 'px'; canvas.style.height = viewport.clientHeight + 'px';
-        };
-        fit(); resize = new ResizeObserver(fit); resize.observe(viewport);
-        zoom.onclick = () => {
-          const enlarge = canvas.style.zoom !== '2';
-          viewport.classList.toggle('zoomed',enlarge);
-          canvas.style.zoom = enlarge ? '2' : '1'; zoom.setAttribute('aria-label',enlarge ? '适应面板' : '放大图片');
-        };
+        ({canvas,resize}=imageViewport(holder,task));
       }
       canvas.innerHTML = kind === 'page' ? '<iframe class="page-frame" title="网页成果" sandbox="allow-scripts allow-same-origin"></iframe>' : '<img class="page-img" alt="图片成果">';
       const surface = canvas.firstElementChild;
@@ -176,7 +164,11 @@ export function showResult(holder,{task,runId,file,desktop,annotate,onPlayback,p
   async function reload() {
     if (closed || !url) return;
     if (kind === 'page') holder.querySelector('iframe')?.setAttribute('src',url);
-    else if (kind === 'image') { const img = holder.querySelector('img'); if (img) img.src = url + '?v=' + Date.now(); }
+    else if (kind === 'image') {
+      const img = holder.querySelector('img');
+      if (img) img.src = url + '?v=' + Date.now();
+      onImageChange?.();
+    }
     else if (isText) await showText();
   }
   const stopWatching = desktop.preview.onChanged?.(host => { if (url && new URL(url).hostname === host) void reload(); });

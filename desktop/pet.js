@@ -74,15 +74,20 @@ function watchInput(accept, failed) {
   return {stop};
 }
 
-export function desktopPet(room, prefs, save, openRoom, reportVisible) {
+export function desktopPet(room, prefs, save, openRoom, reportVisible, refreshTray) {
   const isolated=servePet();
   let config=prefsForPet(prefs()), pet, timer, watcher, drag, shown=false;
-  let locked=powerMonitor.getSystemIdleState(60)==='locked', asleep=false, paused=false, hidden=false;
+  // Keep layout in logical pixels. Windows can round native bounds outwards on every readback.
+  let petBounds;
+  let locked=powerMonitor.getSystemIdleState(60)==='locked', asleep=false, paused=false;
+  // A native hide lasts until the room returns. A user hide lasts until
+  // explicitly restored, re-enabled or this desktop process exits.
+  let hiddenBy;
   let badge='0', preview='', unavailable=false;
   let menu, starting=false, retries=0, startupTimer, surface;
   const recoveryDelays=[1000,3000,10000];
   function allowed() {
-    return config.enabled && !paused && !locked && !asleep && !hidden &&
+    return config.enabled && !paused && !locked && !asleep && !hiddenBy &&
       !room.isDestroyed() && (!room.isVisible() || room.isMinimized() || roomUnfocused(room));
   }
   function visible(value) {
@@ -98,12 +103,13 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
   function close(fade = false) {
     clearTimeout(timer);
     clearTimeout(startupTimer);
-    menu?.closePopup(pet);
+    const w=pet, popup=menu;
+    // Native popup callbacks can arrive after a replacement window opens.
+    pet=menu=undefined;
+    if (popup && w && !w.isDestroyed()) popup.closePopup(w);
     watcher?.stop();
     watcher=drag=undefined;
-    if (!config.enabled || !config.preview || paused || hidden) preview='';
-    const w=pet;
-    pet=undefined;
+    if (!config.enabled || !config.preview || paused || hiddenBy) preview='';
     const animate=fade && shown;
     visible(false);
     if (!w || w.isDestroyed()) return;
@@ -128,34 +134,41 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
     return {bounds:{x,y,width,height},art};
   }
   function displayLayout(art) {
+    drag=undefined;
     const {x,y}=screen.getCursorScreenPoint(), bounds=pet.getBounds();
     pet.setIgnoreMouseEvents(true,{forward:true});
     pet.webContents.send('pet:display',{x:x-bounds.x,y:y-bounds.y,art});
   }
+  function applyBounds(bounds) {
+    petBounds=bounds;
+    pet.setBounds(bounds);
+  }
   function resize(saved) {
     const {bounds,art}=position(saved);
-    pet.setBounds(bounds);
+    applyBounds(bounds);
     if (shown) displayLayout(art);
     return bounds;
   }
-  function sendLetter() {
-    if (shown) pet.webContents.send('pet:letter',{badge,text:preview});
+  function sendLetter(immediate=false) {
+    if (shown) pet.webContents.send('pet:letter',{badge,text:preview,immediate});
   }
   function letter(label,text) {
     if (typeof label!=='string' || !/^(?:[0-9]{1,2}|99\+)$/.test(label) || typeof text!=='string') return;
     badge=label;
     // Cache only the current shared preview. Its owner clears it after six seconds.
-    preview=config.enabled && config.preview && surface!=='private' && badge!=='0' ? text.slice(0,512) : '';
+    preview=config.enabled && !hiddenBy && config.preview && surface!=='private' && badge!=='0' ? text.slice(0,512) : '';
     sendLetter();
   }
+  function status() { return {...config,hidden:hiddenBy==='user',unavailable}; }
   function sendSettings() {
     if (!room.isDestroyed() && !room.webContents.isCrashed())
-      room.webContents.send('pet:settings',{...config,unavailable});
+      room.webContents.send('pet:settings',status());
   }
   function create() {
     if (!allowed() || pet) { if (!pet) visible(false); return; }
+    petBounds=position(prefs().petPosition).bounds;
     const window=pet=new BrowserWindow({
-      ...position(prefs().petPosition).bounds, frame:false, transparent:true, show:false, hasShadow:false,
+      ...petBounds, frame:false, transparent:true, show:false, hasShadow:false,
       resizable:false, focusable:false, skipTaskbar:true, fullscreenable:false,
       webPreferences:{session:isolated, sandbox:true, contextIsolation:true, nodeIntegration:false,
         preload:join(root,'desktop','pet-preload.cjs')},
@@ -175,7 +188,7 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
         timer=setTimeout(create,recoveryDelays[retries++]);
     }
     startupTimer=setTimeout(fail,5000);
-    const hide=()=>{ if (window===pet) { hidden=true;sync(); } };
+    const hide=()=>{ if (window===pet) { hiddenBy='window';sync(); } };
     window.on('hide',hide);
     window.on('minimize',hide);
     page.setWindowOpenHandler(()=>({action:'deny'}));
@@ -189,7 +202,8 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
           event.senderFrame?.url!==petURL) return;
       clearTimeout(startupTimer);
       if (unavailable) { unavailable=false; sendSettings(); }
-      displayLayout(position(window.getBounds()).art);
+      applyBounds(petBounds);
+      displayLayout(position(petBounds).art);
       window.showInactive();
       visible(true);
       sendLetter();
@@ -221,18 +235,20 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
       }
     } else close(!locked && !asleep && !paused && !room.isDestroyed());
   }
-  function configure(next) {
+  function configure(next,resetPosition=false) {
     const previous=config;
     config=prefsForPet(next);
     if (previous.enabled===config.enabled && previous.input===config.input && previous.preview===config.preview) {
-      if (pet && previous.scale!==config.scale) resize(pet.getBounds());
+      if (pet && (resetPosition || previous.scale!==config.scale)) resize(next.petPosition);
       sendSettings();
       return;
     }
     unavailable=false;
+    if (previous.enabled!==config.enabled) hiddenBy=undefined;
     close();
     sendSettings();
     sync();
+    if (previous.enabled!==config.enabled) refreshTray?.();
   }
   function update(values) {
     try { save(values); } catch { console.warn('无法保存 fufu 偏好'); }
@@ -245,16 +261,33 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
       dialog.showErrorBox('未能保存设置','本次联动已停止。下次启动时，请再次检查键鼠联动开关。');
     }
   }
-  function restore() { hidden=false; sync(); }
+  function setHidden(value) {
+    if (!config.enabled || value===(hiddenBy==='user')) return;
+    hiddenBy=value ? 'user' : undefined;
+    sync();
+    sendSettings();
+    refreshTray?.();
+  }
+  function restore() {
+    if (hiddenBy==='window') hiddenBy=undefined;
+    sync();
+  }
   for (const name of ['hide','minimize','blur']) room.on(name,sync);
   for (const name of ['restore','show','focus']) room.on(name,restore);
   room.once('closed',()=>close());
+  room.webContents.on('render-process-gone',()=>{
+    // The room owns the preview timer. Keep the unread badge if that timer disappears.
+    preview='';
+    sendLetter(true);
+  });
   powerMonitor.on('lock-screen',()=>{ locked=true; sync(); });
   powerMonitor.on('unlock-screen',()=>{ locked=false; sync(); });
   powerMonitor.on('suspend',()=>{ asleep=true; sync(); });
   powerMonitor.on('resume',()=>{ asleep=false; sync(); });
-  for (const event of ['display-removed','display-metrics-changed']) screen.on(event,()=>{
-    if (pet) resize(pet.getBounds());
+  // Only a drag or reset changes the saved position. Derive every other layout from it,
+  // so a temporary display change or edge clamp never becomes the new home.
+  for (const event of ['display-added','display-removed','display-metrics-changed']) screen.on(event,()=>{
+    if (pet) resize(prefs().petPosition);
   });
   function listen(name,fn) {
     ipcMain.on(name,(event,value)=>{
@@ -267,18 +300,19 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
   });
   listen('pet:open',()=>openRoom(true));
   listen('pet:drag',phase=>{
-    if (phase==='start') drag={bounds:pet.getBounds(),cursor:screen.getCursorScreenPoint()};
+    if (phase==='start') drag={bounds:petBounds,cursor:screen.getCursorScreenPoint()};
     if (!drag) return;
     if (phase==='move') {
       const {bounds,cursor}=drag, point=screen.getCursorScreenPoint();
       const x=bounds.x+point.x-cursor.x, y=bounds.y+point.y-cursor.y;
-      if (Math.hypot(x-bounds.x,y-bounds.y)>4) drag.moved=true;
-      pet.setPosition(x,y);
+      if (!drag.moved && Math.hypot(x-bounds.x,y-bounds.y)<=4) return;
+      drag.moved=true;
+      applyBounds({...bounds,x,y});
     }
     if (phase==='end') {
       const moved=drag.moved;
       drag=undefined;
-      if (moved) update({petPosition:resize(pet.getBounds())});
+      if (moved) update({petPosition:resize(petBounds)});
     }
   });
   listen('pet:menu',()=>{
@@ -288,27 +322,26 @@ export function desktopPet(room, prefs, save, openRoom, reportVisible) {
       {label:'打开 Days with Miku',click:()=>openRoom(false)},
       {label:'调整大小',submenu:[...new Set([...scales,config.scale])].sort((a,b)=>a-b).map(scale=>({
         label:scale+'%',type:'radio',checked:scale===config.scale,click:()=>{
-          if (pet && scale!==config.scale) update({petScale:scale,petPosition:position(pet.getBounds(),scale).bounds});
+          if (scale!==config.scale) update({petScale:scale});
         },
       }))},
       {label:'暂停键鼠联动',enabled:config.input,click:disableInput},
-      {label:'这次先隐藏',click:()=>{hidden=true;sync();}},
+      {label:'这次先隐藏',click:()=>setHidden(true)},
     ]);
     // Windows needs a foreground owner to dismiss a native menu on outside click.
-    const dismiss=()=>popup.closePopup(owner);
+    const dismiss=()=>{ if (menu===popup) popup.closePopup(owner); };
     owner.setFocusable(true);
     owner.focus();
     owner.once('blur',dismiss);
     popup.popup({window:owner,callback:()=>{
       owner.off('blur',dismiss);
+      if (menu!==popup) return;
       menu=undefined;
       if (owner.isDestroyed()) return;
       owner.setFocusable(false);
-      if (owner===pet && shown) displayLayout(position(owner.getBounds()).art);
+      if (owner===pet && shown) displayLayout(position(petBounds).art);
     }});
   });
-  return {configure,letter,disableInput, state:()=>shown ? 'pet' : starting ? 'starting' : 'away',
-    status:()=>({...config,unavailable}), pause(value) {paused=value;sync();},
-    reset() {update({petPosition:null}); if (pet) resize();},
-    hide() {hidden=true;sync();} };
+  return {configure,letter,setHidden,status, state:()=>shown ? 'pet' : starting ? 'starting' : 'away',
+    pause(value) {paused=value;sync();} };
 }

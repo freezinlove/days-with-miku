@@ -67,7 +67,7 @@ async function run() {
     const {name,input,history}=queue.shift();
     const cwd = join(dir,name);
     mkdirSync(cwd,{recursive:true});
-    const session = await factory.open({id:name,cwd,rolePrompt:companionRole,appendPrompt:loadCompanionPrompt('personas/miku.md'),
+    const session = await factory.open({id:name,cwd,rolePrompt:companionRole,appendPrompt:loadCompanionPrompt(loadConfig(dir)),
       projectContext:false,model:{provider:'deepseek',id:model},speakingFirst:!name.startsWith('ordinary-') && name!=='intro-followup',
       onEvent(){}});
     try {

@@ -1,5 +1,5 @@
-import type { HarnessEvent, Interaction, ModelSelection, SessionRole, TurnEvidence } from '../harness/index.js';
-import type { ActivityState } from '../protocol.js';
+import type { HarnessEvent, SharedPicture, Interaction, ModelSelection, SessionRole, TurnEvidence } from '../harness/index.js';
+import type { ActivityState, AnnotationGroup } from '../protocol.js';
 export type { RunPreview } from '../preview.js';
 
 export interface SessionRecord {
@@ -35,6 +35,7 @@ export interface TaskMessage {
   file?: string;
   step?: number;
   notes?: string[];
+  annotationGroups?: AnnotationGroup[];
   attachments?: string[];
 }
 
@@ -63,6 +64,12 @@ export interface RunRecord {
   directives: string[];
   /** Companion steering attachments, indexed alongside directives. */
   directiveAttachments?: (string[] | null)[];
+  /** Directory references are plain paths, never file inputs to Pi. Index 0 is the original message. */
+  folderRefs?: (string[] | null)[];
+  /** Original Pi prompt paths, captured once when the first relocation changes them. */
+  sentFolderRefs?: (string[] | null)[];
+  /** User inputs acknowledged by the main Pi session, including steers. */
+  receivedInputs?: number;
   /** Number of leading directives included in the initial user prompt, before any steering. */
   mergedDirectives?: number;
   /** Earlier visible answers within a single Pi run, ordered among user interruptions. */
@@ -79,6 +86,7 @@ export interface RunRecord {
   files?: string[];
   changedFiles?: boolean;
   writtenFiles?: string[];
+  sharedPictures?: SharedPicture[];
 }
 
 export interface TaskRecord {

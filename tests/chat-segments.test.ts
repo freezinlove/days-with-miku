@@ -1,12 +1,72 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { plainLine, segments } from '../web/ui/segments.js';
-import { documentMarkdown } from '../web/ui/chat.js';
+import { documentMarkdown, withPathChips } from '../web/ui/chat.js';
+import { attachmentHtml, messageAttachments } from '../web/ui/chat-attachments.js';
 import { deliveryContext } from '../web/ui/chat-results.js';
 import { markdown } from '../web/ui/markdown.js';
 import { stickerHtml, stickerTag, stickers, stickerText } from '../web/ui/stickers.js';
 import { companionRole } from '../src/companion/index.js';
 import { updateRunPreview } from '../src/preview.js';
+
+test('user URLs stay literal even beside Chinese text or with a drive path in the query', () => {
+  for (const text of [
+    'https://github.com/freezinlove/days-with-miku多少颗星了',
+    '看看http://example.org，和 HTTPS://example.org/a.md',
+    'https://example.org/open?path=C:/notes/today.md',
+    '[文档](https://example.org/guide.md) 和 ftp://example.org/files',
+    'abc:/not-a-drive',
+  ]) assert.equal(withPathChips(text), text);
+  assert.equal(withPathChips('https://example.org/?a=1&b=2 <b>'), 'https://example.org/?a=1&amp;b=2 &lt;b&gt;');
+});
+
+test('real folder chips survive alongside a URL in the same user bubble', () => {
+  const html = withPathChips('https://example.org，放到D:\\资料 和 X:/work，另见 \\\\server\\share /tmp/notes');
+  assert.ok(html.startsWith('https://example.org，放到'));
+  assert.deepEqual([...html.matchAll(/class="path-chip" title="([^"]+)"/g)].map(m => m[1]),
+    ['D:\\资料', 'X:/work', '\\\\server\\share', '/tmp/notes']);
+});
+
+test('a mixed message retains all original paths, collapses long groups and escapes file labels', () => {
+  const files = ['a.jpg','b.jpg','c.png','d.webp','e.avif','A&B.pdf','<script>.txt','final.docx'];
+  const items = messageAttachments({attachments:files});
+  const html = attachmentHtml(items);
+  assert.equal(html.match(/class="attachment photo"/g)?.length,4);
+  assert.match(html,/data-attachment="3" aria-label="预览 d.webp"/);
+  assert.match(html,/class="attachment-extra" data-attachment="4"[^>]*>\+1<\/button>/);
+  assert.match(html,/class="attachment-extra" data-attachment="3"[^>]*>\+2<\/button>/);
+  assert.ok(html.includes('A&amp;B.pdf') && html.includes('&lt;script&gt;.txt') && !html.includes('<script>'));
+  assert.match(html,/其余 1 个文件/);
+  assert.ok(html.includes('data-attachment="7"'));
+  assert.equal(attachmentHtml(items,true).match(/data-remove-attachment=/g)?.length,files.length);
+});
+
+test('overflow opens the first hidden photo, skipping interleaved files and annotations', () => {
+  const files = ['a.jpg','note.txt','b.jpg','c.jpg','d.jpg','report.pdf','e.jpg','f.jpg'];
+  const items = files.map(file=>({file}));
+  assert.ok(!attachmentHtml(items.slice(0,6)).includes('attachment-extra'));
+  items.splice(4,0,{file:'marked.png',notes:['note']} as typeof items[number]);
+  const html=attachmentHtml(items);
+  assert.match(html,/class="attachment-extra" data-attachment="7"[^>]*>\+2<\/button>/);
+  assert.match(html,/class="attachment-extra" data-attachment="5"[^>]*>\+3<\/button>/);
+  assert.ok(!attachmentHtml(items,true).includes('attachment-extra'));
+});
+
+test('initial, steered and historical annotations only use the screenshots for that message', () => {
+  const a = 'miku-annotation-1.png', b = 'miku-annotation-2.png';
+  const notes = ['首页.html（截图 '+a+'）：首条', '首页.html（截图 '+a+'）：次条', '图.jpg（截图 '+b+'）：改颜色'];
+  const message = {notes, attachments:['photo.png',a,b]};
+  const run = {attachments:['old.txt'], directiveAttachments:[null,message.attachments], taskMessages:[null,null,
+    {...message,annotationGroups:[{file:'首页.html',count:2},{file:'图.jpg',count:1}]}]};
+  assert.deepEqual(messageAttachments(run), [{file:'old.txt'}]);
+  assert.deepEqual(messageAttachments(run,1), []);
+  const expected = [{file:'photo.png'}, {file:a,label:'首页.html',notes:['首条','次条']},{file:b,label:'图.jpg',notes:['改颜色']}];
+  assert.deepEqual(messageAttachments(run,2), expected);
+  assert.deepEqual(messageAttachments({taskMessages:[message]}), expected);
+  assert.deepEqual(messageAttachments({taskMessages:[{file:'原图.jpg',notes:['原图.jpg：保留'],attachments:[a]}]}),
+    [{file:a,label:'原图.jpg',notes:['保留']}]);
+  assert.equal(attachmentHtml(expected).match(/class="attachment photo"/g)?.length,1);
+});
 
 test('her reply splits into bubbles, cards and stickers', () => {
   const text = '好了\n换成导航那个蓝了\n\n[表情:11]\n\n::: 暗色模式方案\n- 颜色抽成变量\n\n- 跟随系统\n:::\n\n开关你定一下';
@@ -149,4 +209,68 @@ test('a known sticker inside a paragraph shows as its own sticker in place', () 
 test('numbered card lists survive blank lines and retain their starting number', () => {
   assert.equal(markdown('1. 入口\n\n2. 调用\n\n3. 返回'), '<ol><li>入口</li><li>调用</li><li>返回</li></ol>');
   assert.match(markdown('5. 接续\n\n6. 验收\n\n正文'), /^<ol start="5"><li>接续<\/li><li>验收<\/li><\/ol>\s*<p>正文<\/p>$/);
+});
+
+test('display math survives streaming, table pipes, literal prices, code, links and escaping',()=>{
+  const start='前言\n\n$$\nx +\n\n';
+  assert.deepEqual(segments(start,false),{pending:true,parts:[{kind:'bubble',text:'前言'}]});
+  const parts=segments(start+'y\n$$',true).parts;
+  assert.equal(parts.length,2);
+  assert.match(markdown(parts[1]!.text),/class="math-block"/);
+  const raw='\\[\nI_z=\\int_A y^2\\,dA\n\\]\n\n---\n\n行内 \\(x^2\\) 和 $a*b$，合计 $100 或 $20.50。\n\n|式|值|\n|---|---|\n|$|M|$|3|';
+  const html=markdown(raw);
+  assert.equal(html.match(/<miku-math/g)?.length,4);
+  assert.ok(html.includes('<hr>') && html.includes('$100 或 $20.50') && html.includes('<td><miku-math>$|M|$'));
+  assert.ok(!markdown('`$x$`\n\n```\n$$x$$\n```\n\n[site](https://example.org/$x$)').includes('<miku-math'));
+  assert.ok(!markdown('$x<img src=a>$').includes('<img'));
+  assert.ok(!markdown('行内 $未闭合').includes('<miku-math'));
+});
+
+test('prices and unfinished math leave subsequent formulas and delivery cards readable',()=>{
+  for (const price of ['$100，再算','$20.50再算','$1,000 for ']) {
+    const html=markdown(price+'$x+1$，以及 $2x$。');
+    assert.ok(html.includes(price+'<miku-math>$x+1$</miku-math>'));
+    assert.equal(html.match(/<miku-math/g)?.length,2);
+  }
+  for (const open of ['$$','\\[']) {
+    const next=open==='$$'?'$$y$$':'\\[y\\]';
+    const bad=open+'x\n\n';
+    assert.deepEqual(segments(bad+next,true).parts.map(p=>p.text),[open+'x',next]);
+    assert.ok(markdown(bad+next).includes('class="math-block">'+next+'</miku-math>'));
+    for (const done of [true,false]) {
+      const result=segments(bad+'[讲解](miku:result/1)\n\n'+next+'\n\n',done);
+      assert.deepEqual(result.parts.map(p=>p.kind),['bubble','card','bubble']);
+      assert.deepEqual(result.parts[1],{kind:'card',title:'讲解',result:1,text:''});
+    }
+  }
+  assert.equal(segments('前言\n\n\`$$\`\n\n结尾',true).parts.length,3);
+});
+
+test('only a standalone result card can use its own notification and exact historical delivery',()=>{
+  const item=segments('[讲解](miku:result/2)',true).parts[0]!;
+  assert.deepEqual(item,{kind:'card',title:'讲解',result:2,text:''});
+  assert.equal(segments('`[例子](miku:result/2)`',true).parts[0]!.kind,'bubble');
+  const report={id:'old',sessionId:'w',status:'returned',result:'original text'};
+  const store={task:(id:string)=>id==='b'?{id,sessionId:'w',parentSessionId:'main',runId:'new'}:undefined,
+    state:{companionId:'main',runs:new Map([['old',report]]),sessions:new Map([['w',{role:'worker'}]])}};
+  const notice={sessionId:'main',source:'notification',status:'returned',taskIds:['a','b'],reportedRuns:{b:'old'}};
+  const ctx=deliveryContext(store,notice);
+  assert.equal(ctx.result(2),'data-task="b" data-run="old"');
+  assert.equal(ctx.entries(),'');
+  assert.equal(ctx.result(1),undefined);
+  assert.equal(deliveryContext(store,{...notice,source:'user'}).result(2),undefined);
+  assert.equal(deliveryContext(store,{...notice,sessionId:'elsewhere'}).result(2),undefined);
+  report.status='failed';
+  assert.equal(ctx.result(2),undefined);
+  store.state.runs.clear();
+  assert.equal(deliveryContext(store,notice).result(2),undefined);
+});
+
+test('folder tiles stay outside the photo gallery and preserve annotation positions',()=>{
+  const files=messageAttachments({folderRefs:[['X:/My Desk/example.png']],attachments:['X:/a.png','X:/shot.png'],
+    taskMessages:[{annotationGroups:[{file:'notes.md',count:1}],notes:['note']}]});
+  const html=attachmentHtml(files);
+  assert.ok(html.includes('title="X:/My Desk/example.png"') && html.includes('文件夹'));
+  assert.equal(html.match(/class="attachment photo"/g)?.length,1);
+  assert.ok(html.includes('notes.md'));
 });
