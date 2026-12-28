@@ -134,3 +134,16 @@ test('arcade handles missing scores and labels real and estimated floors separat
   assert.deepEqual(d.hit(346, 62), { action: 'next' });
   assert.equal(d.hit(70, 101), undefined);
 });
+
+test('exit choices replace the menu hit regions and distinguish settlement from saving', () => {
+  const d = display();
+  d.menu({games:[{name:'回声突围', saved:true, you:[], her:[]}]}, 'games', 0, 0, false, null, undefined);
+  assert.ok(d.labels.includes('继续游戏') && d.labels.includes('可续玩'));
+  d.exitMenu({choice:'save',failed:false}, {score:120,floor:2}, null);
+  assert.ok(d.labels.includes('直接结算') && d.labels.includes('暂时退出'));
+  assert.deepEqual(d.hit(105,130), {action:'settle'});
+  assert.deepEqual(d.hit(247,150), {action:'save'});
+  assert.deepEqual(d.hit(261,212), {action:'cancel'});
+  assert.equal(d.hit(192,136),undefined);
+  assert.equal(d.hit(70,101),undefined);
+});

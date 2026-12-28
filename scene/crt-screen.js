@@ -20,7 +20,7 @@ export function gamePoint(x, y) {
   return { x: x / gameScale, y: (y - gameTop) / gameScale };
 }
 
-export function createCrtScreen(stage, { onScore, volume, output } = {}) {
+export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) {
   const canvas = document.createElement('canvas');
   canvas.width = W * scale;
   canvas.height = H * scale;
@@ -62,7 +62,8 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
         g.fillRect(0, 0, W, H);
         g.imageSmoothingEnabled = true;
         g.drawImage(gameCanvas, 0, gameTop, W, gameHeight);
-        if (play && hover?.action === 'quit') display.exitHint();
+        if (play?.exit) display.exitMenu(play.exit, play.game.snapshot(false), hover);
+        else if (play && hover?.action === 'quit') display.exitHint(play.game.canExit());
       } else display.menu(state, tab, scroll, picked, ranking, hover, bins);
     } else if (state.focus) {
       g.fillStyle = '#0b1416';
@@ -90,8 +91,50 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
     clearTimeout(resultTimer);
     result = false;
   }
+  function resumeLoop() {
+    play.last = undefined;
+    if (paused) return;
+    if (play.exit) draw();
+    else play.frame = requestAnimationFrame(frameLoop);
+  }
+  // Stop the CRT clock itself so cancel also restores READY, paused and
+  // upgrade-selection states without a gameplay tick or a resume bonus.
+  function requestExit() {
+    if (!play?.game.canExit()) return false;
+    if (!play.exit) {
+      cancelAnimationFrame(play.frame);
+      releaseKeys();
+      hover = undefined;
+      play.exit = { choice: 'save', failed: false };
+      draw();
+    }
+    return true;
+  }
+  function decide(action) {
+    if (!play?.exit) return;
+    if (action === 'cancel') {
+      play.exit = null;
+      hover = undefined;
+      releaseKeys();
+      resumeLoop();
+    } else if (action === 'save') {
+      if (!saves?.write(play.id, play.game.checkpoint())) {
+        play.exit.failed = true;
+        draw();
+        return;
+      }
+      end(false);
+    } else if (action === 'settle' && play.game.settleNow()) {
+      play.exit = null;
+      end(true);
+    }
+  }
+  function quit() {
+    if (play?.exit) decide('cancel');
+    else if (!requestExit()) end(false);
+  }
   function frameLoop(now) {
-    if (!play || paused) return;
+    if (!play || paused || play.exit) return;
     // The room already paces presentations at 60 Hz. Keep taps queued until
     // there is a new frame to show, including key-down/up between two draws.
     const frame = stage.renderer.info.render.frame;
@@ -148,6 +191,7 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
     const x = found.uv.x * W,
       y = (1 - found.uv.y) * H;
     if (state.mode !== 'list') return { glass: true };
+    if (play?.exit) return display.hit(x, y) ?? { glass: true };
     if (play) {
       if (y < gameTop) return { action: 'quit' };
       const p = gamePoint(x, y);
@@ -210,8 +254,7 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
       if (state.mode === 'list' && previous.mode !== 'list' && savedGame) {
         play = savedGame;
         savedGame = null;
-        play.last = undefined;
-        if (!paused) play.frame = requestAnimationFrame(frameLoop);
+        resumeLoop();
       }
       if (songChanged || previous.mode !== state.mode) revealCurrent();
       if (!play) draw();
@@ -249,14 +292,19 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
         return;
       hover = target;
       if (target?.game !== undefined) choose(target.game);
-      if (state.mode === 'list' && !play && !result) draw();
+      if (play?.exit && (target?.action === 'save' || target?.action === 'settle')) {
+        play.exit.choice = target.action;
+        play.exit.failed = false;
+      }
+      if (state.mode === 'list' && (play?.exit || (!play && !result))) draw();
     },
     scroll(delta) {
       scrollTo(scroll + delta);
     },
     scrollTo,
     control(action) {
-      if (action === 'quit') return end(false);
+      if (play?.exit) return decide(action);
+      if (action === 'quit') return quit();
       if (action === 'rank') ranking = !ranking;
       else if (action === 'prev' || action === 'next') choose(picked + (action === 'prev' ? -1 : 1));
       hover = undefined;
@@ -289,10 +337,12 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
         volume, output,
         onScore: (score, floor) => onScore?.(def.id, score, floor),
       });
-      play = { game, snake: def.id === 'leek-loop', input: { down: new Set(), pressed: new Set() } };
-      if (!paused) play.frame = requestAnimationFrame(frameLoop);
+      const saved = saves?.read(def.id);
+      if (saved && !game.restoreCheckpoint(saved)) saves.invalid(def.id);
+      play = { id: def.id, game, snake: def.id === 'leek-loop', input: { down: new Set(), pressed: new Set() } };
+      resumeLoop();
     },
-    // Keep the round only when the timer interrupts it. Normal exits still quit.
+    // A focus or chat interruption parks the live instance without overwriting a manual save.
     parkGame() {
       if (!play) return;
       cancelAnimationFrame(play.frame);
@@ -301,7 +351,10 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
       play = null;
     },
     playing: () => !!play,
-    gameState: () => play?.game.snapshot(),
+    gameState() {
+      const state = play?.game.snapshot();
+      return play?.exit ? { ...state, mode: 'exit', previous: state.mode, ...play.exit } : state;
+    },
     pause(value) {
       paused = value;
       if (!play) {
@@ -310,16 +363,28 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
       }
       cancelAnimationFrame(play.frame);
       releaseKeys();
-      if (!paused) play.frame = requestAnimationFrame(frameLoop);
+      if (!paused) resumeLoop();
     },
     key(code, down) {
       if (!play) return;
+      if (code === 'Escape') { if (down) quit(); return; }
+      if (play.exit) {
+        if (!down) return;
+        if (['Enter', 'NumpadEnter', 'Space'].includes(code)) return decide(play.exit.choice);
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Tab'].includes(code)) return;
+        if (code === 'ArrowLeft' || code === 'ArrowUp') play.exit.choice = 'settle';
+        else if (code === 'Tab') play.exit.choice = play.exit.choice === 'save' ? 'settle' : 'save';
+        else play.exit.choice = 'save';
+        play.exit.failed = false;
+        hover = undefined;
+        draw();
+        return;
+      }
       if (down && !play.input.down.has(code)) play.input.pressed.add(code);
       down ? play.input.down.add(code) : play.input.down.delete(code);
     },
-    quit() {
-      end(false);
-    },
+    requestExit,
+    quit,
     dispose() {
       disposed = true;
       savedGame?.game.dispose();

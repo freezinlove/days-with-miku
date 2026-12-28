@@ -276,9 +276,10 @@ async function start() {
     return image;
   });
   const boardRows = () => games.map((def, i) => ({ id: def.id, name: def.name, portrait: portraits[i],
+    get saved() { return saves.has(def.id); },
     ...(board.games.find(item => item.id === def.id) ?? { you: [], her: [] }) }));
   function receiveBoard(next) { if (next?.games) board = next; crt?.update({ games: boardRows() }); }
-  const { submit, refresh: refreshBoard } = arcadeSync({
+  const { submit, refresh: refreshBoard, saves } = arcadeSync({
     api, companionId: store.state.companionId, receive: receiveBoard, warn: message => chat.system(message),
   });
   const submitScore = (game, score, floor) => submit({ game, score, floor });
@@ -300,7 +301,9 @@ async function start() {
     chat.openLatest();
   });
   desktop.onRoomVisibility(({mode}) => { if (mode==='visible') chat.readVisible(); });
-  $('back-scene').onclick = leaveCrt;
+  $('back-scene').onclick = () => {
+    if (!crt?.requestExit()) leaveCrt();
+  };
   // The CRT shows its list once the camera has arrived; leaving switches it back at once.
   let crtMode = 'now';
   function syncShot() {
@@ -333,7 +336,7 @@ async function start() {
     else if (target.game !== undefined) crt.play(games[target.game]);
   }
   $('stage').addEventListener('wheel', event => { if (shot === 'crt') crt.scroll(Math.sign(event.deltaY)); });
-  // A game on the CRT takes the keyboard while it runs; Escape ends it without a score.
+  // The game and its exit prompt own the keyboard until we reach the CRT menu.
   // Windows may deliver the matching keyup to a different window.
   window.addEventListener('blur', () => crt?.releaseKeys());
   const typingTarget = event => event.target.closest?.('input, textarea, select, [contenteditable]');
@@ -351,8 +354,7 @@ async function start() {
       return;
     }
     event.preventDefault(); event.stopImmediatePropagation();
-    if (event.code === 'Escape') crt.quit();
-    else crt.key(event.code, true);
+    if (!event.repeat) crt.key(event.code, true);
   }, true);
 
   // ---- interface sounds: buttons click, switches flip; panels, the CRT and messages sound above ----
@@ -606,7 +608,7 @@ async function start() {
           room.setResolution(prefs.resolution ?? 'auto');
           const data = await metadata;
           if (data) pack = await createVoicePack(room, sounds.voiceOutput, sounds.duckVoice, data).catch(voiceError);
-          crt = createCrtScreen(room, { output: sounds.output, onScore: submitScore, volume: () => music.volume() });
+          crt = createCrtScreen(room, { output: sounds.output, onScore: submitScore, saves, volume: () => music.volume() });
           crt.update({ ...music.state(), focus, games: boardRows() });
         },
         // During catch-up the director is already stepping through the past.

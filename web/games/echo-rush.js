@@ -985,7 +985,28 @@ globalThis.mikuArcade.define('echo-rush', '回声突围', '方向键移动 · 1�
       choices:s.choices.map(choiceInfo),
       ...(detail && {tones:s.tones,enemies:s.enemies.map(({x,y,kind,hp})=>({x,y,kind,hp})),loot:s.loot,noise:s.noise})};
   }
-  return {mount,render,snapshot,active,begin,pause,resume,update,input,held,
+  function restore({mode,game:s}){
+    const point=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
+    const rankOK=id=>Number.isInteger(s.perks?.[id])&&s.perks[id]>=0&&s.perks[id]<=(cards[id][2]??s.level);
+    if(!['run','pick'].includes(mode)||!Number.isSafeInteger(s.floor)||s.floor<1||!Number.isInteger(s.wave)||!waves[s.wave-1]||
+      ![s.x,s.y,s.hp,s.t,s.acc,s.level,s.freeze,s.energy,s.xp].every(Number.isFinite)||s.hp<=0||s.acc<0||s.acc>.1||
+      ![s.enemies,s.tones,s.noise,s.loot,s.fx].every(a=>Array.isArray(a)&&a.every(point))||
+      !s.enemies.every(e=>Number.isInteger(e.kind)&&e.kind>=0&&e.kind<=5&&Number.isFinite(e.hp))||
+      !s.tones.every(n=>Array.isArray(n.hit))||!Object.keys(cards).every(rankOK)||
+      !Array.isArray(s.choices)||s.choices.length!==(mode==='pick'?3:0)||!s.choices.every(id=>Object.hasOwn(cards,id)))return false;
+    // JSON duplicates the boss. Combat and the wave clock must share the
+    // same enemy. A defeated boss can already be absent from enemies.
+    if(s.boss?.hp>0){
+      const boss=s.enemies.find(e=>e.id===s.boss.id&&e.kind===5);
+      if(!boss)return false;
+      s.boss=boss;
+    }
+    resetInputs();game=s;scene=mode==='pick'?'pick':'paused';unlock=0;
+    return true;
+  }
+  return {mount,render,snapshot,active,begin,pause,resume,update,input,held,restore,
+    checkpoint:()=>({mode:scene==='pick'?'pick':'run',game}),
+    finishNow(){resetInputs();scene='finish'},
     settle:()=>finish(true,'本局结算'),
     mode:()=>scene,score:()=>game?.score??0,resetClock:()=>{last=performance.now()}};
 });

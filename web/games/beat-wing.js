@@ -726,6 +726,17 @@ globalThis.mikuArcade.define('beat-wing', '音浪飞行', '空格、↑ 或 W �
     return {...state,player:{x:birdX,y:s.y,vy:s.vy},gates:s.gates,shield:s.shield,boost:s.boost,passed:s.passed,notes:s.notes,
       flightTime:s.flightTime,speed:s.speed,level:levelFor(s.flightTime)+1,notice:s.notice?s.news:''};
   }
-  return {mount,render,snapshot,active,begin,pause,resume,update,input,
+  function restore({mode,game:s}){
+    const point=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
+    if(!['ready','running'].includes(mode)||![s.y,s.vy,s.flightTime,s.elapsed,s.baseSpeed,s.clock,s.distance].every(Number.isFinite)||
+      s.elapsed<0||s.elapsed>=step||s.flightTime<0||!Array.isArray(s.gaps)||
+      ![s.trail,s.spark].every(a=>Array.isArray(a)&&a.every(point))||
+      !Array.isArray(s.gates)||!s.gates.length||!s.gates.every(g=>g&&[g.x,g.center,g.half].every(Number.isFinite)&&
+        (!g.power||[g.power.offset,g.power.y].every(Number.isFinite))))return false;
+    game=s;frozen=mode;scene='paused';return true;
+  }
+  return {mount,render,snapshot,active,begin,pause,resume,update,input,restore,
+    checkpoint:()=>({mode:scene==='paused'?frozen:scene,game}),
+    finishNow(){scene='finish'},
     mode:()=>scene,score:()=>game?.score??0,resetClock:()=>{last=performance.now()}};
 });

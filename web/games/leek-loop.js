@@ -687,6 +687,19 @@ globalThis.mikuArcade.define('leek-loop', '葱葱蛇', '方向键 / WASD 转向'
     return {...state,level:level(),remaining:clockText(Math.ceil(s.remaining-1e-7)),leeks:s.leeks,power:s.power,notice:s.noteTime?s.notice:'',
       player:s.body[0],body:s.body,dir:s.dir,leek:s.leek,cherry:s.cherry,phones:s.phones,grid:'20x10 cells'};
   }
-  return {mount,render,snapshot,active,begin,pause,resume,update,input,
+  function restore({mode,game:s}){
+    const cellOK=p=>p&&Number.isInteger(p.x)&&p.x>=0&&p.x<cols&&Number.isInteger(p.y)&&p.y>=0&&p.y<rows;
+    const dirOK=d=>Number.isInteger(d)&&d>=0&&d<dirs.length;
+    if(!['ready','running'].includes(mode)||!Array.isArray(s.body)||!s.body.length||s.body.length>cols*rows||
+      !s.body.every(cellOK)||!cellOK(s.leek)||![s.oldTail,s.cherry,s.phones].every(p=>p==null||cellOK(p))||
+      !dirOK(s.dir)||!dirOK(s.look??s.dir)||!Array.isArray(s.queue)||s.queue.length>2||!s.queue.every(dirOK)||
+      !Number.isInteger(s.leeks)||s.leeks<0||![s.elapsed,s.remaining,s.ready,s.clock,s.power].every(Number.isFinite)||
+      s.elapsed<0||s.elapsed>stepMs[0]/1000||s.remaining<=0||s.remaining>roundSeconds||
+      !Array.isArray(s.particles)||!s.particles.every(p=>p&&Number.isFinite(p.life)))return false;
+    game=s;frozen=mode;scene='paused';return true;
+  }
+  return {mount,render,snapshot,active,begin,pause,resume,update,input,restore,
+    checkpoint:()=>({mode:scene==='paused'?frozen:scene,game}),
+    finishNow(){scene='finish'},
     mode:()=>scene,score:()=>game?.score??0,resetClock:()=>{last=performance.now()}};
 });
