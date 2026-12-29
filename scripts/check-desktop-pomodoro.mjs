@@ -47,9 +47,12 @@ export async function checkPomodoroFlow(window, shot = async () => {}, realInput
   await a.until(panelOpen);
   await a.read("document.querySelector('.focus-panel details').open=true");
   await a.click('[name=longEnabled]');
+  // Native mouse events are queued. Observe both transitions before editing
+  // or checking the field, even on a busy renderer.
+  await a.until("!document.querySelector('[name=longEvery]').disabled");
   await type('longEvery','0');
   await a.click('[name=longEnabled]');
-  assert.ok(await a.read("document.querySelector('[name=longEvery]').disabled"));
+  await a.until("document.querySelector('[name=longEvery]').disabled");
   assert.equal(await a.read("document.querySelector('[name=longEvery]').value"),'4');
   await a.read(`(() => {
     const original=CanvasRenderingContext2D.prototype.fillText;

@@ -1,0 +1,276 @@
+import { readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { openMusicCache, saveFile, validAccount, validPlaylist } from './music-cache.js';
+
+// Only this layer owns the local account, metadata commits and import lifetime.
+// Each source handles its own login flow, identifiers and access decisions.
+export async function cloudLibrary({directory, safeStorage, changed, accountChanged = () => {}, now = Date.now}, provider) {
+  const {source, title} = provider;
+  const expired = title + '登录已过期，请重新扫码。';
+  const authPath = join(directory, source + '-session.bin');
+  const prefix = source + ':';
+  let account, cache, challenge, profileOwner, loginSerial = 0, limitedUntil = 0;
+  const refreshing = new Map(), refreshFailures = new Map();
+  try {
+    const saved = JSON.parse((await safeStorage.decryptStringAsync(await readFile(authPath))).result);
+    if (validAccount(source, saved?.uid)) {
+      cache = await openMusicCache(directory, saved.uid, source);
+      account = saved;
+    }
+  } catch { /* first use or unavailable OS key */ }
+
+  // Serialize file commits only. Do not queue network calls behind other requests.
+  let writing = Promise.resolve();
+  function commit(write) {
+    const result = writing.then(write);
+    writing = result.catch(() => {});
+    return result;
+  }
+  function publish(switched) {
+    refreshing.clear();
+    refreshFailures.clear();
+    limitedUntil = 0;
+    profileOwner = undefined;
+    accountChanged(accountInfo(), switched);
+    changed();
+  }
+  async function setAccount(next, valid) {
+    const bytes = await safeStorage.encryptStringAsync(JSON.stringify(next));
+    return commit(async () => {
+      if (!valid()) return false;
+      const switched = account?.uid !== next.uid;
+      const library = switched ? await openMusicCache(directory, next.uid, source) : cache;
+      if (!valid()) return false;
+      try {
+        await saveFile(authPath, bytes, () => { if (!valid()) throw Error(expired); });
+      } catch (error) {
+        if (!valid()) return false;
+        throw error;
+      }
+      account = next;
+      cache = library;
+      publish(switched);
+      return true;
+    });
+  }
+  function status() {
+    return { name:account?.name ?? '', signedIn:!!account?.cookie, expired:!!account && !account.cookie };
+  }
+  // QR approval may precede the display name. Enrich the saved session in
+  // place: replacing the account would invalidate pending streams and imports.
+  function accountInfo() {
+    const owner = account;
+    if (owner?.cookie && provider.profileName && profileOwner !== owner) {
+      profileOwner = owner;
+      void provider.profileName(owner).then(name => {
+        if (account !== owner) return;
+        if (!name) { profileOwner = undefined; return; }
+        if (name === owner.name) return;
+        return commit(async () => {
+          if (account !== owner) return;
+          const bytes = await safeStorage.encryptStringAsync(JSON.stringify({...owner,name}));
+          await saveFile(authPath,bytes);
+          owner.name = name;
+          accountChanged(status(),false);
+        });
+      }).catch(() => {
+        // A failed profile lookup shouldn't invalidate a working login.
+        if (profileOwner === owner) profileOwner = undefined;
+      });
+    }
+    return status();
+  }
+  function cancel(serial) {
+    if (!challenge || challenge.serial !== serial) return;
+    challenge.controller.abort();
+    challenge = undefined;
+  }
+  async function startLogin(options) {
+    cancel(challenge?.serial);
+    const active = challenge = {serial:++loginSerial, controller:new AbortController()};
+    try {
+      if (!await safeStorage.isAsyncEncryptionAvailable()) throw Error('系统安全存储不可用，暂时无法登录。');
+      if (active !== challenge) throw Error('登录已取消。');
+      active.login = await provider.begin(active.controller.signal, options);
+      if (active !== challenge) throw Error('登录已取消。');
+      return { serial:active.serial, image:active.login.image };
+    } catch (error) {
+      if (active.controller.signal.aborted) return {serial:active.serial};
+      cancel(active.serial);
+      throw error;
+    }
+  }
+  async function poll(serial) {
+    const active = challenge;
+    if (!active?.login || serial !== active.serial) return 'expired';
+    let result;
+    try { result = await active.login.poll(); }
+    catch (error) {
+      if (active.controller.signal.aborted) return 'cancelled';
+      throw error;
+    }
+    if (active !== challenge) return 'expired';
+    if (typeof result === 'string') {
+      if (result === 'expired' || result === 'refused') cancel(serial);
+      return result;
+    }
+    if (!validAccount(source,result?.uid) || !result.cookie) throw Error('暂时无法确认音乐账号，请重试。');
+    if (!await setAccount(result, () => active === challenge)) return 'expired';
+    cancel(serial);
+    return 'ok';
+  }
+  function stop() {
+    cancel(challenge?.serial);
+    provider.stop?.();
+  }
+  async function logout() {
+    stop();
+    await commit(async () => {
+      await rm(authPath, { force:true });
+      const previous = cache;
+      account = cache = undefined;
+      publish(true);
+      await previous?.clear();
+    });
+  }
+  async function request(owner, action, signal) {
+    const check = () => {
+      signal?.throwIfAborted();
+      if (!owner?.cookie || owner !== account) throw Error(expired);
+    };
+    check();
+    try {
+      const result = await action(check);
+      check();
+      return result;
+    } catch (error) {
+      check();
+      if (error.code === 'expired') {
+        await setAccount({uid:owner.uid,name:owner.name}, () => account === owner);
+        throw Error(expired);
+      }
+      if (error.code === 'limited') limitedUntil = now() + 60000;
+      throw error;
+    }
+  }
+  /** @returns {Promise<Array<{id:string, name:string, count:number, owned:boolean}>>} */
+  async function library() {
+    const owner = account;
+    const items = await request(owner, check => provider.library(owner, check));
+    // The picker can return immediately. Keep updating the saved tracks even
+    // if it closes, and never publish a new count without the corresponding rows.
+    if (owner === account) void refreshSaved(items);
+    return items;
+  }
+  const find = key => typeof key === 'string' && key.startsWith(prefix) && cache?.find(key.slice(prefix.length));
+  const summaries = () => (cache?.albums() ?? []).map(a => ({
+    source, folder:prefix + a.id, name:a.alias || a.name, count:a.count,
+    refreshState:refreshing.has(prefix + a.id) ? 'loading' : refreshFailures.has(prefix + a.id) ? 'failed' : undefined,
+  }));
+  async function add(selection, signal) {
+    const owner = account;
+    return request(owner, async check => {
+      const ids = typeof selection === 'string' ? [await provider.playlistId(selection, signal)] : selection;
+      if (!Array.isArray(ids) || !ids.length || ids.some(id => !validPlaylist(source,id))) throw Error('请检查歌单编号。');
+      const incoming = [];
+      for (const id of new Set(ids)) {
+        check();
+        if (!cache.find(id)) incoming.push(await provider.album(owner, id, check, signal));
+      }
+      return commit(async () => {
+        check();
+        const added = await cache.add(incoming,check);
+        if (added) changed();
+        return added;
+      });
+    }, signal);
+  }
+  function refresh(key) {
+    const old = find(key);
+    if (!old) throw Error('歌单已移除。');
+    if (!refreshing.has(key)) {
+      const owner = account;
+      const job = request(owner, check => {
+        if (now() < limitedUntil) throw Error(title + '暂时限制了请求，请稍后重试。');
+        return provider.album(owner, old.id, check);
+      }).then(next => commit(async () => {
+        if (owner !== account || !find(key) || refreshing.get(key) !== job) return;
+        await cache.refresh(next);
+        refreshFailures.delete(key);
+      })).catch(error => {
+        if (refreshing.get(key) === job) refreshFailures.set(key,now());
+        throw error;
+      }).finally(() => {
+        if (refreshing.get(key) !== job) return;
+        refreshing.delete(key);
+        changed();
+      });
+      refreshing.set(key, job);
+      changed();
+    }
+    return refreshing.get(key);
+  }
+  // Explicit refresh includes shared links and same-size replacements. When
+  // browsing the catalog, only fetch details for entries that visibly changed.
+  async function refreshSaved(items) {
+    const owner = account;
+    const catalog = items && new Map(items.map(item => [item.id,item]));
+    let failed = 0, skipped = false;
+    for (const entry of cache?.albums() ?? []) {
+      const key = prefix + entry.id;
+      if (account !== owner || !owner?.cookie) { failed++; continue; }
+      if (!find(key)) continue;
+      if (catalog) {
+        const item = catalog.get(entry.id);
+        if (!item || (!refreshFailures.has(key) && item.count === entry.count && item.name === entry.name)) continue;
+      }
+      if (now() < limitedUntil && !refreshing.has(key)) {
+        refreshFailures.set(key,now());
+        skipped = true;
+        failed++;
+        continue;
+      }
+      try { await refresh(key); }
+      catch { failed++; }
+    }
+    if (skipped && account === owner) changed();
+    return failed;
+  }
+  function edit(key, alias) {
+    const library = cache, entry = find(key);
+    return commit(async () => {
+      if (!entry || library !== cache) throw Error('歌单已变化，请重试。');
+      await library.edit(entry.id, alias);
+      if (!alias) {
+        refreshing.delete(key);
+        refreshFailures.delete(key);
+      }
+      changed();
+    });
+  }
+  async function listing(key) {
+    const album = find(key), library = cache;
+    if (!album) return;
+    const rows = await library.tracks(album.id);
+    if (cache !== library || !find(key)) return;
+    // A failure notification also reloads the current list. Don't turn that
+    // notification into an immediate retry loop. Manual retries stay available.
+    const failure = refreshFailures.get(key);
+    if (account?.cookie && now() >= limitedUntil && (failure == null || now() - failure >= 60000) &&
+        (!rows || !album.updated || now() - album.updated > 1800000))
+      void refresh(key).catch(() => {});
+    return { folder:key, updated:album.updated, tracks:rows?.map(({ file, title, artist, blocked, cover }) =>
+      ({ file, title, artist, blocked, cover:!!cover })), expired:!account?.cookie, unavailable:!rows, source };
+  }
+  async function media(key, file, kind) {
+    const entry = find(key), owner = account;
+    const track = entry && (await cache.tracks(entry.id))?.find(t => t.file === file);
+    if (owner !== account || !find(key)) return { error:'changed' };
+    if (!track || track.blocked) return { error:'unavailable' };
+    if (kind === 'cover') return { url:track.cover };
+    if (!account?.cookie) return { error:'expired' };
+    if (now() < limitedUntil) return { error:'limited' };
+    return request(owner, check => provider.audio(owner, track, check));
+  }
+  return { status, accountInfo, startLogin, poll, cancel, logout, library, add, summaries, listing, refresh, refreshSaved, edit, find, media, stop };
+}

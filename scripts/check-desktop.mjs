@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { app, dialog, nativeImage, Tray } from 'electron';
 import { request } from '../dist/client.js';
@@ -19,7 +20,7 @@ import { checkSettings, prepareSettingsMusic } from './check-desktop-settings.mj
 
 // Drive the menu installed on the real tray without relying on Explorer icon placement.
 let trayMenu, tray;
-if (process.argv.includes('--exit')) {
+if (process.argv.includes('--exit') || process.argv.includes('--pet')) {
   const install = Tray.prototype.setContextMenu;
   Tray.prototype.setContextMenu = function(menu) {
     tray = this;
@@ -28,15 +29,19 @@ if (process.argv.includes('--exit')) {
   };
 }
 const profile = mkdtempSync(join(tmpdir(), 'miku-desktop-check-'));
+const storage = process.argv.includes('--storage') && await import('./check-desktop-storage.mjs');
+const desktopProfile = storage ? join(profile,'desktop') : profile;
+if (storage) mkdirSync(desktopProfile);
 const perf = process.argv.includes('--perf');
 const launched = performance.now();
-app.setPath('userData', profile);
+app.setPath('userData', desktopProfile);
 if (!perf) app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 // Never opt automated checks into real global input.
-writeFileSync(join(profile, 'desktop.json'), JSON.stringify({ petInput:false, petEnabled:process.argv.includes('--pet'), trayHint:perf }));
+writeFileSync(join(desktopProfile, 'desktop.json'), JSON.stringify({ petInput:false, petEnabled:process.argv.includes('--pet'), trayHint:perf }));
 // Other windows on the desktop must not hide the check window from the page's visibility.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 process.env.MIKU_HOME = join(profile, 'state');
+if (storage) storage.prepareStorage(profile);
 
 // A passing check leaves nothing behind; a failing one keeps its profile for inspection.
 // Electron holds the profile until it exits, so a detached helper removes it afterwards.
@@ -51,6 +56,8 @@ let stage = 'startup';
 const timeout = setTimeout(() => { console.error('Desktop check timed out during ' + stage); app.exit(1); }, perf || process.argv.includes('--companion') ? 900000 : 300000);
 const methods = process.argv.includes('--methods') && await import('./check-desktop-methods.mjs');
 if (methods) await methods.prepareMethods(process.env.MIKU_HOME);
+const netease = process.argv.includes('--netease') && await import('./check-desktop-netease.mjs');
+if (netease) netease.installFixture();
 const settings = process.argv.includes('--settings');
 const providerFixture = settings || process.argv.includes('--providers') ? await prepareProviderFixture(process.env.MIKU_HOME) : undefined;
 const settingsMusic = settings ? await prepareSettingsMusic(profile) : undefined;
@@ -181,7 +188,7 @@ app.once('browser-window-created', async (_event, window) => {
       await checkVoices(window, capture);
     } else if (petCheck) {
       stage = 'fufu、按键与来信';
-      await petCheck.checkPet(window, capture, advancePetClock);
+      await petCheck.checkPet(window, capture, advancePetClock, () => trayMenu);
     } else if (process.argv.includes('--room')) {
       stage = '轻触、聊天、画质、静音、托盘和备份';
       const { checkRoom } = await import('./check-desktop-room.mjs');
@@ -337,6 +344,12 @@ app.once('browser-window-created', async (_event, window) => {
     } else if (process.argv.includes('--resources')) {
       stage = '工具与扩展：添加、开关、详情和移除';
       await checkResourcesFlow(window, profile, shots ? async name => writeFileSync(join(shots, name + '.png'), (await page.capturePage()).toPNG()) : undefined);
+    } else if (netease) {
+      stage = '网易云音乐与播放';
+      await netease.checkNetease(window, capture);
+    } else if (storage) {
+      stage = '迁移后验证、缓存清理、更改与恢复默认目录';
+      await storage.checkStorage(window,profile,capture);
     } else if (settings) {
       stage = '设置按钮、说明和音乐实时同步';
       await checkSettings(window, profile, settingsMusic, providerFixture, capture);
@@ -357,7 +370,7 @@ app.once('browser-window-created', async (_event, window) => {
     code = 0;
   } catch (error) { console.error(stage, error); console.error('检查目录保留在 ' + profile); }
   finally {
-    await request(process.env.MIKU_HOME, '/shutdown', {}).catch(() => {});
+    await request(storage ? join(profile,'state') : process.env.MIKU_HOME, '/shutdown', {}).catch(() => {});
     providerFixture?.close();
     clearTimeout(timeout);
     if (code === 0) removeAfterExit(profile);
@@ -365,7 +378,9 @@ app.once('browser-window-created', async (_event, window) => {
   }
 });
 if (process.argv.includes('--resources')) prepareResourcesFixture(profile);
-if (process.argv.includes('--unpacked')) {
-  process.env.MIKU_PYTHON = join(process.cwd(), 'release', 'win-unpacked', 'resources', 'python', 'python.exe');
-  await import('../release/win-unpacked/resources/app/desktop/main.js');
-} else await import('../desktop/main.js');
+if (process.argv.includes('--unpacked') || process.argv.includes('--preview')) {
+  const output = process.argv.includes('--preview') ? '.build-cache/windows-preview' : 'release';
+  const resources = join(process.cwd(), output, 'win-unpacked', 'resources');
+  process.env.MIKU_PYTHON = join(resources, 'python', 'python.exe');
+  await import(pathToFileURL(join(resources, 'app/desktop/main.js')).href);
+} else await import('../desktop/entry.js');

@@ -33,26 +33,49 @@ function fileLocation(cwd, file) {
   return fileName(root) + '/' + relative;
 }
 
-export function resultHeader({tabs, active, files, changes, viewingChanges, taskTitle, cwd}) {
-  const names = tabs.map(tab => fileName(tab.file));
-  const items = tabs.map((tab,i) => {
-    const name = names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : tab.file;
+// Detach an inactive tab without disturbing the selected viewer or its playback.
+export function removeBackgroundTab(el, index) {
+  el.querySelectorAll('.file-tab')[index]?.remove();
+  el.querySelectorAll('.file-tab').forEach((row,i) => {
+    row.querySelector('[data-tab]').dataset.tab = i;
+    row.querySelector('[data-close-tab]').dataset.closeTab = i;
+  });
+}
+
+const tabName = tab => tab.notes ? tab.label + ' · 批注' : tab.label || fileName(tab.file);
+
+export function resultHeader({tabs, active, files, changes, viewingChanges, taskTitle, cwd, photoIndex}) {
+  const names = tabs.map(tabName);
+  const items = photoIndex !== undefined ? '' : tabs.map((tab,i) => {
+    const name = names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] :
+      tab.source ? names[i]+' ('+(i+1)+')' : tab.file;
     return `<div class="file-tab" data-current="${tab === active}" data-missing="${!!tab.missing}">
       <button data-tab="${i}" aria-current="${tab === active}" title="${esc(tab.file)}">${icon('file')}<span>${esc(name)}</span></button>
       ${button('data-close-tab="'+i+'" data-tip="关闭此标签"','关闭 '+esc(name),'x')}</div>`;
   }).join('');
-  const picker = files.length ? `<button class="ib txt" popovertarget="result-picker" aria-label="查看全部成果">成果${icon('back')}</button>` +
-    '<div popover id="result-picker" class="menu result-menu">' + files.map(file =>
-      `<button data-pick-file="${esc(file)}" aria-current="${file === active?.file}">${icon('file')}${esc(file)}</button>`).join('') + '</div>' : '';
+  const local = active && !active.id;
+  const pickerTitle = local ? '附件' : '成果';
+  const picker = files.length && photoIndex === undefined ? `<button class="ib txt" popovertarget="result-picker" aria-label="查看全部${pickerTitle}">${pickerTitle}${icon('back')}</button>` +
+    '<div popover id="result-picker" class="menu result-menu">' + files.map((item,i) => {
+      const file = local ? item.file : item;
+      return `<button data-pick-file="${local ? i : esc(file)}" aria-current="${file === active?.file}">${icon('file')}${esc(local ? tabName(item) : file)}</button>`;
+    }).join('') + '</div>' : '';
   const changesTab = changes ? `<button class="changes-tab" data-view-changes aria-label="查看文件改动" aria-current="${!active && viewingChanges}">${icon('changes')}改动</button>` : '';
   const path = active && fileLocation(cwd,active.file);
   const parts = path?.split('/') || [];
   const name = parts.pop();
+  const source = local && active.source && URL.parse(active.source);
+  const location = source?.protocol==='https:' && !source.username && !source.password
+    ? `<a class="file-path web-source" href="#" data-href="${esc(source.href)}" title="${esc(source.href)}">来源 · ${esc(source.hostname)} ${icon('ext')}</a>`
+    : `<span class="file-path" title="${esc(path || '')}"><bdi>${parts.map(esc).join(' / ')}${parts.length ? ' / ' : ''}<strong>${esc(name || '')}</strong></bdi></span>`;
+  const navigation = photoIndex !== undefined ?
+    `<span class="gallery-title">${icon('image')}图片</span><span class="gallery-count" role="status">${photoIndex+1} / ${files.length}</span>` :
+    `<div class="result-switch">${picker}${changesTab}<div class="file-tabs">${items || (changes ? '' : '<span class="result-title">'+esc(taskTitle)+'</span>')}</div></div>`;
   return `<div class="result-bar">
-    ${active && !active.id ? '' : button('data-back-to-tasks','返回任务列表','back')}
-    <div class="result-switch">${picker}${changesTab}<div class="file-tabs">${items || (changes ? '' : '<span class="result-title">'+esc(taskTitle)+'</span>')}</div></div>
+    ${local ? '' : button('data-back-to-tasks','返回任务列表','back')}
+    ${navigation}
     ${button('data-nav="close"','关闭面板','x')}</div>` +
-    (path ? `<div class="file-actions"><span class="file-path" title="${esc(path)}"><bdi>${parts.map(esc).join(' / ')}${parts.length ? ' / ' : ''}<strong>${esc(name)}</strong></bdi></span>
+    (path ? `<div class="file-actions">${location}
       <div class="file-tools">
         ${button('data-retry-file','刷新当前文件','refresh')}
         ${button('data-file-open="lead"','用系统应用打开','ext')}

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { request } from '../dist/client.js';
 
@@ -56,8 +55,21 @@ export async function checkArcade(window, saveShot) {
     assert.deepEqual(await state(), before, '从设置返回保留当前对局和选择');
   }
   const ids = ['leek-loop', 'beat-wing', 'echo-rush', 'note-runner', 'note-fighter'];
-  const soundtrack = [1,2,3,4,5,6].every(id =>
-    existsSync(new URL('../web/games/music/note-runner/0' + id + '.mp3', import.meta.url)));
+  // Probe the resources served by this window. A packaged app and the
+  // development checkout can have different local recordings.
+  const songs = await read(`Promise.all([1,2,3,4,5,6].map(async id => {
+    const response = await fetch('/web/games/music/note-runner/0'+id+'.mp3', { headers:{ Range:'bytes=32-63' } });
+    if (response.status === 404) return null;
+    return [response.status, response.headers.get('Content-Range'), (await response.arrayBuffer()).byteLength];
+  }))`);
+  for (const track of songs) {
+    if (!track) continue;
+    assert.equal(track[0], 206, '场景曲需要支持断点续播');
+    assert.match(track[1], /^bytes 32-63\/\d+$/);
+    assert.equal(track[2], 32);
+  }
+  const soundtrack = songs.every(Boolean);
+  console.log('滑音快线可用场景曲', songs.filter(Boolean).length, '/ 6');
   async function saveAndResume(i) {
     if (i === 0) await clickScreen('action', 'quit'); else key('Escape');
     await mode('exit');
@@ -255,14 +267,6 @@ export async function checkArcade(window, saveShot) {
     }
     if (id === 'note-runner') {
       if (soundtrack) {
-        // 200 here makes Chromium seek back to the beginning on resume.
-        const seekable = await read(`(async () => {
-          const response = await fetch('/web/games/music/note-runner/01.mp3', { headers:{ Range:'bytes=32-63' } });
-          return [response.status, response.headers.get('Content-Range'), (await response.arrayBuffer()).byteLength];
-        })()`);
-        assert.equal(seekable[0],206);
-        assert.match(seekable[1],/^bytes 32-63\/\d+$/);
-        assert.equal(seekable[2],32);
         // Observe the detached song element in the isolated test page. Forward
         // the native play request and promise unchanged, including on resume.
         await read(`(() => {
@@ -291,6 +295,7 @@ export async function checkArcade(window, saveShot) {
     assert.equal(await read(hideButton + '.click(); document.body.classList.contains("ui-hidden")'), false, '误触不会屏蔽游戏按键');
     if (id !== 'note-runner') assert.ok(await read('mikuCheck.music().playing'), '原三款游戏保留电台');
     else if (soundtrack) await until(() => read('!mikuCheck.music().playing'), '场景曲接管播放', 1200);
+    else if (!songs.some(Boolean)) assert.ok(await read('mikuCheck.music().playing'), '缺曲时保留房间电台');
     key('P');
     await mode('paused');
     await capture(id + '-pause');

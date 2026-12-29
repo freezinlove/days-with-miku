@@ -7,11 +7,13 @@ import {
   loadProjectContextFiles, ModelRuntime, SessionManager, SettingsManager, type ToolDefinition, type ExtensionAPI, type ExtensionFactory, type InlineExtension,
 } from '@earendil-works/pi-coding-agent';
 import type { TSchema } from 'typebox';
-import { PersonalNotes } from '../companion/index.js';
+import { noteLimits, noteSize, PersonalNotes } from '../companion/index.js';
 import type { AppConfig } from '../config.js';
 import { modelRedactor, readApiKey, redactError } from '../config.js';
 import type { ChatEntry, ExecutionFactory, ExecutionSession, InteractionAnswer, ModelCatalog, ModelSelection, SessionDetails, EvidenceRange, ModelPreset, ModelUsage } from './index.js';
-import { piCredentials, piNative, webAccessExtension, webAccessId } from './native.js';
+import { piCredentials, piNative, webExtension, webAccessId } from './native.js';
+import { savePictures, type Saved } from './web-images.js';
+import { PiLogins } from './accounts.js';
 import { configurePiDirectory } from './resources.js';
 import { cloudCredentials, configureModel, presetDirectory, registerConnections, restoreSelections } from './models.js';
 import { cloudEnvironment, bookPath, connectionKey, modelRemoved, readBook, requireActiveModel, type ConnectionCandidate } from '../model-connections.js';
@@ -19,7 +21,8 @@ import { getSupportedThinkingLevels, clampThinkingLevel, type AssistantMessage, 
 import { progressLine, stepsFromMessages, taskCaption, taskDisplayText, toolDetail } from './steps.js';
 import { readSession } from './history.js';
 import { knownTokens } from './usage.js';
-import { compressImages, media } from './media.js';
+import { compressImages, media, recallImages } from './media.js';
+import { imageFile, modelPixels } from '../images.js';
 import { configureSessionShell } from './shell.js';
 import { applyCompanionContextWindow, companionContext, companionInputIndex, companionMaintenance, companionSummarizer, environmentType, labelChatSearchResults, outreachType, reviewInput, workUpdateType, type CompanionAttachmentInput } from './companion-context.js';
 
@@ -84,8 +87,6 @@ function readOnlyNotes(cwd: string, dataDir: string, pathFor: (path: string, cwd
 function memoryFileTools(cwd: string, current: () => OpenOptions['aboutYou']) {
   const save = async (path: string, content: string) => {
     const file = relative(cwd, path);
-    if ((file === 'self.md' || file === 'about-you.md') && Array.from(content).length > 1500)
-      throw new Error(file + ' 超过 1500 字了，先删掉过时的再写。');
     if (file === 'about-you.md') {
       const note = current();
       if (note) {
@@ -101,7 +102,15 @@ function memoryFileTools(cwd: string, current: () => OpenOptions['aboutYou']) {
     createWriteToolDefinition(cwd, { operations: { mkdir: async path => { await mkdir(path, { recursive: true }); }, writeFile: save } }),
   ];
   // Overriding the operations must not activate a file tool disabled in Pi's settings.
-  return definitions.map(definition => ({ ...definition, defaultActive: false } as ToolDefinition));
+  return definitions.map(definition => ({ ...definition, defaultActive: false,
+    execute: async (...args: Parameters<ToolDefinition['execute']>) => {
+      const result = await (definition as unknown as ToolDefinition).execute(...args);
+      // The review guard only lets these two names through at the root of the notes folder.
+      const file = basename((args[1] as { path: string }).path) as keyof typeof noteLimits;
+      if (!(file in noteLimits)) return result;
+      const size = noteSize(file, await readFile(resolve(cwd, file), 'utf8'));
+      return { ...result, content: [...result.content, { type: 'text' as const, text: `${file} ${size}。` }] };
+    } } as ToolDefinition));
 }
 
 function studioGuard(studio: string, pathFor: (path: string, cwd: string) => string): ExtensionFactory {
@@ -140,6 +149,9 @@ function memoryReviewGuard(memory: string, pathFor: (path: string, cwd: string) 
           const path = pathFor(input.path, memory);
           if (toolName === 'write' && relative(memory,path).split(sep)[0] === 'journal' && allowed(memory,path))
             return { block:true, reason:'新增日记请用 journal_append，只提供正文。更正或遗忘已有记录请用 edit。' };
+          // She changes a little at a time: once the note has text, only its sentences can be edited.
+          if (toolName === 'write' && relative(memory,path) === 'self.md' && existsSync(path) && readFileSync(path,'utf8').trim())
+            return { block:true, reason:'self.md 已经写过了，不能整篇重写。请用 edit 只改这次受影响的句子。' };
           if (allowed(memory, path) &&
               relative(resolve(realpathSync(memory), relative(memory, path)), realToolPath(memory, path)) === '') return;
         }
@@ -256,6 +268,7 @@ export function digestReviewInput(input: string) {
 }
 
 export class PiSessionFactory implements ExecutionFactory {
+  readonly logins = new PiLogins();
   private usageRecorder?: (record: ModelUsage) => void;
   private readonly countedUsage = new WeakSet<object>();
   private runtime?: Promise<ModelRuntime>;
@@ -308,8 +321,9 @@ export class PiSessionFactory implements ExecutionFactory {
     native.http.applyHttpProxySettings(settings.getGlobalSettings().httpProxy);
     native.http.configureHttpDispatcher(settings.getHttpIdleTimeoutMs());
     const authPath = resolve(dir, 'auth.json');
+    const credentials = await cloudCredentials(authPath, config, book, candidate) ?? await piCredentials(authPath);
     const runtime = await ModelRuntime.create({
-      authPath, credentials: await cloudCredentials(authPath, config, book, candidate), modelsPath: resolve(dir, 'models.json'),
+      authPath, credentials: this.logins.observe(credentials), modelsPath: resolve(dir, 'models.json'),
       modelsStorePath: existsSync(resolve(dir, 'model-catalog.json')) ? resolve(dir, 'model-catalog.json') : undefined,
     });
     const configured = configuredModel(config);
@@ -357,11 +371,17 @@ export class PiSessionFactory implements ExecutionFactory {
     // Candidate credentials live only on this request's private Pi runtime.
     const draftKey = candidate?.apiKey ? { provider:selection.provider, key:candidate.apiKey } : undefined;
     const runtime = candidate ? await this.createRuntime(candidate.book, draftKey) : await this.getRuntime();
+    try {
+      if (draftKey && !candidate?.book.presets?.[selection.provider]?.cloud) await runtime.setRuntimeApiKey(selection.provider, draftKey.key);
+      return await this.logins.track(runtime, () => selection.provider, () => this.checkModel(runtime, selection, candidate));
+    } finally { if (candidate) await runtime.dispose(); }
+  }
+
+  private async checkModel(runtime: ModelRuntime, selection: ModelSelection, candidate?: ConnectionCandidate) {
     const signal = AbortSignal.timeout(30000);
     const secrets: string[] = [];
     let httpStatus: number | undefined;
     try {
-      if (draftKey && !candidate?.book.presets?.[selection.provider]?.cloud) await runtime.setRuntimeApiKey(selection.provider, draftKey.key);
       restoreSelections(runtime, [selection]);
       const model = runtime.getModel(selection.provider, selection.id);
       if (!model) throw Error('模型不存在，请检查模型 ID 或重新选择模型');
@@ -384,7 +404,7 @@ export class PiSessionFactory implements ExecutionFactory {
       let detail = redactError(signal.aborted ? signal.reason : error, this.config, candidate?.apiKey);
       for (const secret of secrets) detail = detail.replaceAll(secret, '[redacted]');
       throw Object.assign(new Error(detail), { httpStatus });
-    } finally { if (candidate) await runtime.dispose(); }
+    }
   }
 
   async modelEndpoint({ provider, id }: ModelSelection) {
@@ -411,8 +431,10 @@ export class PiSessionFactory implements ExecutionFactory {
   async getModelPresets(selected: ModelSelection[] = []) {
     const runtime = await this.getRuntime();
     restoreSelections(runtime, selected);
-    const stored = await (await piCredentials(resolve(this.config.dataDir, 'pi', 'auth.json'))).list();
+    const store = await piCredentials(resolve(this.config.dataDir, 'pi', 'auth.json'));
+    const stored = await store.list();
     const credentials = new Map(stored.map(({ providerId, type }) => [providerId, type]));
+    const expired = await this.logins.reconcile(store, credentials);
     const available = new Set(runtime.getAvailableSnapshot().map(m => m.provider));
     const { presets } = readBook(this.config);
     return (this.presets.get(runtime) ?? []).map((p): ModelPreset => {
@@ -429,7 +451,7 @@ export class PiSessionFactory implements ExecutionFactory {
       }
       const sharedAuth = credentials.get(p.id);
       const authenticated = presets?.[p.id]?.preferAccount ? sharedAuth === 'oauth' : status.configured || available.has(p.id);
-      return { ...p, models, authenticated, sharedAuth, external };
+      return { ...p, models, authenticated, sharedAuth, external, ...(expired.has(p.id) && { loginExpired: true }) };
     });
   }
 
@@ -467,6 +489,7 @@ export class PiSessionFactory implements ExecutionFactory {
         },
       }, settings ? { getDeviceId: () => settings.getOrCreateDeviceId() } : undefined);
       await runtime.settleCredentialWrites();
+      this.logins.clear(provider);
     } catch (error) {
       if (!oauth) throw error;
       const message = String(error);
@@ -481,7 +504,12 @@ export class PiSessionFactory implements ExecutionFactory {
     }
   }
 
-  async logout(provider: string) { const runtime = await this.getRuntime(); await runtime.logout(provider); await runtime.settleCredentialWrites(); }
+  async logout(provider: string) {
+    const runtime = await this.getRuntime();
+    await runtime.logout(provider);
+    await runtime.settleCredentialWrites();
+    this.logins.clear(provider);
+  }
   answer(_sessionId: string, id: string, value: InteractionAnswer) { this.interactions.get(id)?.(value); }
 
   async open(options: OpenOptions): Promise<ExecutionSession> {
@@ -553,13 +581,15 @@ export class PiSessionFactory implements ExecutionFactory {
       return cached.handle;
     }
     if (cached) await cached.handle.dispose();
-    // This index only supplies attachment labels. Its lifetime is the live Pi session.
+    // Only committed chat replies establish which pictures were published.
+    const published = new Map<string, string[]>();
     const activeInputs: CompanionAttachmentInput[] = [];
     const inputs = companionInputIndex([], activeInputs);
     let through: string | undefined;
     async function refreshInputs(next: OpenOptions) {
       if (!next.companionInputs) return;
       const batch = await next.companionInputs(through);
+      for (const group of batch.published ?? []) for (const id of group) published.set(id,group);
       inputs.append(batch.completed);
       through = batch.through;
       activeInputs.length = 0;
@@ -600,9 +630,15 @@ export class PiSessionFactory implements ExecutionFactory {
     const settings = SettingsManager.create(options.cwd, agentDir, { projectTrusted: options.ownTime || resolveTrust && !privateReview ? false : trustStore.get(options.cwd) ?? !resolveTrust });
     const usePowerShell = configureSessionShell(settings);
     const native = await piNative();
-    const summarize = companionSummarizer(runtime, this.recordResponse);
+    const summarize = companionSummarizer(runtime, this.recordResponse, inputs);
     const webAccess = this.webAccess && !privateReview;
-    const extensionsWithWeb = webAccess ? [...native.extensions, webAccessExtension] : native.extensions;
+    const pictures = new Set<Saved>();
+    const extensionsWithWeb = webAccess ? [...native.extensions, webExtension(isMain ? {
+      stage:items=>{
+        if (!running || running.signal.aborted || speakingFirst || current.speakingFirst) throw Error('当前会话无法分享图片');
+        for (const item of items) pictures.add(item);
+      },
+    } : undefined)] : native.extensions;
     const review = options.memoryReview ? reviewInput(options.cwd, native.resolveToolPath) : undefined;
     const extensionFactories: (ExtensionFactory | InlineExtension)[] = review
       ? [review.guard, memoryReviewGuard(options.cwd, native.resolveToolPath)] : isolatedResources ? [] : reviewSource ? [...native.extensions, pi => {
@@ -621,7 +657,8 @@ export class PiSessionFactory implements ExecutionFactory {
         if (toolName === 'bash' || toolName === 'powershell') await this.beforeShell!();
       });
     });
-    if (options.memoryReview || !isolatedResources) extensionFactories.push(media);
+    const canRecall = isMain && !!options.tools?.some(t=>t.name==='chat_view_image');
+    if (options.memoryReview || !isolatedResources) extensionFactories.push(media(canRecall,published));
     if (options.memoryReview && options.aboutYou) extensionFactories.push(pi => {
       // Only a subsequent model step can use a read as its basis, never another
       // tool call generated alongside that read. An edit's own disk read doesn't count.
@@ -703,7 +740,13 @@ export class PiSessionFactory implements ExecutionFactory {
     const customTools: ToolDefinition[] = (options.tools ?? []).map(tool => ({
       name: tool.name, label: tool.name, description: tool.description,
       promptSnippet: tool.description, parameters: tool.parameters as TSchema,
-      execute: async (_id, args) => {
+      execute: async (_id, args, signal) => {
+        if (tool.name==='chat_view_image') {
+          if (!canRecall || speakingFirst || current.speakingFirst) throw Error('当前会话无法回看主聊天图片。');
+          if (!session.model?.input?.includes('image')) throw Error('当前模型不支持查看图片，只能参考历史文字和图片名称。');
+          const selection=await tool.execute(args as Record<string,unknown>);
+          return recallImages(manager,selection,signal);
+        }
         const result = await tool.execute(args as Record<string, unknown>);
         const text = typeof result === 'string' ? result : JSON.stringify(result);
         return { content: [{ type: 'text', text: isMain && tool.name === 'chat_search' ? labelChatSearchResults(text) : text }], details: {} };
@@ -811,6 +854,7 @@ export class PiSessionFactory implements ExecutionFactory {
         emit({ type: 'next-reply', text: previous });
       }
       if (event.type === 'message_end') {
+        if (isMain && event.message.role === 'user') emit({type:'input-received'});
         if (event.message.role === 'assistant') {
           lastAssistant = event.message;
           this.recordResponse(event.message);
@@ -895,7 +939,7 @@ export class PiSessionFactory implements ExecutionFactory {
         await access(path);
         const file = await stat(path);
         if (!file.isFile()) throw new Error(`附件不是普通文件：${path}`);
-        if (!await detectSupportedImageMimeTypeFromFile(path)) sizes.set(path, file.size);
+        if (!imageFile.test(path) && !await detectSupportedImageMimeTypeFromFile(path)) sizes.set(path, file.size);
         signal?.throwIfAborted();
       }
       // Share one Pi read budget across text attachments. Keep small inputs and
@@ -906,7 +950,20 @@ export class PiSessionFactory implements ExecutionFactory {
         if (size <= remaining) remaining -= size;
         else references.add(path);
       }
-      const files = await native.files.processFileArguments(attachments.filter(path => !references.has(path)), { autoResizeImages: false });
+      const files = {text:'', images:[] as import('@earendil-works/pi-ai').ImageContent[]};
+      for (const path of attachments) {
+        if (references.has(path)) continue;
+        signal?.throwIfAborted();
+        if (!sizes.has(path)) {
+          const {bytes,mimeType}=await modelPixels(await readFile(path,{signal}));
+          files.images.push({type:'image',mimeType,data:bytes.toString('base64')});
+          files.text+='<file name="'+resolve(path)+'"></file>\n';
+        } else {
+          const file=await native.files.processFileArguments([path],{autoResizeImages:false});
+          files.text+=file.text;
+          files.images.push(...file.images);
+        }
+      }
       signal?.throwIfAborted();
       for (const path of references) {
         files.text += `<file name="${resolve(path)}">附件共 ${sizes.get(path)} 字节，正文未展开，可按需读取原文件。</file>\n`;
@@ -925,7 +982,8 @@ export class PiSessionFactory implements ExecutionFactory {
       cancelMaintenance: maintenance?.cancelMaintenance,
       reviewSkills: () => resources.getSkills().skills.filter(skill => existsSync(skill.filePath))
         .map(({ name, description, filePath, sourceInfo }) => ({ name, description, filePath: realpathSync(filePath), packaged: sourceInfo.origin === 'package' })),
-      run: async (text, attachments, environment) => {
+      run: (text, attachments, environment) => this.logins.track(runtime,
+        success => lastAssistant?.provider ?? (success ? undefined : session.model?.provider), async () => {
         maintenance?.cancelMaintenance();
         const turn = new AbortController();
         running = turn;
@@ -980,13 +1038,17 @@ export class PiSessionFactory implements ExecutionFactory {
             notice(message, 'warning');
           }
           const end = manager.getLeafId();
-          return { text: output, evidence: end && !options.skillReview && end !== start ? { start: start ?? undefined, end, toolIterations, modelIterations: iterations, skillManaged,
+          const sharedPictures = pictures.size && output.trim() && !(current.workUpdate && output.trim() === 'NO_REPLY')
+            ? await savePictures(resolve(this.config.dataDir, 'attachments'), pictures, turn.signal) : undefined;
+          return { text: output, sharedPictures, evidence: end && !options.skillReview && end !== start ? { start: start ?? undefined, end, toolIterations, modelIterations: iterations, skillManaged,
             model: session.model ? { provider: session.model.provider, id: session.model.id } : undefined } : undefined };
         } finally {
+          for (const picture of pictures) picture.release?.();
+          pictures.clear();
           speakingFirst = false;
           if (running === turn) running = undefined;
         }
-      },
+      }),
       steer: async (text, attachments) => {
         const turn = running;
         if (!turn || turn.signal.aborted) return false;

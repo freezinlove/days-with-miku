@@ -105,6 +105,44 @@ test('fighter: practice unlocks chapters only; resume keeps mode and never posts
   assert.equal(next.ui.top,0);
 });
 
+test('fighter: a transient profile read failure never replaces earned tiers or best scores',()=>{
+  const key='arcade-progress:v1:one:note-fighter';
+  const prior={difficulty:7,completed:6,unlocked:[5,5,5,5,5,5,2,1],best:[32100,48102,78100,0,0,0,37130,0]};
+  for (const score of [100,41200]) {
+    const storage=memory(),original=JSON.stringify(prior);
+    storage.setItem(key,original);
+    const read=storage.getItem;
+    storage.getItem=()=>{throw Error('storage unavailable');};
+    const c=client(storage);
+    c.tap('Enter');
+    assert.equal(c.ui.run!.difficulty,1);
+    c.ui.run!.baseScore=score;
+    assert.ok(c.settleNow());
+    c.dispose();
+    assert.equal(read(key),original);
+    storage.getItem=read;
+    c.progress.retry();
+    const best=prior.best.slice();
+    best[0]=Math.max(best[0]!,score);
+    assert.deepEqual(client(storage).progress.data,{...prior,best});
+  }
+});
+
+test('fighter: a failed first read is retried before a valid high-tier slot is checked',()=>{
+  const storage=memory();
+  const first=client(storage);
+  first.progress.data.completed=6;
+  first.tap('Tap8');
+  first.tap('Enter');
+  const slot=copy(first.checkpoint());
+  const read=storage.getItem;
+  storage.getItem=()=>{storage.getItem=read;throw Error('temporary read failure');};
+  const restored=client(storage);
+  assert.ok(restored.restoreCheckpoint(slot));
+  restored.tap('Enter');
+  assert.equal(restored.ui.run!.difficulty,7);
+});
+
 test('saving a later room retries a temporary failure to persist a chapter unlock',()=>{
   const storage=memory();
   const active=client(storage);

@@ -59,6 +59,18 @@ export function deliveryContext(store,run,missing) {
   } : undefined;
   return {
     renderFile, deliveryFile, resolveFile,
+    // Resolve a notice-local number, never a model-supplied task or run ID.
+    result(number) {
+      if (run.source!=='notification' || run.status!=='returned' || run.sessionId!==store.state.companionId) return;
+      const id=run.taskIds?.[number-1];
+      const delivery=deliveries.find(d=>d.task.id===id);
+      const result=delivery?.reported;
+      if (!result || result.sessionId!==delivery.task.sessionId || delivery.task.parentSessionId!==run.sessionId ||
+          store.state.sessions.get(result.sessionId)?.role!=='worker' ||
+          result.status!=='returned' || !result.result?.trim() || delivery.files.length || result.changedFiles) return;
+      delivery.used=true;
+      return delivery.attrs;
+    },
     /** The first image a reported task produced, for a card's preview. */
     image() {
       for (const {task,reported,files} of deliveries) {

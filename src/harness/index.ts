@@ -11,7 +11,7 @@ export interface ModelOption extends ModelSelection { name: string; levels?: str
 export interface ModelCatalog { models: ModelOption[]; defaultModel?: ModelSelection; }
 export interface ModelPreset {
   id: string; name: string; methods: ('oauth' | 'api_key')[]; authenticated?: boolean;
-  sharedAuth?: 'oauth' | 'api_key'; external?: 'environment' | 'file';
+  sharedAuth?: 'oauth' | 'api_key'; loginExpired?: true; external?: 'environment' | 'file';
   models: { id: string; name: string; contextWindow: number; maxTokens: number }[];
   directory?: { api: RelayApi; baseUrl: string; enumerable: boolean };
   nonChat?: string[];
@@ -36,9 +36,12 @@ export interface AppTool {
   execute(args: Record<string, unknown>): Promise<unknown>;
 }
 
+export interface SharedPicture { file:string; label:string; source:string; pictureId?:string }
+
 export type HarnessEvent =
   | ({ type: 'model-usage' } & ModelUsage)
   | { type: 'environment-saved' }
+  | { type: 'input-received' }
   | { type: 'review-usage'; iterations: number; inputTokens: number }
   | ({ type: 'skill-used' } & ({ path: string } | { name: string }))
   | { type: 'text'; text: string }
@@ -61,6 +64,7 @@ export type EvidenceRange = TurnEvidence | { startedAt: string; endedAt: string 
 export interface RunResult {
   reviewLimit?: string;
   text: string;
+  sharedPictures?: SharedPicture[];
   evidence?: TurnEvidence;
 }
 
@@ -84,6 +88,7 @@ export interface ExecutionSession {
 export interface ChatEntry { id: string; at: string; role: 'user' | 'assistant' | 'notification'; text: string }
 
 export interface CompanionInputBatch {
+  published?: string[][];
   through?: string;
   completed: CompanionAttachmentInput[];
   active: CompanionAttachmentInput[];

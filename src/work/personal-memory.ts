@@ -15,6 +15,8 @@ export class WorkMemory {
   readonly diary: Diary;
   readonly notes: PersonalNotes;
   private nextCheck = 0;
+  private reviewDelay = 0;
+  private retryReviewAt = 0;
   private review?: Promise<void>;
   private reviewer?: ExecutionSession;
   private tidyJob?: Promise<void>;
@@ -33,12 +35,12 @@ export class WorkMemory {
     this.diary = new Diary(this.notes.dir, store, options.now, () => options.diaryChanged?.());
   }
 
+  readSelf() { return this.notes.self(); }
   readAboutYou() {
     try { return readFileSync(join(this.notes.dir, 'about-you.md'), 'utf8'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; }
   }
   writeAboutYou(text: string, expected: string) {
-    if (Array.from(text).length > 1500) throw new Error('about-you.md 超过 1500 字了，先删掉过时的再写。');
     // All in-app writers finish here, with no yield between comparison and replacement.
     if (this.readAboutYou() !== expected) return false;
     replaceNote(join(this.notes.dir,'about-you.md'),text);
@@ -111,12 +113,17 @@ export class WorkMemory {
     this.nextCheck = now + minute;
     if (this.options.modelRemoved?.()) return;
     const progress = this.progress();
-    if (!this.review) {
+    if (!this.review && now >= this.retryReviewAt) {
       const runs = this.store.memoryRuns(this.id,progress.through);
       const ownTime = this.store.ownTimeRuns(progress.ownTimeThrough);
       if (ownTime.length >= 3 || runs.filter(r => r.source === 'user' && r.status === 'returned').length >= 15) {
-        this.review = this.reviewNotes(runs, ownTime).catch(e => {
-          if (!this.closing) this.options.warn(e);
+        this.review = this.reviewNotes(runs, ownTime).then(() => {
+          this.reviewDelay = this.retryReviewAt = 0;
+        }, e => {
+          if (this.closing) return;
+          this.reviewDelay = this.reviewDelay ? Math.min(hour, this.reviewDelay * 2) : 5 * minute;
+          this.retryReviewAt = this.options.now() + this.reviewDelay;
+          this.options.warn(e);
         }).finally(() => { this.review = undefined; });
       }
     }

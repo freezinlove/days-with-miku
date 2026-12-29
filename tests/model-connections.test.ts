@@ -4,9 +4,10 @@ import { createServer, type RequestListener } from 'node:http';
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { loadConfig, type AppConfig } from '../src/config.js';
+import { loadConfig, redactError, type AppConfig } from '../src/config.js';
 import { desktopProviders, savePresetKey, bookPath, connectionKey, discoverDraft, readBook, recordModelTest, saveConnection } from '../src/model-connections.js';
 import { ConnectionChecks } from '../src/connection-checks.js';
+import { loginFailure } from '../src/connection-errors.js';
 import { PiFactory, type ExecutionFactory } from '../src/harness/index.js';
 import { configureModel, registerConnections, restoreSelections } from '../src/harness/models.js';
 import legacy from '../shared/pi-legacy-models.json' with { type: 'json' };
@@ -200,6 +201,216 @@ test('account login passes a persistent installation UUID, hides callback notice
     assert.deepEqual(links.slice(0,2), [{url:'https://example.com/login'}, {url:'https://example.com/login',code:'DEMO'}]);
     assert.ok(messages.every(m=>m.includes('https://example.com/login') && !m.includes('127.0.0.1')));
   } finally { tmp.cleanup(); }
+});
+
+// Use Pi's configurable Radius OAuth flow. The issuer check pins even the
+// refresh request to loopback, including in a separate Pi session process.
+async function localLogin() {
+  const tmp = temporary(), dir = tmp.dir('state'), pi = tmp.dir('state/pi'), config = loadConfig(dir);
+  const selection = { provider: 'fixture-login', id: 'fixture' }, paths: string[] = [];
+  const response = { refresh: 401, model: '', hold: false };
+  let release: (() => void) | undefined;
+  const gateway = await listen(async (req, res) => {
+    paths.push(req.url!);
+    if (req.url === '/v1/oauth/token') {
+      if (!response.refresh) return req.socket.destroy();
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const token = new URLSearchParams(body).get('refresh_token');
+      res.writeHead(response.refresh, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(response.refresh === 200
+        ? { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 }
+        : { error: 'fixture_denial', error_description: 'fixture-access ' + token + ' fixture-account me@example.com access_token=another-secret' }));
+    } else {
+      const message = response.model;
+      if (response.hold) {
+        response.hold = false;
+        await new Promise<void>(resolve => { release = resolve; });
+      }
+      if (!message) return answer(res, 'ok');
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message } }));
+    }
+  });
+  writeFileSync(join(pi, 'settings.json'), JSON.stringify({ retry: { enabled: false }, cacheWarming: 'off', defaultProjectTrust: 'never' }));
+  writeFileSync(join(pi, 'models.json'), JSON.stringify({ providers: { [selection.provider]: {
+    name: 'Local Account', oauth: 'radius', baseUrl: gateway.url, api: 'openai-completions', models: [{ id: selection.id }],
+  } } }));
+  const replace = (refresh: string) => writeFileSync(join(pi, 'auth.json'), JSON.stringify({ [selection.provider]: {
+    type: 'oauth', gateway: gateway.url, access: 'fixture-access', accountId: 'fixture-account', refresh, expires: 0,
+  } }));
+  replace('fixture-refresh');
+  const factory = new PiFactory(config);
+  const preset = async () => (await factory.getModelPresets()).find(p => p.id === selection.provider)!;
+  return { tmp, config, factory, preset, selection, response, paths, replace,
+    held: () => !!release,
+    release() { release?.(); release = undefined; },
+    async close() {
+      release?.();
+      await factory.close(); await gateway.close(); tmp.cleanup();
+    },
+  };
+}
+
+test('OAuth checks distinguish network, service and credential failures and follow the shared login', async t => {
+  const f = await localLogin();
+  const { selection, config, factory, response, paths, preset } = f;
+  const checks = new ConnectionChecks(config, factory);
+  const check = async () => {
+    const result = await checks.model(selection);
+    assert.equal(result.ok, false);
+    assert.doesNotMatch(JSON.stringify(result), /fixture-access|fixture-refresh|externally-replaced-refresh|fixture-account|example\.com|another-secret/);
+    return result;
+  };
+  try {
+    const before = await preset();
+    assert.equal(before.sharedAuth, 'oauth');
+    assert.equal(before.authenticated, true);
+    assert.deepEqual(paths, []);
+    for (const status of [503, 429, 0, 401]) {
+      response.refresh = status;
+      const result = await check();
+      assert.deepEqual(paths.splice(0), ['/v1/oauth/token']);
+      if (status) assert.match(result.detail!, /fixture_denial/);
+      assert.equal(result.message, status === 401 ? 'Local Account 登录已失效，请重新登录。'
+        : status ? '登录服务暂时异常，请稍后重试。' : '连不上登录服务，暂时无法续期登录。请检查网络后重试。');
+      assert.deepEqual(await preset(), status === 401 ? { ...before, loginExpired: true } : before);
+      assert.deepEqual(paths, []);
+    }
+    t.mock.method(ModelRuntime.prototype, 'login', async () => {});
+    await factory.login(selection.provider, 'oauth', { signal: new AbortController().signal, ask: async () => undefined, notify() {} });
+    assert.deepEqual(await preset(), before);
+    await check();
+    assert.equal((await preset()).loginExpired, true);
+    f.replace('externally-replaced-refresh');
+    assert.deepEqual(await preset(), before);
+    await check();
+    assert.equal((await preset()).loginExpired, true);
+    response.refresh = 200;
+    assert.equal((await checks.model(selection)).ok, true);
+    assert.deepEqual(await preset(), before);
+    response.model = 'permission denied';
+    assert.equal((await check()).message, '服务商拒绝了认证，请检查 API Key 或登录状态。');
+    assert.deepEqual(await preset(), before);
+    response.model = 'Your access token has been invalidated. Please log in again.';
+    // A draft Key can override a stored OAuth credential for this request only.
+    await assert.rejects(factory.testModel(selection, { book: readBook(config), apiKey: 'fixture-draft' }), /401/);
+    assert.deepEqual(await preset(), before);
+    assert.equal((await check()).message, 'Local Account 登录已失效，请重新登录。');
+    assert.equal((await preset()).loginExpired, true);
+    response.model = '';
+    await factory.testModel(selection, { book: readBook(config), apiKey: 'fixture-draft' });
+    assert.equal((await preset()).loginExpired, true);
+    assert.equal((await checks.model(selection)).ok, true);
+    assert.deepEqual(await preset(), before);
+    response.model = 'Your access token has been invalidated. Please log in again.';
+    await check();
+    assert.equal((await preset()).loginExpired, true);
+    await factory.logout(selection.provider);
+    assert.equal((await preset()).loginExpired, undefined);
+    response.model = 'invalid_api_key';
+    await savePresetKey(config, factory, { provider: selection.provider, apiKey: 'fixture-key' });
+    assert.equal((await check()).message, 'API Key 无效或已过期，请检查密钥。');
+    assert.equal((await preset()).loginExpired, undefined);
+  } finally { await f.close(); }
+});
+
+test('Pi refresh diagnostics accept provider status formats and keep ambiguous failures unclassified', () => {
+  const provider = { id: 'openai-codex', name: 'OpenAI Codex' };
+  const refresh = (reason: string) => loginFailure('OAuth refresh failed for openai-codex: ' + reason, provider);
+  for (const detail of ['failed (401): {\n', 'failed (HTTP 403)', 'failed with status 400', 'invalid_grant', 'refresh_token_reused'])
+    assert.equal(refresh(detail)?.message, 'Codex 登录已失效，请重新登录。');
+  for (const detail of ['fetch failed', 'getaddrinfo ENOTFOUND', 'ECONNRESET', 'The operation was aborted due to timeout'])
+    assert.equal(refresh(detail)?.message, '连不上登录服务，暂时无法续期登录。请检查网络后重试。');
+  for (const detail of ['failed (403): {"error":{"code":"unsupported_country_region_territory"}}', 'failed (403): <!DOCTYPE html><title>Just a moment...</title>'])
+    assert.equal(refresh(detail)?.message, '连不上登录服务，暂时无法续期登录。请检查网络后重试。');
+  assert.equal(refresh('HTTP 504 timeout')?.message, '登录服务暂时异常，请稍后重试。');
+  assert.equal(refresh('unexpected response'), undefined);
+  assert.equal(loginFailure('401 unauthorized', provider), undefined);
+  assert.equal(loginFailure('401 token_expired', provider)?.message, 'Codex 登录已失效，请重新登录。');
+});
+
+test('OAuth diagnostic bodies redact tokens, IDs and email without hiding the rejection code', () => {
+  const tmp = temporary();
+  try {
+    const raw = 'OAuth refresh failed for openai-codex: OpenAI Codex token refresh failed (401): ' + JSON.stringify({
+      error: { code: 'invalid_grant', email: 'private@example.com', account_id: 'private-account', userId: 'private-user',
+        access_token: 'private-access', refreshToken: 'private-refresh', id_token: 'private-id', message: 'Bearer private-bearer' },
+    }, null, 2);
+    const detail = redactError(Error(raw), loadConfig(tmp.dir('state')));
+    assert.match(detail, /invalid_grant/);
+    assert.doesNotMatch(detail, /private|example\.com/);
+  } finally { tmp.cleanup(); }
+});
+
+test('main and worker failures reach desktop settings before the failed run is visible', async () => {
+  const f = await localLogin(), clock = workClock();
+  const { config, factory, selection } = f;
+  const app = await startServer(config, factory, clock.now);
+  const desktop = async () => (await request<DesktopProviders>(config.dataDir, '/desktop-providers')).native.find(p => p.id === selection.provider)!;
+  try {
+    await request(config.dataDir, '/desktop-model', { role: 'companion', ...selection });
+    assert.equal((await desktop()).loginExpired, undefined);
+    for (const [status, message] of [
+      [0, '连不上登录服务，暂时无法续期登录。请检查网络后重试。'],
+      [503, '登录服务暂时异常，请稍后重试。'],
+      [401, 'Local Account 登录已失效，请重新登录。'],
+    ] as const) {
+      f.response.refresh = status;
+      const main = app.work.submit(app.work.companionId, '主对话');
+      clock.tick(app.work);
+      await until(() => app.work.getRun(main.id).status === 'failed', 15000);
+      assert.equal(app.work.getRun(main.id).error, message);
+      assert.equal((await desktop()).loginExpired, status === 401 ? true : undefined);
+      await app.work.wait(app.work.companionId);
+    }
+    f.replace('worker-refresh');
+    assert.equal((await desktop()).loginExpired, undefined);
+    const task = app.work.delegate('工作', '检查', f.tmp.dir('project'));
+    await until(() => app.work.getRun(task.runId).status === 'failed', 15000);
+    assert.equal(app.work.getRun(task.runId).error, 'Local Account 登录已失效，请重新登录。');
+    assert.equal((await desktop()).loginExpired, true);
+    assert.ok(f.paths.length >= 2 && f.paths.every(path => path === '/v1/oauth/token'));
+  } finally { await app.close(); await f.close(); }
+});
+
+test('a successful chat restores the same OAuth login across processes, ignoring late results', async () => {
+  const f = await localLogin(), { response, selection, factory, preset } = f;
+  const open = (id: string) => factory.open({ id, cwd:f.tmp.dir(id), model:selection, onEvent() {} });
+  const invalid = 'Your access token has been invalidated. Please log in again.';
+  try {
+    response.refresh = 200;
+    const chat = await open('first');
+    await chat.run('登录');
+    response.model = invalid;
+    await assert.rejects(chat.run('已失效'), /登录已失效/);
+    assert.equal((await preset()).loginExpired, true);
+    await chat.run('/reload');
+    assert.equal((await preset()).loginExpired, true);
+    response.model = '';
+    await chat.run('重试');
+    assert.equal((await preset()).loginExpired, undefined);
+
+    const other = await open('second');
+    response.hold = true;
+    const lateSuccess = other.run('较早的成功请求');
+    await until(f.held, 15000);
+    response.model = invalid;
+    await assert.rejects(chat.run('再次失效'), /登录已失效/);
+    f.release();
+    await lateSuccess;
+    assert.equal((await preset()).loginExpired, true);
+    response.hold = true;
+    const lateFailure = assert.rejects(chat.run('较早的失败请求'), /登录已失效/);
+    await until(f.held, 15000);
+    response.model = '';
+    await other.run('另一个会话重试成功');
+    assert.equal((await preset()).loginExpired, undefined);
+    f.release();
+    await lateFailure;
+    assert.equal((await preset()).loginExpired, undefined);
+    assert.equal(f.paths.filter(path => path === '/v1/oauth/token').length, 1);
+  } finally { await f.close(); }
 });
 
 test('cloud routes keep keys and identifiers local to each draft, survive restart and reject unsafe changes', async t => {

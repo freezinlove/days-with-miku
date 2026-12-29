@@ -2,18 +2,20 @@
 // a standalone Markdown file link or `::: 标题` block is a card. Stickers can appear inside a paragraph.
 // While the reply is still streaming, the unfinished tail is left out (the chat shows typing dots).
 import { stickerTag } from './stickers.js';
-import { standaloneDocument } from './markdown.js';
+import { messageLines, standaloneDocument } from './markdown.js';
 
 const fence = /^\s*```/;
 
 export function segments(text, done) {
-  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const lines = messageLines(String(text || '').replace(/\r\n/g, '\n'),done);
   const out = [];
   let block = [], card = null, code = false;
   const flush = () => {
     const body = block.join('\n').trim();
     block = [];
     if (!body) return;
+    const result = /^\[([^\]\n]+)\]\(miku:result\/([1-9]\d*)\)$/.exec(body);
+    if (result) { out.push({kind:'card',title:result[1],result:Number(result[2]),text:''}); return; }
     const doc = standaloneDocument(body);
     if (doc) { out.push({ kind: 'card', ...doc, text: '' }); return; }
     // A known sticker written inside a paragraph is still its own message, in place.

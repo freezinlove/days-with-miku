@@ -3,7 +3,10 @@
 import { escapeHtml as esc, markdown } from './markdown.js';
 import { chatFilePath, documentMarkdown, resolveHere } from './chat.js';
 import { showResult } from './results.js';
-import { changesHtml, expandWrittenFile, fileTab, openTaskResult, resultHeader } from './result-tabs.js';
+import { createGallery } from './gallery.js';
+import { selectedText } from './math.js';
+import { photo } from './chat-attachments.js';
+import { changesHtml, expandWrittenFile, fileTab, openTaskResult, removeBackgroundTab, resultHeader } from './result-tabs.js';
 import { operation, taskProgress } from './task-progress.js';
 import { header, icon, rerender } from './panel.js';
 
@@ -98,13 +101,15 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
       let lastFinished = store.task(id)?.run.endedAt;
       const currentTask = () => {
         const task = store.task(id), run = historical && store.state.runs.get(runId);
-        return task && run ? { ...task, runId:run.id, run } : task;
+        if (!historical) return task;
+        return task && run && run.sessionId===task.sessionId ? { ...task, runId:run.id, run } : undefined;
       };
       const fetchSteps = async () => {
         const current = ++request;
         try {
           const task = currentTask();
-          const run = task && !live.has(task.run.status) ? task.runId : undefined;
+          if (!task) { draw(); return; }
+          const run = !live.has(task.run.status) ? task.runId : undefined;
           const query = run ? '?runId=' + encodeURIComponent(run) : '';
           const value = await api(`/tasks/${encodeURIComponent(id)}/steps${query}`);
           if (closed || current !== request) return;
@@ -244,12 +249,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
             if (!tabs.length && !steps.changes.length) return nav.back();
             select(tabs[Math.min(index,tabs.length-1)]);
           } else {
-            // Keep the current viewer and playback alive while closing a background tab.
-            el.querySelectorAll('.file-tab')[index]?.remove();
-            el.querySelectorAll('.file-tab').forEach((item,i) => {
-              item.querySelector('[data-tab]').dataset.tab = i;
-              item.querySelector('[data-close-tab]').dataset.closeTab = i;
-            });
+            removeBackgroundTab(el,index);
           }
           return;
         }
@@ -333,7 +333,7 @@ export function taskPanel({ store, api, desktop, chat, annotate, onPlayback, onP
 function quoteSelection(el,prepare) {
   el.onmouseup = event => {
     if (event.target.closest?.('.pop') || el.querySelector('.cm.quote')) return;
-    const selection = getSelection(), text = selection.toString().trim();
+    const selection = getSelection(), text = selectedText(selection).trim();
     el.querySelector('.pop')?.remove();
     const source = selection.anchorNode?.parentElement?.closest('.doc, pre, .out, .step-caption, .step-error, .result-table');
     if (!text || !source || !el.contains(source)) return;
@@ -399,25 +399,191 @@ export function cardPanel({desktop,chat}) {
   }};
 }
 
+function galleryNav(photos, index) {
+  const thumbs = photos.map((item,i) => `<button data-photo="${i}" aria-current="${index === i}"
+    aria-label="第 ${i+1} 张，共 ${photos.length} 张" title="${esc(item.label || '')}">${icon('image')}</button>`).join('');
+  return `<div class="gallery-nav" role="group" aria-label="浏览图片">
+    <button class="ib" data-photo-step="-1" aria-label="上一张">${icon('back')}</button>
+    <div class="gallery-strip">${thumbs}</div>
+    <button class="ib" data-photo-step="1" aria-label="下一张">${icon('back')}</button>
+  </div>`;
+}
+
 export function localFilePanel({desktop,chat,onPlayback}) {
-  return { render(el,{file},nav) {
-    const tab = {file};
-    el.innerHTML = resultHeader({tabs:[tab],active:tab,files:[]}) + '<div class="wb" data-result></div>';
-    const close = showResult(el.querySelector('[data-result]'),{file,desktop,onPlayback,pagePosition:{},
+  return { render(el,params,nav) {
+    const tabs = params.tabs ??= [{ file:params.file, position:{} }];
+    let tab = params.selected ??= tabs[0];
+    const files = params.files ??= tabs.length > 1 ? [...tabs] : [];
+    const {file,notes} = tab;
+    const detail = notes?.length ? '<ol class="result-notes" aria-label="批注">' +
+      notes.map(note=>'<li>'+esc(note)+'</li>').join('') + '</ol>' : '';
+    // The immutable attachment order survives closing and reopening a mixed-file tab.
+    const photos = files.filter(photo);
+    let index = photos.indexOf(tab);
+    const gallery = photos.length > 1 && index >= 0;
+    const photoIndex = gallery && photos.length === files.length ? index : undefined;
+    el.innerHTML = resultHeader({tabs,active:tab,files,photoIndex}) + '<div class="wb" data-result></div>' +
+      (gallery ? galleryNav(photos,index) : '') + detail;
+    const holder = el.querySelector('[data-result]');
+    let current = el.querySelector('.file-tab[data-current=true]');
+    current?.scrollIntoView({block:'nearest',inline:'nearest'});
+    const strip = el.querySelector('.gallery-strip');
+    async function thumbnail(button,item,refresh) {
+      // The desktop cache checks size and mtime. Only revalidate the active
+      // photo; a previous read can finish after a newer filesystem event.
+      if (refresh || !item.info) item.info = desktop.files.info(item.file).catch(() => ({}));
+      const request = item.info;
+      const {thumbnail} = await request;
+      if (!button.isConnected || request !== item.info) return;
+      if (!thumbnail) {
+        button.innerHTML = icon('image');
+        delete item.info;
+        return;
+      }
+      const img = new Image();
+      img.alt = ''; img.src = thumbnail;
+      button.replaceChildren(img);
+    }
+    let resize, visible;
+    if (strip) {
+      strip.scrollLeft = params.stripLeft || 0;
+      let selected = strip.querySelector('[aria-current=true]');
+      resize = new ResizeObserver(() => {
+        selected=strip.querySelector('[aria-current=true]');
+        selected.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+      });
+      resize.observe(strip);
+      strip.onwheel = event => {
+        if (event.ctrlKey || event.deltaX || !event.deltaY || strip.scrollWidth <= strip.clientWidth) return;
+        event.preventDefault();
+        strip.scrollLeft += event.deltaY;
+      };
+      visible = new IntersectionObserver(entries => {
+        for (const {target:button,isIntersecting} of entries) {
+          if (!button.isConnected) continue;
+          const i = Number(button.dataset.photo);
+          if (isIntersecting) void thumbnail(button,photos[i],i === index);
+          else if (i !== index && photos[i].info) {
+            delete photos[i].info;
+            button.innerHTML = icon('image');
+          }
+        }
+      }, {root:strip, rootMargin:'0px 112px'});
+      for (const button of strip.querySelectorAll('[data-photo]')) visible.observe(button);
+    }
+    function missing(value) {
+      tab.missing = value;
+      if (current) current.dataset.missing = String(value);
+      el.querySelector('.file-actions').classList.toggle('missing',value);
+    }
+    // Arrow presses advance from the requested position, but file actions
+    // and the header always describe the image on screen.
+    let requested=index, focusAfter;
+    const viewer = strip && createGallery(holder,desktop,photos,(i,refresh,failed,retained)=>{
+      strip.children[requested]?.removeAttribute('aria-busy');
+      if (retained) {
+        requested=index;
+        chat.system('这张图片暂时打不开，已保留当前图片。');
+        return;
+      }
+      requested=i;
+      if (i!==index) {
+        index=i;
+        tab=params.selected=photos[i];
+        if (!tabs.includes(tab)) tabs.push(tab);
+        const header=document.createElement('template');
+        header.innerHTML=resultHeader({tabs,active:tab,files,photoIndex:photoIndex===undefined?undefined:index});
+        if (photoIndex===undefined) el.querySelector('.result-bar').replaceWith(header.content.querySelector('.result-bar'));
+        else el.querySelector('.gallery-count').textContent=(index+1)+' / '+photos.length;
+        el.querySelector('.file-path').replaceWith(header.content.querySelector('.file-path'));
+        current=el.querySelector('.file-tab[data-current=true]');
+        current?.scrollIntoView({block:'nearest',inline:'nearest'});
+        strip.querySelector('[aria-current=true]').setAttribute('aria-current','false');
+        const selected=strip.children[index];
+        selected.setAttribute('aria-current','true');
+        selected.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+        if (el.contains(document.activeElement) || document.activeElement===document.body)
+          (el.querySelector(focusAfter || '[data-photo][aria-current=true]') ?? selected)?.focus({preventScroll:true});
+      }
+      missing(failed);
+      if (refresh || !tab.info) void thumbnail(strip.children[index],tab,true);
+    });
+    if (viewer) void viewer.show(index);
+    const close = viewer ? viewer.close : showResult(holder,{file,desktop,onPlayback,pagePosition:tab.position,scrollTop:tab.scrollTop,
       renderMarkdown: text => documentMarkdown(text, file),
-      onMissing(value) { el.querySelector('.file-tab').dataset.missing = String(value); }});
-    quoteSelection(el,text => note => { chat.reference({file,quote:text,note}); chat.focus(); });
+      onMissing:missing});
+    function select(next, focus) {
+      if (next===tab && requested===index) return;
+      const i=photos.indexOf(next);
+      if (viewer && i>=0 && tabs.includes(tab)) {
+        strip.children[requested].removeAttribute('aria-busy');
+        requested=i;
+        focusAfter=focus;
+        strip.children[i].setAttribute('aria-busy','true');
+        void viewer.show(i);
+        return;
+      }
+      if (!tabs.includes(next)) tabs.push(next);
+      params.selected=next;
+      nav.refresh();
+      (el.querySelector(focus || '[data-photo][aria-current=true]') ??
+        el.querySelector('.file-tab[data-current=true] [data-tab]'))?.focus({preventScroll:true});
+    }
+    function stepPhoto(step, focus) {
+      select(photos[(requested + step + photos.length) % photos.length], focus);
+    }
+    el.onkeydown = event => {
+      if ((!gallery && tabs.length < 2) || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+          event.target.closest('input,textarea,video,audio,.media-result,.cm,.image-scroll.zoomed')) return;
+      const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+      if (step) {
+        event.preventDefault();
+        if (gallery && !event.target.closest('.file-tabs,.result-menu')) stepPhoto(step);
+        else select(tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length], '.file-tab[data-current=true] [data-tab]');
+      }
+    };
+    quoteSelection(el,text => note => { chat.reference({file:tab.file,quote:text,note}); chat.focus(); });
     el.oncontextmenu = chat.linkMenu;
     el.onclick = async event => {
       if (event.target.closest('[data-href]')) return chat.openLink(event);
       const button = event.target.closest('button');
-      if (button?.hasAttribute('data-close-tab')) nav.close();
-      if (button?.hasAttribute('data-retry-file')) nav.refresh();
+      if (button?.hasAttribute('data-pick-file')) {
+        el.querySelector('#result-picker').hidePopover();
+        select(files[Number(button.dataset.pickFile)]);
+        return;
+      }
+      if (button?.hasAttribute('data-photo-step')) {
+        const step = Number(button.dataset.photoStep);
+        stepPhoto(step, `[data-photo-step="${step}"]`);
+        return;
+      }
+      if (button?.hasAttribute('data-photo')) return select(photos[Number(button.dataset.photo)]);
+      if (button?.hasAttribute('data-tab')) {
+        select(tabs[Number(button.dataset.tab)], '.file-tab[data-current=true] [data-tab]');
+        return;
+      }
+      if (button?.hasAttribute('data-close-tab')) {
+        if (tabs.length === 1) return nav.close();
+        const index = Number(button.dataset.closeTab);
+        tabs.splice(index,1);
+        if (!tabs.includes(tab)) return select(tabs[Math.min(index,tabs.length-1)]);
+        removeBackgroundTab(el,index);
+        current.querySelector('[data-tab]').focus({preventScroll:true});
+        return;
+      }
+      if (button?.hasAttribute('data-retry-file')) return viewer ? viewer.show(index,true) : nav.refresh();
       if (button?.dataset.fileOpen) {
-        try { await desktop.preview.openPath(null,file,null,button.dataset.fileOpen === 'folder'); }
+        try { await desktop.preview.openPath(null,tab.file,null,button.dataset.fileOpen === 'folder'); }
         catch (error) { chat.system(error.message); }
       }
     };
-    return () => { close(); el.onclick = el.onmouseup = el.oncontextmenu = null; CSS.highlights?.delete('miku-quote'); };
+    return () => {
+      tab.scrollTop = holder.scrollTop;
+      resize?.disconnect();
+      visible?.disconnect();
+      if (strip) params.stripLeft = strip.scrollLeft;
+      close(); el.onclick = el.onkeydown = el.onmouseup = el.oncontextmenu = null;
+      CSS.highlights?.delete('miku-quote');
+    };
   }};
 }

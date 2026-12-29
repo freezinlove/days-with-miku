@@ -1,15 +1,17 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { clampModelThinking, companionInputIndex, companionUserLabel, type AppTool, type ExecutionFactory, type ExecutionSession, type HarnessEvent, type Interaction, type InteractionAnswer, type ModelSelection, type SessionRole, type RunResult } from '../harness/index.js';
+import { aboutYouEdit, memoryUndoMs } from '../note-limits.js';
 import { updateRunPreview } from '../preview.js';
 import { modelRemoved, requireActiveModel } from '../model-connections.js';
 import { workingDirectory } from './directory.js';
 import { type SkillReview, foregroundSkillGuidance, skillReviewFocus, skillReviewPrompt, skillReviewToolNotice } from '../skills/index.js';
 import { WorkSkillReviews } from './skill-reviews.js';
 import { WorkStore } from './store.js';
-export { verifyDataCopy } from './relocate.js';
+import { chatPictures, imageIndices } from './chat-images.js';
+export { checkRegisteredHome, dataIdentity, verifyDataCopy } from './relocate.js';
 import { arcadeInput, companionRole, environmentLine, firstHello, focusInput, greetingInput, outreachInput, ownTimeRole, reflectionPrompt, taskEndPrefix, taskStatuses, workerBackground, scheduledUserWords, changedFilesLabel, type FocusNode } from '../companion/index.js';
 import { Arcade, type ArcadeStanding } from '../arcade.js';
 import { WorkMemory } from './personal-memory.js';
@@ -75,6 +77,15 @@ function initialInput(run: RunRecord): string {
   return run.mergedDirectives ? [run.input, ...run.directives.slice(0, run.mergedDirectives)].join('\n\n') : run.input;
 }
 
+function referencedInput(run: RunRecord, index=0, refs=run.folderRefs, legacy=false) {
+  const text = index ? run.directives[index-1]! : initialInput(run);
+  const folders = refs?.[index];
+  if (!folders?.length) return text;
+  const block = '用户引用的文件夹（仅路径）：\n' + folders.join('\n') + '\n\n';
+  const header = !legacy && run.taskMessages?.[index] && text.match(/^（用户在看任务「[\s\S]*?」，taskId：[^\r\n]+。）\r?\n/);
+  return header ? header[0] + block + text.slice(header[0].length) : block + text;
+}
+
 interface CompanionInput { prompt: string; attachments?: string[]; context?: string; }
 
 function panelInput(prompt: string, panel: TaskMessage): CompanionInput {
@@ -97,6 +108,7 @@ function validateAttachments(paths?: string[]): void {
 
 export class WorkService {
   private readonly memory: WorkMemory;
+  private lastDeletion?: { digest: string; expires: number };
   private readonly outreach: Outreach;
   private readonly arcade: Arcade;
   private readonly ownTime: OwnTime;
@@ -388,7 +400,7 @@ export class WorkService {
       for (const row of updates) this.store.saveLife('arcade-seen:' + row.game, row.version);
     });
     const environment = environmentLine({
-      now: new Date(now), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
+      now: new Date(now), metAt: active && new Date(this.getSession(this.companionId).createdAt), here: this.presence.here, lastHere: lastHereAt === undefined ? undefined : new Date(lastHereAt),
       petVisible: this.presence.petVisible,
       focus: focus?.phase && { ...focus.phase, rounds: focus.settings.rounds, rest: this.focusRest },
       occasion, listening: song && { ...song, file: line(song.file), title: line(song.title), artist: song.artist && line(song.artist) },
@@ -521,7 +533,7 @@ export class WorkService {
           const share = this.outreach.next(this.now());
           if (share?.id !== next?.id) return;
           active.share = share;
-          return outreachInput({ environment, item: share?.item, unanswered: this.outreach.unanswered(this.now()) });
+          return outreachInput({ environment, feeling: (this.options.random ?? Math.random)() < 0.5, item: share?.item, unanswered: this.outreach.unanswered(this.now()) });
         }, next?.id);
         return;
       }
@@ -740,15 +752,40 @@ export class WorkService {
   diaryPage(date:string, diary:DiaryAuthor) { return this.memory.diary.page(date,diary); }
   saveDiary(date:string, text:string, expected:string) { return this.memory.diary.save(date,text,expected); }
   commentDiary(reply:DiaryReply) { return this.memory.diary.comment(reply,'user'); }
+  /** What she has become, as she wrote it. Shown in settings; only her review or the file itself changes it. */
+  selfNote() { return { text: this.memory.readSelf() }; }
   aboutYou() { return { text: this.memory.readAboutYou() }; }
-  saveAboutYou(text: string, expected: string) {
+  // Retain only a fingerprint of the exact reversal, never a second copy of forgotten text.
+  private reversal(before: string, after: string) {
+    return createHash('sha256').update(JSON.stringify([before, after])).digest('hex');
+  }
+  forgetAboutYou(line: number, expected: string) {
+    const lines = expected.split(/(?<=\n)/);
+    if (!Number.isSafeInteger(line) || !lines[line]?.trim()) throw new Error('请选择要删除的记忆。');
+    lines.splice(line, 1);
+    const text = lines.join('');
+    return this.replaceAboutYou(text, expected, true);
+  }
+  saveAboutYou(text: string, expected: string, undo = false) {
+    if (undo) {
+      const last = this.lastDeletion;
+      if (!last || this.now() >= last.expires || last.digest !== this.reversal(text, expected))
+        throw new Error('这次删除已无法撤销，请核对最新记忆。');
+    } else {
+      const { valid, limit } = aboutYouEdit(text, expected);
+      if (!valid) throw new Error(`about-you.md 超过 ${limit} 字了，先删掉过时的再写。`);
+    }
+    return this.replaceAboutYou(text, expected);
+  }
+  private replaceAboutYou(text: string, expected: string, deletion = false) {
     if (!this.memory.writeAboutYou(text, expected)) return;
+    this.lastDeletion = deletion ? { digest:this.reversal(expected, text), expires:this.now() + memoryUndoMs } : undefined;
     this.emit({ type: 'about-you', sessionId: this.companionId });
     return { text };
   }
   private aboutYouWriter(text: string) {
     return { text, save: (next: string, expected: string) => {
-      if (!this.saveAboutYou(next, expected))
+      if (!this.replaceAboutYou(next, expected))
         throw new Error('about-you.md 已有更新。请先 read 重新读取全文，再根据最新内容局部修改，不要重写旧全文。');
     } };
   }
@@ -1096,7 +1133,7 @@ export class WorkService {
     const index = run.directives.length;
     if (!index && run.source !== 'user') return;
     const initial = index <= (run.mergedDirectives ?? 0);
-    const prompt = initial ? initialInput(run) : run.directives[index - 1]!;
+    const prompt = referencedInput(run, initial ? 0 : index);
     const message = run.taskMessages?.[index];
     if (message) return message.taskId === taskId ? panelInput(prompt, message) : undefined;
     return { prompt, attachments: initial ? run.attachments : run.directiveAttachments?.[index - 1] ?? undefined };
@@ -1104,11 +1141,14 @@ export class WorkService {
 
   private companionInputReader(current?: RunRecord) {
     // Only completed inputs advance the cursor. Steering can still change the live turn.
-    const labels = (runs: RunRecord[]) => this.quoteInputs(runs).map(({ prompt, attachments }) => ({ prompt, attachments }));
+    const labels = (runs: RunRecord[]) => this.quoteInputs(runs).map(({ prompt, attachments, panel }) =>
+      ({ prompt, attachments, ...(panel && {fromPanel:true}) }));
     const active = labels(current ? [current] : []);
     return async (through?: string) => {
       const runs = this.store.memoryRuns(this.companionId, through);
-      return { through: runs.at(-1)?.id ?? through, completed: labels(runs), active };
+      const published = runs.filter(r=>r.status==='returned' && r.sharedPictures?.length)
+        .map(r=>r.sharedPictures!.flatMap(p=>p.pictureId ? [p.pictureId] : []));
+      return { through: runs.at(-1)?.id ?? through, completed: labels(runs), active, published };
     };
   }
 
@@ -1120,20 +1160,68 @@ export class WorkService {
   }
 
   private quoteInputs(runs: RunRecord[]) {
-    return runs.flatMap(run =>
-      [run.source === 'user' ? initialInput(run) : '', ...run.directives]
-        .map((prompt, index) => {
-          const panel = run.taskMessages?.[index];
-          const attachments = index === 0 ? run.attachments : run.directiveAttachments?.[index - 1] ?? panel?.attachments;
-          return { prompt, panel, attachments };
-        })
-        .filter(({ prompt }, index) => (index === 0 || index > (run.mergedDirectives ?? 0)) && prompt.trim()));
+    return runs.flatMap(run => [run.input,...run.directives].flatMap((_,index)=>{
+      if (index===0 ? run.source!=='user' : index<=(run.mergedDirectives ?? 0)) return [];
+      const panel=run.taskMessages?.[index];
+      const attachments=index===0 ? run.attachments : run.directiveAttachments?.[index-1] ?? panel?.attachments;
+      const sent=run.sentFolderRefs ?? run.folderRefs;
+      const prompt=referencedInput(run,index,sent);
+      if (!prompt.trim()) return [];
+      const current=run.sentFolderRefs ? referencedInput(run,index) : prompt;
+      const entry={prompt,current,panel,attachments};
+      // Early builds put the folder block above the task header.
+      if (panel && sent?.[index]?.length) {
+        const old=referencedInput(run,index,sent,true);
+        if (old!==prompt) return [entry,{...entry,prompt:old}];
+      }
+      return [entry];
+    }));
   }
 
-  async searchCompanionChat({ query, from, to, limit = 20 }: { query?: string; from?: string; to?: string; limit?: number }) {
+  chatImageFiles(args:Record<string,unknown>) {
+    const messageId=String(args.messageId);
+    const indices=imageIndices(args);
+    if (messageId.startsWith('pi:')) return {entry:messageId.slice(3),indices};
+    const [id]=messageId.split(':');
+    const run=id && this.store.run(id);
+    if (!run || run.sessionId!==this.companionId || run.source==='review') throw Error('找不到这条聊天图片记录。');
+    const row=chatPictures(run).find(r=>r.messageId===messageId);
+    return indices.map(i=>{
+      const image=row?.images[i-1];
+      if (!image) throw Error('图片序号超出这条消息的范围。');
+      return {file:image.file,label:image.label};
+    });
+  }
+
+  async searchCompanionChat({ query, from, to, limit = 20, imagesOnly }: { query?: string; from?: string; to?: string; limit?: number; imagesOnly?:boolean }) {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('limit 必须为正整数。');
     for (const date of [from, to]) if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date))
       throw new Error('日期格式为 YYYY-MM-DD。');
+    if (imagesOnly) {
+      // SQLite has the attachment metadata, including steers and published
+      // web pictures. Don't open the Pi transcript or decode any pixels here.
+      const words=query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const matches:string[]=[];
+      let before:string|undefined;
+      do {
+        const page=this.conversationPage(before);
+        for (const run of page.runs.reverse()) {
+          if (!run.startedAt) continue;
+          const date=new Date(run.startedAt);
+          const day=[date.getFullYear(),date.getMonth()+1,date.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+          if (run.source==='review' || (from && day<from) || (to && day>to)) continue;
+          for (const row of chatPictures(run).reverse()) {
+            const names=row.images.map((img,i)=>(i+1)+'. '+img.label.replace(/[\r\n]/g,' ')).join('、');
+            if (!words.every(w=>(row.text+' '+names).toLowerCase().includes(w))) continue;
+            matches.push(day+' '+row.sender+' ['+row.messageId+'] '+row.text.replace(/\s+/g,' ').slice(0,100)+'\n'+names);
+            if (matches.length===limit) return matches.join('\n');
+          }
+        }
+        before=page.before;
+        if (before) await yieldToIO();
+      } while (before);
+      return matches.join('\n') || '没找到图片。';
+    }
     const ref = this.getSession(this.companionId).ref;
     const history = ref && await this.options.factory.readChat?.(ref) || [];
     const introduction = this.store.life<string>('introduction');
@@ -1217,8 +1305,11 @@ export class WorkService {
       const text = quotes.get(reference);
       const match = text === undefined ? undefined : index.match(text);
       if (!match) throw new Error(`找不到可引用的用户原话：${reference}`);
-      const { prompt, paths } = match;
-      const panels = inputs.flatMap(input => input.prompt === prompt && input.panel ? [input.panel] : []);
+      const { paths, candidates } = match;
+      const prompt = (match.input ?? match.latest).current;
+      if (candidates.some(input => input.current !== prompt))
+        throw new Error('无法确认这条消息引用的目录，请重新选择文件夹。');
+      const panels = inputs.flatMap(input => input.prompt === match.prompt && input.panel ? [input.panel] : []);
       if (!panels.length) {
         const attachments = match.input?.attachments;
         return attachments?.length ? { prompt, attachments } : { prompt };
@@ -1245,7 +1336,7 @@ export class WorkService {
   }
 
   async send(sessionId: string, input: string | { queuedRunId: string }, mode?: MessageMode, source: RunRecord['source'] = 'user',
-    attachments?: string[], message?: TaskMessage, roomAction?: RoomAction): Promise<MessageReceipt> {
+    attachments?: string[], message?: TaskMessage, roomAction?: RoomAction, folders?: string[]): Promise<MessageReceipt> {
     if (this.closing) throw new Error('后台正在关闭');
     if (this.storageError) throw new Error(this.storageError);
     const session = this.getSession(sessionId);
@@ -1267,6 +1358,11 @@ export class WorkService {
     attachments = queued?.attachments ?? attachments;
     message = queued?.taskMessages?.[0] ?? message;
     validateAttachments(attachments);
+    folders = queued ? queued.folderRefs?.[0] ?? undefined : folders;
+    if (folders !== undefined && (sessionId !== this.companionId || source !== 'user' ||
+        !Array.isArray(folders) || !folders.length || folders.some(p=>typeof p!=='string' || !isAbsolute(p) || /[\r\n\0]/.test(p)) ||
+        folders.length + (attachments?.length ?? 0) - (message?.annotationGroups?.length ?? 0) > 10))
+      throw Error('请选择有效的文件夹，普通文件与文件夹合计最多 10 个。');
     if (session.role === 'companion' && /^\/(compact|fork)(\s|$)/.test(text)) throw new Error('主 Agent 自动管理上下文；手动压缩与历史分支用于普通 session 和 worker');
     if (!text.trim()) throw new Error('输入不能为空');
     const active = this.active.get(sessionId);
@@ -1274,11 +1370,11 @@ export class WorkService {
       throw new Error('该会话正在停止；停止完成后可继续发送消息');
     this.checkSessionModel(session);
     if (!active) {
-      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message, roomAction });
+      if (!queued) return this.queueMessage(sessionId, text, source, { attachments, message, roomAction, folders });
       this.pumpQueue();
       return { runId: queued.id, delivery: this.getRun(queued.id).status === 'queued' ? 'queued' : 'started' };
     }
-    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message, roomAction });
+    const enqueue = () => this.queueMessage(sessionId, text, queued?.source ?? source, { existingId: queued?.id, attachments, message, roomAction, folders });
     if (mode === 'followUp' || !active.accepting || this.isOutreach(active.record)) return enqueue();
     // Serialize input delivery only, never other sessions or the shared directory.
     const delivery = active.deliveries.then(async (): Promise<MessageReceipt> => {
@@ -1293,6 +1389,10 @@ export class WorkService {
       const index = active.record.directives.length;
       const directive = pending ? initialInput(pending) : text;
       const next = { ...active.record, directives: [...active.record.directives, directive] };
+      if (folders) {
+        next.folderRefs = [...next.folderRefs ?? []];
+        next.folderRefs[index+1] = folders;
+      }
       if (sessionId === this.companionId && attachments?.length) {
         next.directiveAttachments = [...next.directiveAttachments ?? []];
         next.directiveAttachments[index] = attachments;
@@ -1332,15 +1432,16 @@ export class WorkService {
     const index = run.directives.length - (active.pending.length || 1);
     let failure: unknown;
     try {
-      if (await active.handle!.steer(text, attachments)) return { runId: run.id, delivery: 'steering' };
+      if (await active.handle!.steer(referencedInput(run,index+1), attachments)) return { runId: run.id, delivery: 'steering' };
     } catch (error) { failure = error ?? new Error('引导未确认送达'); }
     // Only an explicit refusal can fall back to a queued turn. Keep the old
     // directive until its replacement is durable, including during startup.
     const next = { ...run, directives: run.directives.toSpliced(index, 1),
+      folderRefs: run.folderRefs?.toSpliced(index+1,1),
       directiveAttachments: run.directiveAttachments?.toSpliced(index, 1),
       taskMessages: run.taskMessages?.toSpliced(index + 1, 1) };
     if (failure === undefined && !run.stopRequested && !active.shutdown && !this.closing) {
-      return this.queueMessage(sessionId, text, source, { existingId: queuedId, attachments, message,
+      return this.queueMessage(sessionId, text, source, { existingId: queuedId, attachments, message, folders:run.folderRefs?.[index+1] ?? undefined,
         fallback: { run, next, replyAfterMs } });
     }
     // A buffered input already has a receipt. Keep its only copy on the failed run.
@@ -1357,18 +1458,19 @@ export class WorkService {
   }
 
   private queueMessage(sessionId: string, text: string, source: RunRecord['source'], options: {
-    existingId?: string; attachments?: string[]; message?: TaskMessage; roomAction?: RoomAction; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns' | 'noticeOffsets'>;
+    existingId?: string; attachments?: string[]; folders?:string[]; message?: TaskMessage; roomAction?: RoomAction; notice?: Pick<RunRecord, 'taskIds' | 'reportedRuns' | 'noticeOffsets'>;
     fallback?: { run: RunRecord; next: RunRecord; replyAfterMs?: number };
   } = {}): MessageReceipt {
     const { existingId, attachments, message, notice, fallback } = options;
     const wait = sessionId === this.companionId && source === 'user';
-    const latest = wait && !existingId && this.waitingUserRuns.size && canMergeInput(text, attachments, message)
+    const latest = wait && !options.folders && !existingId && this.waitingUserRuns.size && canMergeInput(text, attachments, message)
       ? this.store.queued(sessionId).findLast(item => item.source === 'user') : undefined;
-    const run: RunRecord = latest && this.waitingUserRuns.has(latest.id) && canMergeInput(latest.input, latest.attachments, latest.taskMessages?.[0])
+    const run: RunRecord = latest && !latest.folderRefs && this.waitingUserRuns.has(latest.id) && canMergeInput(latest.input, latest.attachments, latest.taskMessages?.[0])
       ? { ...latest, directives: [...latest.directives, text], mergedDirectives: latest.directives.length + 1 }
       : existingId
         ? { ...this.getRun(existingId), status: 'queued', endedAt: undefined, error: undefined }
-        : { id: randomUUID(), sessionId, input: text, attachments, ...(message && { taskMessages: [message] }), ...notice, source, status: 'queued', startedAt: '', queuedAt: this.timestamp(), directives: [] };
+        : { id: randomUUID(), sessionId, input: text, attachments, ...(options.folders && {folderRefs:[options.folders]}),
+          ...(message && { taskMessages: [message] }), ...notice, source, status: 'queued', startedAt: '', queuedAt: this.timestamp(), directives: [] };
     const session = this.getSession(sessionId);
     const touch = source !== 'notification' && source !== 'review';
     if (session.autoTitle === true && source === 'user') {
@@ -1521,6 +1623,11 @@ export class WorkService {
   }
 
   private executionEvent(sessionId: string, event: HarnessEvent): void {
+    if (event.type === 'input-received') {
+      const run = this.active.get(sessionId)?.record;
+      if (run && sessionId===this.companionId) run.receivedInputs=(run.receivedInputs ?? 0)+1;
+      return;
+    }
     if (event.type === 'environment-saved') {
       const active = this.active.get(sessionId);
       if (active?.confirmEnvironment) {
@@ -1584,6 +1691,7 @@ export class WorkService {
 
   private async execute(session: SessionRecord, active: ActiveRun): Promise<void> {
     const run = active.record;
+    let pictures: RunResult['sharedPictures'];
     let noticeChanged = false;
     const previousRef = session.ref;
     const source = session.skillReview;
@@ -1636,7 +1744,7 @@ export class WorkService {
           if (!active.handle?.compact) throw new Error('当前执行器不支持手动压缩');
           return { text: await active.handle.compact(compact[1]) };
         })() : (() => {
-          const text = initialInput(run);
+          const text = referencedInput(run);
           const environment = session.id === this.companionId && text.trim() !== '/reload'
             ? this.environment(active) : undefined;
           if (!active.privateInput) return active.handle!.run(text, run.attachments, environment);
@@ -1663,6 +1771,7 @@ export class WorkService {
           active.pending.shift();
         }
         const result: RunResult = await pending;
+        if (session.id === this.companionId) pictures = result.sharedPictures;
         if (result.evidence && !review && this.skills.allowed(session.id)) run.evidence = result.evidence;
         if (review && source && !active.abort.signal.aborted && !this.closing) {
           const ids = await review.finish();
@@ -1718,6 +1827,16 @@ export class WorkService {
         run.status = 'queued'; delete run.error; delete run.result; delete run.endedAt;
       } else if (review && (run.status === 'returned' || run.status === 'stopped')) {
         this.skills.candidates.saveDraft(session.id);
+      }
+      // A stop may have won the race with the Pi process finishing the write.
+      // Never publish the attachment separately from its final reply.
+      if (pictures?.length) {
+        if (run.status === 'returned' && run.result?.trim()) run.sharedPictures = pictures;
+        else for (const {file} of pictures) {
+          if (dirname(file)!==resolve(this.options.dataDir,'attachments') ||
+              !/^miku-web-[a-f\d-]{36}\.(png|jpeg|gif|webp|avif|bmp)$/.test(basename(file))) continue;
+          try { unlinkSync(file); } catch { /* The attachment was already removed or is in use. */ }
+        }
       }
       this.store.transaction(() => {
         this.store.saveRun(run);
@@ -1805,14 +1924,20 @@ export class WorkService {
       if (run.files?.length) lines.push('交付的文件：' + run.files.join('、'));
       if ((run.status === 'failed' || run.status === 'interrupted') && run.error) lines.push('出错：' + run.error);
       if (run.stopError) lines.push('停止失败：' + run.stopError);
-      if (run.result) lines.push('工作结果：\n' + run.result);
-      return [task.runId, lines.join('\n')] as const;
+      // A short status belongs in the bubble. Offer a link only for substantive text-only replies.
+      const reusable = run.status==='returned' && (run.result?.trim().length ?? 0)>=120 &&
+        !run.files?.length && !changes.length && !run.changedFiles;
+      return [task.runId, (number:number) => {
+        if (reusable) lines.push('原文已保存。若这份讲解或说明可以直接交付，简短回应并单独一段发 [成果标题](miku:result/'+number+')，只换标题，不要重复写一篇。');
+        if (run.result) lines.push('工作结果：\n' + run.result);
+        return lines.join('\n');
+      }] as const;
     })).then(blocks => {
       // A user message or another turn of the worker may have started while reading Pi history.
       const results = new Map(blocks);
       const current = this.pendingNotifications()?.filter(task => results.has(task.runId));
       if (!current?.length) return;
-      const { input, ...notice } = batchNotice(current, results);
+      const { input, ...notice } = batchNotice(current,new Map(current.map((t,i)=>[t.runId,results.get(t.runId)!(i+1)])));
       this.queueMessage(this.companionId, input, 'notification', { notice });
     }).catch(error => { if (!this.closing) this.failStorage(error); }).finally(() => {
       this.notificationReading = undefined;

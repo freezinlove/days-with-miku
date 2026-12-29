@@ -4,12 +4,13 @@ import { copyFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, registerDataDir, userDataDir } from './config.js';
-import { verifyDataCopy } from './work/index.js';
+import { overlaps, readMarker } from './storage-files.js';
+import { checkRegisteredHome, dataIdentity, verifyDataCopy } from './work/index.js';
 
 const incomplete = '.miku-incomplete';
-const ephemeral = new Set(['server.json', 'server.lock', 'server.log', 'data-directory']);
+const ephemeral = new Set(['server.json', 'server.lock', 'server.log', 'server.log.1', 'server.log.2', 'server.log.archives', 'server.log.rotating', 'data-directory', 'data-identity', 'cache-directory', '.miku-cache']);
 const paths = new Set(['cwd', 'ref', 'path', 'file', 'main', 'apiKeyFile', 'personaPath', 'filePath', 'source']);
-const lists = new Set(['attachments', 'directiveAttachments', 'writtenFiles', 'files', 'createdDirectories', 'packages', 'skills', 'extensions', 'prompts', 'themes']);
+const lists = new Set(['attachments', 'directiveAttachments', 'folderRefs', 'writtenFiles', 'files', 'createdDirectories', 'packages', 'skills', 'extensions', 'prompts', 'themes']);
 
 function inside(root: string, path: string) {
   const part = relative(root, path);
@@ -39,6 +40,10 @@ export async function transferData(action: string, source: string, destination: 
     throw Error('请选择安装目录之外的本地专用文件夹。');
   if (action === 'locate') source = target;
   const from = realpathSync(source);
+  if (action==='move') checkRegisteredHome(source,root);
+  const cache = readMarker(join(root, 'cache-directory'));
+  if (overlaps(target, join(root, 'Cache')) || (cache && isAbsolute(cache) && overlaps(target, cache)))
+    throw Error('请选择缓存目录之外的位置。');
   if (existsSync(join(from, incomplete))) throw Error('此备份还没有完成。');
   const release = lock(from);
   try {
@@ -46,7 +51,7 @@ export async function transferData(action: string, source: string, destination: 
     if (action === 'locate') {
       if (!relative(previous, target)) {
         loadConfig(target);
-        registerDataDir(target, root);
+        registerDataDir(target, root, dataIdentity(target));
         return;
       }
       target += '-Recovered-' + Date.now();
@@ -87,13 +92,16 @@ export async function transferData(action: string, source: string, destination: 
     }
     loadConfig(target);
     unlinkSync(join(target, incomplete));
-    if (action !== 'backup') registerDataDir(target, root);
+    if (action !== 'backup') registerDataDir(target, root, dataIdentity(target));
   } finally { release(); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [, , action, source, target] = process.argv;
-  try { await transferData(action!, source!, target!); }
+  try {
+    if (action==='verify') checkRegisteredHome(source!);
+    else await transferData(action!, source!, target!);
+  }
   catch (error) {
     const message = error instanceof Error && !(error instanceof SyntaxError) ? error.message : '数据文件损坏，请检查原目录。';
     process.stdout.write(message.slice(0, 450));

@@ -6,7 +6,8 @@ const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,96}$/.test(id)
 function validResult(item) {
   if (!validId(item?.roundId)) return false;
   if (item.game !== 'note-fighter' && (item.room !== undefined || item.difficulty !== undefined || item.outcome !== undefined)) return false;
-  if (item.herPlay === true) return item.game === undefined;
+  if (item.herPlay === true) return item.game === undefined && item.score === undefined &&
+    item.floor === undefined && item.practice === undefined;
   if (item.game === 'note-fighter') {
     if ((item.practice !== undefined && item.practice !== false) || !Number.isInteger(item.difficulty) || item.difficulty < 1 || item.difficulty > 8 ||
         !Number.isInteger(item.room) || item.room < 1 || item.room > 20 ||
@@ -196,10 +197,13 @@ export function arcadeSync({ api, companionId, receive, warn, storage = localSto
     sending = true;
     const unsupported = new Set();
     try {
-      for (let i = 0; i < pending.length;) {
+      for (let i = 0; pending.length;) {
+        // A reconnect can arrive while an older game is being acknowledged.
+        // Recheck the skipped prefix even if that was the last item we sent.
+        if (retry) { unsupported.clear(); i = 0; retry = false; }
+        if (i >= pending.length) break;
         const round = pending[i];
         if (unsupported.has(round.game)) { i++; continue; }
-        retry = false;
         let result;
         try { result = await api('/arcade', round); }
         catch {
@@ -233,6 +237,7 @@ export function arcadeSync({ api, companionId, receive, warn, storage = localSto
         pending.splice(i, 1);
         save();
         if (!unsupported.size) warned = false;
+        else if (Array.isArray(result.board?.games) && result.board.games.some(row => unsupported.has(row?.id))) retry = true;
         publish(result.board, ++revision);
       }
     } finally { sending = false; }

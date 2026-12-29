@@ -89,6 +89,7 @@ async function start() {
     store, api, desktop, currentAction, attention,
     onExpand: (open, manual) => tour?.chat(open, manual),
     onOpenTask: params => openTaskResult(nav,params),
+    onOpenAttachments: params => nav.open('localFile', params),
     onOpenCard: card => nav.open('card', card, { replace: true }),
     onSent: () => { userSendAt = Date.now(); sounds.play('send'); },
     onHer: firstBubbleOf => {
@@ -681,7 +682,7 @@ async function start() {
   }
   retry.onclick = loadRoom;
   void loadRoom();
-  await music.reload();
+  void music.reload().catch(() => console.warn('暂时无法读取歌单，请在设置中重试。'));
   try { await models.refresh(); }
   catch { chat.system('读取模型配置失败，请在设置中重试。'); chat.setEnabled(false, '读取模型配置失败'); }
 

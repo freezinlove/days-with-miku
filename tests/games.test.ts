@@ -619,6 +619,46 @@ function deferred<T>() {
   return {promise,resolve};
 }
 
+test('a reconnect during a classic score revisits earlier unsupported games in the same flush', async () => {
+  for (const signal of ['refresh','new board','still legacy']) {
+    const storage = memoryStorage(), posted:string[] = [];
+    const sending = deferred<void>(), release = deferred<void>();
+    const legacy = { games:games.slice(0,3) };
+    const pending = [
+      {roundId:'runner',game:'note-runner',score:420},
+      {roundId:'fighter',game:'note-fighter',score:500,difficulty:1,room:1,outcome:'settle'},
+      {roundId:'classic',game:'leek-loop',score:130},
+    ];
+    storage.setItem('arcade-pending:one',JSON.stringify(pending));
+    let upgraded = false;
+    const desktop = arcadeSync({
+      storage,companionId:'one',warn:()=>{},receive:()=>{},
+      async api(_:string, round?:{roundId:string}) {
+        if (!round) return legacy;
+        posted.push(round.roundId);
+        if (round.roundId === 'classic') {
+          sending.resolve();
+          await release.promise;
+          return {board:signal==='new board' ? {games} : legacy};
+        }
+        if (!upgraded) throw Error('old backend');
+        return {board:{games}};
+      },
+    });
+    const first = desktop.refresh();
+    await sending.promise;
+    upgraded = signal !== 'still legacy';
+    if (signal === 'refresh') await desktop.refresh();
+    release.resolve();
+    await first;
+    assert.deepEqual(posted, ['runner','fighter','classic',...(upgraded?['runner','fighter']:[])]);
+    assert.equal(desktop.isPending('note-runner'), !upgraded);
+    assert.equal(desktop.isPending('note-fighter'), !upgraded);
+    assert.equal(desktop.isPending('leek-loop'), false);
+    if (upgraded) assert.equal(storage.length,0);
+  }
+});
+
 test('a reconnect during a lost acknowledgement lookup retries once, without changing the round ID', async () => {
   const storage = memoryStorage(), posted:string[] = [], boards:number[] = [];
   const checking = deferred<void>(), release = deferred<void>();
@@ -683,6 +723,9 @@ test('bad queued rows neither delete the matching save nor block the next valid 
     {game,roundId},{game,roundId,score:-1},{game,roundId,score:10,floor:2},
     {game,roundId,herPlay:true},{game:'unknown',score:100,roundId:'bad'},
     {game,roundId,score:20,room:1},{herPlay:true,roundId:'bad-simulation',difficulty:1},
+    {herPlay:true,roundId:'bad-handheld-score',score:125},
+    {herPlay:true,roundId:'bad-handheld-floor',floor:1},
+    {herPlay:true,roundId:'bad-handheld-practice',practice:false},
     {game:'note-fighter',roundId:'bad-practice',score:200,room:1,difficulty:1,outcome:'settle',practice:0},
     {game:'beat-wing',score:100,roundId:'valid'},
   ]));

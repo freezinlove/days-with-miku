@@ -112,7 +112,7 @@ export async function desktopProviders(config: AppConfig, factory: ExecutionFact
       cloud: saved?.cloud, cloudDefaults: cloudDefaults(p.id, p.sharedAuth === 'api_key' && !hasKey),
       canDiscover: !!p.directory?.enumerable, canAddModel: !!p.directory,
       configured: !removed && (!!saved || hasKey || authenticated || !!p.sharedAuth), removed, hasKey, authenticated,
-      external, sharedAuth: p.sharedAuth, preferAccount: saved?.preferAccount,
+      external, sharedAuth: p.sharedAuth, ...(p.loginExpired && { loginExpired: p.loginExpired }), preferAccount: saved?.preferAccount,
       overrides: publicOverrides(saved?.overrides ?? []), tested: saved?.tested };
   });
   return { supportsModelDirectory: true, native, relays: visibleConnections(config) };

@@ -26,6 +26,11 @@ window.addEventListener('mousemove',e=>{
   check();
 });
 host.display(point=>{
+  // A new layout invalidates the captured cursor offset, even while the button is down.
+  if (pointer) {
+    if (canvas.hasPointerCapture(pointer.id)) canvas.releasePointerCapture(pointer.id);
+    pointer=undefined;
+  }
   cursor=point;
   hit=false;
   if (point) document.body.style.setProperty('--art',point.art+'px');
@@ -33,18 +38,17 @@ host.display(point=>{
   if (!point) {
     player.clearStars();
     showLetter('',{immediate:true});
-    pointer=undefined;
     player.input([0,0,[],[],false,0,0,0]);
   }
   check();
 });
 host.frames(frame=>player.input(frame));
-host.letters(({badge,text})=>{
+host.letters(({badge,text,immediate})=>{
   const label=count.querySelector('b');
   const incoming=parseInt(badge,10)>parseInt(label.textContent,10);
   count.hidden=badge==='0';
   label.textContent=badge;
-  showLetter(text,{incoming});
+  showLetter(text,{incoming,immediate});
   check();
 });
 mail.onclick=count.onclick=()=>host.open();
@@ -61,7 +65,8 @@ canvas.onpointermove=e=>{
   if (Math.hypot(e.screenX-pointer.x,e.screenY-pointer.y)>5) pointer.drag=true;
   if (pointer.drag) host.drag('move');
 };
-canvas.onlostpointercapture=()=>{
+canvas.onlostpointercapture=e=>{
+  if (pointer?.id!==e.pointerId) return;
   host.drag('end');
   pointer=undefined;
   check();

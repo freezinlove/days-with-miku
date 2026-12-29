@@ -22,7 +22,7 @@ npm run desktop
 | 配置、数据位置与模型 | [config.ts](src/config.ts)、[model-connections.ts](src/model-connections.ts) | `config.test.ts`、`model-connections.test.ts` |
 | Pi 会话、模型请求、工具与资源 | [harness/](src/harness/) | `harness.test.ts`、`pi.test.ts`、`resources.test.ts` |
 | 消息、队列、任务、定时与持久化 | [work/](src/work/) | `work.test.ts`、`notifications.test.ts`、`scheduling.test.ts` |
-| 人格、委托、记忆和日记 | [companion/](src/companion/)、[人格预设](personas/miku.md)、[work/diary.ts](src/work/diary.ts) | `memory.test.ts`、`diary.test.ts`、`companion-life.test.ts` |
+| 人格、委托、记忆和日记 | [companion/](src/companion/)、[人物背景](personas/miku-background.md)、[人格预设](personas/miku.md)、[work/diary.ts](src/work/diary.ts) | `memory.test.ts`、`diary.test.ts`、`companion-life.test.ts` |
 | Skill 复盘与修改 | [skills/](src/skills/)、[work/skill-reviews.ts](src/work/skill-reviews.ts) | `skills.test.ts`、`skill-curator.test.ts` |
 | 服务、通信与终端 | [server.ts](src/server.ts)、[client.ts](src/client.ts)、[protocol.ts](src/protocol.ts)、[terminal/](src/terminal/) | `server.test.ts`、`terminal.test.ts`、`boundaries.test.ts` |
 | 桌面外壳、界面、镜头与动作 | [desktop/](desktop/)、[web/](web/)、[web/director/](web/director/)、[scene/](scene/) | `desktop-api.test.ts`、`director.test.ts`、场景和桌面检查 |

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, writeFileSync } from 'node:fs';
+import { openLog } from './log.js';
 import { resolve } from 'node:path';
 import { createInterface, clearLine, cursorTo } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
@@ -24,7 +25,7 @@ async function skillCommand(args: string[]) {
 async function start(): Promise<void> {
   try { await request(config.dataDir, '/health'); console.log('后台已在运行。'); return; } catch { /* Try starting. */ }
   const log = resolve(config.dataDir, 'server.log');
-  const fd = openSync(log, 'a');
+  const fd = openLog(config.dataDir);
   const child = spawn(process.execPath, [fileURLToPath(new URL('./server.js', import.meta.url))], {
     detached: true, windowsHide: true, stdio: ['ignore', fd, fd],
     env: { ...process.env, MIKU_HOME: config.dataDir },

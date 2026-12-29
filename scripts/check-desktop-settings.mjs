@@ -58,9 +58,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     await visible(selector);
   };
   const playlists = async () => {
-    await tab('general', '[data-detail=playlists]');
-    await click('[data-detail=playlists]');
-    await visible('[data-folder]');
+    await tab('playlists', '[data-add-menu]');
   };
   async function move(selector) {
     if (selector !== '#settings-help-tip:popover-open') await read(`${query(selector)}.scrollIntoView({block:'nearest'})`);
@@ -136,7 +134,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
     for(const event of ['input','change']) ${volume}.dispatchEvent(new Event(event,{bubbles:true}))`);
   await until('miku.prefs.get().then(p=>p.volume===.37)');
   assert.deepEqual(await read("[...document.querySelectorAll('.set nav button')].map(b=>b.textContent.trim())"),
-    ['画面与声音','Miku',...await read("miku.pet.supported ? ['fufu'] : []"),'我','模型','工具与扩展','数据管理','帮助与更新']);
+    ['画面与声音','歌单','Miku',...await read("miku.pet.supported ? ['fufu'] : []"),'我','模型','工具与扩展','数据管理','帮助与更新']);
   await tab('model','[data-provider-edit]');
   await wait(1000);
   await checkButton('[data-provider-check]');
@@ -185,8 +183,33 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await visible('[role=radiogroup][aria-label="自主活动"] [data-own-time=off][aria-checked=true]');
   await visible('[data-help][aria-label="自主活动说明"]');
   await shot('04-miku-1600');
+  await click('[data-detail=background]');
+  await visible('[data-edit-persona][aria-label="编辑她的背景"]');
+  assert.match(await read(query('.doc.profile') + '.textContent'), /重音テト/);
+  await shot('background-1600');
+  await click('[data-edit-persona]');
+  await read(`${query('[data-long]')}.value='改过的背景'`);
+  await click('[data-long-save]');
+  await visible('[data-reset-persona][aria-label="恢复默认背景"]');
+  assert.match(await read(query('.doc.profile') + '.textContent'), /改过的背景/);
+  await click('[data-edit-persona]');
+  await read(`${query('[data-long]')}.value=''`);
+  await click('[data-long-save]');
+  await until(`/背景是空的/.test(${query('.doc.profile')}?.textContent)`);
+  await shot('background-empty-1600');
+  await click('[data-reset-persona]');
+  await click('.settings-confirm [value=discard]');
+  await until(`!${query('[data-reset-persona]')} && /重音テト/.test(${query('.doc.profile')}?.textContent)`);
+  await click('#ws [data-nav=back]');
+  await visible('[data-detail=self]');
+  await click('[data-detail=self]');
+  await until(`/她还没写下什么/.test(${query('.doc.profile')}?.textContent)`);
+  assert.equal(await read(`!!document.querySelector('.pg button, .pg textarea')`), false, '现在的她只能看');
+  await shot('self-1600');
+  await click('#ws [data-nav=back]');
+  await visible('[data-detail=profile]');
   await click('[data-detail=profile]');
-  await visible('[data-edit-persona]');
+  await visible('[data-edit-persona][aria-label="编辑她的档案"]');
   await click('[data-edit-persona]');
   await read(`${query('[data-long]')}.value='未保存的档案'`);
   await click('#ws [data-nav=back]');
@@ -235,6 +258,29 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await click('[data-undo-memory]');
   await visible('[data-forget]');
   assert.equal((await service('/about-you')).text, '在周末画画。');
+  const note = join(process.env.MIKU_HOME, 'memory', 'about-you.md');
+  const long = '四个字。\n' + '🌱'.repeat(1505);
+  await writeFile(note, long);
+  await click('#ws [data-nav=back]');
+  await visible('[data-detail=memory]');
+  await click('[data-detail=memory]');
+  await visible('[data-forget]');
+  await click('[data-forget]');
+  await visible('[data-undo-memory]');
+  await click('[data-undo-memory]');
+  await visible('[data-forget="1"]');
+  assert.equal((await service('/about-you')).text, long);
+  await click('[data-edit-about]');
+  assert.deepEqual(await writeMemory(long), [true, '1510 / 1500']);
+  assert.deepEqual(await writeMemory(long.slice(5)), [false, '1505 / 1500']);
+  await writeFile(note, '🌱'.repeat(1504));
+  await click('[data-long-save]');
+  await visible('[data-latest]');
+  assert.equal(await read(query('[data-long-save]') + '.disabled'), true);
+  assert.deepEqual(await writeMemory('🌱'.repeat(1503)), [false, '1503 / 1500']);
+  await click('[data-long-save]');
+  await visible('[data-forget]');
+  assert.equal((await service('/about-you')).text, '🌱'.repeat(1503));
   await click('#ws [data-nav=back]');
   await visible('[data-pick-avatar]');
   await visible('.activity-grid');
@@ -266,17 +312,16 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await move('[data-open-data]');
   await visible('.control-tip');
   await shot('08-icon-hover-1600');
-  await tab('general', '[data-detail=playlists]');
+  await tab('general', '[data-volume]');
   await shot('06-general-1600');
-  await click('[data-detail=playlists]');
-  await visible('[data-folder]');
+  await playlists();
 
   const help = '[aria-label="音乐文件夹说明"]';
   const tip = '#settings-help-tip:popover-open';
   const count = n => until(`mikuCheck.music().tracks.length === ${n} && ${query(help)}.dataset.help.includes('共有 ${n} 首')`);
   await count(10);
   assert.deepEqual(await read('miku.prefs.get().then(p=>p.playlists.map(x=>x.folder))'), [folder], '旧目录已持久化');
-  for (const [width, height] of [[960, 540], [2560, 1440]]) {
+  for (const [width, height] of [[1390,790], [1152,720], [960, 540], [2560, 1440]]) {
     window.setContentSize(width, height);
     await wait(300);
     if (width > 1600 && window.getContentSize().join() !== [width, height].join()) {
@@ -284,16 +329,21 @@ export async function checkSettings(window, profile, folder, provider, capture) 
       continue;
     }
     assert.deepEqual(window.getContentSize(), [width, height]);
+    assert.equal(await read("document.querySelector('.set').classList.contains('compact')"),width === 960);
+    if (width === 1390 || width === 1152) {
+      await visible('.set nav');
+      await visible('.set .pg');
+      await visible('[data-refresh-all]');
+      continue;
+    }
     if (width === 960) {
       try {
         page.setZoomFactor(1.25);
         await wait(250);
         await click('#ws [data-nav=back]');
-        await visible('[data-detail=playlists]');
-        press('Escape');
         await visible('.set nav');
         await shot('categories-125');
-        for (const [name, selector] of [['model','[data-add-provider]'], ['ext','[data-res]'], ['miku','[data-detail=profile]'], ['me','.activity-grid'], ['data','[data-open-data]'], ['help','[data-tour]'], ['general','[data-detail=playlists]']]) {
+        for (const [name, selector] of [['model','[data-add-provider]'], ['ext','[data-res]'], ['miku','[data-detail=profile]'], ['me','.activity-grid'], ['data','[data-open-data]'], ['help','[data-tour]'], ['general','[data-volume]'], ['playlists','[data-add-menu]']]) {
           await tab(name, selector);
           await wait(200);
           assert.ok(await read(`['.set','.set nav','.set .pg'].every(selector => {
@@ -361,7 +411,9 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await tab('miku', '[data-detail=profile]');
   await until(`!${query(tip)}`);
   await playlists();
-  await read(`${query(help)}.focus({focusVisible:true})`);
+  await read(`${query('[data-playback-mode=repeat]')}.focus({preventScroll:true})`);
+  press('Tab');
+  await until(`document.activeElement === ${query(help)}`);
   await visible(tip);
   press('Escape');
   await until(`!${query(tip)}`);
@@ -429,10 +481,14 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   try {
     const before = await read('fixturePlayer.currentTime');
     dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
+    await click('[data-add-menu]');
+    await visible('[data-folder]');
     await click('[data-folder]');
     await until(`!${query('[data-folder]')}.disabled`);
     assert.ok(await read(`fixturePlayer.currentTime >= ${before}`));
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [alternate] });
+    await click('[data-add-menu]');
+    await visible('[data-folder]');
     await click('[data-folder]');
     await until('mikuCheck.music().playlists.length === 3');
     assert.equal(await read('mikuCheck.music().folder'), folder, '添加不打断当前歌单');
@@ -467,6 +523,14 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await writeFile(join(folder, 'Old folder.wav'), wav);
   await wait(700);
   assert.equal(await read('window.musicNotifications'), notices);
+  // Only the current folder is watched. Refresh all must also scan the others.
+  const otherCount = "document.querySelectorAll('[data-album] [data-count]')[1].textContent";
+  assert.equal(await read(otherCount),'11 首');
+  await read(`${query('[data-refresh-all]')}.focus()`);
+  press('Space');
+  await until(`${otherCount} === '12 首' && ${query('[data-refresh-all]')}.ariaBusy === 'false'`);
+  assert.ok(await read("document.activeElement.matches('[data-refresh-all]')"));
+  assert.equal(await read('mikuCheck.music().folder'),alternate);
   await rm(join(alternate, 'New folder.wav'));
   await count(0);
   assert.ok(await read('mikuCheck.music().index === -1 && !mikuCheck.music().playing && document.getElementById("music").hidden'));
@@ -527,7 +591,7 @@ async function checkPendingSettings() {
   const click = selector => $(selector).click();
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
   const noop = () => {};
-  let finish, expected, memory = '- 旧记忆';
+  let finish, expected, revealed, memory = '- 旧记忆';
   const delay = () => new Promise(resolve => { finish = resolve; });
   const panel = settingsPanel({
     focus: { active:()=>false, subscribe:()=>noop },
@@ -536,6 +600,8 @@ async function checkPendingSettings() {
         { id:'test', name:'测试', api:'openai-completions', baseUrl:'http://localhost', hasKey:true, models:['test'] },
       ] };
       if (key === '/connections') { await delay(); return { id:'test' }; }
+      if (key === '/persona') return { text:'外部档案内容', externalPath:'fixture.md', active:true };
+      if (['/own-time', '/background', '/self'].includes(key)) return {};
       if (key === '/about-you' && !body) return { text:memory };
       if (key === '/about-you') {
         expected = body.expected;
@@ -543,7 +609,7 @@ async function checkPendingSettings() {
         if (expected !== memory) throw Error('记忆有更新');
       }
     },
-    desktop:{ pet:{supported:false}, app:{info:async()=>({}), onFullScreen:()=>noop, onAudio:()=>noop},
+    desktop:{ shell:{show:path=>{ revealed = path; }}, pet:{supported:false}, app:{info:async()=>({}), onFullScreen:()=>noop, onAudio:()=>noop},
       prefs:{get:async()=>({}), set:delay} },
     music:{volume:()=>.5, subscribe:()=>noop}, store:{subscribe:()=>noop}, resolution:noop,
     models:{refresh:noop, subscribe:()=>noop, find:noop, get:()=>({companion:{model:{provider:'test',id:'test'}},worker:{},groups:[]})},
@@ -582,6 +648,13 @@ async function checkPendingSettings() {
     click('[data-save-only]');
     click('[data-page=data]');
     finish(); await settle();
+    click('[data-page=miku]'); await settle();
+    if (!$('[data-detail=profile]').textContent.includes('外部文件')) throw Error('未标明外部档案');
+    click('[data-detail=profile]'); await settle();
+    if ($('[data-edit-persona],[data-reset-persona]') || !$('.doc.profile').textContent.includes('外部档案内容'))
+      throw Error('外部档案应显示为只读');
+    click('[data-show-persona]');
+    if (revealed !== 'fixture.md') throw Error('外部档案位置不正确');
     return {resolution, expected, hasDraft:panel.hasDraft()};
   } finally { close(); panel.dispose(); root.remove(); }
 }

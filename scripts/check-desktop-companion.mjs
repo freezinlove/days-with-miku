@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { channel } from 'node:diagnostics_channel';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { app, dialog, powerMonitor } from 'electron';
@@ -163,6 +163,7 @@ export async function checkCompanionFlow(window, shotsDir) {
     // Preserve the old focus and presence smoke checks, but make their failure independent.
     await item('legacy-focus', () => checkPomodoroFlow(window, shot, { click, escape: () => key('Escape') }));
     await item('legacy-presence', async () => {
+      window.show(); window.focus(); page.focus();
       await wait(5500);
       for (const [label, change] of [
         ['minimize', () => window.minimize()], ['restore', () => window.restore()],
@@ -176,10 +177,16 @@ export async function checkCompanionFlow(window, shotsDir) {
         assert.ok(elapsed < 1500, label + ' ' + elapsed + 'ms');
         console.log('在场', label, elapsed, 'ms');
       }
+      window.focus(); page.focus();
+      await wait(500);
       const n = presence.length;
-      window.minimize(); await wait(1500); window.restore(); await wait(5500);
+      window.minimize(); await wait(1500); window.restore(); window.focus(); await wait(5500);
       assert.equal(presence.length, n+2, '短时最小化和恢复都要及时上报');
     });
+
+    // A failed minimize probe must not leave all subsequent input tests hidden.
+    if (window.isMinimized()) window.restore();
+    window.focus(); page.focus();
 
     await item('26', async () => {
       const prefsFile = join(app.getPath('userData'), 'desktop.json');
@@ -313,25 +320,15 @@ export async function checkCompanionFlow(window, shotsDir) {
     });
 
     try {
-      // Fixture setup, not an assertion about model selection UI.
-      // The same steps a user takes in settings.
+      // Use the same isolated relay setup as the other desktop checks.
+      const {id} = await http('/connections/test-and-save', {api:'openai-completions', name:'Companion check',
+        baseUrl:'http://127.0.0.1:' + relay.address().port + '/v1', apiKey:'companion-check-fixture',
+        models:['companion'], testModel:'companion', catalog:[]});
+      await http('/desktop-model', {role:'companion', provider:id, id:'companion'});
+      // Opening the model page refreshes the renderer's cached model selection.
       await click('[data-open=settings]');
       await click('[data-page=model]');
-      await until('!!document.querySelector("[data-add-provider]")', '模型设置');
-      await click('[data-add-provider]');
-      await click('[data-relay=openai-completions]');
-      await until('!!document.querySelector("[data-name]") && !!document.querySelector("[data-model]")', '连接表单');
-      await read(`document.querySelector('[data-name]').value='Companion check';
-        document.querySelector('[data-endpoint]').value=${JSON.stringify('http://127.0.0.1:' + relay.address().port + '/v1')};
-        document.querySelector('[data-secret]').value='companion-check-fixture';
-        document.querySelector('[data-model]').value='companion'`);
-      await click('[data-add-model]');
-      await click('.connection-form [type=submit]');
-      await until('!!document.querySelector("[data-provider-edit]")', '保存连接', 90_000);
-      await click('[data-role=companion] summary');
-      const choice = `[...document.querySelectorAll('[data-role=companion] .combo-list button')].find(b => b.textContent === 'companion')`;
-      await until(`!!(${choice})`, '模型选项');
-      await read(`${choice}.click()`);
+      await until('!!document.querySelector("[data-role=companion] summary")','已配置的聊天模型');
       await until('!document.querySelector("#input").disabled', '模拟模型可用', 25_000);
       modelReady = true;
       if (await read('!!document.querySelector("[data-nav=close]")')) await click('[data-nav=close]');
@@ -445,8 +442,13 @@ export async function checkCompanionFlow(window, shotsDir) {
 
     await item('12', async () => {
       assert.ok(pending.first && await read('document.querySelector("#input").value === "R2-NEXT"'));
+      const stop = '#stream .writing + button[data-interrupt]';
+      await until('document.querySelectorAll('+js(stop)+').length === 1', '两个流式段落之间可以停止当前回复');
+      const first = (await main()).find(r => r.input === 'R2-FIRST');
+      assert.equal(await read('document.querySelector('+js(stop)+').dataset.interrupt'), first.id);
       await click('#send-btn');
       await until(async () => (await main()).some(r => r.input === 'R2-NEXT' && r.status === 'queued'), '第二条进入队列');
+      assert.equal(await read('document.querySelector('+js(stop)+')?.dataset.interrupt'), first.id);
       assert.ok(!(await main()).find(r => r.input === 'R2-FIRST').directives.includes('R2-NEXT'));
       await shot('r2-12-queued');
       pending.first();
@@ -712,13 +714,13 @@ export async function checkCompanionFlow(window, shotsDir) {
         })()`, '文件菜单定位且可点击');
         clickAt(file);
         await until(has('#stream .sys', '一次最多 10 个附件，多出的 2 个没有加上'), '超出 10 个的提示');
-        const names = await read('document.querySelector("[data-clear-files]")?.previousElementSibling?.textContent || ""');
-        assert.equal(names.split('、').length, 10, '只加上 10 个');
-        assert.ok(names.includes('a10.txt') && !names.includes('a11.txt'), '加上的是前 10 个');
+        const names = await read("[...document.querySelectorAll('#ctx .attachment-copy b')].map(b=>b.textContent)");
+        assert.deepEqual(names, Array.from({length:10}, (_,i)=>'a'+(i+1)+'.txt'));
         await shot('attach-10-full');
-        await click('[data-clear-files]');
-        // The row hides when empty; its last contents stay in the hidden element.
-        await until('!document.querySelector("[data-clear-files]")?.checkVisibility()', '附件已清空');
+        await read("document.querySelector('#ctx [data-remove-attachment]').click()");
+        assert.equal(await read("document.querySelector('#ctx .attachment-copy b').textContent"),'a2.txt');
+        for (let i=0; i<9; i++) await read("document.querySelector('#ctx [data-remove-attachment]').click()");
+        await until('!document.querySelector("#ctx .attachment-slot")', '附件已清空');
       } finally { dialog.showOpenDialog = original; }
     });
 
@@ -781,6 +783,91 @@ export async function checkCompanionFlow(window, shotsDir) {
       await shot('diary-phone');
       await click('#ws [data-nav=close]');
       await until(scene + '.camera.target==="phone" && '+scene+'.camera.arrived','关闭日记恢复手机镜头');
+    },{needsChat:true});
+    await item('attachment-result',async () => {
+      await chat();
+      const file = join(data, '表情说明.txt'), original = dialog.showOpenDialog;
+      writeFileSync(file, '这是附件里的文字');
+      dialog.showOpenDialog = async () => ({canceled:false,filePaths:[file]});
+      try {
+        await click('#attach-btn'); await click('[data-pick=file]');
+        await until(has('#ctx .attachment-copy','表情说明.txt'),'文档草稿');
+      } finally { dialog.showOpenDialog = original; }
+      // Exercise the paste event without reading or altering the system clipboard.
+      await read(`(async () => {
+        const data = new DataTransfer(), image = await (await fetch('./media/stickers/02.jpg')).blob();
+        data.items.add(new File([image], 'test.jpg', {type:'image/jpeg'}));
+        document.querySelector('#input').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,cancelable:true}));
+      })()`);
+      await until('document.querySelector("#ctx .photo img")?.naturalWidth','粘贴预览');
+      await click('#ctx .photo');
+      await until('document.querySelector("#ws .page-img")?.naturalWidth','在成果面板检查草稿');
+      await click('#ws .image-zoom');
+      await until('!!document.querySelector("#ws .image-scroll.zoomed")','在面板内放大');
+      await click('#ws [data-nav=close]');
+      await until('!document.body.classList.contains("panel-open")','关闭附件');
+      // Closing the result widens the chat and moves the send button.
+      await read('Promise.all(document.querySelector("#chat").getAnimations().map(a=>a.finished.catch(()=>{}))).then(()=>true)');
+      await send('R2-ATTACHMENTS');
+      const row = await until(async () => (await main()).find(r=>r.input==='R2-ATTACHMENTS' && r.status==='returned'),'混合附件回执');
+      assert.equal(row.attachments.length,2);
+      assert.equal(row.attachments[0],file);
+      assert.equal(dirname(row.attachments[1]),join(data,'attachments'));
+      assert.ok(existsSync(row.attachments[1]));
+      await until('document.querySelector("#stream .with-attachments .photo img")?.naturalWidth','气泡缩略图');
+      await click('#stream .with-attachments .photo');
+      await until('document.querySelector("#ws .page-img")?.naturalWidth','打开已发送的图片');
+      await click('#ws [data-tab="0"]');
+      await until(has('#ws .plain-text','这是附件里的文字'),'在原面板切到同一条消息的文档');
+      await click('#ws [data-nav=close]');
+      await until('!document.body.classList.contains("panel-open")','返回聊天');
+      const photos = [1,2,3,4,5].map(n => join(root,'web/media/stickers/0'+n+'.jpg'));
+      const copy = join(data,'gallery-refresh.jpg');
+      writeFileSync(copy,readFileSync(photos[4]));
+      photos[4] = copy;
+      dialog.showOpenDialog = async () => ({canceled:false,filePaths:photos});
+      try {
+        await click('#attach-btn'); await click('[data-pick=file]');
+        await until('document.querySelectorAll("#ctx .photo img").length===5','五张图片草稿');
+      } finally { dialog.showOpenDialog = original; }
+      await send('R2-GALLERY');
+      const more = '#stream .me .attachment-extra:not(:last-child)';
+      await until(has(more,'+1'),'独立的剩余图片按钮');
+      await read('document.querySelector('+js(more)+').scrollIntoView({block:"center"})');
+      await click(more);
+      const selected = n => until(`document.querySelector('.gallery-count')?.textContent === "${n} / 5" &&
+        document.querySelector('.gallery-strip [aria-current=true]')?.dataset.photo === "${n-1}" &&
+        document.querySelector('#ws .page-img')?.naturalWidth`, '显示第 '+n+' 张图片');
+      await selected(5);
+      const thumb = "document.querySelector('.gallery-strip [aria-current=true] img')";
+      await until(thumb+"?.naturalWidth",'第五张缩略图');
+      const originalThumb = await read(thumb+'.src');
+      writeFileSync(copy,readFileSync(photos[0]));
+      await until(thumb+"?.naturalWidth && "+thumb+".src !== "+js(originalThumb),'文件变化同步当前缩略图');
+      writeFileSync(copy,readFileSync(join(root,'web/media/stickers/05.jpg')));
+      await click('#ws [data-retry-file]');
+      await selected(5);
+      await until(thumb+"?.src === "+js(originalThumb),'手动刷新还原当前缩略图');
+      await read('Promise.all(document.querySelector("#ws").getAnimations().map(a=>a.finished.catch(()=>{})))');
+      assert.ok(await read(`(() => {
+        const box = selector => document.querySelector('#ws ' + selector).getBoundingClientRect();
+        const prev = box('.gallery-nav [data-photo-step="-1"]'), next = box('.gallery-nav [data-photo-step="1"]');
+        const strip = box('.gallery-strip'), image = box('.image-result'), action = box('.file-tools [data-retry-file]');
+        return prev.top >= image.bottom && next.top >= image.bottom && prev.right <= strip.left && next.left >= strip.right &&
+          prev.height === action.height && next.height === action.height;
+      })()`), '切图按钮与文件操作按钮同高，位于图像下方、缩略图两侧');
+      await click('#ws [data-photo-step="-1"]'); await selected(4);
+      key('Right'); await selected(5);
+      // Both events occur before the decoder can swap the picture. The path
+      // stays on the visible image, while rapid steps advance from the request.
+      assert.equal(await read(`(() => {
+        const step = document.querySelector('#ws [data-photo-step="1"]');
+        step.click(); step.click();
+        return document.querySelector('.gallery-count').textContent;
+      })()`),'5 / 5');
+      await selected(2);
+      await click('#ws [data-photo="0"]'); await selected(1);
+      await click('#ws [data-nav=close]');
     },{needsChat:true});
     assert.deepEqual({ failed, blocked }, { failed: [], blocked: [] });
   } finally {

@@ -2,11 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, readApiKey, redactError, type AppConfig } from './config.js';
-import { companionTools, contextMessage, loadCompanionPrompt, parseRoomAction, type MessageContext } from './companion/index.js';
+import { confirmDataIdentity, loadConfig, readApiKey, redactError, type AppConfig } from './config.js';
+import { configureCache, manageCache } from './cache.js';
+import { rotateLog } from './log.js';
+import { companionTools, contextMessage, loadCharacter, loadCompanionPrompt, parseRoomAction, type MessageContext } from './companion/index.js';
 import { configuredModel, PiAccounts, PiFactory, PiResources, type ExecutionFactory } from './harness/index.js';
-import { WorkService } from './work/index.js';
+import { checkRegisteredHome, WorkService } from './work/index.js';
 import { deleteConnection, desktopProviders, discoverDraft, providerAuthChanged, requireActiveModel, saveConnection, visibleConnections, savePresetKey } from './model-connections.js';
 import { ConnectionChecks } from './connection-checks.js';
 import { connectionError } from './connection-errors.js';
@@ -56,6 +59,7 @@ function acquireLock(path: string): void {
 }
 
 export async function startServer(config: AppConfig, factory: ExecutionFactory = new PiFactory(config), now?: () => number) {
+  checkRegisteredHome(config.dataDir);
   const activeKey = readApiKey(config);
   const formatError = (error: unknown) => redactError(error, config, activeKey);
   const checks = new ConnectionChecks(config, factory);
@@ -73,13 +77,18 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
   const historySignal = new AbortController();
   let activityHistory: Promise<void> | undefined;
   const resources = new PiResources(config, skillsChanged => work.resourcesChanged(skillsChanged), factory instanceof PiFactory && factory.webAccess);
-  let runningPersona: string;
+  // The running companion keeps the texts it started with; an edit applies from the next backend start.
+  const characterTexts = {
+    '/background': { custom: resolve(config.dataDir, 'background.md'), fallback: config.defaultBackgroundPath, running: '' },
+    '/persona': { custom: resolve(config.dataDir, 'persona.md'), fallback: config.defaultPersonaPath, running: '' },
+  };
   try {
-    runningPersona = readFileSync(config.personaPath, 'utf8');
+    characterTexts['/background'].running = readFileSync(config.backgroundPath, 'utf8');
+    characterTexts['/persona'].running = readFileSync(config.personaPath, 'utf8');
     work = new WorkService({
       dataDir: config.dataDir,
-      personalMemory:true, persona:runningPersona,
-      companionPrompt: loadCompanionPrompt(config.personaPath), factory, maxWorkers: config.maxWorkers,
+      personalMemory:true, persona:loadCharacter(config),
+      companionPrompt: loadCompanionPrompt(config), factory, maxWorkers: config.maxWorkers,
       defaultModel: () => configuredModel(config),
       skillInterval: config.skills?.creation_nudge_interval,
       skillWriteApproval: config.skills?.write_approval,
@@ -118,13 +127,17 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       ? config.model.apiKeyEnv ? 'environment' : config.model.apiKeyFile ? 'file' : undefined : undefined);
     return { name, relay: !!relay, external, sharedAuth: preset?.sharedAuth, ...work.connectionUsage(provider) };
   }
-  let admitted = 0;
+  let admitted = 0, readers = 0;
   const server = createServer((request, response) => {
     admitted++;
+    if (request.method === 'GET') readers++;
     void handle(request, response).catch(error => {
       if (!response.headersSent) json(response, 400, { error: formatError(error) });
       else response.destroy();
-    }).finally(() => { admitted--; });
+    }).finally(() => {
+      admitted--;
+      if (request.method === 'GET') readers--;
+    });
   });
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -147,6 +160,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'skills' && parts[1] && parts[2] === 'diff') return json(response, 200, work.skills.diff(parts[1]));
       if (url.pathname === '/health') return json(response, 200, { status: 'ready', companionId: work.companionId,
         version, protocol: 1, pid: process.pid, desktopExit: true });
+      if (url.pathname === '/cache/idle') return json(response,200,{idle:work.canCloseForMaintenance() && !resources.busy});
       if (url.pathname === '/pomodoro') return json(response, 200, pomodoro.snapshot());
       if (url.pathname === '/activity') {
         await activityHistory;
@@ -168,12 +182,13 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (parts[0] === 'runs' && parts[1]) return json(response, 200, work.getRun(parts[1]));
       if (parts[0] === 'tasks' && parts[1] && parts[2] === 'steps') return json(response, 200, await work.taskSteps(parts[1], url.searchParams.get('runId') ?? undefined));
       if (parts[0] === 'tasks' && parts[1]) return json(response, 200, work.taskResult(parts[1]));
-      if (url.pathname === '/persona') return json(response, 200, persona());
+      if (url.pathname === '/persona' || url.pathname === '/background') return json(response, 200, characterText(url.pathname));
       if (url.pathname === '/diary') {
         const author = url.searchParams.get('diary');
         if (author !== 'miku' && author !== 'user') throw new Error('日记作者无效。');
         return json(response,200,activity.diary(work.diaryPage(url.searchParams.get('date') ?? '',author)));
       }
+      if (url.pathname === '/self') return json(response, 200, work.selfNote());
       if (url.pathname === '/about-you') return json(response, 200, work.aboutYou() satisfies AboutYou);
       if (url.pathname === '/connections') return json(response, 200, visibleConnections(config));
       if (url.pathname === '/desktop-providers' || url.pathname === '/desktop-models') {
@@ -232,6 +247,12 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (closed) return json(response, 503, { error: '后台正在关闭' });
       if (url.pathname === '/maintenance') {
         if (input.pid !== process.pid) return json(response, 409, { error: '后台已变化，请重新检查。' });
+        // A reconnect refreshes the desktop models and history asynchronously.
+        // Let in-flight reads finish briefly, then recheck every shutdown guard.
+        if (input.action !== 'desktop-exit' && readers && work.canCloseForMaintenance()) {
+          for (let i = 0; i < 30 && !closed && readers && admitted === readers + 1; i++) await wait(50);
+          if (closed || response.destroyed) return json(response, 503, { error: '后台正在关闭' });
+        }
         const busy = accounts.snapshot().status === 'running' || !work.canCloseForMaintenance();
         if (input.action === 'desktop-exit') {
           if (resources.busy) return json(response, 409, { error: '正在写入资源，请完成后再退出。' });
@@ -260,9 +281,12 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response,200,activity.diary(saved));
       }
       if (url.pathname === '/about-you') {
-        if (typeof input.text !== 'string') throw new Error('text 必须为文本');
-        if (typeof input.expected !== 'string') throw new Error('expected 必须为读取时的原文');
-        const saved = work.saveAboutYou(input.text, input.expected);
+        const { text, expected, forget, undo } = input;
+        if (typeof text !== 'string' && typeof forget !== 'number') throw new Error('text 必须为文本');
+        if (typeof expected !== 'string') throw new Error('expected 必须为读取时的原文');
+        if (forget !== undefined && (text !== undefined || undo !== undefined)) throw new Error('删除记忆时请只指定行号。');
+        const saved = typeof text === 'string' ? work.saveAboutYou(text, expected, undo === true)
+          : work.forgetAboutYou(Number(forget), expected);
         if (!saved) return json(response, 409, { error: '手记已更新，请核对最新内容。' });
         return json(response, 200, saved satisfies AboutYou);
       }
@@ -454,7 +478,9 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         const id = text(input, 'sessionId', work.companionId);
         if (input.mode !== undefined && input.mode !== 'steer' && input.mode !== 'followUp') throw new Error('mode 必须为 steer 或 followUp');
         if (input.queuedRunId !== undefined && input.text !== undefined) throw new Error('引导已有消息时不要重复提交文本');
-        const context = messageContext(input.context);
+        const context = messageContext(input.context, input.attachments);
+        if (input.folders !== undefined && (input.queuedRunId !== undefined || !Array.isArray(input.folders)))
+          throw Error('文件夹引用只能随新消息发送');
         if (context && (id !== work.companionId || input.queuedRunId !== undefined)) throw new Error('任务上下文只能随发给 Miku 的新消息提交');
         const contextual = context && await withContext(context, typeof input.text === 'string' ? input.text : '');
         const message = input.queuedRunId !== undefined ? { queuedRunId: text(input, 'queuedRunId') }
@@ -462,7 +488,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         if (input.attachments !== undefined && (!Array.isArray(input.attachments) || input.attachments.some((item: unknown) => typeof item !== 'string'))) throw new Error('attachments 必须为文件路径列表');
         const roomAction = id === work.companionId && typeof message === 'string' ? parseRoomAction(input.roomAction) : undefined;
         return json(response, 202, await work.send(id, message, input.mode, 'user', input.attachments,
-          contextual && { ...contextual.message, attachments: input.attachments }, roomAction));
+          contextual && { ...contextual.message, attachments: input.attachments }, roomAction, input.folders));
       }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'queue' && parts[3] && parts[4] === 'cancel') {
         work.cancelQueued(parts[1], parts[3]);
@@ -475,11 +501,14 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 202, work.requestStop(parts[1]));
       }
       if (parts[0] === 'sessions' && parts[1] && parts[2] === 'resume') return json(response, 202, await work.resume(parts[1]));
-      if (url.pathname === '/persona') {
-        const custom = resolve(config.dataDir, 'persona.md');
+      if (url.pathname === '/persona' || url.pathname === '/background') {
+        if (url.pathname === '/persona' && config.externalPersona)
+          throw new Error('当前档案由 personaPath 指定，请直接修改外部文件。');
+        const { custom } = characterTexts[url.pathname];
         if (input.reset === true) { if (existsSync(custom)) unlinkSync(custom); }
-        else writeFileSync(custom, text(input, 'text'), 'utf8');
-        return json(response, 200, persona());
+        // Another character may need no background at all, so that text can be empty.
+        else writeFileSync(custom, url.pathname === '/background' && input.text === '' ? '' : text(input, 'text'), 'utf8');
+        return json(response, 200, characterText(url.pathname));
       }
       if (url.pathname === '/shutdown') {
         json(response, 202, { accepted: true });
@@ -490,22 +519,29 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
     json(response, 404, { error: '接口不存在' });
   }
 
-  // The running companion keeps the persona it started with; an edit applies from the next backend start.
-  function persona() {
-    const custom = resolve(config.dataDir, 'persona.md');
-    const path = existsSync(custom) ? custom : config.defaultPersonaPath;
-    const text = readFileSync(path, 'utf8');
-    return { text, custom: existsSync(custom), active: text === runningPersona };
+  function characterText(route: keyof typeof characterTexts) {
+    const { custom, fallback, running } = characterTexts[route];
+    const externalPath = route === '/persona' && config.externalPersona ? config.personaPath : undefined;
+    const managed = !externalPath && existsSync(custom);
+    const text = readFileSync(externalPath ?? (managed ? custom : fallback), 'utf8');
+    return { text, custom: managed, active: text === running, externalPath };
   }
 
-  function messageContext(value: unknown): MessageContext | undefined {
+  function messageContext(value: unknown, attachments: unknown): MessageContext | undefined {
     if (value === undefined) return undefined;
     const input = value as Record<string, unknown>;
     if (!input || typeof input !== 'object' || typeof input.taskId !== 'string') throw new Error('context.taskId 必须为文本');
     if (input.step !== undefined && (!Number.isInteger(input.step) || (input.step as number) < 0)) throw new Error('context.step 必须为非负整数');
     if (input.file !== undefined && (typeof input.file !== 'string' || !input.file.trim())) throw new Error('context.file 必须为文件路径');
     if (input.notes !== undefined && (!Array.isArray(input.notes) || input.notes.some(note => typeof note !== 'string'))) throw new Error('context.notes 必须为文本列表');
-    return { taskId: input.taskId, file: input.file as string | undefined, step: input.step as number | undefined, notes: input.notes as string[] | undefined };
+    const groups = input.annotationGroups;
+    if (groups !== undefined && (!Array.isArray(groups) || !groups.length || !Array.isArray(attachments) ||
+        groups.length > attachments.length || groups.some(g => !g || typeof g.file !== 'string' || !g.file.trim() ||
+          !Number.isSafeInteger(g.count) || g.count < 1) || !Array.isArray(input.notes) ||
+        groups.reduce((n, group) => n + group.count, 0) !== input.notes.length))
+      throw new Error('批注与附件不匹配。');
+    return { taskId: input.taskId, file: input.file as string | undefined, step: input.step as number | undefined,
+      notes: input.notes as string[] | undefined, annotationGroups: groups as MessageContext['annotationGroups'] };
   }
 
   async function withContext(context: MessageContext, said: string) {
@@ -543,6 +579,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         .then(() => { if (!historySignal.signal.aborted) activity.finishHistory(); })
         .catch(() => { if (!historySignal.signal.aborted) console.error('部分历史模型用量暂时无法读取'); });
     }
+    confirmDataIdentity(config.dataDir,work.companionId);
     work.startBackground();
     return { connection, work, close };
   } catch (error) { await work.close(); activity.close(); pomodoro.close(); server.close(); if (existsSync(lockPath)) unlinkSync(lockPath); throw error; }
@@ -550,8 +587,20 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
+  const cache = configureCache(config.dataDir);
   try {
     const app = await startServer(config, new PiFactory(config, { webAccess: true }));
+    if (cache) {
+      const cleanWhenIdle = () => {
+        if (!app.work.canCloseForMaintenance()) {
+          setTimeout(cleanWhenIdle,60_000).unref();
+          return;
+        }
+        void manageCache(cache,'auto').catch(()=>{});
+      };
+      setTimeout(cleanWhenIdle,15_000).unref();
+    }
+    setInterval(() => { try { rotateLog(config.dataDir); } catch { /* retry later */ } },60_000).unref();
     console.log(`Days with Miku 后台已启动（PID ${process.pid}，仅本机）。`);
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void app.close(); });
   } catch (error) {

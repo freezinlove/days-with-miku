@@ -9,9 +9,11 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import ts from 'typescript';
 import { request } from '../dist/client.js';
+import { packageInputs, verifyPackageFiles } from './release-source.mjs';
 
 const root = resolve(process.argv[2] ?? 'release/win-unpacked');
 const executable = join(root, 'Days with Miku.exe'), app = join(root, 'resources/app');
+verifyPackageFiles(app,packageInputs({development:true}).inputs);
 const python = join(root, 'resources/python/python.exe');
 const state = mkdtempSync(join(realpathSync.native(tmpdir()), 'miku-发布验收 '));
 const data = join(state, '私人目录'), backup = join(state, '备份'), project = join(state, '示例 工程');
@@ -38,12 +40,20 @@ for (const name of Object.keys(lock.files)) assert.ok(existsSync(join(app, 'scen
 for (const module of ['three/examples/jsm/loaders/GLTFLoader.js', 'three/examples/jsm/utils/BufferGeometryUtils.js',
   'three/build/three.module.js', 'three/build/three.core.js',
   '@videojs/cdn/video-neutral.js', '@videojs/cdn/audio-neutral.js', '@videojs/cdn/locales/zh-CN.js',
+  'katex/dist/katex.mjs','katex/dist/katex.min.css','katex/dist/fonts/KaTeX_Main-Regular.woff2',
   'pdfjs-dist/build/pdf.worker.min.mjs', '@highlightjs/cdn-assets/es/highlight.min.js', 'papaparse/papaparse.min.js'])
   assert.ok(existsSync(join(app, 'node_modules', module)), module);
 const modules = join(app, 'node_modules');
 for (const file of ['shared/pi-legacy-models.json', 'node_modules/quickjs-wasi/quickjs.wasm',
+  'desktop/entry.js','desktop/web-reader.js','desktop/web-document.js','desktop/web-observer.cjs',
   'node_modules/pi-web-access/dist/index.js', 'node_modules/pi-web-access-legacy/dist/index.js'])
   assert.ok(existsSync(join(app, file)), file);
+assert.ok(existsSync(join(app,'desktop/music-request.js')));
+// Load the actual QR modules without issuing login requests.
+for (const file of ['qqmusic-api-enhanced/module/login_qr_create.js','qqmusic-api-enhanced/module/login_qr_check.js']) {
+  const entry = pathToFileURL(join(modules,file)).href;
+  execFileSync(executable, ['-e', `import(${JSON.stringify(entry)}).catch(e=>{console.error(e);process.exitCode=1})`], run);
+}
 // Exercise both entry points using only installed files. Keep web traffic off.
 for (const name of ['pi-web-access', 'pi-web-access-legacy']) {
   const entry = pathToFileURL(join(modules, name, 'dist/index.js')).href;

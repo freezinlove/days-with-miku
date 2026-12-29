@@ -19,27 +19,38 @@ export function fighterProgress(companionId, storage, warn = () => {}) {
   const key = 'arcade-progress:v1:' + companionId + ':' + id;
   const data = {difficulty:1, completed:0, best:Array(count).fill(0), unlocked:Array(count).fill(1)};
   const available = () => Math.min(count, data.completed + 1);
-  try {
-    const saved = JSON.parse(storage?.getItem(key) || 'null');
-    if (valid(saved?.completed, count)) data.completed = saved.completed;
-    if (valid(saved?.difficulty, available())) data.difficulty = saved.difficulty;
-    for (let i = 0; i < available(); i++) {
-      if (valid(saved?.best?.[i], 10_000_000)) data.best[i] = saved.best[i];
+  let loaded = false, dirty = false;
+  function load() {
+    if (loaded) return true;
+    let saved;
+    try { saved = JSON.parse(storage?.getItem(key) || 'null'); }
+    catch { return false; }
+    // Progress earned while storage was unavailable must survive recovery too.
+    const completed = valid(saved?.completed, count) ? saved.completed : 0;
+    const limit = Math.min(count, completed + 1);
+    data.completed = Math.max(data.completed, completed);
+    if (valid(saved?.difficulty, limit)) data.difficulty = saved.difficulty;
+    for (let i = 0; i < limit; i++) {
+      if (valid(saved?.best?.[i], 10_000_000)) data.best[i] = Math.max(data.best[i], saved.best[i]);
       if (i < data.completed) data.unlocked[i] = 5;
-      else if (valid(saved?.unlocked?.[i], 5)) data.unlocked[i] = saved.unlocked[i];
+      else if (valid(saved?.unlocked?.[i], 5)) data.unlocked[i] = Math.max(data.unlocked[i], saved.unlocked[i]);
     }
-  } catch { warn('无法读取音符战士的本地进度。'); }
-  let warned = false;
+    loaded = true;
+    return true;
+  }
+  if (!load()) warn('无法读取音符战士的本地进度，恢复前仅在本窗口保留新进度。');
   function write() {
+    // An unread profile may already contain higher scores and later chapters.
+    if (!load()) { dirty = true; return; }
     try {
       storage?.setItem(key, JSON.stringify(data));
-      warned = false;
+      dirty = false;
     } catch {
-      if (!warned) warn('音符战士进度暂时只保留在本次窗口中，请检查本地存储空间。');
-      warned = true;
+      if (!dirty) warn('音符战士进度暂时只保留在本次窗口中，请检查本地存储空间。');
+      dirty = true;
     }
   }
-  function retry() { if (warned) write(); }
+  function retry() { if (dirty) write(); else load(); }
   return {data, available, write, retry};
 }
 
@@ -47,6 +58,8 @@ export function createController({
   progress, audio, random = Math.random, onScore, pending = () => false, discard = () => true,
   onResume, bestScore = 0, herScore = 1500,
 }) {
+  // Recheck a cached profile before validating a saved higher-tier run.
+  progress.retry();
   const {data, available, write} = progress;
   const ui = {
     page:'home', difficulty:data.difficulty, pick:0, choice:0, clock:0, justCleared:false,

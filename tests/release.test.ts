@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,6 +13,39 @@ import { WorkStore } from '../src/work/store.js';
 import { Pomodoro } from '../src/pomodoro.js';
 import { releaseUpdates } from '../desktop/updates.js';
 import { ControlledFactory, temporary, until } from './helpers.js';
+import { packageInputs } from '../scripts/release-source.mjs';
+
+test('README links the local version badge to the latest GitHub release', () => {
+  const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+  const badge = readFileSync('docs/images/release.svg', 'utf8');
+  assert.ok(badge.includes(`>v${version}</text>`), '运行 npm run version 同步 README 徽章');
+  const readme = readFileSync('README.md', 'utf8');
+  assert.match(readme, /<a href="https:\/\/github\.com\/freezinlove\/days-with-miku\/releases\/latest">\s*<img src="docs\/images\/release\.svg"[^>]*>\s*<\/a>/);
+});
+
+test('preview resolves only imported modules while release rejects missing, untracked and mismatched inputs',t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const dir=tmp.dir('release-fixture');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:dir,stdio:'ignore'});
+  git('init','--quiet');
+  const manifest={version:'0.3.0',dependencies:{fixture:'1.0.0'}};
+  writeFileSync(join(dir,'package.json'),JSON.stringify(manifest));
+  writeFileSync(join(dir,'package-lock.json'),JSON.stringify({version:manifest.version,packages:{'':manifest}}));
+  const web=tmp.dir('release-fixture/web');
+  writeFileSync(join(web,'settings.js'),"import './cache-settings.js';");
+  git('add','--','web/settings.js');
+  const preview=()=>packageInputs({dir,development:true}).inputs;
+  assert.throws(preview,/cache-settings/);
+  writeFileSync(join(web,'cache-settings.js'),'export {};');
+  writeFileSync(join(web,'personal.js'),'');
+  assert.deepEqual(preview(),['web/settings.js','web/cache-settings.js']);
+  assert.throws(()=>packageInputs({dir}),/cache-settings/);
+  git('add','--','web/cache-settings.js');
+  assert.throws(()=>packageInputs({dir}),/干净/);
+  writeFileSync(join(dir,'package.json'),JSON.stringify({...manifest,version:'0.3.1'}));
+  assert.throws(preview,/锁文件/);
+});
 
 test('maintenance refuses outstanding work and incorrect owners, then releases the lock when idle', async () => {
   const tmp = temporary(), dir = tmp.dir('state'), factory = new ControlledFactory();
@@ -37,6 +71,25 @@ test('maintenance refuses outstanding work and incorrect owners, then releases t
     await until(() => !existsSync(join(dir, 'server.lock')));
     assert.equal(existsSync(join(dir, 'server.json')), false);
   } finally { await service.close(); tmp.cleanup(); }
+});
+
+test('maintenance lets an outstanding desktop read finish before checking idle again',async t=>{
+  const tmp=temporary(), dir=tmp.dir('state');
+  const service=await startServer(loadConfig(dir),new ControlledFactory());
+  try {
+    let reading=false;
+    t.mock.method(service.work,'history',async()=>{
+      reading=true;
+      await new Promise(done=>setTimeout(done,150));
+      return 'history';
+    });
+    const read=request<{text:string}>(dir,'/sessions/'+service.work.companionId+'/history');
+    await until(()=>reading);
+    const [history,reply]=await Promise.all([read,request(dir,'/maintenance',{pid:process.pid})]);
+    assert.equal(history.text,'history');
+    assert.deepEqual(reply,{accepted:true});
+    await until(()=>!existsSync(join(dir,'server.lock')));
+  } finally {await service.close();tmp.cleanup();}
 });
 
 test('desktop exit asks before interrupting work and closes both active and queued runs on confirmation', async () => {
@@ -95,6 +148,8 @@ test('offline move preserves identity, rebases owned paths only, keeps backup se
     writeFileSync(ref, '{"message":"unchanged"}');
     const db = new WorkStore(join(source, 'work.sqlite'));
     db.saveSession({ ...session, ref });
+    db.saveRun({id:'folder-test',sessionId:originalId,source:'user',input:'folder',status:'returned',
+      startedAt:new Date().toISOString(),directives:[],folderRefs:[[join(source,'companion-workspace'),external]]});
     db.close();
     writeFileSync(join(source, 'server.json'), '{}');
     writeFileSync(join(source, 'config.json'), JSON.stringify({ model: { apiKeyFile: join(source, 'api-key') } }));
@@ -115,6 +170,8 @@ test('offline move preserves identity, rebases owned paths only, keeps backup se
       assert.equal(next.session(session.id)?.ref, join(moved, 'sessions', 'old.jsonl'));
       assert.equal(next.session(session.id)?.cwd, external);
       assert.equal(next.session(session.id)?.title, source);
+      assert.deepEqual(next.run('folder-test')?.folderRefs,[[join(moved,'companion-workspace'),external]]);
+      assert.deepEqual(next.run('folder-test')?.sentFolderRefs,[[join(source,'companion-workspace'),external]]);
     } finally { next.close(); }
     await transferData('locate', '', copy, fixed);
     assert.equal(defaultDataDir(fixed), copy);

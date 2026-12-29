@@ -3,8 +3,9 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Tray, Notification, net, powerMonitor, protocol, session, shell } from 'electron';
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
-import { appendFileSync, constants, closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
+import { appendFileSync, constants, closeSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { openLog } from '../dist/log.js';
+import { access, appendFile, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -14,7 +15,10 @@ import { closePreview, openPreview, resultOpenPath, servePreview, serveRange } f
 import { desktopPomodoro } from './pomodoro.js';
 import { desktopPresence } from './presence.js';
 import { desktopPet } from './pet.js';
-import { isMusicFile, musicDirectory, musicTags, playlists } from './music-folder.js';
+import { isMusicFile } from './music-folder.js';
+import { keepAttachments, registerChatAttachments } from './chat-attachments.js';
+import { desktopMusic } from './music-library.js';
+import { desktopCache } from './cache.js';
 import { events, request, sendRoomAction, sendTyping } from '../dist/client.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -42,36 +46,39 @@ function reportAudio() {
     background: !win.isFocused() || win.isMinimized() || !win.isVisible() });
 }
 
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  const { enabled, hidden } = pet.status();
+  trayMenu = Menu.buildFromTemplate([
+    { label: '打开 Days with Miku', click: showWindow },
+    { type: 'separator' },
+    { id: 'mute-away', label: '失去焦点时静音', type: 'checkbox', checked: muteAway, click: item => {
+      try { savePrefs({ muteAway: item.checked }); }
+      catch {
+        item.checked = muteAway;
+        dialog.showErrorBox('无法保存静音设置', '请检查桌面配置目录是否可写。');
+      }
+    } },
+    { type: 'separator' },
+    { id: 'pet-enabled', label: enabled ? '关闭 fufu' : '启用 fufu', click: () => {
+      try { savePrefs({ petEnabled: !enabled }); }
+      catch { dialog.showErrorBox('无法保存 fufu 设置', '请检查桌面配置目录是否可写。'); }
+    } },
+    ...(enabled ? [{ id: 'pet-hidden', label: hidden ? '恢复显示 fufu' : '本次隐藏 fufu',
+      click: () => pet.setHidden(!hidden) }] : []),
+    { type: 'separator' },
+    { label: '退出', click: requestExit },
+  ]);
+  tray.setContextMenu(trayMenu);
+}
+
 function setupTray(icon) {
   if (process.platform !== 'win32') return;
   try {
     tray = new Tray(icon);
     tray.setToolTip(app.getName());
     tray.on('click', showWindow);
-    trayMenu = Menu.buildFromTemplate([
-      { label: '打开 Days with Miku', click: showWindow },
-      { label:'fufu', submenu:[
-        { id:'pet-enabled', label:'启用 fufu', type:'checkbox', checked:pet.status().enabled,
-          click:item=>{
-            try { savePrefs({petEnabled:item.checked}); }
-            catch { item.checked=!item.checked; dialog.showErrorBox('无法保存 fufu 设置','请检查桌面配置目录是否可写。'); }
-          } },
-        { label:'暂停键鼠联动', id:'pet-pause', enabled:pet.status().input,
-          click:()=>pet.disableInput() },
-        { label:'这次先隐藏', click:()=>pet.hide() },
-        { label:'重置位置', click:()=>pet.reset() },
-      ] },
-      { id: 'mute-away', label: '失去焦点时静音', type: 'checkbox', checked: muteAway, click: item => {
-        try { savePrefs({ muteAway: item.checked }); }
-        catch {
-          item.checked = muteAway;
-          dialog.showErrorBox('无法保存静音设置', '请检查桌面配置目录是否可写。');
-        }
-      } },
-      { type: 'separator' },
-      { label: '退出', click: requestExit },
-    ]);
-    tray.setContextMenu(trayMenu);
+    refreshTrayMenu();
   } catch (error) {
     trayMenu = undefined;
     tray?.destroy();
@@ -93,7 +100,7 @@ async function requestExit() {
   } finally { maintaining = false; if (!exiting) pet?.pause(false); }
 }
 
-let config, updates, maintaining = false, exiting = false;
+let config, updates, cache, maintaining = false, exiting = false;
 const prefsPath = () => join(app.getPath('userData'), 'desktop.json');
 const desktopUrl = 'miku://app/web/index.html';
 let pomodoro, presence, mainWindow, composerId;
@@ -113,17 +120,11 @@ function savePrefs(value) {
     if (pet && value.petInput===false) {
       inputPaused=true;
       pet.configure({...next,petInput:false});
-      if (trayMenu) trayMenu.getMenuItemById('pet-pause').enabled=false;
     }
     throw error;
   }
-  if (pet && ['petEnabled','petInput','petPreview','petScale'].some(key=>Object.hasOwn(value,key))) {
-    pet.configure(next);
-    if (trayMenu) {
-      trayMenu.getMenuItemById('pet-enabled').checked = pet.status().enabled;
-      trayMenu.getMenuItemById('pet-pause').enabled = pet.status().input;
-    }
-  }
+  if (pet && (value.petPosition===null || ['petEnabled','petInput','petPreview','petScale'].some(key=>Object.hasOwn(value,key))))
+    pet.configure(next,value.petPosition===null);
   if (Object.hasOwn(value, 'muteAway')) {
     muteAway = !!next.muteAway;
     if (trayMenu) trayMenu.getMenuItemById('mute-away').checked = muteAway;
@@ -131,20 +132,7 @@ function savePrefs(value) {
   }
   return next;
 }
-const bundledMusic = join(root, 'music');
-const musicFolder = () => prefs().musicFolder || bundledMusic;
-let playableFolder, activeFiles = [], tags;
-
-function musicChanged() {
-  tags = undefined;
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('music:changed');
-}
-const music = musicDirectory(musicChanged);
-const albums = () => playlists(prefs(), bundledMusic);
-function migrateMusicFolder() {
-  const old = prefs();
-  if (old.musicFolder && !old.playlists) savePrefs({ playlists: playlists(old, bundledMusic).slice(1) });
-}
+let music;
 
 // A terminal may already have started a backend for this profile.
 async function ensureBackend() {
@@ -156,7 +144,7 @@ async function ensureBackend() {
       if (!await replaceLegacyBackend(config.dataDir)) return false;
     } else await stopWhenIdle(config.dataDir);
   }
-  const log = openSync(resolve(config.dataDir, 'server.log'), 'a');
+  const log = openLog(config.dataDir);
   const child = spawn(process.execPath, [join(root, 'dist/server.js')], {
     detached: true, windowsHide: true, stdio: ['ignore', log, log],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', MIKU_HOME: config.dataDir,
@@ -181,6 +169,7 @@ function mounts() {
     pdfjs: join(root, 'node_modules/pdfjs-dist'), syntax: join(root,'node_modules/@highlightjs/cdn-assets/es'),
     videojs: join(root, 'node_modules/@videojs/cdn'), csv: join(root, 'node_modules/papaparse'),
     fonts: join(root, 'node_modules/@fontsource/noto-sans-sc'),
+    katex: join(root,'node_modules/katex/dist'),
   };
 }
 protocol.registerSchemesAsPrivileged([{ scheme: 'miku', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
@@ -196,9 +185,10 @@ function serve() {
     const url = new URL(requestInfo.url);
     if (url.hostname !== 'app') return servePreview(requestInfo);
     const [mount, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-    const dir = ['/dist/preview.js', '/dist/model-limits.js'].includes(url.pathname) ? join(root, 'dist') :
+    if (mount === 'netease' || mount === 'qq') return music.serve(requestInfo, mount, rest);
+    const dir = ['/dist/preview.js', '/dist/model-limits.js', '/dist/note-limits.js'].includes(url.pathname) ? join(root, 'dist') :
       url.pathname === '/shared/stickers.json' ? join(root, 'shared') :
-      mount === 'music' ? playableFolder || musicFolder() : Object.hasOwn(base, mount) && base[mount];
+      mount === 'music' ? music.folder() : Object.hasOwn(base, mount) && base[mount];
     if (!dir) return new Response('not found', { status: 404 });
     const file = resolve(dir, rest.join('/') || 'index.html');
     if (!file.startsWith(resolve(dir) + sep)) return new Response('forbidden', { status: 403 });
@@ -256,6 +246,9 @@ handle('directory:cancel', (_event, id) => discoveries.get(id)?.abort());
 handle('api:request', async (_event, path, body) => {
   if (typeof path !== 'string' || !path.startsWith('/')) throw new Error('无效的请求路径');
   if (['/maintenance', '/shutdown', '/presence'].includes(new URL('http://127.0.0.1' + path).pathname)) throw Error('请通过桌面应用操作后台。');
+  // A subscription snapshot can arrive while the new backend is still
+  // being verified. Hold reads and the transient music state until resume.
+  if (servicing && (body === undefined || path === '/listening')) await servicing.promise;
   if (path === '/typing') return sendTyping(config.dataDir, body, composerId);
   // Visibility can change while the window or backend is already closing.
   if (path === '/room-action') return composerId ? sendRoomAction(config.dataDir, body?.action, composerId).catch(() => null) : null;
@@ -269,54 +262,11 @@ handle('api:request', async (_event, path, body) => {
     finally { if (discoveries.get(discoveryId) === controller) discoveries.delete(discoveryId); }
     return;
   }
+  if (path === '/messages' && body?.attachments) body.attachments = await keepAttachments(config.dataDir, body.attachments);
   return request(config.dataDir, path, body, 60000).catch(error => {
     if (error.message.includes('npm run cli')) throw Error('后台暂时无法连接，请稍后再试。');
     throw error;
   });
-});
-handle('music:list', async () => {
-  const folder = musicFolder();
-  const listing = await music.list(folder);
-  if (folder === musicFolder() && !listing.unavailable) {
-    playableFolder = folder;
-    activeFiles = listing.files;
-  }
-  return { ...listing, playlists: albums() };
-});
-handle('music:tags', (_event, folder) => {
-  if (folder !== playableFolder || folder !== musicFolder() || folder === bundledMusic) return [];
-  return tags ??= musicTags(folder, activeFiles);
-});
-handle('music:counts', async () => Promise.all(albums().map(async ({ folder }) =>
-  ({ folder, count: (await music.scan(folder)).files?.length }))));
-handle('music:choose', async event => {
-  const current = musicFolder();
-  const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), { properties: ['openDirectory'], defaultPath: current });
-  const folder = result.filePaths[0];
-  if (result.canceled || !folder) return;
-  const items = albums();
-  const next = playlists({ playlists: items, musicFolder: folder }, bundledMusic);
-  if (items.length === next.length) throw Error('这个文件夹已经在歌单里了。');
-  savePrefs({ playlists: next.slice(1) });
-  musicChanged();
-});
-handle('music:edit', async (_event, action, folder, name) => {
-  const items = albums();
-  const item = items.find(p => p.folder === folder);
-  if (!item) throw Error('歌单已变化，请重新选择。');
-  if (action === 'select') {
-    savePrefs({ musicFolder: item.bundled ? '' : folder, playlists: items.slice(1) });
-    music.select(folder);
-  } else {
-    if (item.bundled) throw Error('内置歌单不能修改。');
-    if (action === 'rename' && typeof name === 'string' && name.trim()) item.name = name.trim();
-    else if (action === 'remove') items.splice(items.indexOf(item), 1);
-    else throw Error('请填写歌单名称。');
-    const reset = action === 'remove' && folder === musicFolder();
-    savePrefs({ playlists: items.slice(1), ...(reset && { musicFolder: '' }) });
-    if (reset) music.select(bundledMusic);
-  }
-  musicChanged();
 });
 handle('files:pick', async event => {
   const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), { properties: ['openFile', 'multiSelections'] });
@@ -326,14 +276,14 @@ handle('files:pick-folder', async event => {
   const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), { properties: ['openDirectory'] });
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
+handle('files:open-folder', async (_, path) => {
+  if (typeof path !== 'string' || !/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(path) || !(await stat(path).catch(()=>null))?.isDirectory())
+    throw Error('文件夹已移动或不可用。');
+  if (await shell.openPath(path)) throw Error('无法打开文件夹。');
+});
 handle('files:kinds', async (_event, paths) => Promise.all((Array.isArray(paths) ? paths : []).filter(path => typeof path === 'string')
   .map(async path => ({ path, directory: await stat(path).then(info => info.isDirectory(), () => false) }))));
-handle('files:capture', async (event, rect) => {
-  const image = await event.sender.capturePage(rect);
-  const file = join(app.getPath('temp'), `miku-annotation-${Date.now()}.png`);
-  writeFileSync(file, image.toPNG());
-  return file;
-});
+registerChatAttachments(handle,() => cache?.current());
 const resultRequest = path => request(config.dataDir, path);
 async function openResultPath(taskId, file, runId, reveal) {
   const path = await resultOpenPath(resultRequest, taskId, file, runId);
@@ -408,9 +358,9 @@ handle('app:update', (_event, action, version) => {
   if (!updates || maintaining || exiting) throw Error('暂时无法更新。');
   return updates.action(action, version);
 });
-let servicing = false;
+let servicing;
 function beginMaintenance() {
-  servicing = true;
+  servicing ??= Promise.withResolvers();
   pet?.pause(true);
   mainWindow.webContents.send('app:maintenance', true);
 }
@@ -448,23 +398,28 @@ async function installUpdate(version, confirmed) {
   app.quit();
 }
 
-handle('app:maintain', async (_event, action, version, confirmed) => {
+async function withMaintenance(action) {
   if (maintaining || exiting) throw Error('操作进行中，请稍候。');
   maintaining = true;
-  try {
-    if (action === 'install') return await installUpdate(version, confirmed);
-    if (updates?.get().phase === 'downloading') throw Error('正在下载更新，请稍后重试。');
-    return await maintain(mainWindow, action, config.dataDir, ensureBackend, () => { exiting = true; }, pauseForMaintenance);
-  } finally {
+  try { return await action(); }
+  finally {
     if (servicing && !exiting) {
-      servicing = false;
+      servicing.resolve();
+      servicing = undefined;
       pet?.pause(false);
       mainWindow?.webContents.send('app:maintenance', false);
       pomodoro.resumePolling();
     }
     maintaining = false;
   }
-});
+}
+handle('app:cache', (_,action) => action === 'info' || action === 'open'
+  ? cache.action(action) : withMaintenance(() => cache.action(action)));
+handle('app:maintain', (_,action,version,confirmed) => withMaintenance(() => {
+  if (action === 'install') return installUpdate(version,confirmed);
+  if (updates?.get().phase === 'downloading') throw Error('正在下载更新，请稍后重试。');
+  return maintain(mainWindow, action, config.dataDir, ensureBackend, () => { exiting = true; }, pauseForMaintenance);
+}));
 handle('prefs:get', async () => prefs());
 handle('pet:settings', () => pet?.status());
 handle('pet:attention', (_event,badge,text) => pet?.letter(badge,text));
@@ -521,7 +476,7 @@ async function open() {
   if (process.platform==='win32') pet=desktopPet(window,prefs,savePrefs,chat=>{
     showWindow();
     if (chat && !exiting) window.webContents.send('pet:chat');
-  }, presence.updatePresence);
+  }, presence.updatePresence, refreshTrayMenu);
   setupTray(icon);
   window.once('ready-to-show', () => window.show());
   for (const event of ['focus', 'blur', 'hide', 'show', 'minimize', 'restore']) window.on(event, reportAudio);
@@ -583,7 +538,15 @@ async function open() {
 app.whenReady().then(async () => {
   config = await startupConfig();
   if (!config) return app.quit();
-  migrateMusicFolder();
+  music = await desktopMusic({ handle, prefs, savePrefs, bundled:join(root, 'music'),
+    logFailure(message) {
+      void appendFile(join(config.dataDir,'server.log'), `[music] ${new Date().toISOString()} ${message}\n`).catch(() => {});
+    },
+    notify(account) {
+      if (mainWindow && !mainWindow.isDestroyed())
+        mainWindow.webContents.send(account ? 'music:account-changed' : 'music:changed', account);
+    },
+  });
   serve();
   if (app.isPackaged && process.platform === 'win32') {
     app.setAppUserModelId('freezinlove.DaysWithMiku');
@@ -602,6 +565,7 @@ app.whenReady().then(async () => {
   pomodoro = desktopPomodoro((path, body) => request(config.dataDir, path, body, 2500), showWindow);
   presence = desktopPresence(body => request(config.dataDir, '/presence', body, 2500),
     powerMonitor, () => pet?.state() ?? 'away');
+  cache = desktopCache(config.dataDir,updates,()=>mainWindow,pauseForMaintenance,ensureBackend);
   if (!await ensureBackend()) return app.quit();
   await open();
   app.on('activate', showWindow);
