@@ -89,6 +89,11 @@ async function catalog(api,owner,check) {
 }
 
 function track(row, index, occurrences) {
+  // KuGou counts shielded entries but can omit everything except fileid and shield.
+  if (row?.shield === 1 || row?.shield === '1') {
+    if (!validId(String(row.fileid))) throw Error(incomplete);
+    return {file:'kugou-song:missing-'+index,title:'歌曲暂不可用',artist:'',cover:'',blocked:true};
+  }
   const audio = row?.audio_info;
   const hash = [audio?.hash_128,audio?.hash,row?.hash].find(h=>typeof h === 'string' && /^[a-f0-9]{32}$/i.test(h))?.toLowerCase();
   const name = clean(row?.name), split = name.indexOf(' - ');

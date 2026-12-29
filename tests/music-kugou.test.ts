@@ -96,6 +96,35 @@ test('KuGou paging preserves original order, duplicate hashes and unavailable ro
   assert.equal(large.tracks.length,25);
 });
 
+test('KuGou preserves shielded entries in a batch without requesting audio for them',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const counts=[2,5,166,111];
+  const ids=counts.map(n=>'collection_3_456_'+n+'_0');
+  const api={
+    begin:()=>({poll:async()=>user}),
+    page:async(_:unknown,albumId:string)=>{
+      const n=counts[ids.indexOf(albumId)]!;
+      const songs=Array.from({length:n},(_,i)=>i===7 || i===87 ? {fileid:i+1,shield:1} : song(i+1));
+      return {count:n,songs,list_info:{global_collection_id:albumId,count:n,name:'测试'}};
+    },
+    play:async()=>assert.fail('shielded rows must not request audio'),
+  };
+  const open=()=>kugouLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api});
+  const cloud=await open();
+  await cloud.poll((await cloud.startLogin()).serial);
+  assert.equal(await cloud.add(ids),4);
+  const saved=await open();
+  assert.deepEqual(saved.summaries().map((a:{count:number})=>a.count),counts);
+  const folder='kugou:'+ids[2];
+  const tracks=(await saved.listing(folder))!.tracks!;
+  assert.equal(tracks.length,166);
+  assert.equal(tracks[87].blocked,true);
+  assert.equal(tracks[87].title,'歌曲暂不可用');
+  assert.equal(tracks[88].title,'曲目 89');
+  assert.deepEqual(await saved.media(folder,tracks[87].file,'audio'),{error:'unavailable'});
+});
+
 test('KuGou reads a single page once and only rechecks a multi-page list missing a version',async()=>{
   const calls:number[][]=[];
   let pages:unknown[]=[];
@@ -131,6 +160,8 @@ test('KuGou keeps the last complete tracks on overlaps, corrupt rows or a change
   for (pages of [
     [first,page(2,[song(2),song(3)],4),verify],
     [page(0,[null,null,null,null],4)], [page(0,[song(1),{},song(3),song(4)],4)],
+    [page(0,[{fileid:1,shield:0}],1)], [page(0,[{shield:1}],1)],
+    [page(0,[song(1),{fileid:1,shield:1}],2)],
     [first,last,{...verify,list_info:{...verify.list_info,list_ver:10}}],
     [first,last,page(0,[song(1)],5)],
     [first,last,page(0,[song(3)],4)],

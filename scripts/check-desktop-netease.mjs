@@ -665,7 +665,8 @@ export async function checkNetease(win, capture) {
       kgOffsets.push([offset,size]);
       return ok({begin_idx:offset,count:kgSongs.length,
         list_info:offset ? {} : {global_collection_id:collection,is_def:2,name:'默认收藏',count:kgSongs.length,list_ver:9},
-        songs:kgSongs.slice(offset,offset+size).map(i=>({fileid:i,hash:String(i).padStart(32,'0'),name:'酷狗歌手 - 歌曲 '+i}))});
+        songs:kgSongs.slice(offset,offset+size).map(i=>i===3 ? {fileid:i,shield:1} :
+          {fileid:i,hash:String(i).padStart(32,'0'),name:'酷狗歌手 - 歌曲 '+i})});
     }
     assert.equal(pathname,'/v5/url');
     const hash=q.get('hash');
@@ -758,8 +759,10 @@ export async function checkNetease(win, capture) {
   await click('[data-refresh-all]');
   await until("mikuCheck.music().tracks.length===101 && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
   await until("testAudio.currentTime>1.6");
+  assert.ok(await read("mikuCheck.music().tracks[2].blocked"));
   await click('[data-m=next]');
-  await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
+  await until('mikuCheck.music().index===3 && mikuCheck.music().playing');
+  assert.ok(!kgRequests.includes(3) && !kgMedia.includes('/3'),'不可用占位保留原位，不发起播放请求');
   await select('qq:10');
   await click('[data-logout=kugou]');await click('[data-confirm-logout]');
   await until("mikuCheck.music().playlists.length===3 && mikuCheck.music().playing");
