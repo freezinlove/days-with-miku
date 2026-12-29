@@ -638,6 +638,10 @@ export async function checkNetease(win, capture) {
   let kgPolls = 0, kgInvalid = true, kgHold, kgOverlap = false;
   const kgMedia = [], kgOffsets = [], kgRequests = [];
   const kgProfile=session.fromPartition('miku-kugou-api');
+  const kgMediaProfile=session.fromPartition('miku-kugou-media');
+  const warmHosts=new Set();
+  const slowMusic=process.argv.includes('--slow-music');
+  kgMediaProfile.preconnect=({url})=>warmHosts.add(url);
   let kgCatalogs=0, warmed=false;
   kgProfile.preconnect=({url})=>{warmed=url==='https://gateway.kugou.com'};
   kgProfile.protocol.handle('https', async req=>{
@@ -671,15 +675,17 @@ export async function checkNetease(win, capture) {
       await kgHold.promise;
       return Response.json({status:0,error_code:20018});
     }
+    if (slowMusic && Number(hash)===2) await wait(13700);
     return Response.json({status:1,hash,is_free_part:Number(hash)===1?1:0,url:['http://fsandroid.tx.kugou.com/'+Number(hash)],
       backupUrl:['http://fsmobile.kugou.com/'+Number(hash)]});
   });
-  session.fromPartition('miku-kugou-media').protocol.handle('https', req=>{
+  kgMediaProfile.protocol.handle('https', async req=>{
     assert.equal(req.headers.get('cookie'),null);
     assert.equal(new URL(req.url).protocol,'https:');
     if (new URL(req.url).hostname==='fsandroid.tx.kugou.com') return new Response(null,{status:503});
     assert.equal(new URL(req.url).hostname,'fsmobile.kugou.com');
     kgMedia.push(new URL(req.url).pathname);
+    if (slowMusic && new URL(req.url).pathname==='/2') await wait(6550);
     return new Response(audio,{headers:{'Content-Type':'audio/wav'}});
   });
   win.setContentSize(960,540);
@@ -721,6 +727,8 @@ export async function checkNetease(win, capture) {
   await click('[data-m=pp]');
   for (let i=0;i<100 && kgRequests.length<2;i++) await wait(50);
   assert.deepEqual(kgRequests,[1,1]);
+  assert.deepEqual([...warmHosts],['https://fsandroid.tx.kugou.com','https://fsmobile.kugou.com']);
+  assert.deepEqual(kgMedia,[],'等待授权时只预连接，不应传输音频');
   await read("Promise.all([0,1].map(slot=>miku.music.cancelPrepare(slot,'stale-id')))");
   assert.ok(await read('mikuCheck.music().pending'),'旧请求的取消消息不得结束新的加载');
   await click('[data-m=pp]');
@@ -732,7 +740,13 @@ export async function checkNetease(win, capture) {
   await wait(200);
   assert.ok(await read("miku.music.account('kugou').then(a=>a.signedIn)"),'取消后忽略迟到的登录失效结果');
   await click('[data-m=pp]');
+  if (slowMusic) await wait(13700);
   await until("testAudio.src.includes('/kugou/audio/') && mikuCheck.music().playing && mikuCheck.music().tracks[0].reason==='试听'");
+  if (slowMusic) {
+    const duration=await read("performance.getEntriesByName('music:kugou')[0].duration");
+    assert.ok(duration>=20000,'慢授权和首段音频缓冲分别计时');
+    console.log('酷狗慢线路实际起播（模拟授权 13700ms、备用线路 6550ms）',Math.round(duration),'ms');
+  }
   assert.ok(await read(`['netease','qq','kugou'].every(source=>{
     const entries=performance.getEntriesByName('music:'+source,'measure');
     const item=entries[0];

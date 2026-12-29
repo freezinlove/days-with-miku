@@ -13,8 +13,9 @@ function trusted(url, source, kind) {
   return ['y.gtimg.cn','y.qq.com'].includes(url.hostname) && url.pathname.startsWith('/music/photo_new/');
 }
 
+export const kugouAudioHosts = ['fsandroid.tx.kugou.com','fsmobile.kugou.com'];
 export function kugouAudioHost(host) {
-  return host === 'fsandroid.tx.kugou.com' || host === 'fsmobile.kugou.com' ||
+  return kugouAudioHosts.includes(host) ||
     /^[a-z0-9-]*fs\d*(?:\.[a-z0-9-]+)?\.kugou\.com$/.test(host);
 }
 
@@ -146,14 +147,19 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
 
 // Use only the addresses returned together for this playback authorization.
 // Switch before handing any bytes to Chromium. Never splice two partial bodies.
-export async function onlineStream(ticket, request, fetchMedia, timeoutMs=6000) {
+export async function onlineStream(ticket, request, fetchMedia, timeoutMs) {
   const signal = AbortSignal.any([request.signal,ticket.controller.signal]);
+  // KuGou's cold TLS handshake alone can exceed six seconds. Share an
+  // 18 s startup budget, reserving at least 8 s for an authorized alternate.
+  const end = ticket.source === 'kugou' ? performance.now()+18000 : undefined;
   let problem = 'network';
   for (const raw of [ticket.url,ticket.backup]) {
     if (!raw) continue;
     signal.throwIfAborted();
     const deadline = new AbortController();
-    const timer = setTimeout(()=>deadline.abort(),timeoutMs);
+    const remaining = end == null ? 6000 : Math.max(1,end-performance.now());
+    const limit = raw === ticket.url && ticket.backup ? Math.min(10000,remaining) : remaining;
+    const timer = setTimeout(()=>deadline.abort(),timeoutMs ?? limit);
     const attempt = AbortSignal.any([signal,deadline.signal]);
     try {
       const response = await streamMedia(raw,{method:request.method,headers:request.headers,signal:attempt},

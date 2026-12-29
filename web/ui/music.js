@@ -66,6 +66,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const state = () => ({ tracks, playlists, index, playbackError, pending, playbackMode:mode, online, expired, playing: isPlaying(), progress: buffer.player.duration ? buffer.player.currentTime / buffer.player.duration : 0, folder, unavailable });
   let reported = '', coverKey = '', artwork, source;
   const platformName = () => services[source];
+  const separateAuthorization = () => source === 'netease' || source === 'kugou';
   function publish() {
     const track = tracks[index];
     const key = track?.cover ? track.file : '';
@@ -139,9 +140,8 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     slow = false;
     pending = value;
     if (pending) delay = setTimeout(() => { slow = true; render(); }, 450);
-    // NetEase's worker already bounds authorization. A slow authorization
-    // must not consume the time Chromium needs to buffer the first audio.
-    if (pending && online && !(source === 'netease' && newTrack)) watchPlayback();
+    // These providers bound authorization independently of audio startup.
+    if (pending && online && !(separateAuthorization() && newTrack)) watchPlayback();
   }
   const randomStep = () => 1 + Math.floor(Math.random() * (tracks.length - 1));
   function prepareNext() {
@@ -188,7 +188,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (!retry) { retried = false; resumeAt = 0; }
     index = i;
     const track = tracks[index];
-    setPending(!!track && online && wantsPlayback, !retry || source==='netease');
+    setPending(!!track && online && wantsPlayback, !retry || separateAuthorization());
     if (!track) return buffer.reset();
     void desktop.prefs.set({ track:track.file });
     if (online) {
@@ -197,7 +197,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       const result = track.blocked ? { error:'unavailable' } : await buffer.take(folder,track.file);
       if (ticket !== selection) return;
       if (result.error) return problem(result.error, ticket);
-      if (source==='netease') watchPlayback();
+      if (separateAuthorization()) watchPlayback();
       delete tracks[index].reason;
       timing = { start, prepared:performance.now(), preloaded:!!result.buffered };
       if (result.buffered && buffer.player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) timing.data = timing.prepared;

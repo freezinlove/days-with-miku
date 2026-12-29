@@ -269,6 +269,48 @@ test('KuGou shares only accept confirmed collection IDs and never follow unrelat
   assert.equal(await kugouPlaylistId(share,mobile(id)),id);
 });
 
+test('KuGou allows a cold connection to finish after six seconds without double fetching',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const url='https://fsandroid.tx.kugou.com/a',backup='https://fsmobile.kugou.com/b';
+  const ticket={url,backup,controller:new AbortController(),source:'kugou'};
+  const calls:string[]=[];
+  const result=onlineStream(ticket,new Request('https://app.local/'),(raw:string,init:RequestInit)=>{
+    calls.push(raw);
+    return new Promise<Response>((resolve,reject)=>{
+      init.signal!.addEventListener('abort',()=>reject(init.signal!.reason),{once:true});
+      setTimeout(()=>resolve(new Response('ok',{headers:{'Content-Type':'audio/mpeg'}})),6519);
+    });
+  });
+  t.mock.timers.tick(6519);
+  await new Promise(done=>setImmediate(done));
+  assert.deepEqual(calls,[url]);
+  assert.equal(await (await result).text(),'ok');
+});
+
+test('KuGou gives the backup time for its first byte and cancels the stalled primary',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const url='https://fsandroid.tx.kugou.com/a',backup='https://fsmobile.kugou.com/b';
+  const ticket={url,backup,controller:new AbortController(),source:'kugou'};
+  const calls:string[]=[];
+  let elapsed=0;
+  t.mock.method(performance,'now',()=>elapsed);
+  const result=onlineStream(ticket,new Request('https://app.local/'),async(raw:string,init:RequestInit)=>{
+    calls.push(raw);
+    return new Response(new ReadableStream({start(c){
+      if (raw===backup) setTimeout(()=>{c.enqueue(Uint8Array.of(1));c.close();},6049);
+      else init.signal!.addEventListener('abort',()=>c.error(init.signal!.reason),{once:true});
+    }}),{headers:{'Content-Type':'audio/mpeg'}});
+  });
+  await new Promise(done=>setImmediate(done));
+  elapsed=10000;
+  t.mock.timers.tick(elapsed);
+  await new Promise(done=>setImmediate(done));
+  assert.deepEqual(calls,[url,backup]);
+  t.mock.timers.tick(6049);
+  assert.equal((await result).status,200);
+  assert.equal(ticket.url,backup);
+});
+
 test('KuGou distinguishes account, network and playback errors, restricts media hosts and retries authorized backup only',async()=>{
   const primary='https://fsandroid.tx.kugou.com/ok',backup='https://fsmobile.kugou.com/next';
   const play=(body:unknown)=>kugouApi(async(raw:string)=>{

@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, safeStorage, session } from 'electron';
-import { onlineStream, streamMedia } from './music-stream.js';
+import { kugouAudioHosts, onlineStream, streamMedia } from './music-stream.js';
 import { randomUUID } from 'node:crypto';
 import { musicDirectory, musicTags, playlists } from './music-folder.js';
 import { qqLibrary } from './music-qq.js';
@@ -17,6 +17,10 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   function clearStreams() {
     for (const ticket of streams) ticket?.controller.abort();
     streams.fill(null);
+  }
+  function mediaProfile(source) {
+    if (!media.has(source)) media.set(source,session.fromPartition('miku-'+source+'-media'));
+    return media.get(source);
   }
   // Only log bounded categories, never upstream messages, URLs or identifiers.
   const reported = new Map();
@@ -145,6 +149,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     if (source === 'kugou')
       session.fromPartition('miku-kugou-api',{cache:false}).preconnect({url:'https://gateway.kugou.com'});
   }
+  if (onlineSource(current()) === 'kugou' && platform('kugou').status().signedIn) warmCatalog('kugou');
   handle('music:account', (_,source) => {
     const info=platform(source).accountInfo();
     if (info.signedIn) warmCatalog(source);
@@ -193,6 +198,12 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     streams[slot]?.controller.abort();
     const ticket = streams[slot] = { id, token:randomUUID(), folder, source, file, controller:new AbortController() };
     try {
+      // Connect in the same media partition while the authorization is in
+      // flight. Only open sockets here, never request audio speculatively.
+      if (source === 'kugou' && cloud.status().signedIn) {
+        const profile = mediaProfile(source);
+        for (const host of kugouAudioHosts) profile.preconnect({url:'https://'+host});
+      }
       const result = await cloud.media(folder, file, 'audio', ticket.controller.signal);
       if (streams[slot] !== ticket || folder !== current()) return { error:'changed' };
       if (result.error) {
@@ -231,8 +242,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       if (kind === 'cover' && id) raw = (await cloud.media(current(), id, 'cover')).url;
       if (!raw) return missing();
       if (source !== onlineSource(current())) return missing();
-      if (!media.has(source)) media.set(source, session.fromPartition('miku-'+source+'-media'));
-      const mediaSession = media.get(source);
+      const mediaSession = mediaProfile(source);
       let status;
       const fetchMedia = async (url, options) => {
         status = undefined;

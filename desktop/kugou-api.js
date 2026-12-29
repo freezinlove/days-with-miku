@@ -12,6 +12,7 @@ const messages = {
   expired:'酷狗音乐登录已过期，请重新扫码。',
   limited:'酷狗音乐暂时限制了请求，请稍后重试。',
   denied:'无法读取酷狗音乐歌单，请确认账号有访问权限。',
+  timeout:'酷狗音乐加载超时，请重试。',
   transient:'暂时连不上酷狗音乐，请稍后重试。',
 };
 function fail(code,status) {
@@ -54,7 +55,7 @@ export function kugouApi(request) {
       'User-Agent':'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi'};
     if (router) headers['x-router'] = router;
     if (body) headers['Content-Type'] = 'application/json';
-    const timeout = AbortSignal.timeout(15000);
+    const timeout = AbortSignal.timeout(path === '/v5/url' ? 20000 : 15000);
     const url = (web ? login : gateway)+path+'?'+new URLSearchParams(params);
     let response, json;
     try {
@@ -64,6 +65,7 @@ export function kugouApi(request) {
       else await response.body?.cancel();
     } catch (error) {
       signal?.throwIfAborted();
+      if (path === '/v5/url' && timeout.aborted) fail('timeout');
       if (path === '/v5/url' && response?.ok && error.name === 'SyntaxError') return {error:'invalid'};
       fail('transient');
     }
