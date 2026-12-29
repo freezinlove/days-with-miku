@@ -48,7 +48,10 @@ if (parentPort) {
     if (method === 'cancel') return playing.get(id)?.abort();
     if (method === 'preconnect') {
       // A header-only request warms the SDK's own pool without cookies.
-      if (!Object.values(agent.freeSockets).some(list=>list?.length)) {
+      // After a network change retire idle sockets only, leaving active requests alone.
+      const idle = Object.values(agent.freeSockets).flat();
+      if (args?.recovered) for (const socket of idle) socket.destroy();
+      if (!playing.size && !idle.some(socket=>!socket.destroyed)) {
         const probe=request('https://music.163.com/robots.txt',{method:'HEAD',agent,signal:AbortSignal.timeout(8000)},r=>r.resume());
         probe.on('error',()=>{});
         probe.end();
@@ -114,5 +117,5 @@ export function neteaseApi() {
       worker.postMessage({ id, method, args });
     });
   }
-  return { call, stop, warmup:()=>call('warmup'), preconnect:()=>call('preconnect') };
+  return { call, stop, warmup:()=>call('warmup'), preconnect:recovered=>call('preconnect',{recovered}) };
 }

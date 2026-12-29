@@ -11,6 +11,16 @@ export function networkKind(error) {
   return 'network';
 }
 
+// Use explicit playback denials only. Catalog flags describe the track, not
+// what the signed-in account can play. Never forward arbitrary server text.
+export function playbackRefusal(item) {
+  const yes = value => value === true || value === 1 || value === '1';
+  if (yes(item.need_vip)) return 'vip';
+  if (yes(item.need_buy)) return 'purchase';
+  if (yes(item.need_pay)) return 'paid';
+  return 'unavailable';
+}
+
 // Forward only byte ranges, never the room's cookies, authorization or arbitrary
 // remote headers. Recheck CDN redirects and keep signed locations out of the page.
 export function qqAudioHost(host) {
@@ -135,7 +145,7 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
       : /^audio\//.test(mime) || mime === 'application/octet-stream';
     if ((!valid && !form) || ![200,206].includes(response.status)) {
       await response.body?.cancel();
-      if (kind === 'audio' && [401,403].includes(response.status)) return new Response(null,{status:403});
+      if ([401,403].includes(response.status)) return new Response(null,{status:403});
       if (inspectAudio && [200,206].includes(response.status)) return new Response(null,{status:415});
       if ([404,410,429].includes(response.status)) return new Response(null,{status:response.status});
       break;
@@ -163,16 +173,18 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
 // Switch before handing any bytes to Chromium. Never splice two partial bodies.
 export async function onlineStream(ticket, request, fetchMedia, timeoutMs) {
   const signal = AbortSignal.any([request.signal,ticket.controller.signal]);
-  // KuGou's cold TLS handshake alone can exceed six seconds. Share an
-  // 18 s startup budget, reserving at least 8 s for an authorized alternate.
-  const end = ticket.source === 'kugou' ? performance.now()+18000 : undefined;
+  // Share the startup deadline so fast failures leave more time for the
+  // alternate. Bound stalled prefetches even without the foreground UI timer.
+  const qq = ticket.source === 'qq';
+  const end = performance.now() + (qq ? 12000 : 18000);
   let problem = 'network';
   for (const raw of [ticket.url,ticket.backup]) {
     if (!raw) continue;
     signal.throwIfAborted();
     const deadline = new AbortController();
-    const remaining = end == null ? 6000 : Math.max(1,end-performance.now());
-    const limit = raw === ticket.url && ticket.backup ? Math.min(10000,remaining) : remaining;
+    const remaining = end-performance.now();
+    if (remaining<=0) return new Response(null,{status:504});
+    const limit = raw === ticket.url && ticket.backup ? Math.min(qq ? 6000 : 10000,remaining) : remaining;
     const timer = setTimeout(()=>deadline.abort(),timeoutMs ?? limit);
     const attempt = AbortSignal.any([signal,deadline.signal]);
     try {
@@ -188,7 +200,7 @@ export async function onlineStream(ticket, request, fetchMedia, timeoutMs) {
         response.status === 410 ? 'stale' : response.status === 404 ? 'unavailable' : 'network';
     } catch (error) {
       signal.throwIfAborted();
-      problem = deadline.signal.aborted || error?.name === 'TimeoutError' || /ERR_TIMED_OUT/.test(error?.message) ? 'timeout' : 'network';
+      problem = deadline.signal.aborted || networkKind(error)==='timeout' ? 'timeout' : 'network';
     } finally {
       clearTimeout(timer);
     }

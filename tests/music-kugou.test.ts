@@ -351,6 +351,10 @@ test('KuGou distinguishes account, network and playback errors, restricts media 
   for (const code of [20018,429]) await assert.rejects(play({status:0,error_code:code}),{code:code===429?'limited':'expired'});
   assert.deepEqual(await play({status:1,url:[primary],is_free_part:1}),{error:'trial'});
   assert.deepEqual(await play({status:2}),{error:'unavailable'});
+  assert.deepEqual(await play({status:2,priv_status:0,privilege:10}),{error:'restricted'});
+  assert.deepEqual(await play({status:2,priv_status:0,need_vip:1}),{error:'vip'});
+  assert.deepEqual(await play({status:2,need_buy:true}),{error:'purchase'});
+  assert.deepEqual(await play({status:1,privilege:10,url:[primary]}),{url:primary});
   for (const bad of [null,{},{status:0,error_code:500},{status:1,url:[]},{status:1,hash:'bad',url:[primary]},
     {status:1,url:['https://fs.test.kugou.com.evil.net/x']},{status:1,error_code:'bad',url:[primary]}])
     assert.deepEqual(await play(bad),{error:'invalid'});

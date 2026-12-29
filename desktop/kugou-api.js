@@ -2,7 +2,7 @@
 // (MIT, see THIRD_PARTY_NOTICES.md). Only the fixed gateway receives the session.
 import { createHash, randomBytes } from 'node:crypto';
 import { validAccount } from './music-cache.js';
-import { kugouAudioHost } from './music-stream.js';
+import { kugouAudioHost, playbackRefusal } from './music-stream.js';
 
 const login = 'https://login-user.kugou.com';
 const gateway = 'https://gateway.kugou.com';
@@ -23,7 +23,11 @@ function playback(data, hash, code) {
   // Only a known track-level refusal may advance the queue. A malformed
   // response or a changed CDN affects every track, so stop on this one.
   if (code !== 0 || (data.hash != null && String(data.hash).toLowerCase() !== hash)) return {error:'invalid'};
-  if (data.status === 2 || data.status === '2') return {error:'unavailable'};
+  if (data.status === 2 || data.status === '2') {
+    const refusal = playbackRefusal(data);
+    if (refusal==='unavailable' && [0,'0'].includes(data.priv_status)) return {error:'restricted'};
+    return {error:refusal};
+  }
   if (data.status !== 1 && data.status !== '1') return {error:'invalid'};
   if ([data.is_free_part,data.is_trial,data.IsFreePart,data.free_part].some(v=>v===1 || v==='1' || v===true)) return {error:'trial'};
   let first;

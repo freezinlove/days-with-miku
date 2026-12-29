@@ -1,6 +1,7 @@
 import { validId } from './music-cache.js';
 import { cloudLibrary, readMusicPage } from './music-cloud.js';
 import { neteaseApi } from './netease-api.js';
+import { playbackRefusal } from './music-stream.js';
 
 const networkError = '暂时连不上网易云音乐，请稍后重试。';
 const restricted = '网易云音乐暂时限制了请求，请稍后重试。';
@@ -124,8 +125,11 @@ export async function neteaseLibrary(options) {
     if (!validId(id)) return { error:'unavailable' };
     const { data } = await session(owner, check, signal)('song_url_v1', { id, level:'standard', crypto:'weapi' });
     const item = data?.[0];
-    if (item?.freeTrialInfo) return { error:'trial' };
-    if (!item?.url || String(item.id) !== id || item.code !== 200) return { error:'unavailable' };
+    if (!item || String(item.id) !== id) return {error:'invalid'};
+    if (item.code===429) throw Object.assign(Error(restricted),{code:'limited'});
+    if ([502,503,504].includes(item.code)) return {error:'network'};
+    if (item.freeTrialInfo) return { error:'trial' };
+    if (!item.url || item.code !== 200) return {error:playbackRefusal(item)};
     return { url:item.url };
   }
   const libraryStore = await cloudLibrary(options, {

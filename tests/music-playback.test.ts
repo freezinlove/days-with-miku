@@ -1,12 +1,70 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { musicBuffer } from '../web/ui/music-buffer.js';
+import { musicArtwork } from '../web/ui/music-artwork.js';
 import { createMusic } from '../web/ui/music.js';
 import { networkKind, onlineStream } from '../desktop/music-stream.js';
 import { cloudLibrary } from '../desktop/music-cloud.js';
 import { temporary } from './helpers.js';
 
 const noop=()=>{};
+
+test('artwork follows the selection, shares preloads and forgets stale and switched accounts',async()=>{
+  const jobs:{signal:AbortSignal,resolve:(image:unknown)=>void}[]=[];
+  let draws=0;
+  const art=musicArtwork(()=>draws++,(_path:string,signal:AbortSignal)=>new Promise(resolve=>jobs.push({signal,resolve})));
+  const a={file:'qq-song:a',cover:true},b={file:'qq-song:b',cover:true};
+  const flush=()=>new Promise(done=>setImmediate(done));
+  art.sync('qq','qq:1',1,a,[b]);
+  art.sync('qq','qq:1',1,b,[]);
+  assert.equal(jobs.length,2);
+  assert.ok(jobs[0]!.signal.aborted);
+  jobs[1]!.resolve('second');
+  jobs[0]!.resolve('late');
+  await flush();
+  assert.equal(draws,1);
+  assert.equal(art.image,'second');
+  art.sync('qq','qq:1',1,undefined,[]);
+  assert.equal(art.image,undefined);
+  art.sync('qq','qq:1',1,b,[]);
+  assert.equal(art.image,'second');
+  art.clear('kugou');
+  assert.equal(art.image,'second');
+  art.clear('qq');
+  assert.equal(art.image,undefined);
+  for (let i=1;i<=7;i++){
+    art.sync('qq','qq:1',i,b,[]);
+    jobs.at(-1)!.resolve(i);
+    await flush();
+  }
+  art.sync('qq','qq:1',1,b,[]);
+  assert.equal(art.image,undefined,'oldest image evicted');
+  art.clear();
+});
+
+test('early QQ failures leave unused connection time for the alternate, a silent NetEase prefetch times out',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  const url='https://aqqmusic.tc.qq.com/1',backup='https://test.stream.qqmusic.qq.com/2';
+  const request=new Request('https://app.local/');
+  const ticket={source:'qq',controller:new AbortController(),url,backup};
+  const result=onlineStream(ticket,request,async(raw:string,init:RequestInit)=>{
+    if (raw===url) return new Response(null,{status:503});
+    return new Promise<Response>((resolve,reject)=>{
+      init.signal!.addEventListener('abort',()=>reject(init.signal!.reason),{once:true});
+      setTimeout(()=>resolve(new Response('ok',{headers:{'Content-Type':'audio/mpeg'}})),7200);
+    });
+  });
+  await new Promise(done=>setImmediate(done));
+  t.mock.timers.tick(now=7200);
+  assert.equal(await (await result).text(),'ok');
+  const silent=onlineStream({source:'netease',url:'https://m1.music.126.net/test',controller:new AbortController()},
+    request,async()=>new Response(new ReadableStream(),{headers:{'Content-Type':'audio/mpeg'}}));
+  await new Promise(done=>setImmediate(done));
+  t.mock.timers.tick(18000);
+  assert.equal((await silent).status,504);
+});
 const storage={
   isAsyncEncryptionAvailable:async()=>true,
   encryptStringAsync:async(text:string)=>Buffer.from(text).reverse(),
@@ -170,4 +228,15 @@ test('network interruption resumes the saved position once, a late response cann
   await late;
   assert.equal(music.state().activeFile,'3');
   assert.equal(current!.src,'/test/3');
+  const incoming=music.play(1);
+  reply({error:'network'});
+  await flush();
+  music.toggle();
+  t.mock.timers.tick(350);
+  await incoming;
+  reply({src:'/test/2'});
+  await flush();
+  assert.equal(music.state().pending,false,'pausing during retry cannot leave the player loading forever');
+  assert.equal(music.state().activeFile,'2');
+  assert.equal(music.state().playing,false);
 });

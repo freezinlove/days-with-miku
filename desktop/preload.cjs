@@ -49,7 +49,7 @@ if (desktopPage) contextBridge.exposeInMainWorld('miku', {
     refreshAll: () => ipcRenderer.invoke('music:refresh-all'),
     onAccount: callback => listen('music:account-changed',callback),
     onImport: callback => listen('music:import-progress',callback),
-    warm: () => ipcRenderer.invoke('music:warm'),
+    warm: recovered => ipcRenderer.invoke('music:warm', recovered===true),
     remember: (folder,file,seconds) => ipcRenderer.invoke('music:remember',folder,file,seconds),
     add: (id, selection, source) => ipcRenderer.invoke('music:add', id, selection, source),
     cancelAdd: (id, source) => ipcRenderer.invoke('music:cancel-add', id, source),

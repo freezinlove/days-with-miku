@@ -47,7 +47,7 @@ export function neteaseApi() {
           return {body:{code:200, playlist:{ id:args.id, name:'喜欢的音乐',
           trackCount:3, trackIds:[{id:5},{id:6},{id:7}],tracks:[] }}};
         case 'song_detail': return {body:{code:200, songs:[5,6,7].map(id => ({
-          id, name:id === 7 ? '长曲名测试 · 星空下的夏夜与远方的灯火（演奏版）' : '试听测试 ' + id, ar:[{ name:'测试歌手' }], al:{ picUrl:'https://fixture.music.126.net/cover' },
+          id, name:id === 7 ? '长曲名测试 · 星空下的夏夜与远方的灯火（演奏版）' : '试听测试 ' + id, ar:[{ name:'测试歌手' }], al:{ picUrl:'https://fixture.music.126.net/cover'+id },
         }))}};
         case 'song_url_v1':
           assert.equal(args.crypto, 'weapi');
@@ -120,7 +120,12 @@ export async function checkNetease(win, capture) {
     if (path === offlineSong) return new Response(null,{status:503});
     if (path === deniedSong) return new Response(null,{status:403});
     if (path === brokenSong) return new Response('invalid',{headers:{'content-type':'audio/wav'}});
-    if (path === '/cover') return new Response(null,{status:404});
+    if (path === '/cover6') {
+      if (requests.filter(p=>p===path).length===1) return new Response(null,{status:503});
+      const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+      return new Response(png,{headers:{'content-type':'image/png'}});
+    }
+    if (path.startsWith('/cover')) return new Response(null,{status:404});
     if (holdAudio?.path === path) await holdAudio.promise;
     const range = req.headers.get('range');
     const start = Number(/bytes=(\d+)-/.exec(range)?.[1] ?? 0);
@@ -309,7 +314,9 @@ export async function checkNetease(win, capture) {
   await click('[data-album]:last-child [data-select-album]');
   await until("mikuCheck.music().activeFile==='netease-song:6' && window.testAudio?.currentTime > .4");
   assert.ok(requests.includes('/6') && !requests.includes('/5'));
-  assert.equal(await read('mikuCheck.music().tracks[0].reason'),'试听');
+  assert.equal(await read('mikuCheck.music().tracks[0].reason'),'仅试听');
+  await until('mikuCheck.music().artwork?.width===320');
+  assert.equal(requests.filter(p=>p==='/cover6').length,2,'临时封面错误仅重试一次');
   await click('[data-m=pp]');
   await until('!mikuCheck.music().playing');
   await read("miku.music.edit('refresh',mikuCheck.music().folder)");
@@ -599,7 +606,7 @@ export async function checkNetease(win, capture) {
   assert.equal(await read('testAudio.src'),neteaseSrc);
   await capture('both-music-accounts');
   await select('qq:10');
-  await until("mikuCheck.music().index===1 && mikuCheck.music().tracks[0].reason==='不可用'");
+  await until("mikuCheck.music().index===1 && mikuCheck.music().tracks[0].reason==='暂不可用'");
   assert.ok(await read("testAudio.src.includes('/qq/audio/') && mikuCheck.music().tracks[1].artist==='QQ 歌手'"));
   assert.deepEqual(qqTransfers.slice(0,2),['aqqmusic.tc.qq.com','test.stream.qqmusic.qq.com']);
   assert.equal(authorizations,1);
@@ -701,7 +708,7 @@ export async function checkNetease(win, capture) {
       await kgHold.promise;
       return Response.json({status:0,error_code:20018});
     }
-    if ([4,7,8].includes(Number(hash))) return Response.json({status:2,hash});
+    if ([4,7,8].includes(Number(hash))) return Response.json({status:2,hash,priv_status:0,need_vip:Number(hash)===7});
     if (slowMusic && Number(hash)===2) await wait(13700);
     return Response.json({status:1,hash,is_free_part:Number(hash)===1?1:0,url:['http://fsandroid.tx.kugou.com/'+Number(hash)],
       backupUrl:['http://fsmobile.kugou.com/'+Number(hash)]});
@@ -781,7 +788,12 @@ export async function checkNetease(win, capture) {
   assert.ok(await read("miku.music.account('kugou').then(a=>a.signedIn)"),'取消后忽略迟到的登录失效结果');
   await click('[data-album="kugou:'+collection+'"] [data-select-album]');
   if (slowMusic) await wait(13700);
-  await until("mikuCheck.music().activeFolder==='kugou:"+collection+"' && mikuCheck.music().playing && mikuCheck.music().tracks[0].reason==='试听'");
+  await until("mikuCheck.music().activeFolder==='kugou:"+collection+"' && mikuCheck.music().playing && mikuCheck.music().tracks[0].reason==='仅试听'");
+  assert.ok(await read("!mikuCheck.music().artwork"),'无图时使用项目的默认封面');
+  warmHosts.clear();
+  await read("window.dispatchEvent(new Event('online'))");
+  await until("miku.music.account('kugou').then(info=>info.signedIn)");
+  assert.ok(warmHosts.has('https://fsmobile.kugou.com'),'网络恢复不应受预连接冷却影响');
   if (slowMusic) {
     const duration=await read("performance.getEntriesByName('music:kugou')[0].duration");
     assert.ok(duration>=20000,'慢授权和首段音频缓冲分别计时');
@@ -804,13 +816,14 @@ export async function checkNetease(win, capture) {
   for (let i=0;i<80 && !kgMedia.includes('/6');i++) await wait(50);
   assert.ok(kgMedia.includes('/5') && kgMedia.includes('/6') && !kgMedia.includes('/7'),'最多串行预载两首可用歌曲');
   assert.ok(await read("mikuCheck.music().tracks[2].blocked"));
-  assert.equal(await read("mikuCheck.music().tracks[3].reason"),'不可用');
+  assert.equal(await read("mikuCheck.music().tracks[3].reason"),'权限受限');
   await click('[data-m=next]');
   await until('mikuCheck.music().index===4 && mikuCheck.music().playing && !mikuCheck.music().pending');
   assert.ok(!kgRequests.includes(3) && !kgMedia.includes('/3'),'不可用占位保留原位，不发起播放请求');
   assert.equal(kgRequests.filter(n=>n===4).length,1,'已明确不可用的预载项不应在下一首时重复请求');
   assert.equal(kgRequests.filter(n=>n===5).length,1,'下一首应复用已预载的歌曲');
-  await until("mikuCheck.music().tracks[7].reason==='不可用'");
+  await until("mikuCheck.music().tracks[7].reason==='权限受限'");
+  assert.equal(await read("mikuCheck.music().tracks[6].reason"),'需会员');
   await wait(600);
   assert.ok(!kgRequests.includes(9),'连续两首不可用后应停止后台探测');
   const retained=await read('testAudio.src'), savedTime=await read('testAudio.currentTime');

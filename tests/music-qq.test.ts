@@ -240,12 +240,14 @@ test('only account-authorized full QQ streams qualify; platform errors do not le
   });
   assert.equal((await api.play(user,'Ab1','Cd1')).url,'https://mock.stream.qqmusic.qq.com/M500Cd1.mp3?ticket=mock');
   for (const [data,error] of [[{purl:'',result:104003},'unavailable'],[{purl:'M500a.mp3',trial:true},'trial'],
+    [{purl:'',need_pay:'1'},'paid'],[{purl:'',need_buy:1},'purchase'],[{purl:'',need_vip:1},'vip'],
     [{purl:'https://evil.example/track'},'invalid'],[{purl:'M500a.mp3',songmid:'other'},'invalid'],
     [{purl:'C400a.m4a'},'invalid']] as const) {
     item=data;
     assert.equal((await api.play(user,'Ab1','Cd1')).error,error);
   }
   await assert.rejects(qqApi(async()=>{throw Error('fixture-only')}).profile(user),(e:Error)=>!e.message.includes('fixture-only'));
+  await assert.rejects(qqApi(async()=>new Response(null,{status:403})).play(user,'Ab1','Cd1'),{code:'denied'});
 });
 
 test('QQ streaming rechecks redirected hosts and only forwards range requests without login state',async()=>{

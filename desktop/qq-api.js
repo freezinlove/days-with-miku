@@ -1,7 +1,7 @@
 // QQ Music's web API. The signed-in account only travels to the two fixed API
 // origins. Share links, covers and the audio CDN never receive login headers.
 import { randomInt } from 'node:crypto';
-import { qqAudioHost } from './music-stream.js';
+import { qqAudioHost, playbackRefusal } from './music-stream.js';
 
 const service = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 const origin = 'https://y.qq.com/';
@@ -10,6 +10,7 @@ const errors = {
   limited:'QQ 音乐暂时限制了请求，请稍后重试。',
   denied:'QQ 音乐未授权访问，请检查账号和歌单权限。',
   transient:'暂时连不上 QQ 音乐，请稍后重试。',
+  timeout:'QQ 音乐加载超时，请重试。',
 };
 function problem(code,status) {
   throw Object.assign(Error(errors[code]), {code,status});
@@ -53,13 +54,19 @@ export function qqApi(request) {
       url.searchParams.set('needNewCode','0');
     }
     const timeout = AbortSignal.timeout(15000);
+    const check = () => {
+      signal?.throwIfAborted();
+      if (timeout.aborted) problem(payload?.req_0?.method==='CgiGetVkey'?'timeout':'transient');
+    };
     options.signal = signal ? AbortSignal.any([timeout,signal]) : timeout;
     const response = await request(url.toString(),options).catch(()=>null);
-    signal?.throwIfAborted();
+    check();
     if (response?.status === 401) problem('expired',401);
+    if (response?.status === 403) problem('denied',403);
     if (response?.status === 429) problem('limited',429);
     if (!response?.ok) problem('transient',response?.status);
     const data = await response.json().catch(()=>null);
+    check();
     if (!data) problem('transient');
     validate(data);
     return data;
@@ -98,7 +105,7 @@ export function qqApi(request) {
       if ([301,401,1000].includes(code)) problem('expired');
       if (code === 429) problem('limited');
       if (Number(item.trial) || Number(item.is_trial) || /^\/?L4/i.test(item.purl)) return {error:'trial'};
-      if (!item.purl || code !== 0) return {error:'unavailable'};
+      if (!item.purl || code !== 0) return {error:playbackRefusal(item)};
       if (typeof item.purl !== 'string' || !/^\/?M500[\w-]+\.mp3(?:\?|$)/i.test(item.purl)) return {error:'invalid'};
       let first;
       for (const base of data.sip ?? []) {

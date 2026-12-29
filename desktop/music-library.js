@@ -34,7 +34,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   const reported = new Map();
   function report(source,stage,reason,status,elapsed) {
     if (reason === 'changed') return;
-    const code = ['invalid','expired','limited','network','unavailable','trial','paid','timeout','denied',
+    const code = ['invalid','expired','limited','network','unavailable','trial','paid','vip','purchase','restricted','timeout','denied',
       'dns','proxy','tls','reset','offline','refused','transient','incomplete','storage','stale'].includes(reason) ? reason : 'unknown';
     const message = [source,stage,code,Number.isInteger(status) ? status : '-'].join(' ');
     const key = source + stage;
@@ -171,13 +171,16 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     changed();
   });
   const warmed=new Map(), lastHosts=new Map(), timers=new Set();
-  function warm(source,login=false) {
+  function warm(source,reason) {
     const cloud=platform(source);
-    if (!login && !cloud.status().signedIn) return;
+    if (reason!=='login' && !cloud.status().signedIn) return;
     const last=warmed.get(source);
     if (last && Date.now()-last.at<15000) return last.hosts;
-    if (source==='netease') void cloud.warmup?.();
-    else {
+    if (source==='netease') {
+      // The authorization itself opens the SDK connection. Sending an
+      // additional probe at that point would compete for a second socket.
+      if (reason!=='prepare') void cloud.warmup?.(reason==='resume');
+    } else {
       const profile=session.fromPartition('miku-'+source+'-api',{cache:false});
       for (const host of source==='qq'?['u.y.qq.com','c.y.qq.com']:['gateway.kugou.com'])
         profile.preconnect({url:'https://'+host});
@@ -188,20 +191,22 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     warmed.set(source,{at:Date.now(),hosts});
     return hosts;
   }
-  function warmServices() {
+  function warmServices(recovered=false) {
+    if (recovered) warmed.clear();
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
     const first=onlineSource(current());
+    const reason=recovered?'resume':'startup';
     let offset=0;
     for (const source of clouds.keys()) {
-      if (source===first) {warm(source);continue;}
-      const timer=setTimeout(()=>{timers.delete(timer);warm(source);},++offset*1200);
+      if (source===first) {warm(source,reason);continue;}
+      const timer=setTimeout(()=>{timers.delete(timer);warm(source,reason);},++offset*1200);
       timers.add(timer);
     }
   }
-  function resume() { warmed.clear(); warmServices(); }
+  function resume() { warmServices(true); }
   powerMonitor.on('resume',resume);
-  handle('music:warm',warmServices);
+  handle('music:warm',(_,recovered)=>warmServices(recovered===true));
   if (onlineSource(current())) warm(onlineSource(current()));
   handle('music:account', (_,source) => {
     const info=platform(source).accountInfo();
@@ -209,7 +214,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     return info;
   });
   handle('music:login', (_,source,method) => {
-    warm(source,true);
+    warm(source,'login');
     return platform(source).startLogin(method);
   });
   handle('music:poll', (_,serial,source) => platform(source).poll(serial));
@@ -268,7 +273,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     try {
       // Connect in the same media partition while the authorization is in
       // flight. Only open sockets here, never request audio speculatively.
-      ticket.preconnected=warm(source);
+      ticket.preconnected=warm(source,'prepare');
       const result = await cloud.media(folder, file, 'audio', ticket.controller.signal);
       if (streams[slot] !== ticket || folder !== current()) return { error:'changed' };
       if (result.error) {
@@ -283,6 +288,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       if (streams[slot] !== ticket || folder !== current()) return {error:'changed'};
       const reason = ['limited','denied','timeout'].includes(error.code) ? error.code :
         cloud.status().signedIn ? 'network' : 'expired';
+      if (reason==='network' || reason==='timeout') warmed.delete(source);
       report(source,preload?'preload':'prepare',error.kind || reason,error.status,performance.now()-start);
       return {error:reason};
     }
@@ -315,7 +321,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
         status = undefined;
         const result = await musicRequest(mediaSession,url,options).catch(error=>{
           if (ticket && !request.signal.aborted && !ticket.controller.signal.aborted)
-            report(source,'connect',networkKind(error),undefined,performance.now()-start);
+            report(source,'connect',options.signal.aborted?'timeout':networkKind(error),undefined,performance.now()-start);
           throw error;
         });
         status = result.status;
@@ -324,23 +330,22 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
         return result;
       };
       const first=ticket?.url;
-      const response = ticket && source !== 'netease'
+      const response = ticket
         ? await onlineStream(ticket, request, fetchMedia)
-        : await streamMedia(raw, request, kind, fetchMedia,source,ticket);
-      if (ticket && !ticket.controller.signal.aborted && !request.signal.aborted) {
-        if (response.status===429) cloud.limit();
-        if (response.ok && request.method==='GET' && host) {
-          lastHosts.set(source,host);
-          if (ticket.metrics.headersMs==null) Object.assign(ticket.metrics,{
-            headersMs:Math.round(headersAt-start),firstByteMs:Math.round(performance.now()-start),
-            alternate:first!==ticket.url,preconnectRequested:ticket.preconnected?.has(host) ?? false,
-          });
-        }
+        : await streamMedia(raw, request, kind, fetchMedia,source);
+      if (!ticket || request.signal.aborted || ticket.controller.signal.aborted) return response;
+      if (response.status===429) cloud.limit();
+      if (response.ok && request.method==='GET' && host) {
+        lastHosts.set(source,host);
+        if (ticket.metrics.headersMs==null) Object.assign(ticket.metrics,{
+          headersMs:Math.round(headersAt-start),firstByteMs:Math.round(performance.now()-start),
+          alternate:first!==ticket.url,preconnectRequested:ticket.preconnected?.has(host) ?? false,
+        });
       }
-      if (ticket) ticket.problem = response.ok || response.status === 404 ? 'unavailable' :
+      ticket.problem = response.ok || response.status === 404 ? 'unavailable' :
         response.status === 429 ? 'limited' : response.status === 415 ? 'invalid' :
         response.status === 410 ? 'stale' : response.status === 403 ? 'denied' : response.status === 504 ? 'timeout' : 'network';
-      if (ticket && !response.ok && !request.signal.aborted && !ticket.controller.signal.aborted)
+      if (!response.ok)
         report(source,'stream',ticket.problem,status,performance.now()-start);
       return response;
     } catch {

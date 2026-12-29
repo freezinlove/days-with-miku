@@ -1,6 +1,7 @@
 // The selected row can change before the audible song does. Report the latter
 // to the companion and hand off only after the candidate has usable audio.
 import { musicBuffer } from './music-buffer.js';
+import { musicArtwork } from './music-artwork.js';
 import { icon } from './panel.js';
 
 export const services = {netease:'网易云音乐', qq:'QQ 音乐', kugou:'酷狗音乐'};
@@ -20,6 +21,7 @@ export function trackFrom(file, tags) {
 export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const row = document.getElementById('music');
   const buffer = musicBuffer(desktop.music, bindPlayer);
+  const covers = musicArtwork(() => onChange(state()));
   let startup, deadline, retried = false, resumeAt = 0, timing, loadingFolder, switching=0;
   let outgoing, fade, ratio=1, lastSave=0, reconnectPending=false;
   const positions=new Map();
@@ -90,7 +92,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const sameTrack = () => buffer.active?.folder===folder && buffer.active.file===tracks[index]?.file;
   const state = () => {
     const active=buffer.active, player=active?.player;
-    return {tracks,playlists,index,playbackError,pending:pending || !!loadingFolder,playbackMode:mode,online,expired,
+    return {tracks,playlists,index,artwork:covers.image,playbackError,pending:pending || !!loadingFolder,playbackMode:mode,online,expired,
       playing:isPlaying(),progress:player?.duration ? player.currentTime/player.duration : 0,folder,unavailable,
       activeFolder:active?.folder,activeFile:active?.file,activeTitle:active?.track?.title,
       loadingFolder:loadingFolder || (pending ? folder : undefined)};
@@ -106,25 +108,13 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (last?.file===active.file && Math.floor(last.seconds)===Math.floor(seconds)) return;
     void desktop.music.remember(active.folder,active.file,seconds).catch(()=>{});
   }
-  let reported = '', coverKey = '', artwork, source;
+  let reported = '', source;
   const platformName = () => services[source] || '音乐';
   const separateAuthorization = () => source === 'netease' || source === 'kugou';
   const startDeadline = () => performance.now()+(source==='netease'?45000:source==='kugou'?40000:20000);
   function publish() {
-    const track = tracks[index];
-    const key = track?.cover ? track.file : '';
-    if (key !== coverKey) {
-      coverKey = key;
-      artwork = undefined;
-      if (key) {
-        const image = new Image();
-        image.onload = () => {
-          if (coverKey === key) { artwork = image; publish(); }
-        };
-        image.src = '/' + source + '/cover/' + encodeURIComponent(key);
-      }
-    }
-    onChange({ ...state(), artwork });
+    covers.sync(source,folder,revision,tracks[index],buffer.queued.map(p=>p.track));
+    onChange(state());
   }
   function report() {
     const track = buffer.active?.track ?? tracks[index];
@@ -191,33 +181,41 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     }
     return false;
   }
-  const trackReason=reason=>reason==='trial' ? '试听' : reason==='paid' ? '需付费' : reason==='unavailable' ? '不可用' : '';
+  const trackReasons={trial:'仅试听',vip:'需会员',purchase:'需购买',paid:'需付费',restricted:'权限受限',unavailable:'暂不可用'};
   let preloadSkips=0;
+  function nextInOrder(available) {
+    for (let step=1;step<tracks.length;step++) {
+      const i=(index+step)%tracks.length;
+      if (available(i)) return i;
+    }
+  }
+  const playable=i=>!tracks[i].blocked && !tracks[i].reason;
   async function prepareNext() {
     const queue=buffer.queued;
     if (!online || pending || loadingFolder || queue.length>=2 || preloadSkips>=2 || tracks.length<2 || !sameTrack() ||
         !isPlaying() || buffer.player.currentTime<1.5 || mode==='repeat' || expired || playbackError ||
         !healthy(buffer.player) || queue.some(p=>p.loading || !healthy(p.player))) return;
-    const available=i=>i!==index && !tracks[i].blocked && !tracks[i].reason && !queue.some(p=>p.file===tracks[i].file);
+    const available=i=>i!==index && playable(i) && !queue.some(p=>p.file===tracks[i].file);
     let next;
     if (mode==='shuffle') {
       const options=tracks.map((_,i)=>i).filter(available);
       next=options[Math.floor(Math.random()*options.length)];
-    } else {
-      for (let step=1;step<tracks.length;step++) {
-        const i=(index+step)%tracks.length;
-        if (available(i)) {next=i; break;}
-      }
-    }
+    } else next=nextInOrder(available);
     if (next==null) return;
     const track=tracks[next];
     const result=await buffer.preload(folder,track.file);
-    const reason=trackReason(result?.error);
-    // Only a definite track refusal frees a slot. Stop after two skips per
-    // playing track instead of probing a whole restricted playlist.
-    if (!reason || tracks[next]!==track) return;
+    if (tracks[next]!==track) return;
     const plan=queue.find(p=>p.file===track.file);
     if (!plan) return; // Cancelled or taken over by foreground playback.
+    if (result?.src) {
+      plan.track=track;
+      publish();
+      return;
+    }
+    const reason=trackReasons[result?.error];
+    // Only a definite track refusal frees a slot. Stop after two skips per
+    // playing track instead of probing a whole restricted playlist.
+    if (!reason) return;
     buffer.forget(p=>p===plan);
     track.reason=reason;
     preloadSkips++;
@@ -239,11 +237,10 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       buffer.cancel();
       return update();
     }
-    const label=trackReason(reason);
+    const label=trackReasons[reason];
     if (label) {
       tracks[index].reason=label;
-      if (tracks.length===1) return fail(reason==='trial' ? '这首歌仅可试听' :
-        reason==='paid' ? '这首歌需要付费权限' : '这首歌暂不可用，点击重试');
+      if (tracks.length===1) return fail(reason==='trial' ? '这首歌仅可试听' : '这首歌'+label+'，点击重试');
       return skipFailed();
     }
     if (sameTrack()) resumeAt=buffer.player.currentTime || resumeAt;
@@ -268,7 +265,9 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     setPending(true);
     update();
     await new Promise(done=>setTimeout(done,350));
-    if (retry===selection && wantsPlayback) void select(index,true);
+    // Pausing the outgoing song during backoff still lets the new one load
+    // paused. Cancellation or switching has already changed the selection.
+    if (retry===selection) void select(index,true);
   }
 
   function commit(player) {
@@ -367,11 +366,15 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       buffer.player.currentTime = 0;
       return buffer.player.play().catch(() => {});
     }
-    const planned = buffer.nextFile && tracks.findIndex(t => t.file === buffer.nextFile);
-    if (mode==='order' && !back && !pending && sameTrack() && planned>=0) return play(planned);
+    if (mode==='order' && !back && !pending && sameTrack()) {
+      // Also skip denied items if the next preload has not started yet.
+      const next=nextInOrder(playable);
+      if (next!=null) return play(next);
+    }
     if (mode !== 'shuffle' || tracks.length < 2) return play(index + (back ? -1 : 1));
     if (back && history.length) return play(history.pop());
     history.push(index);
+    const planned = buffer.nextFile && tracks.findIndex(t => t.file === buffer.nextFile);
     if (history.length > tracks.length) history.shift();
     return play(planned >= 0 ? planned : index + randomStep());
   }
@@ -509,16 +512,17 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   desktop.music.onChanged(()=>void reload().catch(()=>{}));
   desktop.music.onAccount(info=>{
     if (!info.switched && info.signedIn) return;
+    if (info.switched) covers.clear(info.source);
     buffer.forget(p=>p.folder.startsWith(info.source+':') && (info.switched || p!==buffer.active));
     if (info.switched) for (const key of positions.keys()) if (key.startsWith(info.source+':')) positions.delete(key);
     if (source===info.source && pending) fail(loginRequired);
   });
   window.addEventListener('offline',()=>buffer.discard());
   window.addEventListener('online',()=>{
-    void desktop.music.warm();
+    void desktop.music.warm(true);
     if (reconnectPending && wantsPlayback) void retryPlayback();
   });
-  window.addEventListener('pagehide',()=>remember(true));
+  window.addEventListener('pagehide',()=>{remember(true);covers.clear();});
   title.onclick=()=>void retryPlayback();
   title.onkeydown=e=>{
     if (e.key==='Enter' || e.key===' ') {e.preventDefault();e.stopPropagation();void retryPlayback();}
