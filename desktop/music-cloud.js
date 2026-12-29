@@ -262,7 +262,7 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
     return { folder:key, updated:album.updated, tracks:rows?.map(({ file, title, artist, blocked, cover }) =>
       ({ file, title, artist, blocked, cover:!!cover })), expired:!account?.cookie, unavailable:!rows, source };
   }
-  async function media(key, file, kind) {
+  async function media(key, file, kind, signal) {
     const entry = find(key), owner = account;
     const track = entry && (await cache.tracks(entry.id))?.find(t => t.file === file);
     if (owner !== account || !find(key)) return { error:'changed' };
@@ -270,7 +270,7 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
     if (kind === 'cover') return { url:track.cover };
     if (!account?.cookie) return { error:'expired' };
     if (now() < limitedUntil) return { error:'limited' };
-    return request(owner, check => provider.audio(owner, track, check));
+    return request(owner, check => provider.audio(owner, track, check, signal), signal);
   }
   return { status, accountInfo, startLogin, poll, cancel, logout, library, add, summaries, listing, refresh, refreshSaved, edit, find, media, stop };
 }

@@ -1,0 +1,203 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { temporary } from './helpers.js';
+import { kugouApi } from '../desktop/kugou-api.js';
+import { kugouAlbum, kugouLibrary, kugouPlaylistId } from '../desktop/music-kugou.js';
+import { onlineStream, streamMedia } from '../desktop/music-stream.js';
+import { validAccount, validPlaylist } from '../desktop/music-cache.js';
+
+const id = 'collection_3_123_2_0', key = 'kugou:'+id;
+const hash = 'abcdef0123456789'.repeat(2);
+const user = {uid:'123',name:'测试',cookie:{token:'mock-token',mid:'98765'}};
+const storage = {
+  isAsyncEncryptionAvailable:async()=>true,
+  encryptStringAsync:async(text:string)=>Buffer.from(text).reverse(),
+  decryptStringAsync:async(bytes:Buffer)=>({result:bytes.reverse().toString()}),
+};
+const noop=()=>{};
+const song=(i:number)=>({name:'乐队 - 曲目 '+i,hash:i.toString(16).padStart(32,'a'),fileid:i});
+const page=(offset:number, songs:unknown[], count:number)=>({begin_idx:offset,count,songs,
+  list_info:offset ? {} : {global_collection_id:id,name:'原名',list_ver:9,count}});
+const ok=(data:unknown)=>Response.json({status:1,error_code:0,data});
+
+test('KuGou QR approval keeps the original device, credentials stay in the account partition',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  let mid='',state=1;
+  const request=async(raw:string,options:RequestInit)=>{
+    const url=new URL(raw);
+    assert.equal(options.credentials,'omit');
+    assert.equal(options.redirect,'error');
+    assert.match(url.searchParams.get('signature')!,/^[a-f0-9]{32}$/);
+    if (url.hostname==='login-user.kugou.com') {
+      assert.equal(url.searchParams.has('token'),false);
+      if (url.pathname==='/v2/qrcode') {
+        mid=url.searchParams.get('mid')!;
+        return ok({qrcode:'0123456789abcdef',qrcode_img:'data:image/png;base64,AAAA'});
+      }
+      assert.equal(url.searchParams.get('mid'),mid);
+      return ok({status:state,userid:123,token:'mock-token',nickname:'测试'});
+    }
+    assert.equal(url.hostname,'gateway.kugou.com');
+    assert.equal(url.searchParams.get('token'),'mock-token');
+    assert.equal(url.searchParams.get('mid'),mid);
+    if (url.pathname==='/v7/get_all_list') {
+      assert.equal(JSON.parse(String(options.body)).userid,123);
+      return ok({list_count:2,info:[{global_collection_id:'collection_3_4_1_0',name:'别人的',count:8,list_create_userid:4},
+        {global_collection_id:id,is_def:2,name:'默认收藏',count:1,list_create_userid:123}]});
+    }
+    return ok(page(0,[song(1)],1));
+  };
+  const open=()=>kugouLibrary({directory:tmp.root,safeStorage:storage,changed:noop,request});
+  let cloud=await open();
+  const old=await cloud.startLogin();
+  const qr=await cloud.startLogin();
+  assert.equal(await cloud.poll(old.serial),'expired');
+  assert.equal(await cloud.poll(qr.serial),'waiting');
+  state=2;
+  assert.equal(await cloud.poll(qr.serial),'confirm');
+  state=4;
+  assert.equal(await cloud.poll(qr.serial),'ok');
+  assert.match(mid,/^\d+$/);
+  cloud=await open();
+  const items=await cloud.library();
+  assert.deepEqual(items.map(i=>[i.name,i.owned]),[['我喜欢',true],['别人的',false]]);
+  assert.equal(await cloud.add([id,id]),1);
+  assert.equal(await cloud.add(id),0);
+  assert.doesNotMatch(JSON.stringify([cloud.status(),items,await cloud.listing(key),qr]),/mock-token|https:/);
+  const file=join(tmp.root,'kugou-session.bin');
+  assert.equal(readFileSync(file).includes('mock-token'),false);
+  await cloud.logout();
+  assert.equal(existsSync(file),false);
+  assert.equal(existsSync(join(tmp.root,'kugou','accounts','123')),false);
+  assert.ok(!validAccount('kugou','../123') && !validAccount('kugou','9007199254740993'));
+  assert.ok(!validPlaylist('kugou','123') && !validPlaylist('kugou',id+'/x') && !validPlaylist('netease',id));
+});
+
+test('KuGou paging preserves original order, duplicate hashes and unavailable rows without a fixed page limit',async()=>{
+  const rows=[{...song(1),hash:hash.toUpperCase(),mixsongid:10,albuminfo:{id:9},cover:'https://imge.kugou.com/{size}/c'},
+    {name:'缺失'}, {...song(3),audio_info:{hash_128:hash},singerinfo:[{name:'甲'},{name:'乙'}]}];
+  const offsets:number[]=[];
+  const api={page:async (_:unknown,_id:string,offset:number)=>{
+    offsets.push(offset);
+    return page(offset,offset ? rows.slice(2) : rows.slice(0,2),3);
+  }};
+  const album=await kugouAlbum(api,user,id,noop);
+  assert.deepEqual(offsets,[0,2]);
+  assert.deepEqual(album.tracks.map(t=>t.file),['kugou-song:'+hash,'kugou-song:missing-1','kugou-song:'+hash+'-1']);
+  const first=album.tracks[0]!;
+  assert.deepEqual([first.title,first.artist,first.cover,first.audioId,first.albumId],['曲目 1','乐队','https://imge.kugou.com/400/c','10','9']);
+  assert.equal(album.tracks[1]?.blocked,true);
+  assert.equal(album.tracks[2]?.artist,'甲 / 乙');
+  const large=await kugouAlbum({page:async(_:unknown,_id:string,n:number)=>page(n,[song(n)],25)},user,id,noop);
+  assert.equal(large.tracks.length,25);
+});
+
+test('KuGou catalog follows explicit totals, rejects stalled pages and keeps saved songs on expiry',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  let repeat=false;
+  const api={
+    begin:()=>({poll:async()=>user}),
+    albums:async(_:unknown,n:number)=>({list_count:2,info:[{
+      global_collection_id:n===1 || repeat ? id : 'collection_3_456_1_0',
+      name:'歌单 '+n,list_create_userid:n===1 ? 123 : 456,count:1,
+    }]}),
+    page:async()=>page(0,[song(1)],1),
+    play:async()=>{throw Object.assign(Error('过期'),{code:'expired'});},
+  };
+  const open=()=>kugouLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api});
+  const cloud=await open();
+  await cloud.poll((await cloud.startLogin()).serial);
+  assert.deepEqual((await cloud.library()).map(row=>row.owned),[true,false]);
+  repeat=true;
+  await assert.rejects(cloud.library(),/完整/);
+  await cloud.add([id]);
+  const file=(await cloud.listing(key))!.tracks![0]!.file;
+  await assert.rejects(cloud.media(key,file,'audio'),/过期/);
+  const restored=await open();
+  assert.equal(restored.status().expired,true);
+  assert.equal((await restored.listing(key))?.tracks?.length,1);
+  assert.deepEqual(await restored.media(key,file,'audio'),{error:'expired'});
+});
+
+test('KuGou failures, moving pages and cancelled imports never commit a partial playlist',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  let pages:unknown[]=[];
+  const api={begin:()=>({poll:async()=>user}),page:async()=>pages.shift()};
+  const open=()=>kugouLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api});
+  const cloud=await open();
+  await cloud.poll((await cloud.startLogin()).serial);
+  const controller=new AbortController();
+  pages=[page(0,[song(1)],1)];
+  const adding=cloud.add([id],controller.signal);
+  controller.abort();
+  await assert.rejects(adding,{name:'AbortError'});
+  assert.deepEqual((await open()).summaries(),[]);
+  pages=[page(0,[song(1)],1)];
+  await cloud.add([id]);
+  await cloud.edit(key,'别名');
+  for(const broken of [page(1,[],2),page(1,[song(1)],2),page(0,[song(2)],2),page(1,[song(2)],3),
+    {...page(1,[song(2)],2),list_info:{list_ver:10}},{...page(1,[song(2)],2),count:undefined}]) {
+    pages=[page(0,[song(1)],2),broken];
+    await assert.rejects(cloud.refresh(key),/完整/);
+    const restored=await open();
+    assert.equal((await restored.listing(key))?.tracks?.length,1);
+    assert.equal(restored.summaries()[0]?.name,'别名');
+  }
+  pages=[page(0,[],0)];
+  await cloud.refresh(key);
+  assert.equal((await cloud.listing(key))?.tracks?.length,0);
+});
+
+test('KuGou shares only accept confirmed collection IDs and never follow unrelated redirects',async()=>{
+  const noFetch=async()=>assert.fail('unexpected request');
+  for(const text of [id,'分享 https://www.kugou.com/songlist/'+id+'/',
+    'https://activity.kugou.com/page/v-3023b6a0/index.html?global_specialid='+id])
+    assert.equal(await kugouPlaylistId(text,noFetch),id);
+  for (const bad of ['123','https://not.kugou.com/songlist/'+id,'https://www.kugou.com:9999/songlist/'+id,
+    'https://u@www.kugou.com/songlist/'+id,'https://www.kugou.com/song/'+id])
+    await assert.rejects(kugouPlaylistId(bad,noFetch),/收藏/);
+  let calls=0;
+  await assert.rejects(kugouPlaylistId('https://t1.kugou.com/test',async (_:string,init:RequestInit)=>{
+    calls++;
+    assert.equal(init.credentials,'omit');
+    assert.equal(init.redirect,'manual');
+    return Response.redirect('https://localhost/');
+  }),/收藏/);
+  assert.equal(calls,1);
+  const share='https://www.kugou.com/songlist/gcid_abc/';
+  const mobile=(gid:string,slug='gcid_abc')=>async()=>new Response('<script>window.$output = '+
+    JSON.stringify({encode_gic:slug,info:{listinfo:{global_collection_id:gid}}})+';</script>');
+  await assert.rejects(kugouPlaylistId(share,mobile('')),/收藏/);
+  await assert.rejects(kugouPlaylistId(share,mobile(id,'gcid_def')),/收藏/);
+  assert.equal(await kugouPlaylistId(share,mobile(id)),id);
+});
+
+test('KuGou distinguishes account, network and playback errors, restricts media hosts and retries authorized backup only',async()=>{
+  const primary='https://fs.test.kugou.com/ok',backup='https://webfs.tx.kugou.com/next';
+  const play=(body:unknown)=>kugouApi(async(raw:string)=>{
+    assert.equal(new URL(raw).searchParams.get('IsFreePart'),'0');
+    return Response.json(body);
+  }).play(user,hash,{});
+  for (const code of [20018,429]) await assert.rejects(play({status:0,error_code:code}),{code:code===429?'limited':'expired'});
+  assert.deepEqual(await play({status:1,url:[primary],is_free_part:1}),{error:'trial'});
+  assert.deepEqual(await play({status:1,url:['https://fs.test.kugou.com.evil.net/x']}),{error:'unavailable'});
+  assert.deepEqual(await play({status:1,url:[primary],hash:'bad'}),{error:'unavailable'});
+  assert.deepEqual(await play({status:1,url:[primary],backupUrl:[backup]}),{url:primary,backup});
+  const ticket={url:primary,backup,controller:new AbortController(),source:'kugou'};
+  const req=new Request('https://app.local/',{headers:{Cookie:'private',Range:'bytes=5-'}});
+  const res=await onlineStream(ticket,req,async (url:string,options:RequestInit)=>{
+    assert.equal(new Headers(options.headers).get('cookie'),null);
+    assert.equal(new Headers(options.headers).get('range'),'bytes=5-');
+    return url===primary ? Response.redirect('https://example.org/') : new Response('ok',{headers:{'Content-Type':'audio/mpeg'}});
+  });
+  assert.equal(ticket.url,backup);
+  assert.equal(await res.text(),'ok');
+  assert.equal((await streamMedia(primary,req,'cover',async()=>assert.fail(),'kugou')).status,502);
+  const offline=kugouApi(async()=>{throw Error('https://private.example/?token=mock-token')});
+  await assert.rejects(offline.albums(user,1,100),e=>e instanceof Error && !/mock-token/.test(e.message));
+});

@@ -6,9 +6,15 @@ export function qqAudioHost(host) {
 
 function trusted(url, source, kind) {
   if (source === 'netease') return /\.music\.(126\.net|163\.com)$/.test(url.hostname);
+  if (source === 'kugou') return kind === 'audio' ? kugouAudioHost(url.hostname)
+    : /^(?:imge|imgessl|img[0-9]*|imgecdn)\.kugou\.com$/.test(url.hostname);
   if (source !== 'qq') return false;
   if (kind === 'audio') return qqAudioHost(url.hostname);
   return ['y.gtimg.cn','y.qq.com'].includes(url.hostname) && url.pathname.startsWith('/music/photo_new/');
+}
+
+export function kugouAudioHost(host) {
+  return /^(?:[a-z0-9-]*fs\d*)(?:\.[a-z0-9-]+)?\.kugou\.com$/.test(host);
 }
 
 // QQ sometimes labels an MP3 as form data. Only repair this exact case,
@@ -87,6 +93,7 @@ function formAudio(response, request, url, ticket) {
 
 export async function streamMedia(raw, request, kind, fetchMedia, source='netease', ticket=undefined) {
   const qq = source === 'qq' && kind === 'audio';
+  const inspectAudio = qq || (source === 'kugou' && kind === 'audio');
   const headers = new Headers();
   const range = request.headers.get('range');
   if (kind === 'audio' && range) headers.set('Range', range);
@@ -111,14 +118,14 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
       : /^audio\//.test(mime) || mime === 'application/octet-stream';
     if ((!valid && !form) || ![200,206].includes(response.status)) {
       await response.body?.cancel();
-      if (qq && [401,403].includes(response.status)) return new Response(null,{status:403});
-      if (qq && [200,206].includes(response.status)) return new Response(null,{status:415});
+      if (inspectAudio && [401,403].includes(response.status)) return new Response(null,{status:403});
+      if (inspectAudio && [200,206].includes(response.status)) return new Response(null,{status:415});
       if ([404,410,429].includes(response.status))
         return new Response(null, { status:response.status === 429 ? 429 : 404 });
       break;
     }
     let body = response.body;
-    if (qq && request.method === 'GET') {
+    if (inspectAudio && request.method === 'GET') {
       body = await startAudio(body,form?.sniff,form?.total,request.signal);
       if (!body) return new Response(null,{status:415});
       if (form) {
@@ -138,7 +145,7 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
 
 // Use only the addresses returned together for this playback authorization.
 // Switch before handing any bytes to Chromium. Never splice two partial bodies.
-export async function qqStream(ticket, request, fetchMedia, timeoutMs=6000) {
+export async function onlineStream(ticket, request, fetchMedia, timeoutMs=6000) {
   const signal = AbortSignal.any([request.signal,ticket.controller.signal]);
   let problem = 'network';
   for (const raw of [ticket.url,ticket.backup]) {
@@ -149,7 +156,7 @@ export async function qqStream(ticket, request, fetchMedia, timeoutMs=6000) {
     const attempt = AbortSignal.any([signal,deadline.signal]);
     try {
       const response = await streamMedia(raw,{method:request.method,headers:request.headers,signal:attempt},
-        'audio',fetchMedia,'qq',ticket);
+        'audio',fetchMedia,ticket.source,ticket);
       signal.throwIfAborted();
       if (response.ok) {
         if (raw !== ticket.url) [ticket.url,ticket.backup] = [raw,ticket.url];

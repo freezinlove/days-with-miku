@@ -74,6 +74,25 @@ README 封面与页尾插画使用 [Krea 2 Turbo](https://huggingface.co/krea/Kr
 | [Nunito](https://github.com/googlefonts/nunito) | 拉丁字形 | [SIL OFL 1.1](web/fonts/Nunito-OFL.txt) |
 | [小赖字体](https://github.com/lxgw/kose-font) | 导览手写标题，按使用字符提取子集 | [SIL OFL 1.1](web/fonts/Xiaolai-OFL.txt) |
 
+### 酷狗音乐社区接口
+
+酷狗音乐的标准版请求参数和签名适配参考并改编自 [MakcRe/KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi/tree/ea838d367cd13650920448e4777c52fabbbc72f3)。本项目通过 Electron 发出请求，不包含该项目的 HTTP 服务器。
+
+> MIT License
+>
+> Copyright (c) 2023 MakcRe
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to
+> deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+> sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+> IN THE SOFTWARE.
+
 ## Windows 安装版
 
 `shared/pi-legacy-models.json` 的模型参数摘自 [Pi 1.5.2](https://github.com/earendil-works/pi/tree/v1.5.2) 的内置目录，仅保留旧连接所需的差异数据。Copyright (c) 2025 Mario Zechner，适用上文 MIT License 的许可及免责条款，见[原许可](https://github.com/earendil-works/pi/blob/v1.5.2/LICENSE)。Pi 使用的 [quickjs-wasi](https://github.com/vercel-labs/quickjs-wasi) 采用 MIT 许可，完整声明随模块分发。

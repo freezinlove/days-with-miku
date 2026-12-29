@@ -87,11 +87,11 @@ export function qqApi(request) {
       disstid:id === 'liked' ? 0 : Number(id), dirid:id === 'liked' ? 201 : 0,
       song_begin:offset, song_num:size, orderlist:true, tag:true, userinfo:true, onlysonglist:false,
     },signal),
-    async play(owner, mid, mediaMid) {
+    async play(owner, mid, mediaMid, signal) {
       const data = await call(owner,'vkey.GetVkeyServer','CgiGetVkey',{
         guid,uin:owner.uid.slice(1),loginflag:1,platform:'20',songmid:[mid],songtype:[0],
         filename:['M500'+mediaMid+'.mp3'],
-      });
+      },signal);
       const item = data.midurlinfo?.[0];
       if (!item || (item.songmid && item.songmid !== mid)) return {error:'invalid'};
       const code = Number(item.result ?? 0);

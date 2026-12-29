@@ -3,9 +3,19 @@
 import { Worker, parentPort } from 'node:worker_threads';
 
 if (parentPort) {
-  const { default: api } = await import('NeteaseCloudMusicApi');
+  // Only load the SDK's request builder on the playback path. Login and
+  // playlist calls still use the complete, pinned client in this worker.
+  const { default: songUrl } = await import('NeteaseCloudMusicApi/module/song_url_v1.js');
+  const { default: crypto } = await import('NeteaseCloudMusicApi/util/crypto.js');
   parentPort.on('message', async ({ id, method, args }) => {
     try {
+      if (method === 'warmup') return parentPort.postMessage({id});
+      if (method === 'song_url_v1') {
+        const csrf = /(?:^|;\s*)__csrf=([^;]*)/.exec(args.cookie)?.[1] || '';
+        const form = songUrl(args, (_, data) => crypto.weapi({...data, e_r:false, csrf_token:csrf}));
+        return parentPort.postMessage({id, form:new URLSearchParams(form).toString()});
+      }
+      const { default: api } = await import('NeteaseCloudMusicApi');
       const { body, cookie } = await api[method](args);
       parentPort.postMessage({ id, body, cookie: method === 'login_qr_check' ? cookie : undefined });
     } catch (error) {
@@ -14,7 +24,7 @@ if (parentPort) {
   });
 }
 
-export function neteaseApi() {
+export function neteaseApi(request) {
   const pending = new Map();
   let worker, next = 0;
   function stop() {
@@ -24,7 +34,7 @@ export function neteaseApi() {
     for (const done of pending.values()) done({ body: { code: 502 } });
     pending.clear();
   }
-  function call(method, args = {}) {
+  function dispatch(method, args) {
     if (!worker) {
       const thread = worker = new Worker(new URL(import.meta.url), { stdout: true, stderr: true });
       thread.stdout.resume();
@@ -43,5 +53,28 @@ export function neteaseApi() {
       worker.postMessage({ id, method, args });
     });
   }
-  return { call, stop };
+  // The SDK normally creates a fresh HTTPS agent per call. Keep the form
+  // generation isolated, but reuse Chromium connections and proxy selection.
+  async function call(method, args = {}, signal) {
+    signal?.throwIfAborted();
+    const reply = await dispatch(method,args);
+    if (!reply.form) return reply;
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(15000);
+    try {
+      const response = await request('https://music.163.com/weapi/song/enhance/player/url/v1', {
+        method:'POST', credentials:'omit', redirect:'error', cache:'no-store',
+        headers:{Cookie:args.cookie, Referer:'https://music.163.com/',
+          'Content-Type':'application/x-www-form-urlencoded'},
+        body:reply.form, signal:signal ? AbortSignal.any([timeout,signal]) : timeout,
+      });
+      if (response.ok) return {body:await response.json()};
+      await response.body?.cancel();
+      return {body:{code:response.status}};
+    } catch {
+      signal?.throwIfAborted();
+      return {body:{code:timeout.aborted ? 504 : 502}};
+    }
+  }
+  return { call, stop, warmup:() => dispatch('warmup') };
 }

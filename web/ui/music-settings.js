@@ -1,7 +1,8 @@
 import { icon } from './panel.js';
 import { helpIcon } from './tooltips.js';
 import { feedback } from './settings-feedback.js';
-import { onlineMusicSettings, services } from './online-music.js';
+import { onlineMusicSettings } from './online-music.js';
+import { services } from './music.js';
 
 export function musicSettings(pg, desktop, music, signal, onStep) {
   pg.innerHTML = `<section class="general-section music-prefs">
@@ -22,6 +23,7 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
       <div class="menu album-menu" id="album-add" popover>
         <button data-library="netease">${icon('music-note')}从网易云选择</button>
         <button data-library="qq">${icon('music-note')}从 QQ 音乐选择</button>
+        <button data-library="kugou">${icon('music-note')}从酷狗音乐选择</button>
         <button data-share>${icon('copy')}粘贴歌单链接</button>
         <button data-folder>${icon('folder')}本地文件夹</button>
       </div>
@@ -200,7 +202,7 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
           if (signal.aborted) return;
           pg.querySelector('[data-add-menu]').focus();
           note((selected ? '已移除歌单，切回内置歌单。' : '已移除歌单。') +
-            (/^(?:netease|qq):/.test(folder) ? '云端歌单已保留。' : '原文件已保留。'), '');
+            (Object.hasOwn(services,folder.split(':',1)[0]) ? '云端歌单已保留。' : '原文件已保留。'), '');
         }
         return;
       }

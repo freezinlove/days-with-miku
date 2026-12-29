@@ -1,11 +1,12 @@
 import { app, BrowserWindow, dialog, safeStorage, session } from 'electron';
-import { qqStream, streamMedia } from './music-stream.js';
+import { onlineStream, streamMedia } from './music-stream.js';
 import { randomUUID } from 'node:crypto';
 import { musicDirectory, musicTags, playlists } from './music-folder.js';
 import { qqLibrary } from './music-qq.js';
 import { qqLogin } from './qq-login.js';
 import { loginTransport, musicRequest } from './music-request.js';
 import { neteaseLibrary } from './music-netease.js';
+import { kugouLibrary } from './music-kugou.js';
 
 // Keep the file-system selection independent. An online playlist key can never
 // become a file path, be watched by fs.watch, or be passed to the Windows shell.
@@ -54,6 +55,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   const clouds = new Map([
     ['netease',await neteaseLibrary(options('netease'))],
     ['qq',await qqLibrary({...options('qq'), begin:(signal,method)=>qqLogin(signal,method,loginRequest)})],
+    ['kugou',await kugouLibrary(options('kugou'))],
   ]);
   const platform = (source='netease') => {
     const cloud = clouds.get(source);
@@ -172,7 +174,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     streams[slot]?.controller.abort();
     const ticket = streams[slot] = { token:randomUUID(), folder, source, file, controller:new AbortController() };
     try {
-      const result = await cloud.media(folder, file, 'audio');
+      const result = await cloud.media(folder, file, 'audio', ticket.controller.signal);
       if (streams[slot] !== ticket || folder !== current()) return { error:'changed' };
       if (result.error) {
         report(source,'prepare',result.error);
@@ -194,7 +196,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   handle('music:problem', (_, src) => {
     const ticket = streams.find(s => s && src === '/'+s.source+'/audio/' + s.token);
     if (!ticket) return 'changed';
-    if (ticket.source === 'qq' && ticket.problem === 'network') return 'transfer';
+    if (ticket.source !== 'netease' && ticket.problem === 'network') return 'transfer';
     return ticket.problem || 'network';
   });
 
@@ -218,8 +220,8 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
         status = result.status;
         return result;
       };
-      const response = ticket && source === 'qq'
-        ? await qqStream(ticket, request, fetchMedia)
+      const response = ticket && source !== 'netease'
+        ? await onlineStream(ticket, request, fetchMedia)
         : await streamMedia(raw, request, kind, fetchMedia,source);
       if (ticket) ticket.problem = response.ok || response.status === 404 ? 'unavailable' :
         response.status === 429 ? 'limited' : response.status === 415 ? 'invalid' :

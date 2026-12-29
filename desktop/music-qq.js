@@ -140,11 +140,11 @@ export function qqLibrary(options) {
     playlistId:(text,signal)=>qqPlaylistId(text,request,signal),
     library:(owner,check)=>userPlaylists(api,owner,check),
     album:(...args)=>qqAlbum(api,...args),
-    async audio(owner,track) {
+    async audio(owner,track,check,signal) {
       const key = mid(track.file.slice('qq-song:'.length));
       if (!key) return {error:'unavailable'};
       // pay_play describes the catalog entry, not this account's entitlement.
-      return api.play(owner,key,mid(track.mediaMid) || key);
+      return api.play(owner,key,mid(track.mediaMid) || key,signal);
     },
   });
 }

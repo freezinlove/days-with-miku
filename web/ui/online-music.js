@@ -1,13 +1,14 @@
 import { escapeHtml as esc } from './markdown.js';
 import { feedback } from './settings-feedback.js';
 import { icon } from './panel.js';
-
-export const services = {netease:'网易云音乐',qq:'QQ 音乐'};
+import { services } from './music.js';
 
 function linkSource(value) {
+  if (/^collection(?:_\d{1,19}){4}$/.test(value)) return 'kugou';
   const raw = value.match(/https?:\/\/[^\s，。“”<>]+/i)?.[0];
   const host = raw && URL.parse(raw)?.hostname;
   if (!host) return;
+  if (/^(?:www|m|activity|h5|t1)\.kugou\.com$/.test(host)) return 'kugou';
   if (/^(?:(?:i\.|c6?\.|u\.)?y\.qq\.com|y\.qq\.cn|y\.tencentmusic\.com)$/.test(host)) return 'qq';
   if (/^(?:(?:y\.)?music\.163\.com|163cn\.(?:tv|link))$/.test(host)) return 'netease';
 }
@@ -116,7 +117,7 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
       reset();
       const active = attempt;
       const stale = () => signal.aborted || !box.isConnected || attempt !== active;
-      const instruction = method ? '用' + (method === 'wx' ? '微信' : '手机 QQ ') + '扫码登录 QQ 音乐' : '用网易云音乐 App 扫码登录';
+      const instruction = method ? '用' + (method === 'wx' ? '微信' : '手机 QQ ') + '扫码登录 QQ 音乐' : '用'+services[source]+' App 扫码登录';
       show('loading', '正在获取二维码…');
       try {
         const challenge = await api.login(source,method);
@@ -187,7 +188,7 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
     const share = !source || !!link;
     const box = openStep('music-picker', share ? '粘贴歌单链接' : '选择'+services[source]+'歌单', `
       <div class="fld${share ? '' : ' cloud-search'}"><input type="${share ? 'text' : 'search'}" maxlength="2048"
-        aria-label="${share ? '歌单链接' : '搜索歌单'}" placeholder="${share ? '网易云或 QQ 音乐歌单链接、分享文本或 ID' : '搜索自建和收藏的歌单'}">
+        aria-label="${share ? '歌单链接' : '搜索歌单'}" placeholder="${share ? '粘贴歌单链接、分享文本或歌单 ID' : '搜索自建和收藏的歌单'}">
         ${share ? '' : `<button class="ib" data-refresh-library aria-label="刷新歌单列表" title="刷新歌单列表">${icon('refresh')}</button>`}
       </div>
       ${share ? `<div class="seg music-id-source" role="group" aria-label="歌单 ID 所属平台" hidden>
@@ -210,7 +211,7 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
         else if (platforms.dataset.numeric !== 'true' && selected() !== link) selectedSource = undefined;
         platforms.dataset.numeric = String(numeric);
         for (const b of platforms.children) b.setAttribute('aria-pressed',String(b.dataset.idSource === selectedSource));
-        feedback(message, !count ? '' : !selectedSource ? (numeric ? '请选择歌单所属平台' : '请粘贴网易云或 QQ 音乐的歌单链接') :
+        feedback(message, !count ? '' : !selectedSource ? (numeric ? '请选择歌单所属平台' : '请粘贴网易云、QQ 音乐或酷狗音乐的歌单链接') :
           '来自'+services[selectedSource]);
       }
       add.disabled = loading || !count || !selectedSource;

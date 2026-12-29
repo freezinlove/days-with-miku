@@ -59,8 +59,8 @@ export async function readAlbum(id, call) {
   return { id, name:label(playlist.name), tracks, updated:Date.now() };
 }
 
-export function neteaseLibrary(options) {
-  const api = options.api ?? neteaseApi();
+export async function neteaseLibrary(options) {
+  const api = options.api ?? neteaseApi(options.request);
   async function begin() {
     const { body } = await api.call('login_qr_key');
     const key = body?.data?.unikey;
@@ -88,10 +88,10 @@ export function neteaseLibrary(options) {
       return 'authorized';
     }};
   }
-  function session(owner, check) {
+  function session(owner, check, signal) {
     return async (method, args) => {
       check();
-      const { body } = await api.call(method, { ...args, cookie:owner.cookie });
+      const { body } = await api.call(method, { ...args, cookie:owner.cookie }, signal);
       check();
       if ([301, 302, 401].includes(body.code)) throw Object.assign(Error(expired), {code:'expired'});
       if ([-460, -462, 429].includes(body.code)) throw Object.assign(Error(restricted), { code:'limited' });
@@ -117,18 +117,20 @@ export function neteaseLibrary(options) {
       offset += playlist.length;
     }
   }
-  async function audio(owner, track, check) {
+  async function audio(owner, track, check, signal) {
     const id = track.file.slice('netease-song:'.length);
     if (!validId(id)) return { error:'unavailable' };
-    const { data } = await session(owner, check)('song_url_v1', { id, level:'standard', crypto:'weapi' });
+    const { data } = await session(owner, check, signal)('song_url_v1', { id, level:'standard', crypto:'weapi' });
     const item = data?.[0];
     if (item?.freeTrialInfo) return { error:'trial' };
     if (!item?.url || String(item.id) !== id || item.code !== 200) return { error:'unavailable' };
     return { url:item.url };
   }
-  return cloudLibrary(options, {
+  const libraryStore = await cloudLibrary(options, {
     source:'netease', title:'网易云音乐', begin, library, audio, stop:api.stop,
     playlistId:(text,signal)=>playlistId(text,options.request,signal),
     album:(owner,id,check)=>readAlbum(id,session(owner,check)),
   });
+  if (libraryStore.status().signedIn) void api.warmup?.();
+  return libraryStore;
 }

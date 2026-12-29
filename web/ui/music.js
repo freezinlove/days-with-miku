@@ -4,6 +4,8 @@
 import { musicBuffer } from './music-buffer.js';
 import { icon } from './panel.js';
 
+export const services = {netease:'网易云音乐', qq:'QQ 音乐', kugou:'酷狗音乐'};
+
 export function trackFrom(file, tags) {
   const raw = file.replace(/\.[^.]+$/, '');
   const name = raw.replace(/^\d{1,3}(?:\.\s+|\s+-\s+|\s*_\s*)/, '') || raw;
@@ -19,7 +21,7 @@ export function trackFrom(file, tags) {
 export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const row = document.getElementById('music');
   const buffer = musicBuffer(desktop.music, bindPlayer);
-  let slow = false, delay, startup, retried = false, resumeAt = 0;
+  let slow = false, delay, startup, retried = false, resumeAt = 0, timing;
   const loginRequired = '请在设置的「歌单」中重新登录';
   let volume = .5, savedVolume = .5, playlists = [];
   const output = sounds.output, context = output.context;
@@ -63,7 +65,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const isPlaying = () => !pending && !buffer.player.paused;
   const state = () => ({ tracks, playlists, index, playbackError, pending, playbackMode:mode, online, expired, playing: isPlaying(), progress: buffer.player.duration ? buffer.player.currentTime / buffer.player.duration : 0, folder, unavailable });
   let reported = '', coverKey = '', artwork, source;
-  const platformName = () => source === 'qq' ? 'QQ 音乐' : '网易云音乐';
+  const platformName = () => services[source];
   function publish() {
     const track = tracks[index];
     const key = track?.cover ? track.file : '';
@@ -122,6 +124,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     render(); publish(); report();
   }
   function setPending(value, newTrack = false) {
+    if (!value || newTrack) timing = undefined;
     if (pending === value && !newTrack) return;
     clearTimeout(delay);
     clearTimeout(startup);
@@ -130,10 +133,10 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (pending) delay = setTimeout(() => { slow = true; render(); }, 450);
     // Bound the whole wait, including authorization, both CDNs and the
     // interval between Chromium receiving headers and actually playing.
-    if (pending && source === 'qq') startup = setTimeout(() => {
+    if (pending && online) startup = setTimeout(() => {
       ++selection;
       resumeAt = buffer.player.currentTime || resumeAt;
-      fail('QQ 音乐加载超时，点击重试');
+      fail(platformName()+'加载超时，点击重试');
     }, 20000);
   }
   const randomStep = () => 1 + Math.floor(Math.random() * (tracks.length - 1));
@@ -186,10 +189,13 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     void desktop.prefs.set({ track:track.file });
     if (online) {
       if (!wantsPlayback) return buffer.reset();
+      const start = performance.now();
       const result = track.blocked ? { error:'unavailable' } : await buffer.take(folder,track.file);
       if (ticket !== selection) return;
       if (result.error) return problem(result.error, ticket);
       delete tracks[index].reason;
+      timing = { start, prepared:performance.now(), preloaded:!!result.buffered };
+      if (result.buffered && buffer.player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) timing.data = timing.prepared;
       if (!result.buffered) buffer.player.src = result.src;
       applyVolume();
       if (resumeAt) buffer.player.currentTime = resumeAt;
@@ -263,7 +269,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     revision = listing.updated;
     expired = listing.expired;
     source = listing.source;
-    online = source === 'netease' || source === 'qq';
+    online = Object.hasOwn(services,source);
     const playlistChanged = nextFiles && (changed || !sameFolder || nextFiles.length !== previous.length || nextFiles.some((file, i) => file !== previous[i].file));
     if (folder === listing.folder && unavailable === !!listing.unavailable && !playlistChanged &&
         JSON.stringify(playlists) === JSON.stringify(listing.playlists)) return;
@@ -338,7 +344,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       const ticket = selection;
       let reason = 'network';
       if (player.error.code === MediaError.MEDIA_ERR_DECODE) reason = 'unavailable';
-      else if (player.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED || source === 'qq') {
+      else if (player.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED || source !== 'netease') {
         const networkError = player.error.code === MediaError.MEDIA_ERR_NETWORK;
         reason = await desktop.music.problem(player.getAttribute('src')).catch(() => 'network');
         if (networkError && reason === 'unavailable') reason = 'network';
@@ -354,8 +360,19 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       setPending(true);
       update();
     });
+    player.addEventListener('loadeddata', () => {
+      if (timing && buffer.player === player) timing.data = performance.now();
+    });
     player.addEventListener('playing', () => {
       if (buffer.player !== player || !pending || player.paused || player.error) return;
+      // Keep one anonymous startup sample per service in the local Performance timeline.
+      if (timing) {
+        const {start,prepared,data,preloaded} = timing;
+        const name = 'music:'+source;
+        performance.clearMeasures(name);
+        performance.measure(name,{start,detail:{preloaded,prepareMs:prepared-start,
+          firstDataMs:data == null ? null : data-prepared}});
+      }
       setPending(false);
       update();
     });

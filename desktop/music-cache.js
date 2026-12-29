@@ -4,14 +4,23 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const validId = id => typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id);
-export const validAccount = (source,id) => source === 'qq' ? typeof id === 'string' && /^[qw][1-9]\d{0,19}$/.test(id)
-  : source === 'netease' && validId(id);
-export const validPlaylist = (source,id) => source === 'qq' ? id === 'liked' || validId(id) && Number.isSafeInteger(Number(id)) : validId(id);
+export function validAccount(source,id) {
+  if (source === 'qq') return typeof id === 'string' && /^[qw][1-9]\d{0,19}$/.test(id);
+  if (source === 'kugou') return validId(id) && Number.isSafeInteger(Number(id));
+  return source === 'netease' && validId(id);
+}
+export function validPlaylist(source,id) {
+  if (source === 'qq') return id === 'liked' || validId(id) && Number.isSafeInteger(Number(id));
+  if (source === 'kugou') return typeof id === 'string' && /^collection(?:_\d{1,19}){4}$/.test(id);
+  return source === 'netease' && validId(id);
+}
 const validAlbum = (source,a) => validPlaylist(source,a?.id) && typeof a.name === 'string' &&
   (a.alias == null || typeof a.alias === 'string');
 function validTracks(rows,source) {
-  const file = source === 'qq' ? /^qq-song:[a-zA-Z0-9_-]{1,64}$/ : /^netease-song:[1-9]\d{0,18}$/;
+  const file = source === 'qq' ? /^qq-song:[a-zA-Z0-9_-]{1,64}$/ :
+    source === 'kugou' ? /^kugou-song:(?:[a-f0-9]{32}(?:-\d+)?|missing-\d+)$/ : /^netease-song:[1-9]\d{0,18}$/;
   return Array.isArray(rows) && rows.every(t => typeof t?.file === 'string' && file.test(t.file) &&
+    (source !== 'kugou' || ((t.albumId == null || validId(t.albumId)) && (t.audioId == null || validId(t.audioId)))) &&
     typeof t.title === 'string' && typeof t.artist === 'string' &&
     (t.cover == null || typeof t.cover === 'string') && (t.blocked == null || typeof t.blocked === 'boolean'));
 }
