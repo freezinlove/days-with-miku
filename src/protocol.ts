@@ -125,12 +125,28 @@ export interface ActivityState {
   /** First sentence of the latest finished summary. */
   latest?: string;
 }
-export type ArcadeGame = 'leek-loop' | 'beat-wing' | 'echo-rush';
-export interface ArcadeScore { score: number; at: string; floor?: number }
-/** GET /arcade: the best five of each player, per game, highest first. */
-export interface ArcadeBoard { games: { id: ArcadeGame; you: ArcadeScore[]; her: ArcadeScore[] }[] }
+export type ArcadeGame = 'leek-loop' | 'beat-wing' | 'echo-rush' | 'note-runner' | 'note-fighter';
+export interface FighterProgress {
+  difficulty: number;
+  /** One-based room in the five chapters, including the boss in each fourth room. */
+  room: number;
+  outcome: 'win' | 'defeat' | 'settle';
+}
+/** Fighter progress is present only on a user's scored campaign. The score already includes the multiplier. */
+export interface ArcadeScore extends Partial<FighterProgress> { score: number; at: string; floor?: number }
+/** GET /arcade: the best five per player. An optional roundId also checks a saved round outside the top five. */
+export interface ArcadeBoard {
+  games: { id: ArcadeGame; you: ArcadeScore[]; her: ArcadeScore[] }[];
+  settledGame?: ArcadeGame;
+  /** The score is stored but its record-change notification still needs delivery. */
+  deliveryPending?: boolean;
+}
 /** POST /arcade: the user's finished round, or the director's report of one complete handheld session. */
-export type ArcadeRequest = { roundId?: string } & ({ game: ArcadeGame; score: number; floor?: number } | { herPlay: true });
+export type ArcadeRequest = { roundId?: string } & (
+  | { game: Exclude<ArcadeGame, 'note-fighter'>; score: number; floor?: number }
+  | ({ game: 'note-fighter'; score: number } & FighterProgress)
+  | { herPlay: true }
+);
 export interface ArcadeResult { board: ArcadeBoard; her?: { game: ArcadeGame; score: number; floor?: number } }
 // RunRecord.mergedDirectives counts the leading directives sent with input in the initial prompt.
 export type { MessageMode, MessageReceipt, RunPreview, RunRecord, RunStatus, SessionRecord, TaskRecord } from './work/index.js';

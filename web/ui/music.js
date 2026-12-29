@@ -51,7 +51,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     }
   }
   let tracks = [], index = -1, folder = '', playableFolder = '', unavailable = false;
-  let wantsPlayback = true, request = 0, initialized;
+  let wantsPlayback = true, gameActive = false, request = 0, initialized;
   const listeners = new Set(), failed = new Set();
   let playbackError = false;
   const state = () => ({ tracks, playlists, index, playbackError, playing: !audio.paused, progress: audio.duration ? audio.currentTime / audio.duration : 0, folder, unavailable });
@@ -90,8 +90,9 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     title.textContent = title.title = track.title;
     artist.textContent = artist.title = track.artist;
     artist.hidden = !track.artist;
-    toggleButton.setAttribute('aria-label', audio.paused ? '播放' : '暂停');
-    toggleButton.querySelector('use').setAttribute('href', audio.paused ? '#play' : '#pause');
+    const paused = gameActive ? !wantsPlayback : audio.paused;
+    toggleButton.setAttribute('aria-label', gameActive ? (paused ? '返回后播放电台' : '返回后保持电台暂停') : (paused ? '播放' : '暂停'));
+    toggleButton.querySelector('use').setAttribute('href', paused ? '#play' : '#pause');
     bar.style.width = (state().progress * 100).toFixed(2) + '%';
   }
   function update() {
@@ -103,7 +104,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (track) {
       audio.src = '/music/' + encodeURIComponent(track.file);
       void desktop.prefs.set({ track: track.file });
-      if (wantsPlayback) return audio.play().catch(() => {});
+      if (wantsPlayback && !gameActive) return audio.play().catch(() => {});
     } else {
       audio.pause();
       audio.removeAttribute('src');
@@ -122,8 +123,24 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   function toggle() {
     if (index < 0) return;
     if (playbackError) return play(index);
+    if (gameActive) {
+      wantsPlayback = !wantsPlayback;
+      return render();
+    }
     wantsPlayback = audio.paused;
     if (wantsPlayback) void audio.play().catch(() => {}); else audio.pause();
+  }
+  // Temporarily lend the music bus to the game. Keep the radio element, its
+  // playhead and the user's most recent play/pause choice across the round.
+  function holdRadio(active) {
+    if (gameActive === active) return;
+    gameActive = active;
+    if (active) {
+      audio.pause();
+    } else if (wantsPlayback && tracks[index] && !playbackError) {
+      void audio.play().catch(() => {});
+    }
+    render();
   }
   async function reload() {
     const ticket = ++request;
@@ -192,7 +209,9 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     audio.pause();
     update();
   });
-  audio.addEventListener('ended', () => void play(index + 1));
+  audio.addEventListener('ended', () => {
+    if (!gameActive || wantsPlayback) void play(index + 1);
+  });
   audio.addEventListener('play', update);
   audio.addEventListener('pause', update);
   let tick = 0;
@@ -232,6 +251,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   });
   return {
     reload, play, toggle, state, level, chime,
+    gameMusic: { output: ducking, holdRadio },
     switchPlaylist(step) {
       const i = playlists.findIndex(p => p.folder === folder);
       const next = playlists[(i + step + playlists.length) % playlists.length];

@@ -153,7 +153,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, activity.year(Number(url.searchParams.get('year'))));
       }
       if (url.pathname === '/own-time') return json(response, 200, work.ownTimeSettings());
-      if (url.pathname === '/arcade') return json(response, 200, work.arcadeBoard());
+      if (url.pathname === '/arcade') return json(response, 200, work.arcadeBoard(url.searchParams.get('roundId') ?? undefined));
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
       if (url.pathname === '/conversation') return json(response, 200, work.conversationPage(url.searchParams.get('before') ?? undefined));
       if (url.pathname === '/resources') return json(response, 200, await resources.list());
@@ -295,6 +295,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/introduction') return json(response, 200, work.introduce(input.heard === true) satisfies IntroductionResult);
       if (url.pathname === '/listening') { work.reportListening(input); return json(response, 200, { ok: true }); }
       if (url.pathname === '/own-time') return json(response, 200, work.setOwnTimeLevel(input.level));
+      if (url.pathname === '/arcade' && input.herPlay === true) return json(response, 200, await work.playArcade(input));
       if (url.pathname === '/arcade') return json(response, 200, work.playArcade(input));
       if (url.pathname === '/connections/discover') {
         const discovery = new AbortController();

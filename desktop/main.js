@@ -10,7 +10,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { closeDesktop, stopDesktop, maintain, replaceLegacyBackend, startupConfig, stopWhenIdle } from './maintenance.js';
 import { mirrorUrl, releaseUpdates } from './updates.js';
-import { closePreview, openPreview, resultOpenPath, servePreview } from './preview.js';
+import { closePreview, openPreview, resultOpenPath, servePreview, serveRange } from './preview.js';
 import { desktopPomodoro } from './pomodoro.js';
 import { desktopPresence } from './presence.js';
 import { desktopPet } from './pet.js';
@@ -203,7 +203,13 @@ function serve() {
     const file = resolve(dir, rest.join('/') || 'index.html');
     if (!file.startsWith(resolve(dir) + sep)) return new Response('forbidden', { status: 403 });
     if (mount === 'music' && !isMusicFile(file)) return new Response('forbidden', { status: 403 });
-    const response = await net.fetch(pathToFileURL(file).href, { headers: requestInfo.headers });
+    // Electron's file fetch can ignore Range, making a seek after pause
+    // restart the song. Serve only the runner's local audio as seekable media.
+    const runnerAudio = /^\/web\/games\/(music\/note-runner\/0[1-6]\.mp3|art\/note-runner-cheer\.ogg)$/.test(url.pathname);
+    if (runnerAudio && !existsSync(file)) return new Response('not found', { status: 404 });
+    const response = runnerAudio
+      ? await serveRange(file, file.endsWith('.ogg') ? 'audio/ogg' : 'audio/mpeg', requestInfo, new Headers())
+      : await net.fetch(pathToFileURL(file).href, { headers: requestInfo.headers });
     const headers = new Headers(response.headers);
     headers.set('Content-Security-Policy', "frame-ancestors 'none'");
     headers.set('Cross-Origin-Resource-Policy', 'same-origin');

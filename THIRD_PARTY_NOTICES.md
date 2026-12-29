@@ -45,19 +45,32 @@ SOFTWARE.
 | Mintendo Pack | [Oddloop](https://oddloop42.itch.io/mintendo-pack) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | 双屏掌机，配合开合与握持动作 |
 | Furniture Kit | [Kenney](https://kenney.nl/assets/furniture-kit) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | 工程中标为 Kenney 的键盘和鼠标基础网格 |
 
-CRT 上的三款小游戏及其[封面和局内像素图](web/games/art/)由项目团队原创。
+CRT 上的五款小游戏及其[封面和局内像素图](web/games/art/)由项目团队原创。《音符战士》的[像素动画与场景](web/games/note-fighter/)来自项目的独立试玩版，沿用上方角色说明。《音符战士》的配乐与音效以及《滑音快线》的跳跃、滑铲与收集音效由程序合成。
 
 README 封面与页尾插画使用 [Krea 2 Turbo](https://huggingface.co/krea/Krea-2-Turbo) 生成，封面另行叠加项目字标。三张拍立得取自应用的 Three.js 实时场景。
 
 ## 音乐与声音
 
-背景音乐选自 [39ch 的 STUDY WITH MIKU](https://karent.jp/artist/pp000964) 系列。下表按专辑曲序列出应用内的十首录音。曲名省略共同的版本后缀。
+房间电台的默认音乐选自 [39ch 的 STUDY WITH MIKU](https://karent.jp/artist/pp000964) 系列。下表按专辑曲序列出电台的十首录音。曲名省略共同的版本后缀。
 
 | 官方专辑 | 收录曲目 |
 | --- | --- |
 | [Part 1](https://karent.jp/album/3508) | 01 ヴァンパイア、02 ビターチョコデコレーション、10 ごめんね ごめんね |
 | [Part 2](https://karent.jp/album/3587) | 02 独りんぼエンヴィー、08 猛独が襲う、14 帝国少女、16 夜明けと蛍、18 千本桜、19 幽霊東京 |
 | [Part 3](https://karent.jp/album/3852) | 11 フォニイ |
+
+《滑音快线》可从 `web/games/music/note-runner/` 读取以下本地试听录音。文件单独存放，默认不随源码或发行包分发。游戏运行时无需访问这些站点。
+
+| 文件 | 场景 | 曲目及演唱版本 |
+| --- | --- | --- |
+| `01.mp3` | 盛夏晴空 | [Runaway Girl](https://twintales.bandcamp.com/track/runaway-girl-ft-hatsune-miku) · TWINTALES feat. 初音ミク |
+| `02.mp3` | 黄昏列车 | [空奏列車](https://music.163.com/song?id=31830613) · Orangestar feat. IA、初音ミク |
+| `03.mp3` | 幽灵东京 | [幽霊東京](https://music.163.com/song?id=1453108359) · Ayase feat. 初音ミク |
+| `04.mp3` | 神明祭典 | [神のまにまに](https://music.163.com/song?id=32431066) · れるりり feat. 初音ミク、鏡音リン、GUMI |
+| `05.mp3` | 怪物迷城 | [バケモノの唄](https://music.163.com/song?id=2670919880) · shino feat. 初音ミク |
+| `06.mp3` | 甜蜜吸血鬼 | [ヴァンパイア](https://music.163.com/song?id=1840474281) · DECO*27 feat. 初音ミク |
+
+演唱会沿用当前场景曲。鼓点和拍手由程序合成。[观众欢呼音效](web/games/art/note-runner-cheer.ogg)由 OpenAI Sound 生成，经滤波、音量调整和淡入淡出处理。
 
 - 欢迎语 `welcome.wav` 取自 [rinrin 的《ミクVoice vol.1》](https://piapro.jp/t/8w6J) 第 21 条，调低音高并柔化高频。
 - [C85-E1 日语配音](web/media/voice/ja/audio/) 收录本项目 [Miku 日语语音包 B Turbo 修订版](https://github.com/freezinlove/days-with-miku/commit/34239aac576557cc293674d0f9ad5c90b9bb6b63) 的 54 条原始录音，由 Days with Miku 项目团队制作，采用 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans)。

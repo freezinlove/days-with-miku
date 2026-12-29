@@ -197,6 +197,11 @@ export function roomPointer({ stage, crt, director, chat, herNow, openCrt, block
     if (document.querySelector('dialog[open], :popover-open, .focus-panel:not([hidden])')) return clear();
     locate(event);
     const kind = pick();
+    if (kind?.key && !focusing() && crt.pressGamePointer(event.pointerId, kind.key)) {
+      event.preventDefault();
+      room.setPointerCapture(event.pointerId);
+      return;
+    }
     if (kind === 'head' && director.canTouch(stage.state(), Date.now())) event.preventDefault(); // don't steal the draft's focus
     else {
       if (chat.expanded()) chat.collapse(true);
@@ -207,6 +212,7 @@ export function roomPointer({ stage, crt, director, chat, herNow, openCrt, block
     if (kind === 'radio') { radio.hide(); stage.crtFeedback(true, true); }
   });
   room.addEventListener('pointerup', event => {
+    if (crt.releaseGamePointer(event.pointerId)) return;
     if (!down || down.id !== event.pointerId || event.button !== 0) return;
     locate(event);
     const kind = pick();
@@ -221,10 +227,13 @@ export function roomPointer({ stage, crt, director, chat, herNow, openCrt, block
     }
     else if (kind && typeof pressed === 'object' && kind.tab === pressed.tab &&
       kind.playlist === pressed.playlist && kind.track === pressed.track && kind.game === pressed.game && kind.key === pressed.key &&
-      kind.action === pressed.action && kind.scroll === pressed.scroll && !kind.glass) select(kind);
+      kind.action === pressed.action && kind.pick === pressed.pick && kind.scroll === pressed.scroll && !kind.glass) select(kind, event);
   });
+  room.addEventListener('lostpointercapture', event => crt.releaseGamePointer(event.pointerId));
   room.addEventListener('pointerleave', () => clear(false));
-  room.addEventListener('pointercancel', clear);
+  room.addEventListener('pointercancel', event => {
+    if (!crt.releaseGamePointer(event.pointerId)) clear();
+  });
   window.addEventListener('blur', clear);
   window.addEventListener('resize', clear);
   return { clear, update };

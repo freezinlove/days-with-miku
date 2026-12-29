@@ -3,7 +3,11 @@ import './arcade.js';
 import './leek-loop.js';
 import './beat-wing.js';
 import './echo-rush.js';
+import './note-runner-worlds.js';
+import './note-runner-music.js';
+import './note-runner.js';
 import { drawOverlay, clickKey } from './overlay.js';
+import { noteFighter } from './note-fighter.js';
 
 const artBase = new URL('./art/', import.meta.url);
 const { games: registry, create } = globalThis.mikuArcade;
@@ -12,7 +16,9 @@ export const games = [...registry.values()].map(({id, name, help}) => ({
   create(random = Math.random, options = {}) {
     const round = create(id, { ...options, random, artBase });
     return {
-      update: round.update, mode: round.mode,
+      update: round.update, mode: round.mode, suspend: round.suspend, park: round.park, exitMenu: round.exitMenu,
+      canExit: round.canExit, settleNow: round.settleNow,
+      checkpoint: round.checkpoint, restoreCheckpoint: round.restoreCheckpoint, updateScores: round.updateScores,
       get done() { return round.done(); },
       get score() { return round.score(); },
       draw(ctx, width, height) {
@@ -30,3 +36,5 @@ export const games = [...registry.values()].map(({id, name, help}) => ({
     };
   },
 }));
+// The fifth game owns its title, controls and result screen.
+games.push(noteFighter);

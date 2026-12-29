@@ -203,10 +203,24 @@ export function createCrtDisplay(c) {
     const value = row ? String(row.score).padStart(5, '0') : '-----';
     eng(value, x, y, Math.min(maxSize, width / value.length), row ? color : dim, 'center');
   }
+  let firstGame = 0;
   function arcade(games, picked, hover) {
-    for (const [i, game] of games.entries()) {
+    // Keep cards stationary under the pointer until selection leaves the three visible slots.
+    const slots = 3;
+    firstGame = Math.max(0, Math.min(firstGame, picked, games.length - slots), picked + 1 - slots);
+    if (games.length > slots) eng(`${picked + 1}/${games.length}`, 197, 24, 8, dim, 'center');
+    if (firstGame > 0) {
+      icon('left', 5, 100, hover?.action === 'prev' ? white : mint, 1.4);
+      zone(0, 49, 16, 132, { action: 'prev', pick: firstGame - 1 });
+    }
+    if (firstGame + slots < games.length) {
+      icon('right', 372, 100, hover?.action === 'next' ? white : mint, 1.4);
+      zone(368, 49, 16, 132, { action: 'next', pick: firstGame + slots });
+    }
+    for (let i = firstGame; i < Math.min(games.length, firstGame + slots); i++) {
+      const game = games[i];
       const on = picked === i,
-        x = 21 + i * 118,
+        x = 21 + (i - firstGame) * 118,
         y = on ? 58 : 62,
         w = 106,
         h = 91;
@@ -214,6 +228,10 @@ export function createCrtDisplay(c) {
       box(x, y, w, h, '#0b0d21');
       portrait(i, x + 1, y + 1, w - 2, h - 2, game.portrait);
       if (!on) box(x, y, w, h, '#15173328');
+      if (game.saved) {
+        cut(x + w - 46, y + 3, 43, 18, 3, '#10172a');
+        text('可续玩', x + w - 25, y + 12, 11, mint, 'center');
+      }
       if (on) {
         for (let j = 0; j < 4; j++) {
           const sx = j % 2 ? -1 : 1,
@@ -228,7 +246,7 @@ export function createCrtDisplay(c) {
       text(game.name, x + w / 2 + (on ? 4 : 0), 171, 14, on ? mint : '#e4dfeb', 'center');
       zone(x - 5, 49, 116, 132, { game: i });
     }
-    const { you, her } = games[picked];
+    const { you, her, pending } = games[picked];
     star(21, 189, 2, '#656386');
     rule(29, 189, 326);
     star(363, 189, 2, '#656386');
@@ -241,11 +259,12 @@ export function createCrtDisplay(c) {
       if (leader) icon('crown', x - 34, 199, gold, 1.1);
       score(row, x, 225, 17, leader ? gold : ice);
     }
+    if (pending) text('待同步', 192, 235, 10, gold, 'center');
     cut(172, 208, 40, 15, 5, '#292348');
     eng('VS', 192, 216, 10, '#fff4c5', 'center');
     rule(18, 243, 348);
     prompt('LR', '选择', 21, hover?.action === 'prev' || hover?.action === 'next');
-    prompt('ENTER', '开始游戏', 140, true);
+    prompt('ENTER', games[picked].saved ? '继续游戏' : '开始游戏', 140, true);
     prompt('R', '排行榜', 301, hover?.action === 'rank');
     zone(15, 245, 17, 32, { action: 'prev' });
     zone(32, 245, 49, 32, { action: 'next' });
@@ -260,9 +279,14 @@ export function createCrtDisplay(c) {
     icon('right', 342, 59, hover?.action === 'next' ? mint : dim, 1.4);
     zone(283, 46, 40, 32, { action: 'prev' });
     zone(323, 46, 44, 32, { action: 'next' });
+    const fighter = game.id === 'note-fighter';
     eng('RANK', 55, 88, 8, dim, 'center');
-    eng('YOU', 164, 88, 9, mint, 'center');
+    eng('YOU', fighter ? 114 : 164, 88, 9, mint, 'center');
     eng('MIKU', 292, 88, 9, pink, 'center');
+    if (fighter) {
+      text('难度 · 章关', 196, 87, 10, mint, 'center');
+      text('模拟', 331, 87, 10, pink, 'center');
+    }
     const floors = game.you.some(s => s.floor) || game.her.some(s => s.floor);
     for (let i = 0; i < 5; i++) {
       const y = 111 + i * 27;
@@ -274,6 +298,15 @@ export function createCrtDisplay(c) {
         [game.you[i], 164, ''],
         [game.her[i], 292, '约'],
       ]) {
+        if (fighter && !approx) {
+          score(row, 114, y, 11, i === 0 ? gold : white, 76);
+          if (row?.room && row.difficulty) {
+            const stage = Math.ceil(row.room / 4) + '-' + (1 + (row.room - 1) % 4);
+            text('D' + row.difficulty + ' · ' + stage + (row.outcome === 'win' ? ' 通关' : ''), 157, y, 10,
+              row.outcome === 'win' ? gold : mint, 'left', 92);
+          }
+          continue;
+        }
         score(row, x - (floors ? 18 : 0), y, 12, i === 0 ? gold : white, 74);
         if (row?.floor) text(approx + row.floor + '层', x + 41, y, 11, dim, 'center', 43);
       }
@@ -287,9 +320,39 @@ export function createCrtDisplay(c) {
   }
   return {
     hit,
-    exitHint() {
+    exitMenu({ choice, failed }, state, hover) {
+      const { score, floor, practice, difficulty, room } = state;
+      zones.length = 0;
+      box(0, 0, 384, 288, '#06071baf');
+      cut(35, 50, 314, 191, 8, '#070a1e');
+      cut(35, 46, 314, 191, 8, mint);
+      cut(37, 48, 310, 187, 7, '#15182f');
+      star(99, 76, 3, gold);
+      star(285, 76, 3, gold);
+      text(practice ? '退出练习？' : '退出本局？', 192, 76, 20, white, 'center');
+      const stage = difficulty ? '难度 ' + difficulty + ' · ' + Math.ceil(room/4) + '-' + (1+(room-1)%4) + '    '
+        : floor ? '第 ' + floor + ' 层    ' : '';
+      text(stage + '当前得分  ' + score, 192, 101, 13, gold, 'center');
+      for (const [action, label, x, color] of [['settle', practice ? '结束练习' : '直接结算', 54, gold], ['save', '暂时退出', 200, mint]]) {
+        const on = choice === action;
+        cut(x, 119, 130, 37, 4, on ? color : '#4f5574');
+        if (!on) cut(x + 1, 120, 128, 35, 3, '#242944');
+        text(label, x + 65, 138, 16, on ? '#101329' : white, 'center');
+        zone(x, 119, 130, 37, { action });
+      }
+      const tip = choice === 'save' ? '保存进度，重启应用后也能继续' :
+        practice ? '结束练习，本次成绩不入榜' : '记录当前成绩，结束这一局';
+      text(failed ? '保存失败，本局已保留，请重试' : tip, 192, 176, 13, failed ? pink : white, 'center');
+      rule(55, 193, 274);
+      text('← →  选择     Enter  确认', 57, 213, 12, dim);
+      const hot = hover?.action === 'cancel';
+      cut(240, 201, 90, 24, 3, hot ? mint : '#303653');
+      text('Esc  取消', 285, 213, 12, hot ? '#101329' : white, 'center');
+      zone(240, 201, 90, 24, { action: 'cancel' });
+    },
+    exitHint(inRound) {
       icon('left', 17, 7, mint);
-      text('返回游戏列表', 29, 10, 10, white);
+      text(inRound ? '退出选项' : '返回游戏列表', 29, 10, 10, white);
       eng('ESC', 339, 11, 7, dim);
     },
     cover,

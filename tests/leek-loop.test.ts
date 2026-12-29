@@ -187,8 +187,13 @@ test('all CRT games update and paint once per room frame while keeping their own
   crt.update({mode:'list'});
   for (const {id} of games) {
     const deltas:number[]=[], pressed:string[]=[];
+    const fighter = id==='note-fighter';
+    const fixed = fighter || id==='leek-loop' || id==='note-runner';
+    const edges:string[] = [];
     let draws=0;
     crt.play({id, create:()=>({
+      mode:()=>'running',suspend(){},
+      key(code:string,down:boolean){edges.push((down?'+':'-')+code)},
       update(dt:number,input:ReturnType<typeof press>){deltas.push(dt);pressed.push(...input.pressed);},
       draw(){draws++;}, dispose(){}, done:false,
     })});
@@ -200,14 +205,15 @@ test('all CRT games update and paint once per room frame while keeping their own
     assert.deepEqual(pressed,[]);
     render.frame++;
     raf!(110);
-    assert.deepEqual(pressed,['ArrowDown']);
-    assert.deepEqual(deltas,[0,id==='leek-loop' ? .11 : .05]);
+    assert.deepEqual(pressed,fighter ? [] : ['ArrowDown']);
+    assert.deepEqual(edges,fighter ? ['+ArrowDown','-ArrowDown'] : []);
+    assert.deepEqual(deltas,[0,fixed ? .11 : .05]);
     assert.equal(draws,2);
     document.hidden=true;render.frame++;raf!(310);
     document.hidden=false;render.frame++;raf!(410);
     render.frame++;raf!(2000);
     crt.pause(true);crt.pause(false);render.frame++;raf!(2400);
-    assert.deepEqual(deltas.slice(2),[0,id==='leek-loop' ? 0 : .05,0]);
+    assert.deepEqual(deltas.slice(2),[0,fighter ? 1.59 : fixed ? 0 : .05,0]);
     const before=draws;
     for (let i=1;i<=120;i++) {
       if (i%2===0) render.frame++;

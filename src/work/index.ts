@@ -309,7 +309,7 @@ export class WorkService {
 
   ownTimeSettings() { return this.ownTime.settings(); }
   setOwnTimeLevel(level: unknown) { return this.ownTime.setLevel(level); }
-  arcadeBoard() { return this.arcade.board(); }
+  arcadeBoard(roundId?: string) { return this.arcade.board(roundId); }
   arcadeStandings() { return this.arcade.summaries(); }
   playArcade(input: Record<string, unknown>) { return this.arcade.play(input); }
 

@@ -12,9 +12,12 @@ const none = () => ({ down: new Set<string>(), pressed: new Set<string>() });
 const press = (...codes: string[]) => ({ down: new Set(codes), pressed: new Set(codes) });
 const seeded = (seed = 7) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
-test('the CRT games match the arcade ids and each one ends', () => {
-  assert.deepEqual(games.map(g => g.id), ['leek-loop', 'beat-wing', 'echo-rush']);
-  for (const def of games) {
+// The fighter has an ordered input stream, a lazy title and a resume prompt.
+// Its complete desktop contract is tested in note-fighter.test.ts.
+const classic = games.filter(g => g.id !== 'note-fighter');
+test('the five CRT ids match the arcade and all classic titles can finish', () => {
+  assert.deepEqual(games.map(g => g.id), ['leek-loop', 'beat-wing', 'echo-rush', 'note-runner','note-fighter']);
+  for (const def of classic) {
     const reported: number[] = [];
     const game = def.create(seeded(), {onScore: (value: number) => reported.push(value)});
     assert.equal(game.snapshot().mode, 'home');
@@ -37,7 +40,7 @@ test('the CRT games match the arcade ids and each one ends', () => {
   }
 });
 
-test('every leaderboard starts with a beatable score and crossing it creates one pending item', () => {
+test('every leaderboard starts with a beatable score and crossing it creates one pending item', async () => {
   const tmp = temporary();
   const items: Extract<PendingItem, { kind: 'arcade' }>[] = [];
   let draw = 0;
@@ -46,26 +49,28 @@ test('every leaderboard starts with a beatable score and crossing it creates one
   try {
     const board = arcade.board();
     assert.deepEqual(board.games.map(game => [game.id, game.her.map(score => score.score)]),
-      [['leek-loop', [50]], ['beat-wing', [50]], ['echo-rush', [390]]]);
+      [['leek-loop', [50]], ['beat-wing', [50]], ['echo-rush', [390]], ['note-runner', [390]], ['note-fighter', [1500]]]);
     assert.equal(disk.prepare('SELECT count(*) AS n FROM scores').get()?.n, 0, 'board reads never persist starter scores');
     for (const game of board.games) {
       const score = game.her[0]!.score;
-      arcade.play({ game: game.id, score: score - 1 });
-      arcade.play({ game: game.id, score });
+      const result = (score:number) => arcade.play({game:game.id, score,
+        ...(game.id==='note-fighter' && {difficulty:1, room:1, outcome:'settle'})});
+      result(score - 1);
+      result(score);
       assert.equal(items.filter(item => item.game === game.id).length, 0);
-      arcade.play({ game: game.id, score: score + 1 });
-      arcade.play({ game: game.id, score: score + 2 });
+      result(score + 1);
+      result(score + 2);
       assert.deepEqual(items.filter(item => item.game === game.id).map(item =>
         [item.kind, item.who, item.score, item.beaten]),
         [['arcade', 'user', score + 1, { holder: 'her', score }]]);
     }
     for (const [i, game] of board.games.entries()) {
       draw = (i + 0.25) / board.games.length;
-      const real = arcade.play({ herPlay: true });
+      const real = await arcade.play({ herPlay: true });
       assert.equal(real.her?.game, game.id);
       assert.deepEqual(real.board.games[i]!.her.map(score => score.score), [real.her?.score]);
     }
-    assert.equal(disk.prepare("SELECT count(*) AS n FROM scores WHERE who = 'her'").get()?.n, 3);
+    assert.equal(disk.prepare("SELECT count(*) AS n FROM scores WHERE who = 'her'").get()?.n, board.games.length);
   } finally { disk.close(); arcade.close(); tmp.cleanup(); }
 });
 
@@ -117,7 +122,7 @@ test('replacing games preserves retired scores without exposing them on the new 
       disk.prepare("INSERT INTO scores(game, who, score, at) VALUES(?, 'user', 1234, ?)").run(id, new Date(0).toISOString());
       assert.throws(() => arcade.play({ game: id, score: 10 }), /小游戏/);
     }
-    assert.deepEqual(arcade.board().games.map(g => g.you), [[], [], []]);
+    assert.deepEqual(arcade.board().games.map(g => g.you), games.map(() => []));
     assert.equal(disk.prepare('SELECT count(*) AS n FROM scores').get()?.n, 3);
   } finally { disk.close(); arcade.close(); tmp.cleanup(); }
 });
@@ -151,7 +156,9 @@ test('echo-rush carries its score across the boss and settles once into the pers
   let arcade = backend();
   const def = games[2]!;
   const onScore = (score: number, floor: number) => arcade.play({ game: def.id, score, floor });
-  const echo = def.create(seeded(3), {onScore, bestScore: 30, herScore: 390});
+  const random = seeded(3);
+  const create = () => def.create(random, {onScore, bestScore: 30, herScore: 390});
+  let echo = create();
   const prefer = ['多重和声','高音爆发','加快节拍','穿透音阶','电音连锁','护盾','活力应援','环绕唱片','低音震荡'];
   try {
     assert.equal(echo.snapshot().best, 30);
@@ -163,7 +170,16 @@ test('echo-rush carries its score across the boss and settles once into the pers
       const s = echo.snapshot(false);
       if (s.floor === 2 && s.mode === 'run') break;
       if (s.floor === 1) goals.set(s.wave, s.goal);
-      if (s.wave === 4 && !bossScore) bossScore = s.score;
+      if (s.wave === 4 && !bossScore) {
+        bossScore = s.score;
+        const checkpoint = JSON.parse(JSON.stringify(echo.checkpoint()));
+        echo.dispose();
+        echo = create();
+        assert.ok(echo.restoreCheckpoint(checkpoint));
+        assert.equal(echo.mode(), 'paused');
+        echo.update(0, press('KeyP'));
+        assert.equal(echo.mode(), 'run');
+      }
       if (s.encoreLeft > 0) boosted = true;
       let input = none();
       if (s.mode === 'pick' && frame % 16 === 0) {
@@ -202,7 +218,7 @@ test('echo-rush carries its score across the boss and settles once into the pers
   }
 });
 
-test('old score rows migrate in place; duplicate round IDs cannot alter the recorded result', () => {
+test('old score rows migrate in place; duplicate round IDs cannot alter the recorded result', async () => {
   const tmp = temporary();
   const db = new DatabaseSync(join(tmp.root, 'arcade.sqlite'));
   db.exec(`CREATE TABLE scores(id INTEGER PRIMARY KEY,game TEXT NOT NULL,who TEXT NOT NULL,score INTEGER NOT NULL,at TEXT NOT NULL);
@@ -214,21 +230,20 @@ test('old score rows migrate in place; duplicate round IDs cannot alter the reco
     const first = arcade.play(round);
     assert.deepEqual(arcade.play(round),first);
     assert.deepEqual(first.board.games[2]!.you.map(row=>[row.score,row.floor]), [[620,1],[610,undefined]]);
+    assert.throws(()=>arcade.play({game:'note-runner',score:120,floor:1}), /层数/);
     for (const override of [{score:300},{game:'beat-wing',floor:undefined},{floor:2},{herPlay:true}]) {
       assert.throws(()=>arcade.play({...round,...override}), /同一对局/);
     }
     for (const floor of [0,1.5,'1']) assert.throws(()=>arcade.play({...round,floor}), /层数/);
     assert.throws(()=>arcade.play({game:'leek-loop',score:10,roundId:''}), /对局编号/);
     const id = {herPlay:true,roundId:'handheld-1'};
-    assert.deepEqual(arcade.play(id),arcade.play(id));
+    assert.deepEqual(await arcade.play(id),await arcade.play(id));
   } finally {arcade.close();tmp.cleanup();}
 });
 
-test('lost desktop acknowledgements retry in order after reconnect without rerolling Miku', async () => {
-  const tmp = temporary();
-  const arcade = new Arcade(tmp.root, () => {}, () => 1000, seeded());
+function memoryStorage(): Storage {
   const local = new Map<string,string>();
-  const storage: Storage = {
+  return {
     get length() { return local.size; },
     clear: () => local.clear(),
     key: index => [...local.keys()][index] ?? null,
@@ -236,17 +251,25 @@ test('lost desktop acknowledgements retry in order after reconnect without rerol
     removeItem: (key: string) => local.delete(key),
     getItem: (key: string) => local.get(key) ?? null,
   };
+}
+
+test('lost desktop acknowledgements retry in order after reconnect without rerolling Miku', async () => {
+  const tmp = temporary();
+  const arcade = new Arcade(tmp.root, () => {}, () => 1000, seeded());
+  const storage = memoryStorage();
   const ids: string[] = [];
+  const retried: string[] = [];
   const warnings: string[] = [];
   let online = false;
   function desktop() {
     return arcadeSync({
       storage, companionId:'test', receive:()=>{}, warn:(warning: string)=>warnings.push(warning),
-      async api(path: string, body?: {roundId:string}) {
+      async api(path: string, body?: {roundId:string; game?:string}) {
         assert.equal(path,'/arcade');
         if (!body) return arcade.board();
         ids.push(body.roundId);
-        const result = arcade.play(body);
+        if (online) retried.push(body.game ?? 'her');
+        const result = await arcade.play(body);
         if (!online) throw Error('response dropped after commit');
         return result;
       },
@@ -255,17 +278,468 @@ test('lost desktop acknowledgements retry in order after reconnect without rerol
   try {
     const client = desktop();
     await client.submit({herPlay:true});
+    await client.submit({game:'note-runner',score:1190});
     await client.submit({game:'leek-loop',score:130});
-    assert.equal(local.size,1);
+    await client.submit({game:'note-runner',score:1720});
+    assert.equal(storage.length,2);
     assert.equal(warnings.length,1);
     const before=arcade.board().games[0]!.her;
+    const failedRequests=ids.length;
     online=true;
     await desktop().refresh();
-    assert.equal(local.size,0);
+    assert.deepEqual(retried,['her','note-runner','leek-loop','note-runner']);
+    assert.equal(storage.length,0);
     assert.deepEqual(arcade.board().games[0]!.her,before);
     assert.equal(before.length,1);
     assert.deepEqual(arcade.board().games[0]!.you.map(item=>item.score),[130]);
-    assert.equal(new Set(ids).size,2);
-    assert.equal(ids[0],ids[2]);
+    assert.deepEqual(arcade.board().games[3]!.you.map(item=>item.score),[1720,1190]);
+    assert.equal(new Set(ids).size,4);
+    assert.equal(ids[0],ids[failedRequests]);
   } finally {arcade.close();tmp.cleanup();}
+});
+
+test('a runner retry only yields to older games after the server confirms a three-game board', async () => {
+  const storage = memoryStorage();
+  const key = 'arcade-pending:test';
+  const rounds = [
+    {game:'note-runner', score:420, roundId:'run1'},
+    {game:'leek-loop', score:90, roundId:'snake'},
+    {game:'note-runner', score:810, roundId:'run2'},
+    {herPlay:true, roundId:'her'},
+    {game:'echo-rush', score:610, floor:2, roundId:'echo'},
+  ];
+  storage.setItem(key, JSON.stringify(rounds));
+  const calls: string[] = [];
+  let server = 'offline';
+  const desktop = () => arcadeSync({
+    storage, companionId:'test', receive:()=>{}, warn:()=>{},
+    async api(_path: string, round?: {roundId:string}) {
+      const board = {games:games.slice(0, server==='legacy' ? 3 : 4)};
+      if (!round) {
+        calls.push('GET');
+        if (server==='offline') throw Error('offline');
+        return board;
+      }
+      calls.push(round.roundId);
+      assert.ok(!('index' in round));
+      if (server!=='online' && round.roundId.startsWith('run')) throw Error('no acknowledgement');
+      return {board};
+    },
+  });
+  await desktop().refresh();
+  assert.deepEqual(calls.splice(0), ['run1','GET']);
+  assert.deepEqual(JSON.parse(storage.getItem(key)!), [rounds[1],rounds[3],rounds[4]], 'a downgrade can retry its own rounds');
+  server = 'lost-ack';
+  await desktop().refresh();
+  assert.deepEqual(calls.splice(0), ['run1','GET']);
+  server = 'legacy';
+  const client = desktop();
+  await client.refresh();
+  assert.deepEqual(calls.splice(0), ['run1','GET','snake','her','echo']);
+  assert.equal(storage.getItem(key), null);
+  server = 'online';
+  await client.refresh();
+  assert.deepEqual(calls, ['run1','run2']);
+  assert.equal(storage.length,0);
+});
+
+test('runner and legacy slots only retire after their own results are durable', async () => {
+  for (const blocked of ['arcade-pending:', 'arcade-pending-note-runner:']) {
+    const storage = memoryStorage(), write = storage.setItem;
+    const rounds = [
+      {game:'note-runner',score:430,roundId:'runner-save'},
+      {game:'leek-loop',score:20,roundId:'snake-save'},
+    ];
+    const client = () => arcadeSync({
+      companionId:'one',storage,receive:()=>{},warn:()=>{},api:async()=>{throw Error('offline')},
+    });
+    const first = client();
+    for (const {game,score,roundId} of rounds) {
+      assert.ok(first.saves.write(game,{id:game,game:{score}},roundId));
+    }
+    storage.setItem = (k,v) => {
+      if (k===blocked+'one') throw Error('quota');
+      write(k,v);
+    };
+    for (const round of rounds) await first.submit(round);
+    const restarted = client();
+    const unsynced = blocked==='arcade-pending:' ? rounds[1]! : rounds[0]!;
+    for (const round of rounds) {
+      const expected = round === unsynced;
+      assert.equal(restarted.saves.has(round.game),expected);
+      assert.equal(restarted.pendingBest(round.game),expected ? 0 : round.score);
+    }
+  }
+});
+
+// A fresh game factory stands in for closing the whole desktop application.
+test('saved CRT rounds restore independently, remain frozen and settle only once', async () => {
+  const storage = memoryStorage();
+  const scores: {game:string; score:number; floor?:number}[] = [];
+  const client = (companionId='one') => arcadeSync({
+    companionId,storage,receive:()=>{},warn:assert.fail,
+    api: async (_:string, value:typeof scores[number]) => { scores.push(value); return {board:{}}; },
+  });
+  let desktop = client();
+  const saved = classic.map(def => {
+    const round = def.create(seeded());
+    assert.equal(round.canExit(),false);
+    round.update(0,press('Enter'));
+    if (def.id === 'beat-wing') round.update(0,press('Space'));
+    for (let i=0;i<(def.id === 'beat-wing' ? 15 : def.id === 'note-runner' ? 45 : 150);i++) round.update(1/60,none());
+    const state = round.snapshot();
+    assert.equal(desktop.saves.write(def.id,round.checkpoint()),true);
+    assert.equal(client('two').saves.has(def.id),false);
+    round.dispose();
+    return state;
+  });
+  assert.equal(scores.length,0);
+  desktop = client();
+  for (const [i,def] of classic.entries()) {
+    const game = def.create(seeded(2), {onScore:(score:number,floor?:number)=>desktop.submit({game:def.id,score,floor})});
+    assert.equal(game.restoreCheckpoint(desktop.saves.read(def.id)),true);
+    assert.equal(game.mode(),'paused');
+    game.update(10,none());
+    assert.deepEqual(game.snapshot(),{...saved[i],mode:'paused'});
+    assert.equal(game.settleNow(),true);
+    assert.equal(game.settleNow(),false);
+    assert.equal(game.done,true);
+    assert.equal(game.canExit(),false);
+    assert.equal(game.checkpoint(),null);
+    assert.equal(client().saves.has(def.id),false);
+    assert.equal(scores[i]?.score,saved[i].score);
+    assert.equal(scores[i]?.floor,def.id==='echo-rush'?saved[i].floor:undefined);
+    await new Promise(resolve=>setImmediate(resolve));
+    game.dispose();
+  }
+  assert.equal(scores.length,classic.length);
+  assert.equal(storage.length,0);
+});
+
+test('an Echo Rush upgrade is not rerolled by saving and restoring', () => {
+  const def=games[2]!, first=def.create(seeded());
+  first.update(0,press('Enter'));
+  for(let i=0; i<60*55 && first.mode()!=='pick'; i++) first.update(1/60,none());
+  assert.equal(first.mode(),'pick');
+  const data=JSON.stringify(first.checkpoint()),second=def.create(seeded(999));
+  assert.equal(second.restoreCheckpoint(JSON.parse(data)),true);
+  assert.deepEqual(second.snapshot(),first.snapshot());
+  second.update(0,press('Digit2'));
+  assert.equal(second.mode(),'run');
+  assert.equal(Object.values(second.snapshot().perks).filter(Boolean).length,1);
+  assert.equal(games[0]!.create().restoreCheckpoint(JSON.parse(data)),false);
+  assert.equal(def.create().restoreCheckpoint({id:def.id,mode:'pick',game:{score:50}}),false);
+  first.dispose();second.dispose();
+});
+
+test('a failed save leaves the last good round intact and committed crashes cannot be saved', () => {
+  const storage = memoryStorage();
+  const {saves} = arcadeSync({storage, companionId:'one', warn:assert.fail, receive:()=>{}, api:assert.fail});
+  const {id,create} = games[0]!;
+  const scores: number[] = [];
+  const snake = create(seeded(),{onScore:(score:number)=>scores.push(score)});
+  snake.update(0,press('Enter'));
+  assert.ok(saves.write(id,snake.checkpoint()));
+  const original = saves.read(id);
+  assert.equal(original.mode,'ready');
+  storage.setItem=()=>{throw Error('quota');};
+  for(let i=0;i<150;i++) snake.update(1/60,none());
+  assert.equal(snake.score,10);
+  assert.equal(saves.write(id,snake.checkpoint()),false);
+  assert.deepEqual(saves.read(id),original);
+  for(let i=0;i<300&&snake.mode()==='running';i++) snake.update(1/60,none());
+  assert.equal(snake.mode(),'crash');
+  assert.equal(snake.checkpoint(),null);
+  assert.equal(snake.settleNow(),false);
+  assert.equal(scores.length,1);
+  snake.dispose();
+});
+
+test('offline settlement preserves the last durable save and never clears a newer round', async () => {
+  for (const overwrite of [false,true]) {
+    const storage = memoryStorage();
+    const write = storage.setItem;
+    let online = false;
+    storage.setItem = (key,value) => {
+      if (key.startsWith('arcade-pending:')) throw Error('quota');
+      write(key,value);
+    };
+    const client = () => arcadeSync({storage, companionId:'test', warn:()=>{}, receive:()=>{},
+      async api() {
+        if (!online) throw Error('offline');
+        return {board:{}};
+      },
+    });
+    const desktop = client(), {id,create} = games[0]!, game = create(seeded());
+    game.update(0,press('Enter'));
+    assert.ok(desktop.saves.write(id,game.checkpoint()));
+    await desktop.submit({game:id, score:10});
+    assert.equal(desktop.saves.has(id),false);
+    assert.equal(client().saves.read(id).mode,'ready', 'old save remains on disk if both writes fail');
+    if (overwrite) {
+      for (let i=0;i<150;i++) game.update(1/60,none());
+      assert.ok(desktop.saves.write(id,game.checkpoint()));
+    }
+    online = true;
+    await desktop.refresh();
+    assert.equal(client().saves.has(id),overwrite);
+    if (overwrite) assert.equal(client().saves.read(id).game.score,10);
+    game.dispose();
+  }
+});
+
+test('a saved round keeps its ID across a quota failure, lost reply and reboot, even below the top five', async () => {
+  const tmp = temporary();
+  const arcade = new Arcade(tmp.root, () => {}, () => 1000, seeded());
+  const storage = memoryStorage(), set = storage.setItem;
+  const id = 'leek-loop';
+  let offline = false, quota = true;
+  storage.setItem = (key, value) => {
+    if (quota && key.startsWith('arcade-pending:')) throw Error('quota');
+    set(key, value);
+  };
+  const client = () => arcadeSync({
+    storage, companionId:'one', warn:()=>{}, receive:()=>{},
+    async api(path:string, input?:Record<string,unknown>) {
+      if (offline) throw Error('offline');
+      if (!input) return arcade.board(new URL(path,'http://localhost').searchParams.get('roundId') ?? undefined);
+      const result = arcade.play(input);
+      if (quota) { offline = true; throw Error('reply lost'); }
+      return result;
+    },
+  });
+  const disk = new DatabaseSync(join(tmp.root, 'arcade.sqlite'), {readOnly:true});
+  try {
+    for (let i=0; i<5; i++) arcade.play({game:id,score:100+i});
+    const round = games[0]!.create(seeded());
+    round.update(0,press('Enter'));
+    for (let i=0;i<150;i++) round.update(1/60,none());
+    assert.equal(round.score,10);
+    const first = client();
+    assert.ok(first.saves.write(id,round.checkpoint(),'persisted'));
+    await first.submit({game:id,score:10,roundId:'persisted'});
+    assert.equal(storage.getItem('arcade-pending:one'), null);
+    assert.equal(arcade.board().games[0]!.you.length,5);
+    assert.equal(arcade.board().games[0]!.you.some(s=>s.score===10),false);
+    const restarted = client();
+    assert.equal(restarted.saves.read(id).roundId,'persisted');
+    offline = false; quota = false;
+    assert.ok(await restarted.prepareSave(id));
+    assert.equal(restarted.saves.has(id), false);
+    assert.equal(client().saves.has(id), false);
+    assert.equal(disk.prepare('SELECT COUNT(*) AS n FROM scores').get()!.n,6);
+    round.dispose();
+  } finally { disk.close(); arcade.close(); tmp.cleanup(); }
+});
+
+test('an offline replay with a changed result cannot replace an accepted score or block the next game', async () => {
+  const tmp = temporary(), storage = memoryStorage();
+  const arcade = new Arcade(tmp.root, () => {}, () => 1000, seeded());
+  let offline = true;
+  const client = () => arcadeSync({
+    storage, companionId:'one', warn:()=>{}, receive:()=>{},
+    async api(path:string, input?:Record<string,unknown>) {
+      if (offline) throw Error('offline');
+      return input ? arcade.play(input) : arcade.board(new URL(path,'http://localhost').searchParams.get('roundId') ?? undefined);
+    },
+  });
+  try {
+    const game = 'leek-loop';
+    const first = client();
+    assert.ok(first.saves.write(game,{id:game,game:{score:10}},'old'));
+    arcade.play({game,roundId:'old',score:10});
+    const retry = client();
+    assert.ok(await retry.prepareSave(game));
+    const {roundId} = retry.saves.read(game);
+    await retry.submit({game,roundId,score:30});
+    await retry.submit({game:'beat-wing',score:20});
+    assert.ok(retry.saves.write(game,{id:game,game:{score:40}},'new'));
+    offline = false;
+    await client().refresh();
+    assert.deepEqual(arcade.board().games.map(g=>g.you.map(r=>r.score)),[[10],[20],[],[],[]]);
+    assert.equal(client().saves.read(game).roundId,'new');
+    assert.equal(storage.getItem('arcade-pending:one'),null);
+  } finally { arcade.close(); tmp.cleanup(); }
+});
+
+test('old v1 saves receive a durable round ID, and only a matching queued result hides the slot', async () => {
+  const storage = memoryStorage(), id = 'leek-loop';
+  const client = () => arcadeSync({storage,companionId:'one',warn:()=>{},receive:()=>{},api:async()=>{throw Error('offline')}});
+  const original = JSON.stringify({id,mode:'ready',game:{score:0}});
+  const saveKey = 'arcade-save:v1:one:' + id;
+  storage.setItem(saveKey, original);
+  const set = storage.setItem;
+  storage.setItem = () => { throw Error('quota'); };
+  assert.equal(await client().prepareSave(id), false);
+  assert.equal(storage.getItem(saveKey), original);
+  storage.setItem = set;
+  assert.ok(await client().prepareSave(id));
+  const restored = client().saves.read(id);
+  assert.ok(restored.roundId);
+  assert.deepEqual(restored.game, {score:0});
+  assert.ok(await client().prepareSave(id));
+  assert.equal(client().saves.read(id).roundId,restored.roundId);
+  storage.setItem('arcade-pending:one',JSON.stringify([{roundId:'prior',game:id,score:0}]));
+  assert.equal(client().saves.read(id).roundId,restored.roundId);
+  storage.setItem('arcade-pending:one',JSON.stringify([{roundId:restored.roundId,game:id,score:0}]));
+  assert.equal(client().saves.has(id),false);
+  assert.equal(storage.getItem(saveKey),null);
+});
+
+test('pending local records survive restart and ties without changing the confirmed board or her results', async () => {
+  const storage = memoryStorage(), id = 'leek-loop';
+  const client = (companionId='one') => arcadeSync({storage,companionId,warn:()=>{},receive:assert.fail,api:async()=>{throw Error('offline')}});
+  let desktop = client();
+  for (const best of [0,10]) {
+    let delivered:Promise<void> | undefined;
+    const game = games[0]!.create(seeded(),{bestScore:desktop.pendingBest(id),onScore:(score:number)=>{
+      delivered=desktop.submit({game:id,score});
+    }});
+    game.update(0,press('Enter'));
+    for(let i=0;i<360&&!game.done;i++) game.update(1/60,none());
+    await delivered;
+    assert.ok(game.done);
+    assert.equal(game.snapshot().best,best);
+    assert.equal(game.score,10);
+    assert.equal(game.score>game.snapshot().best,best===0);
+    game.dispose();
+    desktop=client();
+  }
+  await desktop.submit({game:id,score:0});
+  await desktop.submit({game:'beat-wing',score:90});
+  await desktop.submit({herPlay:true});
+  assert.equal(desktop.pendingBest(id),10);
+  assert.equal(desktop.pendingBest('beat-wing'),90);
+  assert.equal(client('two').pendingBest(id),0);
+});
+
+function deferred<T>() {
+  let resolve!: (value:T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return {promise,resolve};
+}
+
+test('a reconnect during a lost acknowledgement lookup retries once, without changing the round ID', async () => {
+  const storage = memoryStorage(), posted:string[] = [], boards:number[] = [];
+  const checking = deferred<void>(), release = deferred<void>();
+  const desktop = arcadeSync({
+    companionId:'one',storage,warn:assert.fail,
+    receive:(board:{games:{you:number[]}[]})=>boards.push(board.games[0]!.you[0] ?? 0),
+    async api(path:string, input?:{roundId:string}) {
+      if (input) {
+        posted.push(input.roundId);
+        if (posted.length===1) throw Error('disconnected');
+        return {board:{games:[{you:[80]}]}};
+      }
+      assert.equal(path,'/arcade?roundId='+posted[0]);
+      checking.resolve();
+      await release.promise;
+      return {games:[{you:[]}]};
+    },
+  });
+  const flush = desktop.submit({game:'beat-wing',score:80});
+  await checking.promise;
+  const refreshes = [desktop.refresh(), desktop.refresh()];
+  release.resolve();
+  await Promise.all([flush,...refreshes]);
+  assert.deepEqual(posted,[posted[0],posted[0]]);
+  assert.deepEqual(boards,[0,80]);
+  assert.equal(desktop.pendingBest('beat-wing'),0);
+  assert.equal(storage.length,0);
+});
+
+test('a failed resume lookup does not cancel a good board; older responses cannot roll back a new board', async () => {
+  for (const newer of ['failed','received','settled']) {
+    const storage = memoryStorage(), received:number[] = [], older = deferred<unknown>();
+    const game = 'leek-loop';
+    const board = (score:number) => ({games:[{id:game,you:[{score}]}]});
+    const client = arcadeSync({
+      storage,companionId:'one',warn:assert.fail,
+      receive:(data:{games:{you:{score:number}[]}[]})=>received.push(data.games[0]!.you[0]!.score),
+      async api(path:string, input?:unknown) {
+        if (input) return {board:board(900)};
+        if (path==='/arcade') return older.promise;
+        if (newer==='failed') throw Error('unavailable');
+        return board(800);
+      },
+    });
+    const reading = client.refresh();
+    if (newer==='settled') await client.submit({game,score:900});
+    else {
+      assert.ok(client.saves.write(game,{id:game,game:{score:10}},'saved'));
+      assert.ok(await client.prepareSave(game));
+    }
+    older.resolve(board(500));
+    await reading;
+    assert.deepEqual(received,[newer==='failed'?500:newer==='received'?800:900]);
+  }
+});
+
+test('bad queued rows neither delete the matching save nor block the next valid score', async () => {
+  const storage = memoryStorage(), warnings:string[] = [], sent:string[] = [];
+  const game = 'leek-loop', roundId = 'preserve';
+  storage.setItem('arcade-save:v1:one:'+game,JSON.stringify({id:game,roundId,game:{score:10}}));
+  storage.setItem('arcade-pending:one',JSON.stringify([
+    {game,roundId},{game,roundId,score:-1},{game,roundId,score:10,floor:2},
+    {game,roundId,herPlay:true},{game:'unknown',score:100,roundId:'bad'},
+    {game,roundId,score:20,room:1},{herPlay:true,roundId:'bad-simulation',difficulty:1},
+    {game:'note-fighter',roundId:'bad-practice',score:200,room:1,difficulty:1,outcome:'settle',practice:0},
+    {game:'beat-wing',score:100,roundId:'valid'},
+  ]));
+  const client = arcadeSync({
+    storage,companionId:'one',warn:(m:string)=>warnings.push(m),receive:()=>{},
+    async api(_:string, row:{roundId:string}) { sent.push(row.roundId);return {board:{games:[]}}; },
+  });
+  await client.refresh();
+  assert.deepEqual(sent,['valid']);
+  assert.equal(warnings.length,1);
+  assert.equal(client.saves.read(game).roundId,roundId);
+  assert.equal(storage.getItem('arcade-pending:one'),null);
+});
+
+test('committed lead without a delivered notification is retried on reconnect, without a second score', async () => {
+  const tmp = temporary(), storage = memoryStorage();
+  let failing = true;
+  const events:string[]=[];
+  const arcade = new Arcade(tmp.root, (_,roundId) => {
+    if (failing) throw Error('event delivery failed');
+    events.push(roundId);
+  });
+  const connect = () => arcadeSync({
+    storage,companionId:'one',warn:()=>{},receive:()=>{},
+    async api(path:string, input?:Record<string,unknown>) {
+      if (input) return arcade.play(input);
+      return arcade.board(new URL(path,'http://localhost').searchParams.get('roundId') ?? undefined);
+    },
+  });
+  try {
+    await connect().submit({roundId:'lead',game:'leek-loop',score:120});
+    assert.equal(arcade.board('lead').deliveryPending,true);
+    assert.equal(arcade.board().games[0]!.you.length,1);
+    assert.equal(storage.length,1);
+    failing=false;
+    await connect().refresh();
+    assert.equal(storage.length,0);
+    assert.equal(arcade.board('lead').deliveryPending,undefined);
+    assert.equal(arcade.board().games[0]!.you.length,1);
+    assert.deepEqual(events,['lead']);
+  } finally {arcade.close();tmp.cleanup();}
+});
+
+test('damaged nested fields cannot break the next frame after loading a checkpoint', () => {
+  for (const def of classic) {
+    const original = def.create(seeded()), restored = def.create(seeded());
+    original.update(0,press('Enter'));
+    const saved = JSON.parse(JSON.stringify(original.checkpoint()));
+    if (def.id === 'leek-loop') saved.game.dir = 'length';
+    if (def.id === 'beat-wing') saved.game.trail = [null];
+    if (def.id === 'echo-rush') saved.game.enemies = [null];
+    if (def.id === 'note-runner') saved.game.blocks = [null];
+    assert.equal(restored.restoreCheckpoint(saved),false);
+    assert.equal(restored.mode(),'home');
+    restored.update(0,press('Enter'));
+    assert.ok(restored.canExit());
+    original.dispose();
+    restored.dispose();
+  }
 });

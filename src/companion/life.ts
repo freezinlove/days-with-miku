@@ -209,16 +209,22 @@ export type PendingItem =
 
 type ArcadeFacts = Extract<PendingItem, { kind: 'arcade' }> & ArcadeStanding;
 
-function points(s: ArcadeScore, simulated = false) {
-  const floor = s.floor ? (simulated ? '（估计第 ' : '（第 ') + s.floor + ' 层）' : '';
-  return s.score + ' 分' + floor;
+function points(s: ArcadeScore, simulatedGame?: ArcadeStanding['game']) {
+  const score = s.score + ' 分';
+  if (simulatedGame === 'note-fighter') return score + (Date.parse(s.at) ? '（掌机模拟）' : '');
+  if (s.difficulty && s.room && s.outcome) {
+    const result = { win: '通关', defeat: '战败', settle: '主动结算' }[s.outcome];
+    return `${score}（难度 ${s.difficulty}，第 ${Math.ceil(s.room / 4)} 章第 ${(s.room - 1) % 4 + 1} 关，${result}）`;
+  }
+  const floor = s.floor ? (simulatedGame ? '（估计第 ' : '（第 ') + s.floor + ' 层）' : '';
+  return score + floor;
 }
-function datedScore(s: ArcadeScore, simulated = false) {
-  return points(s, simulated) + (Date.parse(s.at) ? '（' + localTime(new Date(s.at)) + '）' : '（起始分）');
+function datedScore(s: ArcadeScore, simulatedGame?: ArcadeStanding['game']) {
+  return points(s, simulatedGame) + (Date.parse(s.at) ? '（' + localTime(new Date(s.at)) + '）' : '（起始分）');
 }
 
 function latest(item: ArcadeStanding, format = datedScore) {
-  return [item.lastYou && '对方最近一局 ' + format(item.lastYou), item.lastHer && '我最近一局 ' + format(item.lastHer, true)]
+  return [item.lastYou && '对方最近一局 ' + format(item.lastYou), item.lastHer && '我最近一局 ' + format(item.lastHer, item.game)]
     .filter(Boolean).join('，');
 }
 
@@ -228,14 +234,14 @@ export function arcadeStanding(item: ArcadeStanding | ArcadeFacts) {
     (item.who === item.beaten.holder ? '我刷新了自己的纪录' : item.who === 'user' ? '对方超过了我' : '我超过了对方') + '。' : title;
   const leader = !item.you ? '对方还没玩过' : item.you.score === item.her.score ? '现在打平了'
     : item.you.score > item.her.score ? '对方领先' : '我领先';
-  const records = '目前我最高 ' + datedScore(item.her, true) + (item.you ? '，对方最高 ' + datedScore(item.you) : '');
+  const records = '目前我最高 ' + datedScore(item.her, item.game) + (item.you ? '，对方最高 ' + datedScore(item.you) : '');
   return `${event}${leader}。${records}。${latest(item)}`;
 }
 type OwnTimeItem = Extract<PendingItem, { kind: 'own-time' }>;
 
 export function arcadeInput(environment: string, item: ArcadeFacts) {
-  const score = item.who === 'user' ? `对方打了 ${points(item.you!)}，超过了我的最高 ${points(item.her, true)}`
-    : `我打了 ${points(item.her, true)}，超过了对方的最高 ${points(item.you!)}`;
+  const score = item.who === 'user' ? `对方打了 ${points(item.you!)}，超过了我的最高 ${points(item.her, item.game)}`
+    : `我打了 ${points(item.her, item.game)}，超过了对方的最高 ${points(item.you!)}`;
   const lead = item.who === 'her'
     ? '我（Miku）是这次赢家，对方输给了我。我想马上告诉他。看看差了多少，可以有点得意、庆幸险胜，或逗他来把纪录赢回去。'
     : '我看到对方把我的纪录破了。看看差了多少，说说我这一刻的反应，佩服、意外、有点不服气都行。';

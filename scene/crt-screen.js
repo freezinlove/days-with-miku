@@ -20,7 +20,15 @@ export function gamePoint(x, y) {
   return { x: x / gameScale, y: (y - gameTop) / gameScale };
 }
 
-export function createCrtScreen(stage, { onScore, volume, output } = {}) {
+// The saved game can put a settle button or an upgrade under its menu tile.
+// Measure from the actual menu input, even when the save lookup takes time.
+function repeatedSelection(first, next) {
+  if (!next || next.timeStamp - first.timeStamp > 400) return false;
+  if (first.code || next.code) return first.code === next.code;
+  return Math.hypot(first.clientX - next.clientX, first.clientY - next.clientY) <= 4;
+}
+
+export function createCrtScreen(stage, { onScore, volume, output, gameMusic, saves, fighter } = {}) {
   const canvas = document.createElement('canvas');
   canvas.width = W * scale;
   canvas.height = H * scale;
@@ -40,7 +48,7 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
   let savedGame = null;
   let play = null,
     result = false,
-    resultTimer,
+    resultTimer, resultGame,
     paused = false,
     disposed = false;
   let bins,
@@ -58,11 +66,13 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
     if (state.mode === 'list') {
       if (play || result) {
         if (play) play.game.draw(gc, gameCanvas.width, gameCanvas.height);
+        else resultGame?.draw(gc, gameCanvas.width, gameCanvas.height);
         g.fillStyle = '#050713';
         g.fillRect(0, 0, W, H);
         g.imageSmoothingEnabled = true;
         g.drawImage(gameCanvas, 0, gameTop, W, gameHeight);
-        if (play && hover?.action === 'quit') display.exitHint();
+        if (play?.exit) display.exitMenu(play.exit, play.game.snapshot(false), hover);
+        else if (play && hover?.action === 'quit') display.exitHint(play.game.canExit());
       } else display.menu(state, tab, scroll, picked, ranking, hover, bins);
     } else if (state.focus) {
       g.fillStyle = '#0b1416';
@@ -81,17 +91,71 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
     scroll = Math.max(0, Math.min(scroll, state.tracks.length - rows));
     if (state.index >= 0) scroll = Math.min(Math.max(scroll, state.index - rows + 1), state.index);
   }
+  function clearInput() {
+    if (!play) return;
+    play.input.down.clear();
+    play.input.pressed.clear();
+    play.pointers?.clear();
+    play.last = undefined;
+  }
   function releaseKeys() {
-    play?.input.down.clear();
-    play?.input.pressed.clear();
-    if (play) play.last = undefined;
+    clearInput();
+    if (play?.fighter || (play?.runner && play.game.mode() === 'running')) play.game.suspend();
   }
   function clearResult() {
     clearTimeout(resultTimer);
+    resultGame?.dispose();
+    resultGame = null;
     result = false;
   }
+  function resumeLoop() {
+    play.last = undefined;
+    if (paused) return;
+    if (play.exit) draw();
+    else play.frame = requestAnimationFrame(frameLoop);
+  }
+  // Stop the CRT clock itself so cancel also restores READY, paused and
+  // upgrade-selection states without a gameplay tick or a resume bonus.
+  function requestExit() {
+    if (!play?.exit && play?.game.back?.()) return true;
+    if (!play?.game.canExit()) return false;
+    if (!play.exit) {
+      cancelAnimationFrame(play.frame);
+      clearInput();
+      play.game.exitMenu?.(true);
+      hover = undefined;
+      play.opener = undefined;
+      play.exit = { choice: 'save', failed: false };
+      draw();
+    }
+    return true;
+  }
+  function decide(action) {
+    if (!play?.exit) return;
+    if (action === 'cancel') {
+      play.exit = null;
+      hover = undefined;
+      clearInput();
+      play.game.exitMenu?.(false);
+      resumeLoop();
+    } else if (action === 'save') {
+      if (!saves?.write(play.id, play.game.checkpoint(), play.roundId)) {
+        play.exit.failed = true;
+        draw();
+        return;
+      }
+      end(false);
+    } else if (action === 'settle' && play.game.settleNow()) {
+      play.exit = null;
+      end(true);
+    }
+  }
+  function quit() {
+    if (play?.exit) decide('cancel');
+    else if (!requestExit()) end(false);
+  }
   function frameLoop(now) {
-    if (!play || paused) return;
+    if (!play || paused || play.exit) return;
     // The room already paces presentations at 60 Hz. Keep taps queued until
     // there is a new frame to show, including key-down/up between two draws.
     const frame = stage.renderer.info.render.frame;
@@ -102,11 +166,15 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
     }
     const dt = (now - (play.last ?? now)) / 1000;
     play.last = now;
-    // Snake has its own fixed cell clock. Keep the other games' original time cap.
-    // As on the standalone page, a gap over 550 ms is a suspension, not a late frame.
-    play.game.update(play.snake ? (dt > .55 ? 0 : dt) : Math.min(0.05, dt), play.input);
+    // Snake and the runner have fixed-step clocks. A long suspension never advances either.
+    if (play.runner && dt > .55) releaseKeys();
+    const elapsed = play.fighter ? dt : play.snake || play.runner ? (dt > .55 ? 0 : dt) : Math.min(0.05, dt);
+    const input = play.input;
+    play.game.update(elapsed, play.pointers?.size
+      ? { pressed: input.pressed, down: new Set([...input.down, ...play.pointers.values()]) }
+      : input, now);
     play.input.pressed.clear();
-    if (play.game.done) return end(true);
+    if (play.game.done) return end(play.game.mode() !== 'leave');
     play.drawFrame = frame;
     draw();
     play.frame = requestAnimationFrame(frameLoop);
@@ -116,15 +184,22 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
     hover = undefined;
     if (play) {
       cancelAnimationFrame(play.frame);
-      if (showResult) play.game.draw(gc, gameCanvas.width, gameCanvas.height);
-      play.game.dispose();
+      // The fighter result can change from pending to confirmed during
+      // these 3.5 seconds. Keep the renderer only until leaving the result.
+      if (showResult && play.fighter) {
+        resultGame = play.game;
+        resultGame.suspend();
+      } else {
+        if (showResult) play.game.draw(gc, gameCanvas.width, gameCanvas.height);
+        play.game.dispose();
+      }
       play = null;
       tab = 'games';
     }
     if (showResult) {
       result = true;
       resultTimer = setTimeout(() => {
-        result = false;
+        clearResult();
         draw();
       }, 3500);
     }
@@ -148,6 +223,7 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
     const x = found.uv.x * W,
       y = (1 - found.uv.y) * H;
     if (state.mode !== 'list') return { glass: true };
+    if (play?.exit) return display.hit(x, y) ?? { glass: true };
     if (play) {
       if (y < gameTop) return { action: 'quit' };
       const p = gamePoint(x, y);
@@ -203,6 +279,11 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
     update(next) {
       const previous = state;
       state = { ...state, ...next };
+      const current = play ?? savedGame;
+      if (next.games && current) {
+        const row = next.games.find(item => item.id === current.id);
+        if (row) current.game.updateScores(row.bestScore ?? row.you[0]?.score, row.her[0]?.score);
+      }
       const songChanged = previous.index !== state.index || previous.tracks !== state.tracks;
       if (songChanged || !state.playing) bins = undefined;
       if (songChanged) elapsed = 0;
@@ -210,8 +291,7 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
       if (state.mode === 'list' && previous.mode !== 'list' && savedGame) {
         play = savedGame;
         savedGame = null;
-        play.last = undefined;
-        if (!paused) play.frame = requestAnimationFrame(frameLoop);
+        resumeLoop();
       }
       if (songChanged || previous.mode !== state.mode) revealCurrent();
       if (!play) draw();
@@ -249,16 +329,21 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
         return;
       hover = target;
       if (target?.game !== undefined) choose(target.game);
-      if (state.mode === 'list' && !play && !result) draw();
+      if (play?.exit && (target?.action === 'save' || target?.action === 'settle')) {
+        play.exit.choice = target.action;
+        play.exit.failed = false;
+      }
+      if (state.mode === 'list' && (play?.exit || (!play && !result))) draw();
     },
     scroll(delta) {
       scrollTo(scroll + delta);
     },
     scrollTo,
-    control(action) {
-      if (action === 'quit') return end(false);
+    control(action, pick) {
+      if (play?.exit) return decide(action);
+      if (action === 'quit') return quit();
       if (action === 'rank') ranking = !ranking;
-      else if (action === 'prev' || action === 'next') choose(picked + (action === 'prev' ? -1 : 1));
+      else if (action === 'prev' || action === 'next') choose(pick ?? picked + (action === 'prev' ? -1 : 1));
       hover = undefined;
       draw();
     },
@@ -272,7 +357,7 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
       if (tab === 'radio') revealCurrent();
       if (!play) draw();
     },
-    play(def) {
+    play(def, event) {
       if (play) end(false);
       clearResult();
       tab = 'games';
@@ -283,25 +368,50 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
         state.games.findIndex(item => item.id === def.id)
       );
       const row = state.games[picked];
+      const isFighter = def.id === 'note-fighter';
+      const saved = saves?.read(def.id);
+      let roundId = crypto.randomUUID();
       const game = def.create(Math.random, {
-        bestScore: row?.you[0]?.score,
+        bestScore: row?.bestScore ?? row?.you[0]?.score,
         herScore: row?.her[0]?.score,
-        volume, output,
-        onScore: (score, floor) => onScore?.(def.id, score, floor),
+        volume, output, gameMusic: def.id === 'note-runner' ? gameMusic : undefined,
+        onScore: (score, floor, details) => onScore?.(def.id, score, floor, roundId, details),
+        ...(isFighter && {
+          ...fighter,
+          pending: () => !!fighter?.isPending(def.id, roundId),
+          discard: damaged => saves.discard(def.id, damaged),
+          onResume: () => { roundId = saved.roundId; },
+        }),
       });
-      play = { game, snake: def.id === 'leek-loop', input: { down: new Set(), pressed: new Set() } };
-      if (!paused) play.frame = requestAnimationFrame(frameLoop);
+      let opener;
+      if (saved) {
+        if (game.restoreCheckpoint(saved)) {
+          if (!isFighter) roundId = saved.roundId;
+          if (event) {
+            const { code, clientX, clientY, timeStamp } = event;
+            opener = { code, clientX, clientY, timeStamp };
+          }
+        } else saves.invalid(def.id);
+      }
+      const runner = def.id === 'note-runner';
+      play = { id: def.id, get roundId() { return roundId; }, game, opener, fighter:isFighter, snake: def.id === 'leek-loop', runner,
+        pointers: runner ? new Map() : null, input: { down: new Set(), pressed: new Set() } };
+      resumeLoop();
     },
-    // Keep the round only when the timer interrupts it. Normal exits still quit.
+    // A focus or chat interruption parks the live instance without overwriting a manual save.
     parkGame() {
       if (!play) return;
       cancelAnimationFrame(play.frame);
       releaseKeys();
+      play.game.park?.();
       savedGame = play;
       play = null;
     },
     playing: () => !!play,
-    gameState: () => play?.game.snapshot(),
+    gameState() {
+      const state = play?.game.snapshot();
+      return play?.exit ? { ...state, mode: 'exit', previous: state.mode, ...play.exit } : state;
+    },
     pause(value) {
       paused = value;
       if (!play) {
@@ -310,16 +420,56 @@ export function createCrtScreen(stage, { onScore, volume, output } = {}) {
       }
       cancelAnimationFrame(play.frame);
       releaseKeys();
-      if (!paused) play.frame = requestAnimationFrame(frameLoop);
+      if (!paused) resumeLoop();
     },
-    key(code, down) {
+    key(code, down, event) {
       if (!play) return;
+      if (down && play.opener) {
+        const opener = play.opener;
+        play.opener = undefined;
+        if (repeatedSelection(opener, event)) return;
+      }
+      if (code === 'Escape') { if (down) quit(); return; }
+      if (play.exit) {
+        if (!down) return;
+        if (['Enter', 'NumpadEnter', 'Space'].includes(code)) return decide(play.exit.choice);
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Tab'].includes(code)) return;
+        if (code === 'ArrowLeft' || code === 'ArrowUp') play.exit.choice = 'settle';
+        else if (code === 'Tab') play.exit.choice = play.exit.choice === 'save' ? 'settle' : 'save';
+        else play.exit.choice = 'save';
+        play.exit.failed = false;
+        hover = undefined;
+        draw();
+        return;
+      }
+      // The fighter preserves release order and repeated presses within a
+      // frame, unlike the four games driven by per-frame key sets.
+      if (play.fighter) {
+        // The resume and discard prompts share coordinates with each other
+        // and with upgrade cards. Consume the opening gesture only once.
+        const prior = play.game.mode();
+        play.game.key(code, down, event?.timeStamp);
+        if (down && event && ['saved','discard'].includes(prior) && prior !== play.game.mode()) {
+          const { code: key, clientX, clientY, timeStamp } = event;
+          play.opener = {code:key, clientX, clientY, timeStamp};
+        }
+        return;
+      }
       if (down && !play.input.down.has(code)) play.input.pressed.add(code);
       down ? play.input.down.add(code) : play.input.down.delete(code);
     },
-    quit() {
-      end(false);
+    // Capture runner controls on press. Keep keyboard and fingers independent on release.
+    pressGamePointer(id, key) {
+      if (!play?.runner || play.exit || play.game.mode() !== 'running') return false;
+      play.pointers.set(id, key);
+      play.input.pressed.add(key);
+      return true;
     },
+    releaseGamePointer(id) {
+      return play?.pointers?.delete(id);
+    },
+    requestExit,
+    quit,
     dispose() {
       disposed = true;
       savedGame?.game.dispose();
