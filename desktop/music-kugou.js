@@ -79,7 +79,10 @@ async function catalog(api,owner,check) {
     }
     read += data.info.length;
     if (data.info.length && before === albums.size) throw Error(incomplete);
-    if (total == null ? data.info.length < size : read >= total) break;
+    if (total == null ? data.info.length < size : read >= total) {
+      if (total != null && albums.size !== total) throw Error(incomplete);
+      break;
+    }
     if (!data.info.length) throw Error(incomplete);
   }
   return [...albums.values()].sort((a,b)=>Number(b.liked)-Number(a.liked));
@@ -89,6 +92,7 @@ function track(row, index, occurrences) {
   const audio = row?.audio_info;
   const hash = [audio?.hash_128,audio?.hash,row?.hash].find(h=>typeof h === 'string' && /^[a-f0-9]{32}$/i.test(h))?.toLowerCase();
   const name = clean(row?.name), split = name.indexOf(' - ');
+  if (!name && !hash) throw Error(incomplete);
   const singers = Array.isArray(row?.singerinfo) && row.singerinfo.map(s=>clean(s?.name)).filter(Boolean).join(' / ');
   const cover = clean(row?.album_info?.cover || row?.cover || row?.trans_param?.union_cover).replace('{size}','400');
   const albumId = String(row?.album_info?.album_id || row?.albuminfo?.id || row?.album_id);
@@ -107,29 +111,49 @@ function track(row, index, occurrences) {
 
 export async function kugouAlbum(api,owner,id,check,signal) {
   if (!collection(id)) throw Error(incomplete);
-  const tracks = [], seen = new Set(), occurrences = new Map();
-  let total, name, version;
-  do {
+  const tracks = [], entryIds = new Set(), pages = new Set(), occurrences = new Map();
+  let total, name, version, firstEntry, recheck = false;
+  async function read(offset,size) {
     check();
-    const data = await api.page(owner,id,tracks.length,300,signal);
+    const data = await api.page(owner,id,offset,size,signal);
     check();
     const info = data?.list_info, songs = data?.songs;
     // Only the first page is guaranteed to carry list_info.
-    if (!Array.isArray(songs) || ((!tracks.length || info?.global_collection_id != null) && info?.global_collection_id !== id) ||
-        (data.begin_idx != null && count(data.begin_idx) !== tracks.length)) throw Error(incomplete);
+    if (!Array.isArray(songs) || (data.begin_idx != null && count(data.begin_idx) !== offset)) throw Error(incomplete);
+    if ((offset === 0 || info?.global_collection_id != null) && info?.global_collection_id !== id) throw Error(incomplete);
     const n = count(data.count);
     if ((info?.count != null && count(info.count) !== n) || (total != null && total !== n) ||
-        (version != null && info?.list_ver != null && version !== info.list_ver) || tracks.length + songs.length > n ||
-        (!songs.length && n)) throw Error(incomplete);
-    total = n;
-    version ??= info?.list_ver;
-    name ||= Number(info?.is_def) === 2 ? '我喜欢' : clean(info?.name);
+        offset + songs.length > n || (!songs.length && n)) throw Error(incomplete);
+    const current = info?.list_ver == null ? undefined : count(info.list_ver);
+    if (total == null) {
+      total = n;
+      version = current;
+      firstEntry = songs[0]?.fileid;
+      name = Number(info.is_def) === 2 ? '我喜欢' : clean(info.name);
+      if (!name || (songs.length < n && version == null)) throw Error(incomplete);
+    } else if (offset && current == null) recheck = true;
+    else if (current !== version) throw Error(incomplete);
+    return songs;
+  }
+  do {
+    const songs = await read(tracks.length,300);
     const fingerprint = songs.map(s=>s?.fileid || s?.hash || s?.audio_info?.hash_128 || s?.name).join(',');
-    if (seen.has(fingerprint)) throw Error(incomplete);
-    seen.add(fingerprint);
-    for (const row of songs) tracks.push(track(row,tracks.length,occurrences));
+    if (pages.has(fingerprint)) throw Error(incomplete);
+    pages.add(fingerprint);
+    for (const row of songs) {
+      // fileid identifies a playlist entry. Multiple entries may have the same audio hash.
+      const entry = String(row?.fileid);
+      if (validId(entry)) {
+        if (entryIds.has(entry)) throw Error(incomplete);
+        entryIds.add(entry);
+      }
+      tracks.push(track(row,tracks.length,occurrences));
+    }
   } while (tracks.length < total);
-  if (!name) throw Error(incomplete);
+  if (recheck) {
+    const [first] = await read(0,1);
+    if (!first || String(first.fileid) !== String(firstEntry)) throw Error(incomplete);
+  }
   return {id,name,tracks,updated:Date.now()};
 }
 

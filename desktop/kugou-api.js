@@ -18,9 +18,13 @@ function fail(code,status) {
   throw Object.assign(Error(messages[code]), {code,status});
 }
 
-function playback(data, hash) {
-  if (Number(data.status) !== 1 || (data.hash && String(data.hash).toLowerCase() !== hash)) return {error:'unavailable'};
-  if (Number(data.is_free_part) || Number(data.is_trial) || Number(data.IsFreePart) || Number(data.free_part)) return {error:'trial'};
+function playback(data, hash, code) {
+  // Only a known track-level refusal may advance the queue. A malformed
+  // response or a changed CDN affects every track, so stop on this one.
+  if (code !== 0 || (data.hash != null && String(data.hash).toLowerCase() !== hash)) return {error:'invalid'};
+  if (data.status === 2 || data.status === '2') return {error:'unavailable'};
+  if (data.status !== 1 && data.status !== '1') return {error:'invalid'};
+  if ([data.is_free_part,data.is_trial,data.IsFreePart,data.free_part].some(v=>v===1 || v==='1' || v===true)) return {error:'trial'};
   let first;
   for (const raw of [data.url,data.backupUrl].flat()) {
     const url = typeof raw === 'string' && URL.parse(raw);
@@ -29,7 +33,7 @@ function playback(data, hash) {
     if (!first) first = url;
     else if (first.hostname !== url.hostname) return {url:first.href,backup:url.href};
   }
-  return first ? {url:first.href} : {error:'unavailable'};
+  return first ? {url:first.href} : {error:'invalid'};
 }
 
 export function kugouApi(request) {
@@ -58,17 +62,19 @@ export function kugouApi(request) {
         cache:'no-store',redirect:'error',signal:signal ? AbortSignal.any([signal,timeout]) : timeout});
       if (response.ok) json = await response.json();
       else await response.body?.cancel();
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted();
+      if (path === '/v5/url' && response?.ok && error.name === 'SyntaxError') return {error:'invalid'};
       fail('transient');
     }
-    const code = Number(json?.error_code ?? json?.errcode ?? 0);
+    const rawCode = json?.error_code ?? json?.errcode ?? 0;
+    const code = typeof rawCode === 'string' && /^-?\d+$/.test(rawCode) ? Number(rawCode) : rawCode;
     if (response.status === 429 || code === 429) fail('limited',response.status);
     if (!web && (response.status === 401 || [20010,20017,20018,20028,30768,51002].includes(code))) fail('expired',response.status);
     if (response.status === 403) fail('denied',403);
-    if (!json || typeof json !== 'object' || !response.ok) fail('transient',response.status);
-    if (path === '/v5/url') return code ? {error:'unavailable'} : playback(json, fields.hash);
-    if (Number(json.status) !== 1 || code || !json.data) fail(web ? 'transient' : 'denied');
+    if (!response.ok) fail('transient',response.status);
+    if (path === '/v5/url') return playback(json ?? {}, fields.hash, code);
+    if (Number(json?.status) !== 1 || code !== 0 || !json.data) fail(web ? 'transient' : 'denied');
     return json.data;
   }
 

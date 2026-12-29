@@ -625,9 +625,9 @@ export async function checkNetease(win, capture) {
   await until("!!document.querySelector('[data-logout=netease]')?.checkVisibility()");
   // Exercise KuGou's real adapter, including account routing and paging.
   const collection = 'collection_3_7_2_0';
-  const kgSongs = [1,2,3];
-  let kgPolls = 0, kgOffset = 0;
-  const kgMedia = [];
+  const kgSongs = Array.from({length:100},(_,i)=>i+1);
+  let kgPolls = 0, kgInvalid = true, kgHold, kgOverlap = false;
+  const kgMedia = [], kgOffsets = [], kgRequests = [];
   session.fromPartition('miku-kugou-api').protocol.handle('https', async req=>{
     const {pathname,searchParams:q} = new URL(req.url);
     const ok = data=>Response.json({status:1,error_code:0,data});
@@ -636,19 +636,29 @@ export async function checkNetease(win, capture) {
     if (pathname==='/v2/get_userinfo_qrcode') return ok(++kgPolls===1 ? {status:2} :
       {status:4,userid:7,nickname:'测试酷狗',token:'fixture-only'});
     assert.equal(q.get('token'),'fixture-only');
-    if (pathname==='/v7/get_all_list') return ok({list_count:2,info:[
-      {name:'酷狗收藏',global_collection_id:'collection_3_8_3_0',count:3,list_create_userid:8},
-      {name:'默认收藏',global_collection_id:collection,is_def:2,count:kgSongs.length,list_create_userid:7}]});
+    if (pathname==='/v7/get_all_list') {
+      const liked={name:'默认收藏',global_collection_id:collection,is_def:2,count:kgSongs.length,list_create_userid:7};
+      if (kgOverlap) return ok({list_count:2,info:[liked,liked]});
+      return ok({list_count:2,info:[liked,
+        {name:'酷狗收藏',global_collection_id:'collection_3_8_3_0',count:3,list_create_userid:8}]});
+    }
     if (pathname==='/pubsongs/v2/get_other_list_file_nofilt') {
       const offset=Number(q.get('begin_idx'));
-      kgOffset = offset;
+      const size=Math.min(60,Number(q.get('pagesize')));
+      kgOffsets.push([offset,size]);
       return ok({begin_idx:offset,count:kgSongs.length,
-        list_info:offset ? {} : {global_collection_id:collection,is_def:2,name:'默认收藏',count:kgSongs.length},
-        songs:kgSongs.slice(offset,offset+2).map(i=>({hash:String(i).repeat(32),name:'酷狗歌手 - 歌曲 '+i}))});
+        list_info:offset ? {} : {global_collection_id:collection,is_def:2,name:'默认收藏',count:kgSongs.length,list_ver:9},
+        songs:kgSongs.slice(offset,offset+size).map(i=>({fileid:i,hash:String(i).padStart(32,'0'),name:'酷狗歌手 - 歌曲 '+i}))});
     }
     assert.equal(pathname,'/v5/url');
     const hash=q.get('hash');
-    return Response.json({status:1,hash,is_free_part:hash[0]==='1'?1:0,url:['https://fs.test.kugou.com/'+hash[0]]});
+    kgRequests.push(Number(hash));
+    if (kgInvalid) return Response.json({});
+    if (kgHold) {
+      await kgHold.promise;
+      return Response.json({status:0,error_code:20018});
+    }
+    return Response.json({status:1,hash,is_free_part:Number(hash)===1?1:0,url:['https://fs.test.kugou.com/'+Number(hash)]});
   });
   session.fromPartition('miku-kugou-media').protocol.handle('https', req=>{
     assert.equal(req.headers.get('cookie'),null);
@@ -665,14 +675,41 @@ export async function checkNetease(win, capture) {
   await until("document.querySelectorAll('.cloud-albums input').length===2");
   await checkPanel();
   await click('.cloud-albums input');
+  kgOverlap=true;
+  await click('[data-refresh-library]');
+  await until("!!document.querySelector('[data-cloud-note].bad')");
+  assert.equal(await read("document.querySelectorAll('.cloud-albums input').length"),2);
+  assert.ok(await read("document.querySelector('.cloud-albums input').checked"));
+  kgOverlap=false;
+  await click('[data-refresh-library]');
+  await until("!document.querySelector('[data-add]').disabled && !document.querySelector('[data-cloud-note].bad')");
   await capture('kugou-library');
   await click('.music-picker [data-add]');
   await until("mikuCheck.music().playlists.length===4 && !document.querySelector('.music-step')");
-  assert.equal(kgOffset,2);
+  assert.deepEqual(kgOffsets,[[0,60],[60,60],[0,1]]);
   await capture('three-music-accounts');
   page.setZoomFactor(1);
-  await select('kugou:'+collection);
-  await until("testAudio.src.includes('/kugou/audio/') && mikuCheck.music().tracks[0].reason==='试听'");
+  await click('[data-album="kugou:'+collection+'"] [data-select-album]');
+  await until("mikuCheck.music().playbackError==='酷狗音乐返回异常，点击重试'");
+  assert.deepEqual(kgRequests,[1],'接口异常不应遍历整份歌单');
+  assert.equal(await read("mikuCheck.music().tracks.filter(t=>t.reason).length"),0);
+  kgInvalid=false;
+  kgHold=Promise.withResolvers();
+  await click('[data-m=pp]');
+  for (let i=0;i<100 && kgRequests.length<2;i++) await wait(50);
+  assert.deepEqual(kgRequests,[1,1]);
+  await read("Promise.all([0,1].map(slot=>miku.music.cancelPrepare(slot,'stale-id')))");
+  assert.ok(await read('mikuCheck.music().pending'),'旧请求的取消消息不得结束新的加载');
+  await click('[data-m=pp]');
+  await until('!mikuCheck.music().pending');
+  // Wait for the main process to receive the preceding cancellation.
+  await read("miku.music.account('kugou')");
+  kgHold.resolve();
+  kgHold=undefined;
+  await wait(200);
+  assert.ok(await read("miku.music.account('kugou').then(a=>a.signedIn)"),'取消后忽略迟到的登录失效结果');
+  await click('[data-m=pp]');
+  await until("testAudio.src.includes('/kugou/audio/') && mikuCheck.music().playing && mikuCheck.music().tracks[0].reason==='试听'");
   assert.ok(await read(`['netease','qq','kugou'].every(source=>{
     const entries=performance.getEntriesByName('music:'+source,'measure');
     const item=entries[0];
@@ -680,16 +717,16 @@ export async function checkNetease(win, capture) {
   })`));
   assert.equal(await read("mikuCheck.music().tracks[1].artist"),'酷狗歌手');
   assert.ok(kgMedia.includes('/2') && !kgMedia.includes('/1'));
-  kgSongs.push(4);
+  kgSongs.push(101);
   await click('[data-refresh-all]');
-  await until("mikuCheck.music().tracks.length===4 && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
+  await until("mikuCheck.music().tracks.length===101 && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
   await until("testAudio.currentTime>1.6");
   await click('[data-m=next]');
   await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
   await select('qq:10');
   await click('[data-logout=kugou]');await click('[data-confirm-logout]');
   await until("mikuCheck.music().playlists.length===3 && mikuCheck.music().playing");
-  console.log('酷狗音乐模拟服务通过 · 三平台共存、扫码、分页、试听跳过、刷新、切歌和账号退出');
+  console.log('酷狗音乐模拟服务通过 · 三平台共存、扫码、分页复核、异常停止、取消、试听跳过、刷新、切歌和账号退出');
   const qqSrc=await read('testAudio.src');
   await click('[data-logout=netease]'); await click('[data-confirm-logout]');
   await until('mikuCheck.music().playlists.length===2');

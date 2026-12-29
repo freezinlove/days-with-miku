@@ -80,12 +80,13 @@ test('KuGou paging preserves original order, duplicate hashes and unavailable ro
   const rows=[{...song(1),hash:hash.toUpperCase(),mixsongid:10,albuminfo:{id:9},cover:'https://imge.kugou.com/{size}/c'},
     {name:'缺失'}, {...song(3),audio_info:{hash_128:hash},singerinfo:[{name:'甲'},{name:'乙'}]}];
   const offsets:number[]=[];
-  const api={page:async (_:unknown,_id:string,offset:number)=>{
+  const api={page:async (_:unknown,_id:string,offset:number,size:number)=>{
     offsets.push(offset);
+    if (size===1) return page(0,rows.slice(0,1),3);
     return page(offset,offset ? rows.slice(2) : rows.slice(0,2),3);
   }};
   const album=await kugouAlbum(api,user,id,noop);
-  assert.deepEqual(offsets,[0,2]);
+  assert.deepEqual(offsets,[0,2,0]);
   assert.deepEqual(album.tracks.map(t=>t.file),['kugou-song:'+hash,'kugou-song:missing-1','kugou-song:'+hash+'-1']);
   const first=album.tracks[0]!;
   assert.deepEqual([first.title,first.artist,first.cover,first.audioId,first.albumId],['曲目 1','乐队','https://imge.kugou.com/400/c','10','9']);
@@ -93,6 +94,66 @@ test('KuGou paging preserves original order, duplicate hashes and unavailable ro
   assert.equal(album.tracks[2]?.artist,'甲 / 乙');
   const large=await kugouAlbum({page:async(_:unknown,_id:string,n:number)=>page(n,[song(n)],25)},user,id,noop);
   assert.equal(large.tracks.length,25);
+});
+
+test('KuGou reads a single page once and only rechecks a multi-page list missing a version',async()=>{
+  const calls:number[][]=[];
+  let pages:unknown[]=[];
+  const api={page:async (_:unknown,_id:string,offset:number,size:number)=>{
+    calls.push([offset,size]);
+    return pages.shift();
+  }};
+  pages=[page(0,[song(1)],1)];
+  await kugouAlbum(api,user,id,noop);
+  assert.deepEqual(calls.splice(0),[[0,300]]);
+  const first=page(0,[song(1),song(2)],4);
+  const last=page(2,[song(3),song(4)],4);
+  pages=[first,{...last,list_info:{list_ver:9}}];
+  await kugouAlbum(api,user,id,noop);
+  assert.deepEqual(calls.splice(0),[[0,300],[2,300]]);
+  pages=[first,last,page(0,[song(1)],4)];
+  await kugouAlbum(api,user,id,noop);
+  assert.deepEqual(calls.splice(0),[[0,300],[2,300],[0,1]]);
+});
+
+test('KuGou keeps the last complete tracks on overlaps, corrupt rows or a changed catalog version',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  let pages:unknown[]=[];
+  const api={begin:()=>({poll:async()=>user}),page:async()=>pages.shift()};
+  const open=()=>kugouLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api});
+  const cloud=await open();
+  await cloud.poll((await cloud.startLogin()).serial);
+  pages=[page(0,[1,2,3,4].map(song),4)];
+  await cloud.add([id]);
+  const first=page(0,[song(1),song(2)],4), last=page(2,[song(3),song(4)],4);
+  const verify=page(0,[song(1)],4);
+  for (pages of [
+    [first,page(2,[song(2),song(3)],4),verify],
+    [page(0,[null,null,null,null],4)], [page(0,[song(1),{},song(3),song(4)],4)],
+    [first,last,{...verify,list_info:{...verify.list_info,list_ver:10}}],
+    [first,last,page(0,[song(1)],5)],
+    [first,last,page(0,[song(3)],4)],
+    [first,last,{...verify,list_info:{...verify.list_info,list_ver:undefined}}],
+  ]) {
+    await assert.rejects(cloud.refresh(key),/完整/);
+    const saved=await (await open()).listing(key);
+    assert.deepEqual(saved?.tracks?.map((t:{title:string})=>t.title),['曲目 1','曲目 2','曲目 3','曲目 4']);
+  }
+});
+
+test('KuGou rejects a partially overlapping or incomplete account catalog before publishing it',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const row=(i:number)=>({global_collection_id:'collection_3_123_'+i+'_0',count:1,name:'歌单 '+i});
+  let pages:unknown[]=[];
+  const api={begin:()=>({poll:async()=>user}),albums:async()=>pages.shift()};
+  const cloud=await kugouLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api});
+  await cloud.poll((await cloud.startLogin()).serial);
+  for(const info of [[row(2),row(3)],[{},row(4)],[],[row(3),row(4),row(5)]]) {
+    pages=[{list_count:4,info:[row(1),row(2)]},{list_count:4,info}];
+    await assert.rejects(cloud.library(),/完整/);
+  }
 });
 
 test('KuGou catalog follows explicit totals, rejects stalled pages and keeps saved songs on expiry',async t=>{
@@ -121,6 +182,37 @@ test('KuGou catalog follows explicit totals, rejects stalled pages and keeps sav
   assert.equal(restored.status().expired,true);
   assert.equal((await restored.listing(key))?.tracks?.length,1);
   assert.deepEqual(await restored.media(key,file,'audio'),{error:'expired'});
+});
+
+test('cancelled playback cannot expire a session during storage or apply a late rate limit',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  let controller=new AbortController();
+  const safeStorage={...storage,async encryptStringAsync(text:string){
+    if (!JSON.parse(text).cookie) controller.abort();
+    return storage.encryptStringAsync(text);
+  }};
+  let calls=0;
+  const api={begin:()=>({poll:async()=>user}),page:async()=>page(0,[song(1)],1),
+    async play(){
+      if (++calls===1) throw Object.assign(Error('expired'),{code:'expired'});
+      if (calls===2) {
+        controller.abort();
+        throw Object.assign(Error('limited'),{code:'limited'});
+      }
+      return {url:'fixture'};
+    }};
+  const open=()=>kugouLibrary({directory:tmp.root,safeStorage,changed:noop,api});
+  const cloud=await open();
+  await cloud.poll((await cloud.startLogin()).serial);
+  await cloud.add([id]);
+  const file=(await cloud.listing(key))!.tracks![0]!.file;
+  for (let i=0;i<2;i++) {
+    controller=new AbortController();
+    await assert.rejects(cloud.media(key,file,'audio',controller.signal),{name:'AbortError'});
+    assert.ok(cloud.status().signedIn && (await open()).status().signedIn);
+  }
+  assert.deepEqual(await cloud.media(key,file,'audio'),{url:'fixture'});
 });
 
 test('KuGou failures, moving pages and cancelled imports never commit a partial playlist',async t=>{
@@ -185,8 +277,12 @@ test('KuGou distinguishes account, network and playback errors, restricts media 
   }).play(user,hash,{});
   for (const code of [20018,429]) await assert.rejects(play({status:0,error_code:code}),{code:code===429?'limited':'expired'});
   assert.deepEqual(await play({status:1,url:[primary],is_free_part:1}),{error:'trial'});
-  assert.deepEqual(await play({status:1,url:['https://fs.test.kugou.com.evil.net/x']}),{error:'unavailable'});
-  assert.deepEqual(await play({status:1,url:[primary],hash:'bad'}),{error:'unavailable'});
+  assert.deepEqual(await play({status:2}),{error:'unavailable'});
+  for (const bad of [null,{},{status:0,error_code:500},{status:1,url:[]},{status:1,hash:'bad',url:[primary]},
+    {status:1,url:['https://fs.test.kugou.com.evil.net/x']},{status:1,error_code:'bad',url:[primary]}])
+    assert.deepEqual(await play(bad),{error:'invalid'});
+  const malformed=kugouApi(async()=>new Response('<html>unexpected</html>'));
+  assert.deepEqual(await malformed.play(user,hash,{}),{error:'invalid'});
   assert.deepEqual(await play({status:1,url:[primary],backupUrl:[backup]}),{url:primary,backup});
   const ticket={url:primary,backup,controller:new AbortController(),source:'kugou'};
   const req=new Request('https://app.local/',{headers:{Cookie:'private',Range:'bytes=5-'}});

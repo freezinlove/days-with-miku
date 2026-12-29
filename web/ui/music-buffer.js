@@ -1,7 +1,7 @@
 // A player keeps its slot for life. Switching to a queued track claims the
 // entire slot before waiting, so refreshing a playlist cannot revoke its URL.
 export function musicBuffer(api, bind, create = () => new Audio()) {
-  const slots = [];
+  const slots = [], preparing = [];
   let active = 0, next;
   function player(id) {
     if (!slots[id]) {
@@ -11,6 +11,11 @@ export function musicBuffer(api, bind, create = () => new Audio()) {
     return slots[id];
   }
   function clear(id = active) {
+    const request = preparing[id];
+    if (request) {
+      preparing[id] = undefined;
+      void api.cancelPrepare(id,request).catch(() => {});
+    }
     const element = player(id);
     element.pause();
     element.removeAttribute('src');
@@ -20,8 +25,17 @@ export function musicBuffer(api, bind, create = () => new Audio()) {
     if (next) clear(next.id);
     next = undefined;
   }
-  const prepare = (folder, file, id) =>
-    api.prepare(folder, file, id).catch(() => ({ error:'network' }));
+  async function prepare(folder, file, id) {
+    const request = preparing[id] = crypto.randomUUID();
+    try {
+      const result = await api.prepare(folder,file,id,request);
+      return preparing[id] === request ? result : {error:'changed'};
+    } catch {
+      return {error:'network'};
+    } finally {
+      if (preparing[id] === request) preparing[id] = undefined;
+    }
+  }
 
   async function preload(folder, file) {
     if (next) return;

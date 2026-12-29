@@ -146,7 +146,8 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
     } catch (error) {
       check();
       if (error.code === 'expired') {
-        await setAccount({uid:owner.uid,name:owner.name}, () => account === owner);
+        await setAccount({uid:owner.uid,name:owner.name}, () => account === owner && !signal?.aborted);
+        signal?.throwIfAborted();
         throw Error(expired);
       }
       if (error.code === 'limited') limitedUntil = now() + 60000;

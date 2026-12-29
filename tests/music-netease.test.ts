@@ -7,6 +7,23 @@ import { neteaseLibrary, playlistId, readAlbum } from '../desktop/music-netease.
 import { openMusicCache } from '../desktop/music-cache.js';
 import { musicBuffer } from '../web/ui/music-buffer.js';
 import { streamMedia } from '../desktop/music-stream.js';
+import { neteaseApi } from '../desktop/netease-api.js';
+
+test('NetEase playback keeps integer SDK status codes, including failures and throttling',async t=>{
+  let code:unknown;
+  const api=neteaseApi(async()=>Response.json({code}));
+  t.after(api.stop);
+  const call=async()=> (await api.call('song_url_v1',{id:'42',level:'standard',crypto:'weapi',cookie:'MUSIC_U=fixture-only'})).body.code;
+  for (const n of [200,301,429,-460,-462]) {
+    code=String(n);
+    assert.equal(await call(),n);
+    code=n;
+    assert.equal(await call(),n);
+  }
+  for (code of [null,undefined,true,'','200foo','2e2','200.1',200.1,'9007199254740992']) {
+    assert.equal(await call(),502);
+  }
+});
 
 test('accept share text, preserve playlist IDs and refuse off-site redirects before following them', async () => {
   assert.equal(await playlistId('分享歌单 https://music.163.com/#/playlist?id=135&userid=9'), '135');
@@ -274,6 +291,34 @@ test('an interrupted index commit keeps the previous playlist readable on restar
   assert.deepEqual(await (await open()).tracks('10'),update.tracks);
   await restored.refresh(album);
   assert.deepEqual(await (await open()).tracks('10'),album.tracks);
+});
+
+test('cancelling a preparation only retires its own slot and never a newer request',async()=>{
+  const jobs:Array<{slot:number,id:string,resolve:(value:unknown)=>void}>=[];
+  const cancelled:string[]=[];
+  const buffer=musicBuffer({
+    prepare:(_folder:string,_file:string,slot:number,id:string)=>new Promise(resolve=>jobs.push({slot,id,resolve})),
+    cancelPrepare:async(slot:number,id:string)=>{
+      assert.equal(jobs.find(job=>job.id===id)?.slot,slot);
+      cancelled.push(id);
+    },
+  },()=>{},()=>({pause(){},load(){},removeAttribute(){},hasAttribute(){return false;}}));
+  const old=buffer.take('list','old');
+  const current=buffer.take('list','current');
+  const next=buffer.preload('list','next');
+  const [a,b,c]=jobs;
+  assert.ok(a?.id && b?.id && c?.id && a.id!==b.id);
+  assert.equal(a.slot,b.slot);
+  assert.notEqual(b.slot,c.slot);
+  a.resolve({error:'changed'});
+  await old;
+  buffer.discard();
+  assert.deepEqual(cancelled,[a.id,c.id]);
+  buffer.reset();
+  assert.deepEqual(cancelled,[a.id,c.id,b.id]);
+  b.resolve({error:'changed'});
+  c.resolve({error:'changed'});
+  await Promise.all([current,next]);
 });
 
 test('taking the first in-flight lookahead immediately exposes its bound player',async ()=>{

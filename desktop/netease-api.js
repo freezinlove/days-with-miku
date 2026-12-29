@@ -68,7 +68,12 @@ export function neteaseApi(request) {
           'Content-Type':'application/x-www-form-urlencoded'},
         body:reply.form, signal:signal ? AbortSignal.any([timeout,signal]) : timeout,
       });
-      if (response.ok) return {body:await response.json()};
+      if (response.ok) {
+        const body = await response.json();
+        // The SDK normalizes the top-level status before its callers inspect it.
+        if (typeof body?.code === 'string' && /^-?\d+$/.test(body.code)) body.code = Number(body.code);
+        return Number.isSafeInteger(body?.code) ? {body} : {body:{code:502}};
+      }
       await response.body?.cancel();
       return {body:{code:response.status}};
     } catch {

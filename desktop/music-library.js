@@ -168,11 +168,17 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   });
 
   // The active element and its single lookahead each hold an opaque stream ticket.
-  handle('music:prepare', async (_, folder, file, slot) => {
+  handle('music:cancel-prepare', (_, slot, id) => {
+    const ticket = (slot === 0 || slot === 1) && streams[slot];
+    if (!ticket || ticket.id !== id) return;
+    streams[slot] = null;
+    ticket.controller.abort();
+  });
+  handle('music:prepare', async (_, folder, file, slot, id) => {
     const source = onlineSource(folder), cloud = clouds.get(source);
-    if (!cloud || folder !== current() || ![0,1].includes(slot)) return { error:'changed' };
+    if (!cloud || folder !== current() || ![0,1].includes(slot) || typeof id !== 'string' || !id) return { error:'changed' };
     streams[slot]?.controller.abort();
-    const ticket = streams[slot] = { token:randomUUID(), folder, source, file, controller:new AbortController() };
+    const ticket = streams[slot] = { id, token:randomUUID(), folder, source, file, controller:new AbortController() };
     try {
       const result = await cloud.media(folder, file, 'audio', ticket.controller.signal);
       if (streams[slot] !== ticket || folder !== current()) return { error:'changed' };
