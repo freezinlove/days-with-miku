@@ -167,7 +167,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
         return json(response, 200, activity.year(Number(url.searchParams.get('year'))));
       }
       if (url.pathname === '/own-time') return json(response, 200, work.ownTimeSettings());
-      if (url.pathname === '/arcade') return json(response, 200, work.arcadeBoard());
+      if (url.pathname === '/arcade') return json(response, 200, work.arcadeBoard(url.searchParams.get('roundId') ?? undefined));
       if (url.pathname === '/snapshot') return json(response, 200, work.snapshot());
       if (url.pathname === '/conversation') return json(response, 200, work.conversationPage(url.searchParams.get('before') ?? undefined));
       if (url.pathname === '/resources') return json(response, 200, await resources.list());

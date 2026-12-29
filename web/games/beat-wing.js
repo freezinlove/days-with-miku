@@ -148,6 +148,7 @@ globalThis.mikuArcade.define('beat-wing', '音浪飞行', '空格、↑ 或 W �
     set('gates',s.passed);set('notes',s.notes);
     announce(why+'，本局 '+s.score+' 分');sync();
   }
+  const leadNotice='超过 Miku 啦！';
   function score(gate){
     const s=game,prev=s.score,points=gate.taken?20:10;
     gate.cleared=true;s.passed++;s.score+=points;
@@ -155,7 +156,7 @@ globalThis.mikuArcade.define('beat-wing', '音浪飞行', '空格、↑ 或 W �
     s.notes+=Number(gate.taken);
     s.spark.push({text:'+'+points,x:birdX-26,y:clamp(s.y-17,44,173),vx:-21,vy:-14,life:.7,color:gate.taken?sun:'#fff'});
     if(prev<=s.target&&s.score>s.target){
-      s.news='超过 Miku 啦！';s.notice=2.3;announce(s.news);chime([659,784,988,1319],.075);
+      s.news=leadNotice;s.notice=2.3;announce(s.news);chime([659,784,988,1319],.075);
     }else if(gate.taken&&s.combo>=3){s.news='连续收集 × '+s.combo;s.notice=1.1}
     if(!gate.taken)chirp(588,.13,0,'triangle',.24);
   }
@@ -726,16 +727,26 @@ globalThis.mikuArcade.define('beat-wing', '音浪飞行', '空格、↑ 或 W �
     return {...state,player:{x:birdX,y:s.y,vy:s.vy},gates:s.gates,shield:s.shield,boost:s.boost,passed:s.passed,notes:s.notes,
       flightTime:s.flightTime,speed:s.speed,level:levelFor(s.flightTime)+1,notice:s.notice?s.news:''};
   }
+  function syncScores(){
+    const s=game;
+    if(!s)return;
+    s.best=best();s.target=rival();
+    if(s.score<=s.target&&s.news===leadNotice){s.news='';s.notice=0}
+  }
   function restore({mode,game:s}){
     const point=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
-    if(!['ready','running'].includes(mode)||![s.y,s.vy,s.flightTime,s.elapsed,s.baseSpeed,s.clock,s.distance].every(Number.isFinite)||
+    const powerOK=p=>p==null||(['shield','boost'].includes(p.type)&&[p.offset,p.y].every(Number.isFinite));
+    const sparkOK=p=>point(p)&&[p.vx,p.vy,p.life].every(Number.isFinite)&&(p.text===undefined||typeof p.text==='string');
+    if(!['ready','running'].includes(mode)||
+      ![s.y,s.vy,s.flightTime,s.elapsed,s.baseSpeed,s.clock,s.distance,s.boost,s.thrust,s.jetTime,s.shatter].every(Number.isFinite)||
+      s.jetTime<0||s.jetTime>1||![s.combo,s.generated,s.nextPower].every(n=>Number.isInteger(n)&&n>=0)||
       s.elapsed<0||s.elapsed>=step||s.flightTime<0||!Array.isArray(s.gaps)||
-      ![s.trail,s.spark].every(a=>Array.isArray(a)&&a.every(point))||
+      !Array.isArray(s.trail)||!s.trail.every(point)||!Array.isArray(s.spark)||!s.spark.every(sparkOK)||
       !Array.isArray(s.gates)||!s.gates.length||!s.gates.every(g=>g&&[g.x,g.center,g.half].every(Number.isFinite)&&
-        (!g.power||[g.power.offset,g.power.y].every(Number.isFinite))))return false;
+        g.center>=topEdge&&g.center<=bottomEdge&&g.half>0&&g.half<=H&&powerOK(g.power)))return false;
     game=s;frozen=mode;scene='paused';return true;
   }
-  return {mount,render,snapshot,active,begin,pause,resume,update,input,restore,
+  return {mount,render,snapshot,active,begin,pause,resume,update,input,restore,syncScores,
     checkpoint:()=>({mode:scene==='paused'?frozen:scene,game}),
     finishNow(){scene='finish'},
     mode:()=>scene,score:()=>game?.score??0,resetClock:()=>{last=performance.now()}};

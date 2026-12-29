@@ -52,7 +52,7 @@ export function drawOverlay(g, name, help, s, item) {
       const label = s.score > s.best ? '新纪录！' : '本局得分';
       text(s.floor ? '第 ' + s.floor + ' 层 · ' + label : label, 84, 101, 11, gold);
       text(score(s.score), 84, 125, 23, mint);
-      text('正在返回排行榜', 84, 170, 11);
+      text('正在返回游戏列表', 84, 170, 11);
     }
     rect(0, 190, 328, 22, ink);
     text(start ? '空格 / Enter 开始' : '你的最高分  ' + score(Math.max(s.best, s.score)), 10, 201, 10, mint, 'left');

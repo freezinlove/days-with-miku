@@ -66,6 +66,7 @@ globalThis.mikuArcade.define('echo-rush', '回声突围', '方向键移动 · 1�
   const palette=[aqua,pink,sun,'#afa3ff'];
   const soundScale=[523.25,587.33,659.25,783.99,880,1046.5,880,783.99];
   const news=$('.er-news'),choicePane=$('.er-options'),encoreBtn=$('.encore'),xpFill=$('.er-xp i'),energyFill=$('.encore i');
+  const leadNotice='超过 Miku！';
   function message(text,life=1.35){
     game.message=text;game.messageTime=life;announce(text);
   }
@@ -218,7 +219,7 @@ globalThis.mikuArcade.define('echo-rush', '回声突围', '方向键移动 · 1�
     if(e.hp>0)return;
     const s=game,prev=s.score;
     s.kills++;s.score+=[10,10,30,20,20,1500][e.kind];
-    if(prev<=s.rival&&s.score>s.rival)message('超过 Miku！',1.3);
+    if(prev<=s.rival&&s.score>s.rival)message(leadNotice,1.3);
     if(!s.encoreLeft)s.energy=Math.min(100,s.energy+1.65*manaGain(s));
     spray(e.x,e.y,e.kind===0?pink:e.kind===1?'#be98ff':sun,e.kind===5?30:5);
     if(e.kind===5){
@@ -429,7 +430,7 @@ globalThis.mikuArcade.define('echo-rush', '回声突围', '方向键移动 · 1�
   }
   function tick(dt){
     const s=game;
-    if(s.freeze>0){s.freeze-=dt;return}
+    if(s.freeze>0){s.freeze=Math.max(0,s.freeze-dt);return}
     s.t+=dt;s.clock+=dt;
     for(const key of ['guard','inv','selectLock','messageTime','magnet','shake'])s[key]=Math.max(0,s[key]-dt);
     for(const p of s.fx){
@@ -980,31 +981,47 @@ globalThis.mikuArcade.define('echo-rush', '回声突围', '方向键移动 · 1�
     const s=game;
     return {...state,player:{x:s.x,y:s.y,hp:s.hp},hp:s.hp,maxHp:s.maxHp,level:s.level,floor:s.floor,wave:s.wave,
       waveText:waveText(s),goal:waves[s.wave-1].goal,encore:encoreText(s),encoreLeft:s.encoreLeft,
-      xp:s.xp/needed(s),energy:Math.floor(s.energy),kills:s.kills,perks:s.perks,notice:s.freeze?'准备继续':s.messageTime?s.message:'',
+      xp:s.xp/needed(s),energy:Math.floor(s.energy),kills:s.kills,perks:s.perks,notice:s.freeze>0?'准备继续':s.messageTime?s.message:'',
       loadout:scene==='paused'?Object.keys(cards).filter(k=>s.perks[k]).map(k=>cards[k][0]+' '+s.perks[k]):[],
       choices:s.choices.map(choiceInfo),
       ...(detail && {tones:s.tones,enemies:s.enemies.map(({x,y,kind,hp})=>({x,y,kind,hp})),loot:s.loot,noise:s.noise})};
   }
+  function syncScores(){
+    const s=game;
+    if(!s)return;
+    s.best=best();s.rival=rival();
+    if(s.score<=s.rival&&s.message===leadNotice){s.message='';s.messageTime=0}
+  }
   function restore({mode,game:s}){
     const point=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
     const rankOK=id=>Number.isInteger(s.perks?.[id])&&s.perks[id]>=0&&s.perks[id]<=(cards[id][2]??s.level);
+    // Motion runs before the spatial grid is rebuilt. A missing velocity or
+    // speed would turn a valid position into NaN on the first active tick.
+    const enemyOK=e=>Number.isInteger(e.kind)&&e.kind>=0&&e.kind<=5&&
+      [e.id,e.hp,e.maxHp,e.r,e.speed,e.vx,e.vy,e.t,e.wait,e.angle,e.warning,e.rush,e.pattern].every(Number.isFinite)&&e.hp>0;
+    const effectOK=f=>Number.isFinite(f.t)&&f.t>0&&f.t<=1&&
+      (!f.circle||(Number.isFinite(f.r)&&f.r>0&&f.r<=W))&&
+      (!f.arc||([f.toX,f.toY].every(Number.isFinite)&&Math.hypot(f.toX-f.x,f.toY-f.y)<=W));
     if(!['run','pick'].includes(mode)||!Number.isSafeInteger(s.floor)||s.floor<1||!Number.isInteger(s.wave)||!waves[s.wave-1]||
-      ![s.x,s.y,s.hp,s.t,s.acc,s.level,s.freeze,s.energy,s.xp].every(Number.isFinite)||s.hp<=0||s.acc<0||s.acc>.1||
+      ![s.serial,s.spawned].every(n=>Number.isSafeInteger(n)&&n>=0)||
+      ![s.x,s.y,s.r,s.hp,s.maxHp,s.t,s.acc,s.level,s.freeze,s.energy,s.xp,s.encoreLeft,s.fireCD,s.bassCD,s.rest,
+        s.spawnCD,s.hpScale,s.speedScale,s.selectLock,s.inv].every(Number.isFinite)||s.hp<=0||s.acc<0||s.acc>.1||
       ![s.enemies,s.tones,s.noise,s.loot,s.fx].every(a=>Array.isArray(a)&&a.every(point))||
-      !s.enemies.every(e=>Number.isInteger(e.kind)&&e.kind>=0&&e.kind<=5&&Number.isFinite(e.hp))||
-      !s.tones.every(n=>Array.isArray(n.hit))||!Object.keys(cards).every(rankOK)||
+      !s.enemies.every(enemyOK)||!s.fx.every(effectOK)||!s.noise.every(n=>[n.vx,n.vy,n.t].every(Number.isFinite))||
+      !s.tones.every(n=>Array.isArray(n.hit)&&[n.life,n.angle].every(Number.isFinite))||!Object.keys(cards).every(rankOK)||
       !Array.isArray(s.choices)||s.choices.length!==(mode==='pick'?3:0)||!s.choices.every(id=>Object.hasOwn(cards,id)))return false;
     // JSON duplicates the boss. Combat and the wave clock must share the
     // same enemy. A defeated boss can already be absent from enemies.
+    if(!!s.boss!==(s.wave===waves.length)||(s.boss&&!Number.isFinite(s.boss.hp)))return false;
+    const boss=s.enemies.find(e=>e.kind===5);
     if(s.boss?.hp>0){
-      const boss=s.enemies.find(e=>e.id===s.boss.id&&e.kind===5);
-      if(!boss)return false;
+      if(!boss||boss.id!==s.boss.id)return false;
       s.boss=boss;
-    }
+    }else if(boss)return false;
     resetInputs();game=s;scene=mode==='pick'?'pick':'paused';unlock=0;
     return true;
   }
-  return {mount,render,snapshot,active,begin,pause,resume,update,input,held,restore,
+  return {mount,render,snapshot,active,begin,pause,resume,update,input,held,restore,syncScores,
     checkpoint:()=>({mode:scene==='pick'?'pick':'run',game}),
     finishNow(){resetInputs();scene='finish'},
     settle:()=>finish(true,'本局结算'),

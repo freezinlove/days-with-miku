@@ -1499,7 +1499,10 @@ test('corrupt arcade and own-time settings fall back to empty, and HTTP routes v
     await get('/listening', { file: 'a.mp3', title: 'Track', playing: true });
     await get('/listening', { file: '' });
     assert.equal((await get<{games: {you: unknown[]}[]}>('/arcade')).games[0]!.you.length, 0);
-    await get('/arcade', { game: 'leek-loop', score: 900 });
+    const lookup = () => get<{settledGame?:string}>('/arcade?roundId=saved-round');
+    assert.equal((await lookup()).settledGame, undefined);
+    await get('/arcade', { game: 'leek-loop', score: 900, roundId: 'saved-round' });
+    assert.equal((await lookup()).settledGame, 'leek-loop');
     assert.equal((await get<{games: {you: unknown[]}[]}>('/arcade')).games[0]!.you.length, 1);
     await app.close();
     app = await startServer(config, factory);

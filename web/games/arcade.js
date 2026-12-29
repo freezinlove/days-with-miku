@@ -256,11 +256,30 @@ globalThis.mikuArcade = (() => {
     });
     // A crash/ending animation can still be active after record() ran.
     const canExit = () => !root && !loading && !submitted && round.active();
+    function updateScores(you, her) {
+      // A reconnect can update the board after resume. Keep the record at
+      // the start of a result animation so the round cannot beat itself.
+      if (root || submitted) return;
+      if (her === undefined) return;
+      profile.you = [you ?? 0];
+      profile.her = [her];
+      round.syncScores();
+    }
     function restoreCheckpoint(saved) {
       if (root || round.mode() !== 'home' || saved?.id !== id) return false;
       const score = saved.game?.score;
       if (!Number.isSafeInteger(score) || score < 0 || score > 10_000_000) return false;
-      return round.restore(saved);
+      if (!round.restore(saved)) return false;
+      // The server always supplies a starter for Miku. No opponent row
+      // means the board hasn't arrived, not that both records were reset.
+      if (herScore === undefined) {
+        const { best: lastBest, target, rival: lastRival } = saved.game;
+        const valid = n => Number.isSafeInteger(n) && n >= 0 && n <= 10_000_000;
+        if (valid(lastBest)) profile.you = [Math.max(lastBest, best())];
+        if (valid(target ?? lastRival)) profile.her = [target ?? lastRival];
+      }
+      round.syncScores();
+      return true;
     }
     function settleNow() {
       if (!canExit()) return false;
@@ -291,7 +310,7 @@ globalThis.mikuArcade = (() => {
       round.held?.(down);
       if (round.active() && round.mode() !== 'paused') round.update(dt);
     }
-    return { screen, item, update, ready, canExit, settleNow, restoreCheckpoint,
+    return { screen, item, update, ready, canExit, settleNow, restoreCheckpoint, updateScores,
       checkpoint: () => canExit() ? { id, ...round.checkpoint() } : null,
       render: () => { if (!loading) round.render(time); },
       snapshot: detail => loading ? {id, mode: loading} : round.snapshot(detail),

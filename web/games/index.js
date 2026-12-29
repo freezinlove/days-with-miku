@@ -13,7 +13,7 @@ export const games = [...registry.values()].map(({id, name, help}) => ({
     const round = create(id, { ...options, random, artBase });
     return {
       update: round.update, mode: round.mode, canExit: round.canExit, settleNow: round.settleNow,
-      checkpoint: round.checkpoint, restoreCheckpoint: round.restoreCheckpoint,
+      checkpoint: round.checkpoint, restoreCheckpoint: round.restoreCheckpoint, updateScores: round.updateScores,
       get done() { return round.done(); },
       get score() { return round.score(); },
       draw(ctx, width, height) {

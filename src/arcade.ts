@@ -67,8 +67,12 @@ export class Arcade {
       .all(game, who, limit).map(scoreOf);
     return scores.length || who === 'user' ? scores : [{ score: games[game].starter, at: new Date(0).toISOString() }];
   }
-  board(): ArcadeBoard {
-    return { games: ids.map(id => ({ id, you: this.scores(id, 'user', 5), her: this.scores(id, 'her', 5) })) };
+  board(roundId?: string): ArcadeBoard {
+    const games = ids.map(id => ({ id, you: this.scores(id, 'user', 5), her: this.scores(id, 'her', 5) }));
+    if (!roundId) return { games };
+    const saved = this.db.prepare("SELECT game, pending FROM scores WHERE round_id=? AND who='user'").get(roundId);
+    const settledGame = ids.find(id => id === saved?.game);
+    return settledGame ? { games, settledGame, ...(saved?.pending != null && { deliveryPending: true }) } : { games };
   }
 
   private summary(game: ArcadeGame): ArcadeStanding | undefined {

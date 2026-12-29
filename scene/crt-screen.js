@@ -20,6 +20,14 @@ export function gamePoint(x, y) {
   return { x: x / gameScale, y: (y - gameTop) / gameScale };
 }
 
+// The saved game can put a settle button or an upgrade under its menu tile.
+// Measure from the actual menu input, even when the save lookup takes time.
+function repeatedSelection(first, next) {
+  if (!next || next.timeStamp - first.timeStamp > 400) return false;
+  if (first.code || next.code) return first.code === next.code;
+  return Math.hypot(first.clientX - next.clientX, first.clientY - next.clientY) <= 4;
+}
+
 export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) {
   const canvas = document.createElement('canvas');
   canvas.width = W * scale;
@@ -105,6 +113,7 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
       cancelAnimationFrame(play.frame);
       releaseKeys();
       hover = undefined;
+      play.opener = undefined;
       play.exit = { choice: 'save', failed: false };
       draw();
     }
@@ -118,7 +127,7 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
       releaseKeys();
       resumeLoop();
     } else if (action === 'save') {
-      if (!saves?.write(play.id, play.game.checkpoint())) {
+      if (!saves?.write(play.id, play.game.checkpoint(), play.roundId)) {
         play.exit.failed = true;
         draw();
         return;
@@ -247,6 +256,11 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
     update(next) {
       const previous = state;
       state = { ...state, ...next };
+      const current = play ?? savedGame;
+      if (next.games && current) {
+        const row = next.games.find(item => item.id === current.id);
+        if (row) current.game.updateScores(row.bestScore ?? row.you[0]?.score, row.her[0]?.score);
+      }
       const songChanged = previous.index !== state.index || previous.tracks !== state.tracks;
       if (songChanged || !state.playing) bins = undefined;
       if (songChanged) elapsed = 0;
@@ -320,7 +334,7 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
       if (tab === 'radio') revealCurrent();
       if (!play) draw();
     },
-    play(def) {
+    play(def, event) {
       if (play) end(false);
       clearResult();
       tab = 'games';
@@ -331,15 +345,25 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
         state.games.findIndex(item => item.id === def.id)
       );
       const row = state.games[picked];
+      let roundId = crypto.randomUUID();
       const game = def.create(Math.random, {
-        bestScore: row?.you[0]?.score,
+        bestScore: row?.bestScore ?? row?.you[0]?.score,
         herScore: row?.her[0]?.score,
         volume, output,
-        onScore: (score, floor) => onScore?.(def.id, score, floor),
+        onScore: (score, floor) => onScore?.(def.id, score, floor, roundId),
       });
       const saved = saves?.read(def.id);
-      if (saved && !game.restoreCheckpoint(saved)) saves.invalid(def.id);
-      play = { id: def.id, game, snake: def.id === 'leek-loop', input: { down: new Set(), pressed: new Set() } };
+      let opener;
+      if (saved) {
+        if (game.restoreCheckpoint(saved)) {
+          roundId = saved.roundId;
+          if (event) {
+            const { code, clientX, clientY, timeStamp } = event;
+            opener = { code, clientX, clientY, timeStamp };
+          }
+        } else saves.invalid(def.id);
+      }
+      play = { id: def.id, roundId, game, opener, snake: def.id === 'leek-loop', input: { down: new Set(), pressed: new Set() } };
       resumeLoop();
     },
     // A focus or chat interruption parks the live instance without overwriting a manual save.
@@ -365,8 +389,13 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
       releaseKeys();
       if (!paused) resumeLoop();
     },
-    key(code, down) {
+    key(code, down, event) {
       if (!play) return;
+      if (down && play.opener) {
+        const opener = play.opener;
+        play.opener = undefined;
+        if (repeatedSelection(opener, event)) return;
+      }
       if (code === 'Escape') { if (down) quit(); return; }
       if (play.exit) {
         if (!down) return;
