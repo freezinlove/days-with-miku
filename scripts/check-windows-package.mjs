@@ -51,11 +51,16 @@ for (const file of ['shared/pi-legacy-models.json', 'node_modules/quickjs-wasi/q
 for (const file of ['music-request.js','music-kugou.js','kugou-api.js'])
   assert.ok(existsSync(join(app,'desktop',file)),file);
 // Load the actual QR and playback modules without issuing network requests.
-for (const file of ['qqmusic-api-enhanced/module/login_qr_create.js','qqmusic-api-enhanced/module/login_qr_check.js',
-  'NeteaseCloudMusicApi/module/song_url_v1.js','NeteaseCloudMusicApi/util/crypto.js']) {
+for (const file of ['qqmusic-api-enhanced/module/login_qr_create.js','qqmusic-api-enhanced/module/login_qr_check.js']) {
   const entry = pathToFileURL(join(modules,file)).href;
   execFileSync(executable, ['-e', `import(${JSON.stringify(entry)}).catch(e=>{console.error(e);process.exitCode=1})`], run);
 }
+const netease = pathToFileURL(join(app,'desktop/netease-api.js')).href;
+execFileSync(executable,['-e',`import(${JSON.stringify(netease)}).then(async ({neteaseApi})=>{
+  const api=neteaseApi();
+  try { if ((await api.warmup()).body?.code) throw Error('NetEase SDK startup failed'); }
+  finally { api.stop(); }
+})`],run);
 // Exercise both entry points using only installed files. Keep web traffic off.
 for (const name of ['pi-web-access', 'pi-web-access-legacy']) {
   const entry = pathToFileURL(join(modules, name, 'dist/index.js')).href;

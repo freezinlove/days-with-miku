@@ -1,30 +1,64 @@
-// Keep the community client's startup cost and diagnostic output (which can contain
-// cookies) out of the Electron main process. No HTTP server or general-purpose IPC.
+// Keep the pinned SDK and its diagnostic output (which can contain cookies)
+// in a dedicated worker. No HTTP server or general-purpose IPC.
 import { Worker, parentPort } from 'node:worker_threads';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { Agent } from 'node:https';
+import { createRequire } from 'node:module';
+
+export function playbackStatus(value) {
+  if (typeof value === 'string' && /^-?\d+$/.test(value)) value = Number(value);
+  return Number.isSafeInteger(value) ? value : 502;
+}
 
 if (parentPort) {
-  // Only load the SDK's request builder on the playback path. Login and
-  // playlist calls still use the complete, pinned client in this worker.
-  const { default: songUrl } = await import('NeteaseCloudMusicApi/module/song_url_v1.js');
-  const { default: crypto } = await import('NeteaseCloudMusicApi/util/crypto.js');
+  const {default:api} = await import('NeteaseCloudMusicApi');
+  // Keep the SDK's full web session, headers and network route. Its default
+  // transport creates an agent per request. Scope reuse to playback in this
+  // worker, independently of concurrent playlist or login requests.
+  const axios = createRequire(import.meta.resolve('NeteaseCloudMusicApi'))('axios').default;
+  const agent = new Agent({keepAlive:true});
+  const playback = new AsyncLocalStorage();
+  const playing = new Map();
+  axios.interceptors.request.use(config => {
+    const signal = playback.getStore();
+    if (signal) {
+      config.signal = signal;
+      config.httpsAgent = agent;
+      config.maxRedirects = 0;
+      config.validateStatus = () => true;
+    }
+    return config;
+  });
+  axios.interceptors.response.use(response => {
+    if (playback.getStore()) {
+      // Only the SDK's JSON 301/302 means an expired account. An HTTP
+      // redirect must neither carry our cookies elsewhere nor sign us out.
+      const code = response.status === 200 ? playbackStatus(response.data?.code) :
+        [401,403,429,504].includes(response.status) ? response.status : 502;
+      if (code !== 200) response.data = {code};
+    }
+    return response;
+  });
   parentPort.on('message', async ({ id, method, args }) => {
+    if (method === 'cancel') return playing.get(id)?.abort();
+    if (method === 'warmup') return parentPort.postMessage({id});
     try {
-      if (method === 'warmup') return parentPort.postMessage({id});
       if (method === 'song_url_v1') {
-        const csrf = /(?:^|;\s*)__csrf=([^;]*)/.exec(args.cookie)?.[1] || '';
-        const form = songUrl(args, (_, data) => crypto.weapi({...data, e_r:false, csrf_token:csrf}));
-        return parentPort.postMessage({id, form:new URLSearchParams(form).toString()});
+        const controller = new AbortController();
+        playing.set(id,controller);
+        const {body} = await playback.run(controller.signal,()=>api.song_url_v1(args));
+        parentPort.postMessage({id,body});
+      } else {
+        const {body,cookie} = await api[method](args);
+        parentPort.postMessage({id,body,cookie:method === 'login_qr_check' ? cookie : undefined});
       }
-      const { default: api } = await import('NeteaseCloudMusicApi');
-      const { body, cookie } = await api[method](args);
-      parentPort.postMessage({ id, body, cookie: method === 'login_qr_check' ? cookie : undefined });
     } catch (error) {
       parentPort.postMessage({ id, body: { code: Number(error?.body?.code) || 502 } });
-    }
+    } finally { playing.delete(id); }
   });
 }
 
-export function neteaseApi(request) {
+export function neteaseApi() {
   const pending = new Map();
   let worker, next = 0;
   function stop() {
@@ -34,7 +68,8 @@ export function neteaseApi(request) {
     for (const done of pending.values()) done({ body: { code: 502 } });
     pending.clear();
   }
-  function dispatch(method, args) {
+  function call(method, args, signal) {
+    signal?.throwIfAborted();
     if (!worker) {
       const thread = worker = new Worker(new URL(import.meta.url), { stdout: true, stderr: true });
       thread.stdout.resume();
@@ -44,42 +79,26 @@ export function neteaseApi(request) {
       thread.on('exit', () => { if (worker === thread) stop(); });
     }
     const id = ++next;
-    return new Promise(resolve => {
+    return new Promise((resolve,reject) => {
+      function finish(result) {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort',abort);
+        pending.delete(id);
+        if (signal?.aborted) reject(signal.reason);
+        else resolve(result);
+      }
+      function abort() {
+        worker?.postMessage({id,method:'cancel'});
+        finish({body:{code:504}});
+      }
       const timer = setTimeout(() => {
-        pending.get(id)?.({ body:{ code:504 } });
+        abort();
         if (!pending.size) stop();
       }, 25000);
-      pending.set(id, result => { clearTimeout(timer); pending.delete(id); resolve(result); });
+      pending.set(id, finish);
+      signal?.addEventListener('abort',abort,{once:true});
       worker.postMessage({ id, method, args });
     });
   }
-  // The SDK normally creates a fresh HTTPS agent per call. Keep the form
-  // generation isolated, but reuse Chromium connections and proxy selection.
-  async function call(method, args = {}, signal) {
-    signal?.throwIfAborted();
-    const reply = await dispatch(method,args);
-    if (!reply.form) return reply;
-    signal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(15000);
-    try {
-      const response = await request('https://music.163.com/weapi/song/enhance/player/url/v1', {
-        method:'POST', credentials:'omit', redirect:'error', cache:'no-store',
-        headers:{Cookie:args.cookie, Referer:'https://music.163.com/',
-          'Content-Type':'application/x-www-form-urlencoded'},
-        body:reply.form, signal:signal ? AbortSignal.any([timeout,signal]) : timeout,
-      });
-      if (response.ok) {
-        const body = await response.json();
-        // The SDK normalizes the top-level status before its callers inspect it.
-        if (typeof body?.code === 'string' && /^-?\d+$/.test(body.code)) body.code = Number(body.code);
-        return Number.isSafeInteger(body?.code) ? {body} : {body:{code:502}};
-      }
-      await response.body?.cancel();
-      return {body:{code:response.status}};
-    } catch {
-      signal?.throwIfAborted();
-      return {body:{code:timeout.aborted ? 504 : 502}};
-    }
-  }
-  return { call, stop, warmup:() => dispatch('warmup') };
+  return { call, stop, warmup:()=>call('warmup') };
 }

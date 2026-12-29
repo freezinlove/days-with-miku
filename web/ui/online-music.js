@@ -18,9 +18,10 @@ function linkSource(value) {
 export function onlineMusicSettings(page, api, music, signal, onStep) {
   const get = selector => page.querySelector(selector);
   const note = get('[data-note]'), home = [...page.children], accounts = new Map();
-  let view, scroll = 0, opener, noticeTimer;
+  let view, scroll = 0, opener, noticeTimer, kugouCatalog;
   function setAccount(source,info) {
     if (signal.aborted || !Object.hasOwn(services,source)) return;
+    if (source === 'kugou') kugouCatalog = undefined;
     accounts.set(source,info);
     const row = get('[data-source="'+source+'"]');
     const name = row.querySelector('[data-account]');
@@ -183,7 +184,16 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
   }
 
   // The list may resolve while the confirmation is shown or after the user left.
-  const loadLibrary = source => api.library(source).then(items => ({items}), error => ({error}));
+  function loadLibrary(source, refresh = false) {
+    if (source === 'kugou' && !refresh && kugouCatalog && Date.now()-kugouCatalog.at < 60000)
+      return kugouCatalog.result;
+    const result = api.library(source).then(items => ({items}), error => {
+      if (kugouCatalog?.result === result) kugouCatalog = undefined;
+      return {error};
+    });
+    if (source === 'kugou') kugouCatalog = {at:Date.now(),result};
+    return result;
+  }
   async function choose(source, library, link = '') {
     const share = !source || !!link;
     const box = openStep('music-picker', share ? '粘贴歌单链接' : '选择'+services[source]+'歌单', `
@@ -267,8 +277,8 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
     };
     if (share) return;
     list.onchange = sync;
-    refresh.onclick = () => reload();
-    async function reload(pending) {
+    refresh.onclick = () => reload(undefined,true);
+    async function reload(pending,force=false) {
       if (loading || refresh.disabled) return;
       loading = true;
       refresh.ariaBusy = refresh.ariaDisabled = list.ariaBusy = 'true';
@@ -277,7 +287,7 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
         list.innerHTML = '<div class="album-placeholder" aria-hidden="true"><i></i><i></i><i></i><i></i></div>';
       }
       feedback(message, '正在读取歌单…');
-      const {items,error} = await (pending ?? loadLibrary(source));
+      const {items,error} = await (pending ?? loadLibrary(source,force));
       if (!box.isConnected) return;
       loading = false;
       refresh.ariaBusy = refresh.ariaDisabled = list.ariaBusy = 'false';

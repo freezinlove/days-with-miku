@@ -139,8 +139,21 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     }
     changed();
   });
-  handle('music:account', (_,source) => platform(source).accountInfo());
-  handle('music:login', (_,source,method) => platform(source).startLogin(method));
+  // KuGou's QR and catalog use different origins. Let Chromium establish
+  // the catalog connection while the user scans or opens playlist settings.
+  function warmCatalog(source) {
+    if (source === 'kugou')
+      session.fromPartition('miku-kugou-api',{cache:false}).preconnect({url:'https://gateway.kugou.com'});
+  }
+  handle('music:account', (_,source) => {
+    const info=platform(source).accountInfo();
+    if (info.signedIn) warmCatalog(source);
+    return info;
+  });
+  handle('music:login', (_,source,method) => {
+    warmCatalog(source);
+    return platform(source).startLogin(method);
+  });
   handle('music:poll', (_,serial,source) => platform(source).poll(serial));
   handle('music:cancel', (_,serial,source) => platform(source).cancel(serial));
   handle('music:logout', (_,source) => platform(source).logout());
@@ -191,7 +204,8 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       return { src:'/'+source+'/audio/' + ticket.token };
     } catch (error) {
       if (streams[slot] !== ticket || folder !== current()) return {error:'changed'};
-      const reason = error.code === 'limited' ? 'limited' : cloud.status().signedIn ? 'network' : 'expired';
+      const reason = ['limited','denied','timeout'].includes(error.code) ? error.code :
+        cloud.status().signedIn ? 'network' : 'expired';
       report(source,'prepare',reason,error.status);
       return {error:reason};
     }

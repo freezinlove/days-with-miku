@@ -60,7 +60,7 @@ export async function readAlbum(id, call) {
 }
 
 export async function neteaseLibrary(options) {
-  const api = options.api ?? neteaseApi(options.request);
+  const api = options.api ?? neteaseApi();
   async function begin() {
     const { body } = await api.call('login_qr_key');
     const key = body?.data?.unikey;
@@ -95,6 +95,8 @@ export async function neteaseLibrary(options) {
       check();
       if ([301, 302, 401].includes(body.code)) throw Object.assign(Error(expired), {code:'expired'});
       if ([-460, -462, 429].includes(body.code)) throw Object.assign(Error(restricted), { code:'limited' });
+      if (method === 'song_url_v1' && [403,504].includes(body.code))
+        throw Object.assign(Error(networkError), {code:body.code===403 ? 'denied':'timeout',status:body.code});
       if ([502,503,504].includes(body.code)) throw Object.assign(Error(networkError), { code:'transient' });
       if (body.code !== 200) throw Error(body.code === 403 || body.code === 404 ? playlistError : networkError);
       return body;

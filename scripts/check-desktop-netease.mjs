@@ -20,7 +20,7 @@ export function installFixture() {
 let polls = 0, libraryStarted = false;
 const verify = Promise.withResolvers();
 const firstLibrary = Promise.withResolvers();
-let blockImport, waitForNext, expireAt, brokenSong, offlineSong;
+let blockImport, waitForNext, expireAt, brokenSong, offlineSong, deniedSong;
 let preparingNext = false;
 const trackRequests = [];
 export function neteaseApi() {
@@ -115,6 +115,7 @@ export async function checkNetease(win, capture) {
     const path = new URL(req.url).pathname;
     requests.push(path);
     if (path === offlineSong) return new Response(null,{status:503});
+    if (path === deniedSong) return new Response(null,{status:403});
     if (path === brokenSong) return new Response('invalid',{headers:{'content-type':'audio/wav'}});
     if (path === '/cover') return new Response(null,{status:404});
     if (holdAudio?.path === path) await holdAudio.promise;
@@ -389,6 +390,7 @@ export async function checkNetease(win, capture) {
   await click('#ws [data-nav=back]');
   await until("!document.querySelector('.music-picker')");
   await click('#ws [data-nav=close]');
+  await until("document.querySelector('#ws').hidden");
   await read('mikuCheck.openCrt()');
   await until("mikuCheck.shot()==='crt' && mikuCheck.scene().camera.arrived");
   async function crtPoint(field, value) {
@@ -485,6 +487,12 @@ export async function checkNetease(win, capture) {
   await until('!!mikuCheck.music().playbackError');
   assert.deepEqual(trackRequests.slice(start),['7','7'],'网络故障只重试当前歌曲一次');
   offlineSong=undefined;
+  deniedSong='/7';
+  const deniedStart=trackRequests.length;
+  await click('[data-m=pp]');
+  await until("mikuCheck.music().playbackError==='网易云音乐拒绝了播放请求，点击重试'");
+  assert.deepEqual(trackRequests.slice(deniedStart),['7'],'音频拒绝不会变成网络超时或自动重新授权');
+  deniedSong=undefined;
   await click('[data-m=pp]');
   await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
 
@@ -607,6 +615,7 @@ export async function checkNetease(win, capture) {
   await click('[data-refresh-all]');
   await until("mikuCheck.music().tracks.length===3 && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
   await click('#ws [data-nav=close]');
+  await until("document.querySelector('#ws').hidden");
   await read('mikuCheck.openCrt()');
   await until("mikuCheck.shot()==='crt' && mikuCheck.scene().camera.arrived");
   await wait(300);
@@ -628,7 +637,10 @@ export async function checkNetease(win, capture) {
   const kgSongs = Array.from({length:100},(_,i)=>i+1);
   let kgPolls = 0, kgInvalid = true, kgHold, kgOverlap = false;
   const kgMedia = [], kgOffsets = [], kgRequests = [];
-  session.fromPartition('miku-kugou-api').protocol.handle('https', async req=>{
+  const kgProfile=session.fromPartition('miku-kugou-api');
+  let kgCatalogs=0, warmed=false;
+  kgProfile.preconnect=({url})=>{warmed=url==='https://gateway.kugou.com'};
+  kgProfile.protocol.handle('https', async req=>{
     const {pathname,searchParams:q} = new URL(req.url);
     const ok = data=>Response.json({status:1,error_code:0,data});
     if (pathname==='/v2/qrcode') return ok({qrcode:'testkey123456789',
@@ -637,6 +649,7 @@ export async function checkNetease(win, capture) {
       {status:4,userid:7,nickname:'测试酷狗',token:'fixture-only'});
     assert.equal(q.get('token'),'fixture-only');
     if (pathname==='/v7/get_all_list') {
+      kgCatalogs++;
       const liked={name:'默认收藏',global_collection_id:collection,is_def:2,count:kgSongs.length,list_create_userid:7};
       if (kgOverlap) return ok({list_count:2,info:[liked,liked]});
       return ok({list_count:2,info:[liked,
@@ -658,10 +671,14 @@ export async function checkNetease(win, capture) {
       await kgHold.promise;
       return Response.json({status:0,error_code:20018});
     }
-    return Response.json({status:1,hash,is_free_part:Number(hash)===1?1:0,url:['https://fs.test.kugou.com/'+Number(hash)]});
+    return Response.json({status:1,hash,is_free_part:Number(hash)===1?1:0,url:['http://fsandroid.tx.kugou.com/'+Number(hash)],
+      backupUrl:['http://fsmobile.kugou.com/'+Number(hash)]});
   });
   session.fromPartition('miku-kugou-media').protocol.handle('https', req=>{
     assert.equal(req.headers.get('cookie'),null);
+    assert.equal(new URL(req.url).protocol,'https:');
+    if (new URL(req.url).hostname==='fsandroid.tx.kugou.com') return new Response(null,{status:503});
+    assert.equal(new URL(req.url).hostname,'fsmobile.kugou.com');
     kgMedia.push(new URL(req.url).pathname);
     return new Response(audio,{headers:{'Content-Type':'audio/wav'}});
   });
@@ -674,6 +691,11 @@ export async function checkNetease(win, capture) {
   await capture('kugou-login');
   await until("document.querySelectorAll('.cloud-albums input').length===2");
   await checkPanel();
+  assert.ok(warmed);
+  await click('.music-picker [data-cancel]');
+  await click('[data-add-menu]'); await click('[data-library=kugou]');
+  await until("document.querySelectorAll('.cloud-albums input').length===2");
+  assert.equal(kgCatalogs,1,'重新打开酷狗选择页时复用最近列表');
   await click('.cloud-albums input');
   kgOverlap=true;
   await click('[data-refresh-library]');
@@ -683,6 +705,7 @@ export async function checkNetease(win, capture) {
   kgOverlap=false;
   await click('[data-refresh-library]');
   await until("!document.querySelector('[data-add]').disabled && !document.querySelector('[data-cloud-note].bad')");
+  assert.equal(kgCatalogs,3,'手动刷新每次都应发起请求');
   await capture('kugou-library');
   await click('.music-picker [data-add]');
   await until("mikuCheck.music().playlists.length===4 && !document.querySelector('.music-step')");

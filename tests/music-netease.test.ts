@@ -7,21 +7,15 @@ import { neteaseLibrary, playlistId, readAlbum } from '../desktop/music-netease.
 import { openMusicCache } from '../desktop/music-cache.js';
 import { musicBuffer } from '../web/ui/music-buffer.js';
 import { streamMedia } from '../desktop/music-stream.js';
-import { neteaseApi } from '../desktop/netease-api.js';
+import { playbackStatus } from '../desktop/netease-api.js';
 
-test('NetEase playback keeps integer SDK status codes, including failures and throttling',async t=>{
-  let code:unknown;
-  const api=neteaseApi(async()=>Response.json({code}));
-  t.after(api.stop);
-  const call=async()=> (await api.call('song_url_v1',{id:'42',level:'standard',crypto:'weapi',cookie:'MUSIC_U=fixture-only'})).body.code;
+test('NetEase playback keeps integer SDK status codes, including failures and throttling',()=>{
   for (const n of [200,301,429,-460,-462]) {
-    code=String(n);
-    assert.equal(await call(),n);
-    code=n;
-    assert.equal(await call(),n);
+    assert.equal(playbackStatus(String(n)),n);
+    assert.equal(playbackStatus(n),n);
   }
-  for (code of [null,undefined,true,'','200foo','2e2','200.1',200.1,'9007199254740992']) {
-    assert.equal(await call(),502);
+  for (const code of [null,undefined,true,'','200foo','2e2','200.1',200.1,'9007199254740992']) {
+    assert.equal(playbackStatus(code),502);
   }
 });
 
@@ -374,6 +368,8 @@ test('media bridge validates CDN redirects and MIME, only forwarding byte ranges
   assert.equal(media.headers.get('content-range'),'bytes 0-2/3');
   assert.equal(media.headers.get('set-cookie'),null);
   assert.equal(await media.text(),'abc');
+  for (const status of [401,403])
+    assert.equal((await streamMedia(valid,request,'audio',async()=>new Response(null,{status}))).status,403);
   const bad = async () => { calls++; return Response.redirect('https://localhost/private'); };
   assert.equal((await streamMedia(valid,request,'audio',bad)).status,502);
   assert.equal((await streamMedia('https://music.126.net.host/path',request,'audio',bad)).status,502);

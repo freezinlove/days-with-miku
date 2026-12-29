@@ -14,7 +14,8 @@ function trusted(url, source, kind) {
 }
 
 export function kugouAudioHost(host) {
-  return /^(?:[a-z0-9-]*fs\d*)(?:\.[a-z0-9-]+)?\.kugou\.com$/.test(host);
+  return host === 'fsandroid.tx.kugou.com' || host === 'fsmobile.kugou.com' ||
+    /^[a-z0-9-]*fs\d*(?:\.[a-z0-9-]+)?\.kugou\.com$/.test(host);
 }
 
 // QQ sometimes labels an MP3 as form data. Only repair this exact case,
@@ -118,7 +119,7 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
       : /^audio\//.test(mime) || mime === 'application/octet-stream';
     if ((!valid && !form) || ![200,206].includes(response.status)) {
       await response.body?.cancel();
-      if (inspectAudio && [401,403].includes(response.status)) return new Response(null,{status:403});
+      if (kind === 'audio' && [401,403].includes(response.status)) return new Response(null,{status:403});
       if (inspectAudio && [200,206].includes(response.status)) return new Response(null,{status:415});
       if ([404,410,429].includes(response.status))
         return new Response(null, { status:response.status === 429 ? 429 : 404 });

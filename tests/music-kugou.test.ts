@@ -270,7 +270,7 @@ test('KuGou shares only accept confirmed collection IDs and never follow unrelat
 });
 
 test('KuGou distinguishes account, network and playback errors, restricts media hosts and retries authorized backup only',async()=>{
-  const primary='https://fs.test.kugou.com/ok',backup='https://webfs.tx.kugou.com/next';
+  const primary='https://fsandroid.tx.kugou.com/ok',backup='https://fsmobile.kugou.com/next';
   const play=(body:unknown)=>kugouApi(async(raw:string)=>{
     assert.equal(new URL(raw).searchParams.get('IsFreePart'),'0');
     return Response.json(body);
@@ -284,6 +284,9 @@ test('KuGou distinguishes account, network and playback errors, restricts media 
   const malformed=kugouApi(async()=>new Response('<html>unexpected</html>'));
   assert.deepEqual(await malformed.play(user,hash,{}),{error:'invalid'});
   assert.deepEqual(await play({status:1,url:[primary],backupUrl:[backup]}),{url:primary,backup});
+  assert.deepEqual(await play({status:1,url:[primary.replace('https:','http:')],backupUrl:[backup.replace('https:','http:')]}),{url:primary,backup});
+  for (const host of ['fsandroid.tx.kugou.com.evil.org','fsmobile.kugou.com.evil.org','other.kugou.com'])
+    assert.deepEqual(await play({status:1,url:['https://'+host+'/x']}),{error:'invalid'});
   const ticket={url:primary,backup,controller:new AbortController(),source:'kugou'};
   const req=new Request('https://app.local/',{headers:{Cookie:'private',Range:'bytes=5-'}});
   const res=await onlineStream(ticket,req,async (url:string,options:RequestInit)=>{

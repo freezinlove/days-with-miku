@@ -5,27 +5,47 @@ import { createServer } from 'node:http';
 import { session } from 'electron';
 import { musicRequest, loginTransport } from '../desktop/music-request.js';
 import { onlineStream, streamMedia } from '../desktop/music-stream.js';
-import { neteaseApi } from '../desktop/netease-api.js';
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
+
+// Run the shipping SDK in its worker. Stop at the Axios adapter boundary:
+// no credentials or audio requests leave the process.
+async function checkNeteaseTransport() {
+  const worker = new Worker(`
+    const {workerData} = require('node:worker_threads');
+    const {createRequire} = require('node:module');
+    const axios = createRequire(require.resolve('NeteaseCloudMusicApi'))('axios').default;
+    let first, calls=0;
+    axios.defaults.adapter = async config => {
+      first ??= config.httpsAgent;
+      const valid = first === config.httpsAgent && first.keepAlive && config.signal &&
+        config.url === 'https://music.163.com/weapi/song/enhance/player/url/v1' &&
+        config.headers.Cookie.includes('MUSIC_U=fixture-only') && config.headers.Cookie.includes('os=') &&
+        config.data.includes('params=') && config.data.includes('encSecKey=') && !config.data.includes('fixture-only');
+      const status=[200,200,200,403,302][calls++];
+      return {status,headers:{},config,data:{code:valid ? '200':'502'}};
+    };
+    import(workerData);
+  `, {eval:true,workerData:new URL('../desktop/netease-api.js',import.meta.url).href,stdout:true,stderr:true});
+  try {
+    for (const [i,expected] of [200,200,200,403,502].entries()) {
+      const id=i+1;
+      worker.postMessage({id,method:'song_url_v1',args:{id:String(id),level:'standard',crypto:'weapi',cookie:'MUSIC_U=fixture-only'}});
+      const [reply]=await once(worker,'message',{signal:AbortSignal.timeout(15000)});
+      assert.equal(reply.body.code,expected);
+    }
+    console.log('网易云通过 · 真实 SDK 会话字段和 3 次授权共用 HTTPS 连接池');
+  } finally { await worker.terminate(); }
+}
 
 export async function checkMusicRequest() {
   const profile = session.fromPartition('music-network-check',{cache:false});
   const qr = loginTransport(session.fromPartition('music-login-check',{cache:false}));
-  const received = [], connections = new Set();
+  await checkNeteaseTransport();
+  const received = [];
   const server = createServer((req,res) => {
     received.push({path:req.url,headers:req.headers});
-    if (req.url === '/authorize') {
-      connections.add(req.socket);
-      let body='';
-      req.on('data',chunk=>body+=chunk);
-      req.on('end',()=>{
-        const params = new URLSearchParams(body);
-        const ok = req.method === 'POST' && req.headers.cookie === 'MUSIC_U=fixture-only' &&
-          params.has('params') && params.has('encSecKey') && !body.includes('fixture-only');
-        res.writeHead(ok ? 200 : 400,{'Content-Type':'application/json'});
-        res.end(JSON.stringify({code:200}));
-      });
-      return;
-    } else if (req.url === '/login') {
+    if (req.url === '/login') {
       res.writeHead(302,{'Set-Cookie':['first=1','second=2'],Location:'/approved'});
     } else if (req.url === '/media') {
       res.writeHead(206,{'Content-Type':'audio/wav','Content-Range':'bytes 5-8/9'});
@@ -56,23 +76,6 @@ export async function checkMusicRequest() {
   try {
     const {port} = server.address();
     const base = 'http://127.0.0.1:'+port;
-    const netease=neteaseApi((url,init)=>{
-      assert.equal(url,'https://music.163.com/weapi/song/enhance/player/url/v1');
-      assert.equal(init.redirect,'error');
-      assert.equal(init.credentials,'omit');
-      assert.equal(init.headers.Referer,'https://music.163.com/');
-      return musicRequest(profile,base+'/authorize',{...init,headers:{...init.headers,Referer:base+'/'}});
-    });
-    try {
-      await netease.warmup();
-      for (const id of ['1','2','3']) {
-        const result=await netease.call('song_url_v1',{id,level:'standard',crypto:'weapi',cookie:'MUSIC_U=fixture-only'});
-        assert.equal(result.body.code,200);
-      }
-      assert.equal(connections.size,1,'连续取得网易云播放授权应复用连接');
-      console.log('网易云播放请求通过 · 真实 SDK、模拟响应、3 次授权复用 1 条连接');
-    } finally { netease.stop(); }
-    received.length=0;
     const options = {redirect:'manual',signal:AbortSignal.timeout(12000)};
     const redirect = await qr(base+'/login',{...options,method:'POST',body:'fixture',headers:{Cookie:'fixture=ok'}});
     assert.equal(redirect.status,302);
