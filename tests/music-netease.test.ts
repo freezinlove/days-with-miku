@@ -375,4 +375,9 @@ test('media bridge validates CDN redirects and MIME, only forwarding byte ranges
   assert.equal((await streamMedia('https://music.126.net.host/path',request,'audio',bad)).status,502);
   assert.equal(calls,1);
   assert.equal((await streamMedia(valid,request,'cover',async () => new Response('<html>'))).status,502);
+  const jpg = async () => new Response(null,{headers:{'content-type':'image/jpg'}});
+  const cover = await streamMedia(valid,new Request(request.url,{method:'HEAD'}),'cover',jpg);
+  assert.equal(cover.status,200);
+  assert.equal(cover.headers.get('content-type'),'image/jpeg');
+  assert.equal((await streamMedia(valid,request,'audio',jpg)).status,502);
 });

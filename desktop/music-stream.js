@@ -127,6 +127,8 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
       continue;
     }
     let mime = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    // Some NetEase artwork responses use the non-standard JPEG alias.
+    if (kind === 'cover' && source === 'netease' && mime === 'image/jpg') mime = 'image/jpeg';
     const form = qq && mime === 'application/x-www-form-urlencoded' && /\/M500[\w-]+\.mp3$/i.test(url.pathname)
       ? formAudio(response,request,url.href,ticket) : undefined;
     const valid = kind === 'cover' ? /^image\/(jpeg|png|webp|avif)$/.test(mime)

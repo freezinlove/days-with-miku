@@ -191,9 +191,11 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     }
     return false;
   }
-  function prepareNext() {
+  const trackReason=reason=>reason==='trial' ? '试听' : reason==='paid' ? '需付费' : reason==='unavailable' ? '不可用' : '';
+  let preloadSkips=0;
+  async function prepareNext() {
     const queue=buffer.queued;
-    if (!online || pending || loadingFolder || queue.length>=2 || tracks.length<2 || !sameTrack() ||
+    if (!online || pending || loadingFolder || queue.length>=2 || preloadSkips>=2 || tracks.length<2 || !sameTrack() ||
         !isPlaying() || buffer.player.currentTime<1.5 || mode==='repeat' || expired || playbackError ||
         !healthy(buffer.player) || queue.some(p=>p.loading || !healthy(p.player))) return;
     const available=i=>i!==index && !tracks[i].blocked && !tracks[i].reason && !queue.some(p=>p.file===tracks[i].file);
@@ -207,7 +209,19 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
         if (available(i)) {next=i; break;}
       }
     }
-    if (next!=null) void buffer.preload(folder,tracks[next].file);
+    if (next==null) return;
+    const track=tracks[next];
+    const result=await buffer.preload(folder,track.file);
+    const reason=trackReason(result?.error);
+    // Only a definite track refusal frees a slot. Stop after two skips per
+    // playing track instead of probing a whole restricted playlist.
+    if (!reason || tracks[next]!==track) return;
+    const plan=queue.find(p=>p.file===track.file);
+    if (!plan) return; // Cancelled or taken over by foreground playback.
+    buffer.forget(p=>p===plan);
+    track.reason=reason;
+    preloadSkips++;
+    update();
   }
   function fail(message) {
     ++selection;
@@ -225,8 +239,9 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       buffer.cancel();
       return update();
     }
-    if (['trial','paid','unavailable'].includes(reason)) {
-      tracks[index].reason=reason==='trial' ? '试听' : reason==='paid' ? '需付费' : '不可用';
+    const label=trackReason(reason);
+    if (label) {
+      tracks[index].reason=label;
       if (tracks.length===1) return fail(reason==='trial' ? '这首歌仅可试听' :
         reason==='paid' ? '这首歌需要付费权限' : '这首歌暂不可用，点击重试');
       return skipFailed();
@@ -274,6 +289,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     }
     remember(true);
     const old=buffer.commit();
+    preloadSkips=0;
     buffer.active.track=tracks[index];
     setPending(false);
     playbackError=false;
@@ -351,11 +367,12 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       buffer.player.currentTime = 0;
       return buffer.player.play().catch(() => {});
     }
+    const planned = buffer.nextFile && tracks.findIndex(t => t.file === buffer.nextFile);
+    if (mode==='order' && !back && !pending && sameTrack() && planned>=0) return play(planned);
     if (mode !== 'shuffle' || tracks.length < 2) return play(index + (back ? -1 : 1));
     if (back && history.length) return play(history.pop());
     history.push(index);
     if (history.length > tracks.length) history.shift();
-    const planned = buffer.nextFile && tracks.findIndex(t => t.file === buffer.nextFile);
     return play(planned >= 0 ? planned : index + randomStep());
   }
   function retryPlayback() {

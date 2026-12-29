@@ -701,6 +701,7 @@ export async function checkNetease(win, capture) {
       await kgHold.promise;
       return Response.json({status:0,error_code:20018});
     }
+    if ([4,7,8].includes(Number(hash))) return Response.json({status:2,hash});
     if (slowMusic && Number(hash)===2) await wait(13700);
     return Response.json({status:1,hash,is_free_part:Number(hash)===1?1:0,url:['http://fsandroid.tx.kugou.com/'+Number(hash)],
       backupUrl:['http://fsmobile.kugou.com/'+Number(hash)]});
@@ -800,20 +801,25 @@ export async function checkNetease(win, capture) {
   await click('[data-refresh-all]');
   await until("mikuCheck.music().tracks.length===101 && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
   await until("testAudio.currentTime>1.6");
-  for (let i=0;i<80 && !kgMedia.includes('/5');i++) await wait(50);
-  assert.ok(kgMedia.includes('/4') && kgMedia.includes('/5') && !kgMedia.includes('/6'),'最多串行预载两首可用歌曲');
+  for (let i=0;i<80 && !kgMedia.includes('/6');i++) await wait(50);
+  assert.ok(kgMedia.includes('/5') && kgMedia.includes('/6') && !kgMedia.includes('/7'),'最多串行预载两首可用歌曲');
   assert.ok(await read("mikuCheck.music().tracks[2].blocked"));
+  assert.equal(await read("mikuCheck.music().tracks[3].reason"),'不可用');
   await click('[data-m=next]');
-  await until('mikuCheck.music().index===3 && mikuCheck.music().playing && !mikuCheck.music().pending');
+  await until('mikuCheck.music().index===4 && mikuCheck.music().playing && !mikuCheck.music().pending');
   assert.ok(!kgRequests.includes(3) && !kgMedia.includes('/3'),'不可用占位保留原位，不发起播放请求');
-  await until('testAudio.currentTime>.6');
+  assert.equal(kgRequests.filter(n=>n===4).length,1,'已明确不可用的预载项不应在下一首时重复请求');
+  assert.equal(kgRequests.filter(n=>n===5).length,1,'下一首应复用已预载的歌曲');
+  await until("mikuCheck.music().tracks[7].reason==='不可用'");
+  await wait(600);
+  assert.ok(!kgRequests.includes(9),'连续两首不可用后应停止后台探测');
   const retained=await read('testAudio.src'), savedTime=await read('testAudio.currentTime');
   await select('qq:10');
   await select('kugou:'+collection);
   assert.equal(await read('testAudio.src'),retained,'短时间切回不应重复授权');
   const returnedTime=await read('testAudio.currentTime');
   assert.ok(returnedTime>=savedTime-.1,'切回进度 '+returnedTime+' / '+savedTime);
-  assert.equal(await read('mikuCheck.music().index'),3);
+  assert.equal(await read('mikuCheck.music().index'),4);
   await select('qq:10');
   await click('[data-logout=kugou]');await click('[data-confirm-logout]');
   await until("mikuCheck.music().playlists.length===3 && mikuCheck.music().playing");
