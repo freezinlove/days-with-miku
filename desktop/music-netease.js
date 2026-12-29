@@ -1,5 +1,5 @@
 import { validId } from './music-cache.js';
-import { cloudLibrary } from './music-cloud.js';
+import { cloudLibrary, readMusicPage } from './music-cloud.js';
 import { neteaseApi } from './netease-api.js';
 
 const networkError = '暂时连不上网易云音乐，请稍后重试。';
@@ -97,7 +97,7 @@ export async function neteaseLibrary(options) {
       if ([-460, -462, 429].includes(body.code)) throw Object.assign(Error(restricted), { code:'limited' });
       if (method === 'song_url_v1' && [403,504].includes(body.code))
         throw Object.assign(Error(networkError), {code:body.code===403 ? 'denied':'timeout',status:body.code});
-      if ([502,503,504].includes(body.code)) throw Object.assign(Error(networkError), { code:'transient' });
+      if ([502,503,504].includes(body.code)) throw Object.assign(Error(networkError), { code:'transient',kind:body.kind });
       if (body.code !== 200) throw Error(body.code === 403 || body.code === 404 ? playlistError : networkError);
       return body;
     };
@@ -131,7 +131,11 @@ export async function neteaseLibrary(options) {
   const libraryStore = await cloudLibrary(options, {
     source:'netease', title:'网易云音乐', begin, library, audio, stop:api.stop,
     playlistId:(text,signal)=>playlistId(text,options.request,signal),
-    album:(owner,id,check)=>readAlbum(id,session(owner,check)),
+    warmup:api.preconnect,
+    album:(owner,id,check,signal)=>{
+      const call=session(owner,check,signal);
+      return readAlbum(id,(method,args)=>readMusicPage(()=>call(method,args),check,signal));
+    },
   });
   if (libraryStore.status().signedIn) void api.warmup?.();
   return libraryStore;

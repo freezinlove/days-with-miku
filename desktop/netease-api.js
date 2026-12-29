@@ -2,7 +2,8 @@
 // in a dedicated worker. No HTTP server or general-purpose IPC.
 import { Worker, parentPort } from 'node:worker_threads';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Agent } from 'node:https';
+import { Agent, request } from 'node:https';
+import { networkKind } from './music-stream.js';
 import { createRequire } from 'node:module';
 
 export function playbackStatus(value) {
@@ -38,9 +39,22 @@ if (parentPort) {
       if (code !== 200) response.data = {code};
     }
     return response;
+  },error=>{
+    const signal=playback.getStore();
+    if (signal) signal.kind=networkKind(error);
+    throw error;
   });
   parentPort.on('message', async ({ id, method, args }) => {
     if (method === 'cancel') return playing.get(id)?.abort();
+    if (method === 'preconnect') {
+      // A header-only request warms the SDK's own pool without cookies.
+      if (!Object.values(agent.freeSockets).some(list=>list?.length)) {
+        const probe=request('https://music.163.com/robots.txt',{method:'HEAD',agent,signal:AbortSignal.timeout(8000)},r=>r.resume());
+        probe.on('error',()=>{});
+        probe.end();
+      }
+      return parentPort.postMessage({id});
+    }
     if (method === 'warmup') return parentPort.postMessage({id});
     try {
       if (method === 'song_url_v1') {
@@ -53,7 +67,7 @@ if (parentPort) {
         parentPort.postMessage({id,body,cookie:method === 'login_qr_check' ? cookie : undefined});
       }
     } catch (error) {
-      parentPort.postMessage({ id, body: { code: Number(error?.body?.code) || 502 } });
+      parentPort.postMessage({ id, body: { code: Number(error?.body?.code) || 502, kind:playing.get(id)?.signal.kind } });
     } finally { playing.delete(id); }
   });
 }
@@ -100,5 +114,5 @@ export function neteaseApi() {
       worker.postMessage({ id, method, args });
     });
   }
-  return { call, stop, warmup:()=>call('warmup') };
+  return { call, stop, warmup:()=>call('warmup'), preconnect:()=>call('preconnect') };
 }

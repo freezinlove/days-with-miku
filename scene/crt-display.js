@@ -142,7 +142,8 @@ export function createCrtDisplay(c) {
         text(step < 0 ? '上个歌单' : '下个歌单', x + (step < 0 ? 54 : 40), 23, 14, ink, 'center');
         zone(x - 4, 5, 102, 35, { playlist:step });
       }
-      text(state.playlists[selected]?.name || '歌单', 18, 55, 13, mint, 'left', 268);
+      const target=state.playlists.find(p=>p.folder===state.loadingFolder);
+      text(target ? '加载中 · '+target.name : state.playlists[selected]?.name || '歌单', 18, 55, 13, mint, 'left', 268);
       eng((selected + 1) + ' / ' + state.playlists.length, 364, 55, 7.5, dim, 'right');
     } else {
       icon('music', 19, 16, mint, 1.7);
@@ -164,7 +165,8 @@ export function createCrtDisplay(c) {
       zone(x - 1, 8, 65, 35, { tab });
     }
   }
-  function playlist({ tracks, index, playing, pending = false, unavailable, playlists = [], online = false, artwork = null }, scroll, hover, bins) {
+  function playlist({ tracks, index, playing, pending = false, unavailable, playlists = [], online = false, artwork = null,
+    activeFolder,activeFile,activeTitle,folder,playbackError }, scroll, hover, bins) {
     const current = tracks[index];
     if (!current) {
       text(emptyMessage(online, unavailable), 192, 136, 16, white, 'center');
@@ -173,24 +175,26 @@ export function createCrtDisplay(c) {
     }
     jacket(18, 76, 125, index, artwork);
     name(current.title, 80, 222, 124, 15, 12, 'center');
-    artist(current.artist, 80, 244, 126, 'center');
+    const previous=activeFile && (activeFolder!==folder || current.file!==activeFile);
+    artist(previous ? (playing?'正在播放 ':'已暂停 ')+activeTitle : current.artist, 80, 244, 126, 'center');
     zone(16, 70, 134, 181, { action: 'toggle' });
     box(156, 63, 1, 196, lineColor);
     for (let j = 0; j < rows && scroll + j < tracks.length; j++) {
       const i = scroll + j,
         y = playlists.length > 1 ? 80 + j * 28 : 73 + j * 29,
-        on = index === i,
+        on = index === i, audible=activeFolder===folder && tracks[i].file===activeFile,
         over = hover?.track === i;
       if (on || over) cut(165, y - 11, 190, 24, 2, on ? '#233e44' : '#293747');
-      if (on) {
+      if (on || audible) {
         box(165, y - 10, 2, 22, mint);
-        spectrum(172, y + 5, 15, 5, 5, playing ? bins : null);
-        if (pending) eng('...', 346, y, 5, mint, 'center');
+        spectrum(172, y + 5, 15, 5, 5, playing && audible ? bins : null);
+        if (pending && on) eng('...', 346, y, 5, mint, 'center');
+        else if (playbackError && on) eng('!',346,y,7,white,'center');
         else icon(playing ? 'play' : 'pause', 342, y - 3, mint);
       } else eng(pad(i + 1), 180, y + 1, Math.min(7, 26 / String(i + 1).length), dim, 'center');
       const entry = tracks[i];
       text((entry.reason ? entry.reason + ' · ' : '') + entry.title, 197, y, 12,
-        entry.reason || entry.blocked ? dim : on ? mint : over ? white : '#d4d8da', 'left', on ? 139 : 155);
+        entry.reason || entry.blocked ? dim : on || audible ? mint : over ? white : '#d4d8da', 'left', on || audible ? 139 : 155);
       zone(165, y - 13, 192, 27, { track: i });
     }
     if (tracks.length > rows) {

@@ -42,8 +42,8 @@ test('QQ albums page by actual row count, preserve unavailable rows, reject chan
   }},user,'9',noop);
   assert.equal(offsets.at(-1),1350);
   assert.equal(album.tracks.length,1351);
-  assert.equal(album.tracks[3].blocked,true);
-  assert.equal(album.tracks[4].file,'qq-song:Ab4');
+  assert.equal(album.tracks[3]?.blocked,true);
+  assert.equal(album.tracks[4]?.file,'qq-song:Ab4');
   assert.equal(album.tracks.at(-1)?.mediaMid,'Cd1350');
   for (const broken of [{...page([song(0)],9),hasmore:0},page([],9),page([song(0)],9),page([song(2)],8)]) {
     let n=0;

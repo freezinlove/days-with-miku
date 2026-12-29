@@ -1,6 +1,5 @@
-// The active element and one online lookahead share a single analyser and sound graph.
-// Song choice happens on the CRT; this module only reports state to whoever draws it, and
-// tells the backend what is playing so she knows (memory only there).
+// The selected row can change before the audible song does. Report the latter
+// to the companion and hand off only after the candidate has usable audio.
 import { musicBuffer } from './music-buffer.js';
 import { icon } from './panel.js';
 
@@ -21,7 +20,9 @@ export function trackFrom(file, tags) {
 export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const row = document.getElementById('music');
   const buffer = musicBuffer(desktop.music, bindPlayer);
-  let slow = false, delay, startup, retried = false, resumeAt = 0, timing;
+  let startup, deadline, retried = false, resumeAt = 0, timing, loadingFolder, switching=0;
+  let outgoing, fade, ratio=1, lastSave=0, reconnectPending=false;
+  const positions=new Map();
   const loginRequired = '请在设置的「歌单」中重新登录';
   let volume = .5, savedVolume = .5, playlists = [];
   const output = sounds.output, context = output.context;
@@ -38,7 +39,31 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
   desktop.pomodoro.onChime(chime);
   const playingPreviews = new Set();
-  const applyVolume = () => { buffer.player.volume = volume * (playingPreviews.size ? .15 : 1); };
+  function applyVolume() {
+    const gain=volume*(playingPreviews.size ? .15 : 1);
+    if (buffer.active) buffer.active.player.volume=gain*ratio;
+    if (outgoing) outgoing.volume=gain*(1-ratio);
+  }
+  function finishFade() {
+    clearInterval(fade);
+    ratio=1;
+    const old=outgoing;
+    outgoing=undefined;
+    old?.pause();
+    applyVolume();
+  }
+  function crossfade(old) {
+    if (!old || old.paused || !wantsPlayback) return finishFade();
+    outgoing=old;
+    const start=performance.now();
+    function step() {
+      ratio=Math.min(1,(performance.now()-start)/180);
+      applyVolume();
+      if (ratio===1) finishFade();
+    }
+    fade=setInterval(step,16);
+    step();
+  }
   function setVolume(value) {
     volume = value;
     applyVolume();
@@ -61,12 +86,30 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   let playbackError = false, pending = false, selection = 0, online = false, revision, expired;
   let mode = 'order', history = [];
   const modes = ['order', 'shuffle', 'repeat'];
-  // play() clears paused before the stream has any playable data.
-  const isPlaying = () => !pending && !buffer.player.paused;
-  const state = () => ({ tracks, playlists, index, playbackError, pending, playbackMode:mode, online, expired, playing: isPlaying(), progress: buffer.player.duration ? buffer.player.currentTime / buffer.player.duration : 0, folder, unavailable });
+  const isPlaying = () => !!buffer.active && !buffer.active.player.paused && !buffer.active.player.ended && !buffer.active.player.error;
+  const sameTrack = () => buffer.active?.folder===folder && buffer.active.file===tracks[index]?.file;
+  const state = () => {
+    const active=buffer.active, player=active?.player;
+    return {tracks,playlists,index,playbackError,pending:pending || !!loadingFolder,playbackMode:mode,online,expired,
+      playing:isPlaying(),progress:player?.duration ? player.currentTime/player.duration : 0,folder,unavailable,
+      activeFolder:active?.folder,activeFile:active?.file,activeTitle:active?.track?.title,
+      loadingFolder:loadingFolder || (pending ? folder : undefined)};
+  };
+  function remember(force=false) {
+    const active=buffer.active;
+    if (!active || (!force && Date.now()-lastSave<10000)) return;
+    const player=active.player;
+    const seconds=player.ended || player.duration-player.currentTime<1 ? 0 : player.currentTime || 0;
+    const last=positions.get(active.folder);
+    positions.set(active.folder,{file:active.file,seconds});
+    lastSave=Date.now();
+    if (last?.file===active.file && Math.floor(last.seconds)===Math.floor(seconds)) return;
+    void desktop.music.remember(active.folder,active.file,seconds).catch(()=>{});
+  }
   let reported = '', coverKey = '', artwork, source;
-  const platformName = () => services[source];
+  const platformName = () => services[source] || '音乐';
   const separateAuthorization = () => source === 'netease' || source === 'kugou';
+  const startDeadline = () => performance.now()+(source==='netease'?45000:source==='kugou'?40000:20000);
   function publish() {
     const track = tracks[index];
     const key = track?.cover ? track.file : '';
@@ -84,7 +127,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     onChange({ ...state(), artwork });
   }
   function report() {
-    const track = tracks[index];
+    const track = buffer.active?.track ?? tracks[index];
     const body = track ? { file: track.file, title: track.title, artist: track.artist || undefined, playing: isPlaying() }
       : { file: '', title: '', playing: false };
     const key = JSON.stringify(body);
@@ -94,7 +137,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
 
   // Keep the controls mounted across song changes so focus and release motion survive.
-  row.innerHTML = `<span class="tt"><b></b></span>
+  row.innerHTML = `<span class="tt"><b aria-live="polite"></b></span>
     <span class="ctl">
       <button data-m="prev" aria-label="上一首">${icon('prev')}</button>
       <button class="pp" data-m="pp">${icon('play')}</button>
@@ -104,125 +147,204 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const title = row.querySelector('.tt b');
   const toggleButton = row.querySelector('.pp'), bar = row.querySelector('.bar i');
   function render() {
-    const track = tracks[index];
-    row.classList.toggle('connecting', pending && slow);
-    row.hidden = !track;
-    if (!track) return;
-    if (playbackError) {
-      title.textContent = title.title = playbackError;
-      bar.style.width = '0%';
-      toggleButton.setAttribute('aria-label', '重试播放');
-      toggleButton.querySelector('use').setAttribute('href', '#play');
-      return;
-    }
-    title.textContent = title.title = track.title;
-    const paused = buffer.player.paused && !pending;
-    toggleButton.setAttribute('aria-label', pending ? '取消加载' : paused ? '播放' : '暂停');
-    toggleButton.querySelector('use').setAttribute('href', paused ? '#play' : '#pause');
-    bar.style.width = (state().progress * 100).toFixed(2) + '%';
+    const track=tracks[index];
+    const loading=!!loadingFolder || pending;
+    const prior=buffer.active && (loadingFolder || !sameTrack());
+    row.classList.toggle('connecting',loading);
+    row.hidden=!track && !loading && !buffer.active;
+    const name=playlists.find(p=>p.folder===loadingFolder)?.name || track?.title || buffer.active?.track?.title || '';
+    title.title=title.textContent=playbackError || (loading ? '正在加载 '+name : name);
+    const retry=!!playbackError && !!prior;
+    if (retry) {
+      title.setAttribute('role','button');
+      title.tabIndex=0;
+    } else { title.removeAttribute('role'); title.removeAttribute('tabindex'); }
+    const playing=isPlaying();
+    const cancel=loading && !prior;
+    const canPause=loading && prior ? wantsPlayback : playing;
+    const label=cancel ? '取消加载' : playbackError && !prior ? '重试播放' : canPause ? '暂停' : '播放';
+    toggleButton.setAttribute('aria-label',label);
+    toggleButton.querySelector('use').setAttribute('href',canPause || cancel ? '#pause' : '#play');
+    bar.style.width=(state().progress*100).toFixed(2)+'%';
   }
   function update() {
     render(); publish(); report();
+    for (const listener of listeners) listener(state());
   }
-  function watchPlayback() {
+  function watchPlayback(authorization=false) {
     clearTimeout(startup);
-    startup = setTimeout(() => {
-      ++selection;
-      resumeAt = buffer.player.currentTime || resumeAt;
-      fail(platformName()+'加载超时，点击重试');
-    }, 20000);
+    const remaining=deadline-performance.now();
+    startup=setTimeout(()=>void problem('timeout',selection),Math.max(1,authorization ? remaining : Math.min(20000,remaining)));
   }
-  function setPending(value, newTrack = false) {
-    if (!value || newTrack) timing = undefined;
-    if (pending === value && !newTrack) return;
-    clearTimeout(delay);
+  function setPending(value, newTrack=false) {
+    if (!value || newTrack) timing=undefined;
+    if (pending===value && !newTrack) return;
     clearTimeout(startup);
-    slow = false;
-    pending = value;
-    if (pending) delay = setTimeout(() => { slow = true; render(); }, 450);
-    // These providers bound authorization independently of audio startup.
-    if (pending && online && !(separateAuthorization() && newTrack)) watchPlayback();
+    pending=value;
+    if (pending) watchPlayback(separateAuthorization() && newTrack);
   }
   const randomStep = () => 1 + Math.floor(Math.random() * (tracks.length - 1));
+  function healthy(el) {
+    if (el.readyState<HTMLMediaElement.HAVE_FUTURE_DATA || el.seeking) return false;
+    for (let i=0;i<el.buffered.length;i++) {
+      if (el.buffered.start(i)<=el.currentTime && el.buffered.end(i)-el.currentTime>=Math.min(4,el.duration-el.currentTime)-.1) return true;
+    }
+    return false;
+  }
   function prepareNext() {
-    if (!online || pending || buffer.nextFile || tracks.length < 2 || buffer.player.paused ||
-        buffer.player.currentTime < 1.5 || mode === 'repeat' || expired || playbackError) return;
-    const i = (index + (mode === 'shuffle' ? randomStep() : 1)) % tracks.length;
-    if (!tracks[i].blocked) void buffer.preload(folder,tracks[i].file);
+    const queue=buffer.queued;
+    if (!online || pending || loadingFolder || queue.length>=2 || tracks.length<2 || !sameTrack() ||
+        !isPlaying() || buffer.player.currentTime<1.5 || mode==='repeat' || expired || playbackError ||
+        !healthy(buffer.player) || queue.some(p=>p.loading || !healthy(p.player))) return;
+    const available=i=>i!==index && !tracks[i].blocked && !tracks[i].reason && !queue.some(p=>p.file===tracks[i].file);
+    let next;
+    if (mode==='shuffle') {
+      const options=tracks.map((_,i)=>i).filter(available);
+      next=options[Math.floor(Math.random()*options.length)];
+    } else {
+      for (let step=1;step<tracks.length;step++) {
+        const i=(index+step)%tracks.length;
+        if (available(i)) {next=i; break;}
+      }
+    }
+    if (next!=null) void buffer.preload(folder,tracks[next].file);
   }
   function fail(message) {
+    ++selection;
     setPending(false);
-    playbackError = message;
-    buffer.reset();
+    playbackError=message;
+    buffer.cancel();
+    buffer.discard();
+    if (sameTrack() && (buffer.player.error || buffer.player.readyState<HTMLMediaElement.HAVE_FUTURE_DATA)) buffer.reset();
     update();
   }
-  async function problem(reason, ticket) {
-    if (ticket !== selection || !tracks[index]) return;
-    if (reason === 'changed') {
+  async function problem(reason,ticket) {
+    if (ticket!==selection || !tracks[index]) return;
+    if (reason==='changed') {
       setPending(false);
+      buffer.cancel();
       return update();
     }
-    if (reason === 'trial' || reason === 'paid' || reason === 'unavailable') {
-      tracks[index].reason = reason === 'trial' ? '试听' : reason === 'paid' ? '需付费' : '不可用';
-      if (tracks.length === 1) {
-        return fail(reason === 'trial' ? '这首歌仅可试听' : reason === 'paid' ? '这首歌需要付费权限' : '这首歌暂不可用，点击重试');
-      }
+    if (['trial','paid','unavailable'].includes(reason)) {
+      tracks[index].reason=reason==='trial' ? '试听' : reason==='paid' ? '需付费' : '不可用';
+      if (tracks.length===1) return fail(reason==='trial' ? '这首歌仅可试听' :
+        reason==='paid' ? '这首歌需要付费权限' : '这首歌暂不可用，点击重试');
       return skipFailed();
     }
-    resumeAt = buffer.player.currentTime || resumeAt;
-    if (reason === 'expired' || expired) return fail(loginRequired);
-    if (reason === 'timeout') return fail(platformName()+'加载超时，点击重试');
-    if (reason === 'denied') return fail(platformName()+'拒绝了播放请求，点击重试');
-    if (reason === 'transfer') return fail(platformName()+'连接失败，点击重试');
-    if (reason === 'invalid') return fail(platformName()+'返回异常，点击重试');
-    if (reason === 'limited') return fail(platformName()+'暂时限制了请求，请稍后再试');
-    if (retried || !wantsPlayback) return fail(platformName()+'连接失败，点击重试');
-    retried = true;
+    if (sameTrack()) resumeAt=buffer.player.currentTime || resumeAt;
+    if (reason==='expired' || expired) return fail(loginRequired);
+    if (reason==='invalid') return fail(platformName()+'返回异常，点击重试');
+    if (reason==='limited') return fail(platformName()+'暂时限制了请求，点击重试');
+    const disconnected=navigator.onLine===false;
+    const canRetry=['network','offline','stale'].includes(reason) || (resumeAt>0 && ['transfer','timeout'].includes(reason));
+    if (disconnected && wantsPlayback) {
+      remember(true);
+      reconnectPending=true;
+      return fail('网络已断开，恢复后继续播放');
+    }
+    if (!canRetry || retried || !wantsPlayback || performance.now()+350>=deadline) {
+      const text=reason==='timeout' ? '加载超时' : reason==='denied' ? '拒绝了播放请求' : '连接失败';
+      return fail(platformName()+text+'，点击重试');
+    }
+    retried=true;
+    const retry=++selection;
+    buffer.cancel();
+    buffer.discard();
     setPending(true);
     update();
-    await new Promise(done => setTimeout(done, 350));
-    if (ticket === selection && wantsPlayback) void select(index, true);
+    await new Promise(done=>setTimeout(done,350));
+    if (retry===selection && wantsPlayback) void select(index,true);
   }
-  async function select(i, retry = false) {
-    const ticket = ++selection;
-    if (!retry) { retried = false; resumeAt = 0; }
-    index = i;
-    const track = tracks[index];
-    setPending(!!track && online && wantsPlayback, !retry || separateAuthorization());
-    if (!track) return buffer.reset();
-    void desktop.prefs.set({ track:track.file });
-    if (online) {
-      if (!wantsPlayback) return buffer.reset();
-      const start = performance.now();
-      const result = track.blocked ? { error:'unavailable' } : await buffer.take(folder,track.file);
-      if (ticket !== selection) return;
-      if (result.error) return problem(result.error, ticket);
-      if (separateAuthorization()) watchPlayback();
-      delete tracks[index].reason;
-      timing = { start, prepared:performance.now(), preloaded:!!result.buffered };
-      if (result.buffered && buffer.player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) timing.data = timing.prepared;
-      if (!result.buffered) buffer.player.src = result.src;
-      applyVolume();
-      if (resumeAt) buffer.player.currentTime = resumeAt;
-    } else {
-      buffer.discard();
-      buffer.player.src = '/music/' + encodeURIComponent(track.file);
+
+  function commit(player) {
+    if (!pending || player!==buffer.incoming || !timing || timing.ticket!==selection) return;
+    if (wantsPlayback && player.paused) return;
+    if (online && wantsPlayback) {
+      const {start,prepared,data,preloaded}=timing;
+      const name='music:'+source;
+      performance.clearMeasures(name);
+      performance.measure(name,{start,detail:{preloaded,prepareMs:prepared-start,firstDataMs:data==null?null:data-prepared}});
+      const src=player.getAttribute('src'), end=performance.now();
+      void desktop.music.timing(src).then(metrics=>{
+        if (!metrics || name!=='music:'+source || player.getAttribute('src')!==src || buffer.active?.player!==player) return;
+        const key=name+':network';
+        performance.clearMeasures(key);
+        performance.measure(key,{start,end,detail:metrics});
+      }).catch(()=>{});
     }
-    const player = buffer.player;
-    if (wantsPlayback) await player.play().catch(error => {
-      // Media errors are handled by the element once, including decoder failures.
-      if (ticket === selection && online && !player.error && error.name !== 'AbortError')
+    remember(true);
+    const old=buffer.commit();
+    buffer.active.track=tracks[index];
+    setPending(false);
+    playbackError=false;
+    resumeAt=0;
+    reconnectPending=false;
+    if (!wantsPlayback) player.pause();
+    crossfade(old);
+    remember(true);
+    update();
+  }
+  async function select(i,retry=false,position=0) {
+    const ticket=++selection;
+    finishFade();
+    if (!retry) {
+      retried=false;
+      resumeAt=position;
+      reconnectPending=false;
+      deadline=startDeadline();
+    }
+    index=i;
+    const track=tracks[index];
+    if (!track) {
+      setPending(false);
+      buffer.cancel();
+      buffer.discard();
+      if (buffer.active) playbackError=unavailable?'歌单暂时不可用':'歌单里还没有歌';
+      return update();
+    }
+    if (!retry && sameTrack() && !buffer.player.error && !buffer.player.ended && !playbackError) {
+      buffer.cancel();
+      setPending(false);
+      if (wantsPlayback && buffer.player.paused) void buffer.player.play().catch(()=>{});
+      return update();
+    }
+    if (online && expired) return fail(loginRequired);
+    setPending(true,true);
+    const start=performance.now();
+    const loading=track.blocked ? {error:'unavailable'} : buffer.take(folder,track.file);
+    update();
+    const result=await loading;
+    if (ticket!==selection) return;
+    if (result.error) return problem(result.error,ticket);
+    delete track.reason;
+    if (separateAuthorization()) watchPlayback();
+    const player=buffer.incoming;
+    const prepared=performance.now();
+    timing={ticket,start,prepared,preloaded:!!result.buffered};
+    player.volume=buffer.active ? 0 : volume*(playingPreviews.size ? .15 : 1);
+    if (!result.buffered) {
+      player.preload='auto';
+      player.src=result.src;
+    }
+    // A quick return already has the exact playhead. Seeking a second time
+    // can discard buffered data, especially for streams without range support.
+    if (!(result.returning && resumeAt>0) && (resumeAt || player.currentTime)) player.currentTime=resumeAt;
+    if (player.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA) timing.data=prepared;
+    if (!wantsPlayback) {
+      if (player.readyState>=HTMLMediaElement.HAVE_FUTURE_DATA) commit(player);
+      return;
+    }
+    await player.play().catch(error=>{
+      if (ticket===selection && !player.error && error.name!=='AbortError')
         fail(platformName()+'播放失败，点击重试');
     });
   }
-  function play(i) {
+  function play(i,position=0) {
     failed.clear();
-    playbackError = false;
+    playbackError=false;
     if (!tracks.length) return;
-    wantsPlayback = true;
-    const playing = select((i + tracks.length) % tracks.length);
-    update();
-    return playing;
+    wantsPlayback=true;
+    return select((i+tracks.length)%tracks.length,false,position);
   }
   function advance(back = false, ended = false) {
     if (mode === 'repeat' && ended) {
@@ -236,153 +358,220 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     const planned = buffer.nextFile && tracks.findIndex(t => t.file === buffer.nextFile);
     return play(planned >= 0 ? planned : index + randomStep());
   }
+  function retryPlayback() {
+    if (!playbackError) return;
+    playbackError=reconnectPending=false;
+    failed.clear();
+    return select(index,false,resumeAt);
+  }
   function toggle() {
-    if (index < 0) return;
-    if (pending) {
+    const active=buffer.active?.player;
+    if (index<0 && !active) return;
+    if ((pending || loadingFolder) && (!active || (!loadingFolder && sameTrack()))) {
       ++selection;
-      wantsPlayback = false;
+      wantsPlayback=false;
       setPending(false);
-      // Cancel a cold start, but keep the position when pausing mid-song buffering.
-      if (buffer.player.currentTime && !buffer.player.error) buffer.player.pause();
-      else buffer.reset();
+      buffer.cancel();
+      buffer.discard();
+      active?.pause();
       return update();
     }
-    if (online && playbackError && resumeAt) {
-      retried = playbackError = false;
-      wantsPlayback = true;
-      void select(index,true);
-      return update();
+    if (playbackError && (!active || sameTrack())) {
+      wantsPlayback=true;
+      return retryPlayback();
     }
-    if (playbackError || (online && !buffer.player.hasAttribute('src'))) return play(index);
-    wantsPlayback = buffer.player.paused;
-    if (wantsPlayback) void buffer.player.play().catch(() => {}); else buffer.player.pause();
+    if (!active || active.error) return play(index);
+    finishFade();
+    wantsPlayback=pending || loadingFolder ? !wantsPlayback : active.paused;
+    if (wantsPlayback) {
+      if (!active.ended || !pending) void active.play().catch(()=>{});
+      if (buffer.incoming?.hasAttribute('src')) void buffer.incoming.play().catch(()=>{});
+    } else {
+      active.pause();
+      buffer.discard();
+      buffer.incoming?.pause();
+      if (buffer.incoming?.readyState>=HTMLMediaElement.HAVE_FUTURE_DATA) commit(buffer.incoming);
+      remember(true);
+    }
+    update();
   }
   async function reload() {
-    const ticket = ++request;
-    initialized ??= desktop.prefs.get().then(prefs => {
-      if (modes.includes(prefs.musicMode)) mode = prefs.musicMode;
-      savedVolume = prefs.volume ?? .5;
+    const ticket=++request;
+    initialized ??= desktop.prefs.get().then(prefs=>{
+      if (modes.includes(prefs.musicMode)) mode=prefs.musicMode;
+      savedVolume=prefs.volume ?? .5;
       setVolume(savedVolume);
       return prefs.track;
     });
-    const [listing, remembered] = await Promise.all([desktop.music.list(), initialized]);
-    if (ticket !== request) return;
-    const previous = tracks, previousIndex = index, sameFolder = playableFolder === listing.folder;
-    const nextFiles = listing.files ?? listing.tracks?.map(t => t.file);
-    const restored = expired && !listing.expired;
-    const changed = revision !== listing.updated || expired !== listing.expired;
-    revision = listing.updated;
-    expired = listing.expired;
-    source = listing.source;
-    online = Object.hasOwn(services,source);
-    const playlistChanged = nextFiles && (changed || !sameFolder || nextFiles.length !== previous.length || nextFiles.some((file, i) => file !== previous[i].file));
-    if (folder === listing.folder && unavailable === !!listing.unavailable && !playlistChanged &&
-        JSON.stringify(playlists) === JSON.stringify(listing.playlists)) return;
-    playlists = listing.playlists;
-    folder = listing.folder;
-    unavailable = !!listing.unavailable;
+    const [listing,remembered]=await Promise.all([desktop.music.list(),initialized]);
+    if (ticket!==request || (loadingFolder && listing.folder!==loadingFolder)) return;
+    const previous=tracks, previousIndex=index, sameFolder=playableFolder===listing.folder;
+    const nextFiles=listing.files ?? listing.tracks?.map(t=>t.file);
+    const restored=expired && !listing.expired;
+    const changed=revision!==listing.updated || expired!==listing.expired;
+    revision=listing.updated;
+    expired=listing.expired;
+    source=listing.source;
+    online=Object.hasOwn(services,source);
+    const switchingTo=loadingFolder;
+    loadingFolder=undefined;
+    const playlistChanged=nextFiles && (changed || !sameFolder || nextFiles.length!==previous.length ||
+      nextFiles.some((file,i)=>file!==previous[i].file));
+    if (!switchingTo && folder===listing.folder && unavailable===!!listing.unavailable && !playlistChanged &&
+        JSON.stringify(playlists)===JSON.stringify(listing.playlists)) return;
+    playlists=listing.playlists;
+    const valid=new Set(playlists.map(p=>p.folder));
+    buffer.forget(plan=>!valid.has(plan.folder));
+    for (const key of positions.keys()) if (!valid.has(key)) positions.delete(key);
+    folder=listing.folder;
+    unavailable=!!listing.unavailable;
     if (unavailable && !sameFolder) {
-      tracks = [];
-      playableFolder = '';
+      tracks=[];
+      playableFolder='';
       select(-1);
     }
-    if (playlistChanged) {
-      playableFolder = folder;
-      tracks = listing.tracks ?? nextFiles.map(file => trackFrom(file));
-      const names = new Map(nextFiles.map((file, i) => [file, i]));
-      const current = previous[previousIndex]?.file;
-      const surviving = sameFolder && (online || !playbackError) ? names.get(current) : undefined;
-      if (!sameFolder || nextFiles.length !== previous.length || nextFiles.some((file,i) => previous[i]?.file !== file)) history = [];
-      if (surviving !== undefined) {
-        index = surviving;
-        const queued = names.get(buffer.nextFile);
-        if (expired || queued === undefined || tracks[queued].blocked ||
-            (mode !== 'shuffle' && queued !== (index + 1) % tracks.length)) buffer.discard();
-        if (restored && playbackError === loginRequired) {
-          playbackError = retried = false;
-          if (wantsPlayback) void select(index,true);
-        }
+    if (playlistChanged || (switchingTo && nextFiles)) {
+      playableFolder=folder;
+      tracks=listing.tracks ?? nextFiles.map(file=>trackFrom(file));
+      const names=new Map(nextFiles.map((file,i)=>[file,i]));
+      const current=previous[previousIndex]?.file;
+      const surviving=sameFolder && !switchingTo && (online || !playbackError) ? names.get(current) : undefined;
+      const reordered=!sameFolder || nextFiles.length!==previous.length || nextFiles.some((file,i)=>previous[i]?.file!==file);
+      if (reordered) history=[];
+      if (surviving!==undefined) {
+        index=surviving;
+        if (sameTrack()) buffer.active.track=tracks[index];
+        if (expired || reordered || buffer.queued.some(p=>tracks[names.get(p.file)]?.blocked)) buffer.discard();
+        if (restored && playbackError===loginRequired) void retryPlayback();
       } else {
-        playbackError = false;
+        if (buffer.active?.folder===folder && !names.has(buffer.active.file)) buffer.reset();
+        playbackError=false;
         failed.clear();
         buffer.discard();
-        if (!tracks.length) select(-1);
-        else {
-          const successors = sameFolder && current ? [...previous.slice(previousIndex + 1), ...previous.slice(0, previousIndex)] : [];
-          const next = successors.map(track => names.get(track.file)).find(i => i !== undefined);
-          select(next ?? (!current ? names.get(remembered) : undefined) ?? 0);
-        }
+        const position=positions.get(folder) ?? listing.position;
+        const saved=names.get(position?.file);
+        const successors=sameFolder && current ? [...previous.slice(previousIndex+1),...previous.slice(0,previousIndex)] : [];
+        const next=successors.map(t=>names.get(t.file)).find(i=>i!==undefined);
+        const target=next ?? saved ?? (!current ? names.get(remembered) : undefined) ?? 0;
+        void select(tracks.length ? target : -1,false,saved===target ? position.seconds : 0);
       }
     }
     update();
-    for (const listener of listeners) listener(state());
-    if (!online && nextFiles?.length) void desktop.music.tags(folder).then(tags => {
-      if (ticket !== request || !tags.length) return;
-      const tagged = new Map(tags.map(item => [item.file, item]));
-      tracks = nextFiles.map(file => trackFrom(file, tagged.get(file)));
+    if (!online && nextFiles?.length) void desktop.music.tags(folder).then(tags=>{
+      if (ticket!==request || !tags.length) return;
+      const tagged=new Map(tags.map(item=>[item.file,item]));
+      tracks=nextFiles.map(file=>trackFrom(file,tagged.get(file)));
+      if (sameTrack()) buffer.active.track=tracks[index];
       update();
-    }).catch(() => {}); // Tag lookup must never hold up playback or model selection.
+    }).catch(()=>{});
   }
-  desktop.music.onChanged(() => void reload().catch(() => {}));
-  row.addEventListener('click', event => {
-    const m = event.target.closest('[data-m]')?.dataset.m;
-    if (m === 'pp') toggle();
-    if (m === 'next') void advance();
-    if (m === 'prev') void (buffer.player.currentTime > 3 ? play(index) : advance(true));
+  async function selectPlaylist(key) {
+    if (key===folder && !loadingFolder) {
+      if (playbackError) return retryPlayback();
+      if (buffer.active && !isPlaying() && !pending) toggle();
+      return;
+    }
+    const token=++switching;
+    ++selection;
+    remember(true);
+    finishFade();
+    buffer.cancel();
+    buffer.discard();
+    loadingFolder=key;
+    playbackError=false;
+    setPending(false);
+    update();
+    try {
+      await desktop.music.edit('select',key);
+      if (token===switching && loadingFolder===key) await reload();
+    } catch (error) {
+      if (token===switching) {loadingFolder=undefined;update();}
+      throw error;
+    }
+  }
+  desktop.music.onChanged(()=>void reload().catch(()=>{}));
+  desktop.music.onAccount(info=>{
+    if (!info.switched && info.signedIn) return;
+    buffer.forget(p=>p.folder.startsWith(info.source+':') && (info.switched || p!==buffer.active));
+    if (info.switched) for (const key of positions.keys()) if (key.startsWith(info.source+':')) positions.delete(key);
+    if (source===info.source && pending) fail(loginRequired);
   });
-  // Only finishing a track or retrying explicitly resets the skip cycle.
-  // A decoder may emit 'playing' before it discovers a corrupt frame.
+  window.addEventListener('offline',()=>buffer.discard());
+  window.addEventListener('online',()=>{
+    void desktop.music.warm();
+    if (reconnectPending && wantsPlayback) void retryPlayback();
+  });
+  window.addEventListener('pagehide',()=>remember(true));
+  title.onclick=()=>void retryPlayback();
+  title.onkeydown=e=>{
+    if (e.key==='Enter' || e.key===' ') {e.preventDefault();e.stopPropagation();void retryPlayback();}
+  };
+  row.addEventListener('click',event=>{
+    const m=event.target.closest('[data-m]')?.dataset.m;
+    if (m==='pp') toggle();
+    if (m==='next') void advance();
+    if (m==='prev') {
+      if (!pending && sameTrack() && buffer.player.currentTime>3) {
+        buffer.player.currentTime=0;
+        if (buffer.player.paused) toggle();
+      } else void advance(true);
+    }
+  });
   function skipFailed() {
     failed.add(tracks[index].file);
-    for (let step = 1; step < tracks.length; step++) {
-      const next = (index + step) % tracks.length;
-      if (!tracks[next].blocked && !failed.has(tracks[next].file)) { void select(next); update(); return; }
+    for (let step=1;step<tracks.length;step++) {
+      const next=(index+step)%tracks.length;
+      if (!tracks[next].blocked && !failed.has(tracks[next].file)) {void select(next);return;}
     }
     fail('歌单中没有可播放的歌曲');
   }
-  let tick = 0, analyser, bins, peak = .05, bassAverage = 0, lastBeat = 0;
+  let tick=0, analyser, bins, peak=.05, bassAverage=0, lastBeat=0;
   function bindPlayer(player) {
-    let connected = false;
-    player.addEventListener('error', async () => {
-      if (buffer.player !== player || !player.error || !tracks[index]) return;
-      if (!online) return skipFailed();
-      const ticket = selection;
-      let reason = 'network';
-      if (player.error.code === MediaError.MEDIA_ERR_DECODE) reason = 'unavailable';
-      else {
-        const networkError = player.error.code === MediaError.MEDIA_ERR_NETWORK;
-        reason = await desktop.music.problem(player.getAttribute('src')).catch(() => 'network');
-        if (networkError && reason === 'unavailable') reason = 'network';
-      }
-      void problem(reason, ticket);
+    let connected=false;
+    player.addEventListener('error',async()=>{
+      if (!player.error || !tracks[index]) return;
+      const incoming=buffer.incoming===player;
+      if (!incoming && (buffer.active?.player!==player || pending || loadingFolder || !sameTrack())) return;
+      if (!incoming) deadline=startDeadline();
+      const ticket=selection;
+      if (!online || player.error.code===MediaError.MEDIA_ERR_DECODE) return problem('unavailable',ticket);
+      const network=player.error.code===MediaError.MEDIA_ERR_NETWORK;
+      let reason=await desktop.music.problem(player.getAttribute('src')).catch(()=>'network');
+      if (network && reason==='unavailable') reason='network';
+      if (reason==='denied' && (timing?.preloaded || !incoming)) reason='stale';
+      void problem(reason,ticket);
     });
-    player.addEventListener('ended', () => {
-      if (buffer.player === player && player.ended) void advance(false, true);
+    player.addEventListener('ended',()=>{
+      if (buffer.active?.player!==player || !player.ended) return;
+      if (pending || loadingFolder || playbackError) return update();
+      void advance(false,true);
     });
-    player.addEventListener('pause', () => { if (buffer.player === player) update(); });
-    player.addEventListener('waiting', () => {
-      if (buffer.player !== player || !online || !wantsPlayback || pending || player.paused || player.ended) return;
+    player.addEventListener('pause',()=>{
+      if (buffer.active?.player===player) update();
+    });
+    player.addEventListener('waiting',()=>{
+      if (buffer.active?.player!==player || !online || !wantsPlayback || pending || player.paused || player.ended || !sameTrack()) return;
+      buffer.discard();
+      deadline=startDeadline();
+      if (navigator.onLine===false) return void problem('offline',selection);
       setPending(true);
       update();
     });
-    player.addEventListener('loadeddata', () => {
-      if (timing && buffer.player === player) timing.data = performance.now();
+    player.addEventListener('loadeddata',()=>{
+      if (timing && buffer.incoming===player) timing.data=performance.now();
     });
-    player.addEventListener('playing', () => {
-      if (buffer.player !== player || !pending || player.paused || player.error) return;
-      // Keep one anonymous startup sample per service in the local Performance timeline.
-      if (timing) {
-        const {start,prepared,data,preloaded} = timing;
-        const name = 'music:'+source;
-        performance.clearMeasures(name);
-        performance.measure(name,{start,detail:{preloaded,prepareMs:prepared-start,
-          firstDataMs:data == null ? null : data-prepared}});
-      }
-      setPending(false);
+    player.addEventListener('canplay',()=>{
+      if (!wantsPlayback) commit(player);
+    });
+    player.addEventListener('playing',()=>{
+      if (player.paused || player.error) return;
+      if (buffer.incoming===player) return commit(player);
+      if (buffer.active?.player!==player) return;
+      if (pending && !buffer.incoming && sameTrack()) setPending(false);
       update();
     });
-    player.addEventListener('play', () => {
-      if (buffer.player !== player) return;
+    player.addEventListener('play',()=>{
+      if (buffer.incoming!==player && buffer.active?.player!==player) return;
       if (!connected) {
         try {
           if (!analyser) {
@@ -396,13 +585,14 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
         } catch { /* Keep ordinary playback available if analysis fails. */ }
       }
       void context.resume();
-      update();
+      if (buffer.active?.player===player) update();
     });
-    player.addEventListener('timeupdate', () => {
-      if (buffer.player !== player) return;
+    player.addEventListener('timeupdate',()=>{
+      if (buffer.active?.player!==player) return;
       prepareNext();
-      bar.style.width = (state().progress * 100).toFixed(2) + '%';
-      if (Date.now() - tick > 2000) { tick = Date.now(); publish(); }
+      remember();
+      bar.style.width=(state().progress*100).toFixed(2)+'%';
+      if (Date.now()-tick>2000) {tick=Date.now();publish();}
     });
   }
   /** The speaker and CRT share one sample. The frequency bins are reused on the next tick. */
@@ -429,15 +619,11 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       mode = value;
       history = [];
     },
-    async selectPlaylist(key) {
-      await desktop.music.edit('select',key);
-      await reload();
-      if (folder === key && index >= 0 && buffer.player.paused && !pending) void play(index);
-    },
+    selectPlaylist,
     switchPlaylist(step) {
-      const i = playlists.findIndex(p => p.folder === folder);
-      const next = playlists[(i + step + playlists.length) % playlists.length];
-      if (next) return desktop.music.edit('select', next.folder);
+      const i=playlists.findIndex(p=>p.folder===(loadingFolder || folder));
+      const next=playlists[(i+step+playlists.length)%playlists.length];
+      if (next) return selectPlaylist(next.folder);
     },
     subscribe(listener) { listeners.add(listener); listener(state()); return () => listeners.delete(listener); },
     reconnect() { reported = ''; report(); },

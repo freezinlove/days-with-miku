@@ -225,7 +225,8 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
           '来自'+services[selectedSource]);
       }
       add.disabled = loading || !count || !selectedSource;
-      add.textContent = !share && count ? `添加 ${count} 个歌单` : '添加歌单';
+      const retry = count && list?.querySelectorAll('label[data-import=failed] input:checked:enabled').length===count;
+      add.textContent = retry ? `重试 ${count} 个歌单` : !share && count ? `添加 ${count} 个歌单` : '添加歌单';
     };
     if (share) {
       search.value = link;
@@ -255,12 +256,46 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
       feedback(message, '正在读取完整曲目列表…');
       const id = crypto.randomUUID();
       const owner = view.signal;
+      const labels = {loading:'正在读取…', saved:'已添加', expired:'请重新登录', limited:'稍后重试',
+        incomplete:'数据不完整',storage:'保存失败',denied:'无访问权限',transient:'连接失败',timeout:'读取超时'};
+      const done=new Set();
+      let saved=0, failed=0;
+      function progress(event) {
+        if (!list || owner.aborted || event.id!==id || event.source!==service) return;
+        if (done.has(event.album)) return;
+        const input=list.querySelector('input[value="'+CSS.escape(event.album)+'"]');
+        if (!input) return;
+        const row=input.closest('label'), state=event.state;
+        const bad=state!=='loading' && state!=='saved';
+        row.dataset.import=bad?'failed':state;
+        row.querySelector('small').textContent=labels[state];
+        if (state==='saved') { input.disabled=true; saved++; }
+        if (bad) failed++;
+        if (state!=='loading') done.add(event.album);
+        feedback(message,`已完成 ${done.size} / ${chosen.length} 个歌单`);
+      }
+      const unsubscribe=api.onImport(progress);
       const cancel = () => void api.cancelAdd(id,service);
       owner.addEventListener('abort', cancel, {once:true});
+      owner.addEventListener('abort',unsubscribe,{once:true});
+      if (list) {
+        search.value='';
+        for (const row of list.children) {
+          row.hidden=false;
+          if (row.querySelector('input:checked:enabled')) row.querySelector('small').textContent='等待中';
+        }
+      }
       try {
-        const count = await api.add(id, chosen, service);
+        const reply = await api.add(id, chosen, service);
         owner.removeEventListener('abort', cancel);
-        if (count === null || signal.aborted) return;
+        if (reply === null || signal.aborted) return;
+        // A final IPC reply can beat the last progress notification.
+        const {count,results}=reply;
+        for (const event of results) progress(event);
+        if (failed && box.isConnected) {
+          feedback(message,`已添加 ${saved} 个歌单，${failed} 个失败。可重试已勾选项。`,'bad');
+          return;
+        }
         if (box.isConnected) back();
         else if (view) return;
         const summary = count ? `已添加 ${count} 个歌单。` : '这份歌单已在列表里。';
@@ -269,8 +304,11 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
       } catch (error) {
         if (box.isConnected) feedback(message, error.message, 'bad');
       } finally {
+        unsubscribe();
+        owner.removeEventListener('abort',unsubscribe);
         owner.removeEventListener('abort', cancel);
-        add.disabled = search.disabled = false;
+        search.disabled = false;
+        if (list) sync(); else add.disabled=false;
         if (list) list.inert = refresh.disabled = false;
         if (platforms) platforms.inert = false;
       }

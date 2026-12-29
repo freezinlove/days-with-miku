@@ -1,6 +1,18 @@
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { openMusicCache, saveFile, validAccount, validPlaylist } from './music-cache.js';
+
+// Retry a transient read once, never replay an import or a cache write.
+export async function readMusicPage(read,check,signal) {
+  try { return await read(); }
+  catch (error) {
+    if (error.code !== 'transient') throw error;
+    await wait(350,undefined,{signal});
+    check();
+    return read();
+  }
+}
 
 // Only this layer owns the local account, metadata commits and import lifetime.
 // Each source handles its own login flow, identifiers and access decisions.
@@ -150,10 +162,11 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
         signal?.throwIfAborted();
         throw Error(expired);
       }
-      if (error.code === 'limited') limitedUntil = now() + 60000;
+      if (error.code === 'limited') limit();
       throw error;
     }
   }
+  function limit() { limitedUntil = now()+60000; }
   /** @returns {Promise<Array<{id:string, name:string, count:number, owned:boolean}>>} */
   async function library() {
     const owner = account;
@@ -168,22 +181,47 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
     source, folder:prefix + a.id, name:a.alias || a.name, count:a.count,
     refreshState:refreshing.has(prefix + a.id) ? 'loading' : refreshFailures.has(prefix + a.id) ? 'failed' : undefined,
   }));
-  async function add(selection, signal) {
+  async function add(selection, signal, progress) {
     const owner = account;
     return request(owner, async check => {
       const ids = typeof selection === 'string' ? [await provider.playlistId(selection, signal)] : selection;
       if (!Array.isArray(ids) || !ids.length || ids.some(id => !validPlaylist(source,id))) throw Error('请检查歌单编号。');
-      const incoming = [];
-      for (const id of new Set(ids)) {
-        check();
-        if (!cache.find(id)) incoming.push(await provider.album(owner, id, check, signal));
+      const queue = [...new Set(ids)];
+      let index=0, added=0, failure, stopped;
+      async function consume() {
+        while (index < queue.length && !stopped) {
+          const id=queue[index++];
+          check();
+          if (cache.find(id)) { progress?.(id,'saved'); continue; }
+          progress?.(id,'loading');
+          try {
+            if (now()<limitedUntil) throw Object.assign(Error(),{code:'limited'});
+            const album=await provider.album(owner,id,check,signal);
+            await commit(async()=>{
+              check();
+              const n=await cache.add([album],check);
+              added+=n;
+              if (n) changed();
+            });
+            progress?.(id,'saved');
+          } catch (error) {
+            check();
+            const reason = ['expired','limited','transient','timeout','denied'].includes(error.code)
+              ? error.code : error.code ? 'storage' : 'incomplete';
+            progress?.(id,reason);
+            failure ??= error;
+            if (reason==='expired' || reason==='limited') stopped=error;
+          }
+        }
       }
-      return commit(async () => {
-        check();
-        const added = await cache.add(incoming,check);
-        if (added) changed();
-        return added;
-      });
+      await Promise.resolve();
+      await Promise.all([consume(),consume()]);
+      if (stopped) {
+        for (;index<queue.length;index++) progress?.(queue[index],stopped.code);
+        throw stopped;
+      }
+      if (failure && (!progress || typeof selection==='string')) throw failure;
+      return added;
     }, signal);
   }
   function refresh(key) {
@@ -273,5 +311,5 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
     if (now() < limitedUntil) return { error:'limited' };
     return request(owner, check => provider.audio(owner, track, check, signal), signal);
   }
-  return { status, accountInfo, startLogin, poll, cancel, logout, library, add, summaries, listing, refresh, refreshSaved, edit, find, media, stop };
+  return { status, accountInfo, startLogin, poll, cancel, logout, library, add, summaries, listing, refresh, refreshSaved, edit, find, media, stop, limit, warmup:provider.warmup };
 }

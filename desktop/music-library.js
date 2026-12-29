@@ -1,5 +1,5 @@
-import { app, BrowserWindow, dialog, safeStorage, session } from 'electron';
-import { kugouAudioHosts, onlineStream, streamMedia } from './music-stream.js';
+import { app, BrowserWindow, dialog, powerMonitor, safeStorage, session } from 'electron';
+import { kugouAudioHosts, networkKind, onlineStream, streamMedia } from './music-stream.js';
 import { randomUUID } from 'node:crypto';
 import { musicDirectory, musicTags, playlists } from './music-folder.js';
 import { qqLibrary } from './music-qq.js';
@@ -13,10 +13,18 @@ import { kugouLibrary } from './music-kugou.js';
 export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, logFailure }) {
   let playable, activeFiles = [], tags;
   const adding = new Map(), media = new Map();
-  const streams = [null, null];
-  function clearStreams() {
-    for (const ticket of streams) ticket?.controller.abort();
-    streams.fill(null);
+  const streams = Array(4).fill(null);
+  function clearStreams(matches = () => true) {
+    for (const [i,ticket] of streams.entries()) if (ticket && matches(ticket)) {
+      streams[i]=null;
+      ticket.controller.abort();
+    }
+  }
+  function forget(matches) {
+    clearStreams(t=>matches(t.folder));
+    const positions = {...prefs().musicPositions};
+    for (const key of Object.keys(positions)) if (matches(key)) delete positions[key];
+    savePrefs({musicPositions:positions});
   }
   function mediaProfile(source) {
     if (!media.has(source)) media.set(source,session.fromPartition('miku-'+source+'-media'));
@@ -24,15 +32,16 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   }
   // Only log bounded categories, never upstream messages, URLs or identifiers.
   const reported = new Map();
-  function report(source,stage,reason,status) {
+  function report(source,stage,reason,status,elapsed) {
     if (reason === 'changed') return;
-    const code = ['invalid','expired','limited','network','unavailable','trial','paid','timeout','denied'].includes(reason) ? reason : 'unknown';
+    const code = ['invalid','expired','limited','network','unavailable','trial','paid','timeout','denied',
+      'dns','proxy','tls','reset','offline','refused','transient','incomplete','storage','stale'].includes(reason) ? reason : 'unknown';
     const message = [source,stage,code,Number.isInteger(status) ? status : '-'].join(' ');
     const key = source + stage;
     const last = reported.get(key);
     if (last?.message === message && Date.now()-last.at < 30000) return;
     reported.set(key,{message,at:Date.now()});
-    logFailure?.(message);
+    logFailure?.(message+(Number.isFinite(elapsed) ? ' '+Math.round(elapsed)+'ms' : ''));
   }
   const localFolder = () => prefs().musicFolder || bundled;
   const localAlbums = () => playlists(prefs(), bundled);
@@ -40,19 +49,29 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
   const local = musicDirectory(changed);
   const options = source => ({
     directory:app.getPath('userData'), safeStorage, changed,
-    request:(url,init) => musicRequest(session.fromPartition('miku-'+source+'-api',{cache:false}),url,init),
+    request:async(url,init) => {
+      const start=performance.now();
+      try { return await musicRequest(session.fromPartition('miku-'+source+'-api',{cache:false}),url,init); }
+      catch (error) {
+        if (!init?.signal?.aborted || init.signal.reason?.name==='TimeoutError')
+          report(source,'api',networkKind(error),undefined,performance.now()-start);
+        throw error;
+      }
+    },
     accountChanged(status, switched) {
       if (switched) {
         adding.get(source)?.controller.abort();
+        lastHosts.delete(source);
+        warmed.delete(source);
+        try { forget(key=>key.startsWith(source+':')); } catch { console.warn('无法清除歌单播放位置。'); }
         const p = prefs();
         if (p.onlinePlaylist?.startsWith(source+':') || (!p.onlinePlaylist && p.track?.startsWith(source+'-song:'))) {
-          clearStreams();
           try { savePrefs({ onlinePlaylist:'', track:'' }); }
           catch { console.warn('无法清除上一次的歌单选择。'); }
         }
         void media.get(source)?.clearCache().catch(() => {});
       }
-      notify({...status,source});
+      notify({...status,source,switched});
     },
   });
   const loginRequest = loginTransport(session.fromPartition('miku-qq-login',{cache:false}));
@@ -86,7 +105,12 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       playable = folder;
       activeFiles = listing.files;
     }
-    return { ...listing, playlists:all() };
+    return { ...listing, playlists:all(), position:prefs().musicPositions?.[folder] };
+  });
+  handle('music:remember', (_, folder, file, seconds) => {
+    if (!Number.isFinite(seconds) || seconds<0 || !streams.some(t=>t && t.folder===folder && t.file===file)) return;
+    const positions={...prefs().musicPositions,[folder]:{file,seconds:Math.floor(seconds)}};
+    savePrefs({musicPositions:positions,...(folder===current() && {track:file})});
   });
   handle('music:tags', (_event, folder) => {
     if (folder !== playable || folder !== current() || folder === bundled) return [];
@@ -113,7 +137,8 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       savePrefs({ onlinePlaylist:'', musicFolder:key === bundled ? '' : key });
       local.select(key);
     }
-    clearStreams();
+    // Existing tickets stay valid during a handoff and a short return to the last track.
+    // Only the selected folder can mint new tickets.
   }
   handle('music:edit', async (_event, action, folder, name) => {
     const items = localAlbums();
@@ -132,6 +157,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       const reset = !rename && folder === current();
       if (online) {
         await online.edit(folder, rename);
+        if (!rename) forget(key=>key===folder);
         if (reset && prefs().onlinePlaylist === folder) { select(bundled); changed(); }
         return;
       }
@@ -139,24 +165,51 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       else items.splice(items.indexOf(item), 1);
       const clearFolder = !rename && folder === localFolder();
       savePrefs({ playlists:items.slice(1), ...(clearFolder && { musicFolder:'' }) });
+      if (!rename) forget(key=>key===folder);
       if (reset) local.select(bundled);
     }
     changed();
   });
-  // KuGou's QR and catalog use different origins. Let Chromium establish
-  // the catalog connection while the user scans or opens playlist settings.
-  function warmCatalog(source) {
-    if (source === 'kugou')
-      session.fromPartition('miku-kugou-api',{cache:false}).preconnect({url:'https://gateway.kugou.com'});
+  const warmed=new Map(), lastHosts=new Map(), timers=new Set();
+  function warm(source,login=false) {
+    const cloud=platform(source);
+    if (!login && !cloud.status().signedIn) return;
+    const last=warmed.get(source);
+    if (last && Date.now()-last.at<15000) return last.hosts;
+    if (source==='netease') void cloud.warmup?.();
+    else {
+      const profile=session.fromPartition('miku-'+source+'-api',{cache:false});
+      for (const host of source==='qq'?['u.y.qq.com','c.y.qq.com']:['gateway.kugou.com'])
+        profile.preconnect({url:'https://'+host});
+    }
+    const hosts=new Set(source==='kugou'?kugouAudioHosts:source==='qq'?['aqqmusic.tc.qq.com']:[]);
+    if (lastHosts.has(source)) hosts.add(lastHosts.get(source));
+    for (const host of hosts) mediaProfile(source).preconnect({url:'https://'+host});
+    warmed.set(source,{at:Date.now(),hosts});
+    return hosts;
   }
-  if (onlineSource(current()) === 'kugou' && platform('kugou').status().signedIn) warmCatalog('kugou');
+  function warmServices() {
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+    const first=onlineSource(current());
+    let offset=0;
+    for (const source of clouds.keys()) {
+      if (source===first) {warm(source);continue;}
+      const timer=setTimeout(()=>{timers.delete(timer);warm(source);},++offset*1200);
+      timers.add(timer);
+    }
+  }
+  function resume() { warmed.clear(); warmServices(); }
+  powerMonitor.on('resume',resume);
+  handle('music:warm',warmServices);
+  if (onlineSource(current())) warm(onlineSource(current()));
   handle('music:account', (_,source) => {
     const info=platform(source).accountInfo();
-    if (info.signedIn) warmCatalog(source);
+    if (info.signedIn) warm(source);
     return info;
   });
   handle('music:login', (_,source,method) => {
-    warmCatalog(source);
+    warm(source,true);
     return platform(source).startLogin(method);
   });
   handle('music:poll', (_,serial,source) => platform(source).poll(serial));
@@ -167,14 +220,26 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     const failures = await Promise.all([...clouds.values()].map(cloud => cloud.refreshSaved()));
     return failures.reduce((sum,count) => sum + count,0);
   });
-  handle('music:add', async (_, id, selection, source='netease') => {
+  handle('music:add', async (_event, id, selection, source='netease') => {
     const cloud = platform(source);
     adding.get(source)?.controller.abort();
     const job = { id, controller:new AbortController() };
     adding.set(source, job);
-    try { return await cloud.add(selection,job.controller.signal); }
+    const results=[];
+    const progress=(album,state)=>{
+      if (adding.get(source)!==job || job.controller.signal.aborted) return;
+      if (state!=='loading' && state!=='saved') report(source,'import',state);
+      const entry={id,source,album,state};
+      if (state!=='loading') results.push(entry);
+      if (!_event.sender.isDestroyed()) _event.sender.send('music:import-progress',entry);
+    };
+    try {
+      const count=await cloud.add(selection,job.controller.signal,progress);
+      return {count,results};
+    }
     catch (error) {
       if (job.controller.signal.aborted) return null;
+      if (Array.isArray(selection) && results.length) return {results,count:results.filter(r=>r.state==='saved').length};
       throw error;
     } finally {
       if (adding.get(source) === job) adding.delete(source);
@@ -185,31 +250,32 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     if (job && job.id === id) job.controller.abort();
   });
 
-  // The active element and its single lookahead each hold an opaque stream ticket.
+  // Active, two lookaheads and a recent player each own one revocable ticket.
   handle('music:cancel-prepare', (_, slot, id) => {
-    const ticket = (slot === 0 || slot === 1) && streams[slot];
+    const ticket = Number.isInteger(slot) && streams[slot];
     if (!ticket || ticket.id !== id) return;
     streams[slot] = null;
     ticket.controller.abort();
   });
-  handle('music:prepare', async (_, folder, file, slot, id) => {
+  handle('music:prepare', async (_, folder, file, slot, id, preload) => {
     const source = onlineSource(folder), cloud = clouds.get(source);
-    if (!cloud || folder !== current() || ![0,1].includes(slot) || typeof id !== 'string' || !id) return { error:'changed' };
+    if (folder !== current() || !Number.isInteger(slot) || slot<0 || slot>=streams.length ||
+        typeof id !== 'string' || !id || (!cloud && (folder!==playable || !activeFiles.includes(file)))) return { error:'changed' };
     streams[slot]?.controller.abort();
     const ticket = streams[slot] = { id, token:randomUUID(), folder, source, file, controller:new AbortController() };
+    if (!cloud) return {src:'/music/'+ticket.token+'/'+encodeURIComponent(file)};
+    const start=performance.now();
     try {
       // Connect in the same media partition while the authorization is in
       // flight. Only open sockets here, never request audio speculatively.
-      if (source === 'kugou' && cloud.status().signedIn) {
-        const profile = mediaProfile(source);
-        for (const host of kugouAudioHosts) profile.preconnect({url:'https://'+host});
-      }
+      ticket.preconnected=warm(source);
       const result = await cloud.media(folder, file, 'audio', ticket.controller.signal);
       if (streams[slot] !== ticket || folder !== current()) return { error:'changed' };
       if (result.error) {
-        report(source,'prepare',result.error);
+        report(source,preload?'preload':'prepare',result.error,undefined,performance.now()-start);
         return result;
       }
+      ticket.metrics={authorizationMs:Math.round(performance.now()-start),preload:!!preload};
       ticket.url = result.url;
       ticket.backup = result.backup;
       return { src:'/'+source+'/audio/' + ticket.token };
@@ -217,59 +283,79 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
       if (streams[slot] !== ticket || folder !== current()) return {error:'changed'};
       const reason = ['limited','denied','timeout'].includes(error.code) ? error.code :
         cloud.status().signedIn ? 'network' : 'expired';
-      report(source,'prepare',reason,error.status);
+      report(source,preload?'preload':'prepare',error.kind || reason,error.status,performance.now()-start);
       return {error:reason};
     }
   });
 
   // Chromium reports unsupported media for both a failed HTTP request and
   // invalid bytes. Only an actual successful transfer can imply a bad track.
+  handle('music:timing', (_,src) => streams.find(t=>t && src==='/'+t.source+'/audio/'+t.token)?.metrics);
   handle('music:problem', (_, src) => {
     const ticket = streams.find(s => s && src === '/'+s.source+'/audio/' + s.token);
     if (!ticket) return 'changed';
-    if (ticket.source !== 'netease' && ticket.problem === 'network') return 'transfer';
+    if (ticket.backup && ticket.problem === 'network') return 'transfer';
     return ticket.problem || 'network';
   });
 
   async function serve(request, source, [kind, id]) {
     const missing = () => new Response(null, { status:404 });
     if (request.method !== 'GET' && request.method !== 'HEAD') return missing();
-    if (source !== onlineSource(current())) return missing();
     const cloud = platform(source);
-    const ticket = kind === 'audio' && id && streams.find(s => s?.token === id && s.folder === current());
+    const ticket = kind === 'audio' && id && streams.find(s => s?.token === id && s.source === source && cloud.find(s.folder));
+    const start=performance.now();
     try {
       let raw = ticket?.url;
-      if (kind === 'cover' && id) raw = (await cloud.media(current(), id, 'cover')).url;
+      if (kind === 'cover' && id && source===onlineSource(current())) raw = (await cloud.media(current(), id, 'cover')).url;
       if (!raw) return missing();
-      if (source !== onlineSource(current())) return missing();
+      if (!ticket && source !== onlineSource(current())) return missing();
       const mediaSession = mediaProfile(source);
-      let status;
+      let status, host, headersAt;
       const fetchMedia = async (url, options) => {
         status = undefined;
-        const result = await musicRequest(mediaSession,url,options);
+        const result = await musicRequest(mediaSession,url,options).catch(error=>{
+          if (ticket && !request.signal.aborted && !ticket.controller.signal.aborted)
+            report(source,'connect',networkKind(error),undefined,performance.now()-start);
+          throw error;
+        });
         status = result.status;
+        headersAt=performance.now();
+        host=new URL(url).hostname;
         return result;
       };
+      const first=ticket?.url;
       const response = ticket && source !== 'netease'
         ? await onlineStream(ticket, request, fetchMedia)
-        : await streamMedia(raw, request, kind, fetchMedia,source);
+        : await streamMedia(raw, request, kind, fetchMedia,source,ticket);
+      if (ticket && !ticket.controller.signal.aborted && !request.signal.aborted) {
+        if (response.status===429) cloud.limit();
+        if (response.ok && request.method==='GET' && host) {
+          lastHosts.set(source,host);
+          if (ticket.metrics.headersMs==null) Object.assign(ticket.metrics,{
+            headersMs:Math.round(headersAt-start),firstByteMs:Math.round(performance.now()-start),
+            alternate:first!==ticket.url,preconnectRequested:ticket.preconnected?.has(host) ?? false,
+          });
+        }
+      }
       if (ticket) ticket.problem = response.ok || response.status === 404 ? 'unavailable' :
         response.status === 429 ? 'limited' : response.status === 415 ? 'invalid' :
-        response.status === 403 ? 'denied' : response.status === 504 ? 'timeout' : 'network';
+        response.status === 410 ? 'stale' : response.status === 403 ? 'denied' : response.status === 504 ? 'timeout' : 'network';
       if (ticket && !response.ok && !request.signal.aborted && !ticket.controller.signal.aborted)
-        report(source,'stream',ticket.problem,status);
+        report(source,'stream',ticket.problem,status,performance.now()-start);
       return response;
     } catch {
       if (ticket && !request.signal.aborted && !ticket.controller.signal.aborted) {
         ticket.problem = 'network';
-        report(source,'stream',ticket.problem);
+        report(source,'stream',ticket.problem,undefined,performance.now()-start);
       }
       return new Response(null, { status:502 });
     }
   }
-  return { folder:() => playable || localFolder(), serve,
+  return { folder:(token,file) => streams.find(t=>t && !t.source && t.token===token && t.file===file)?.folder, serve,
     recover:() => { if (!onlineSource(current())) local.recover(); },
     stop() {
+      powerMonitor.off('resume',resume);
+      for (const timer of timers) clearTimeout(timer);
       clearStreams();
       for (const job of adding.values()) job.controller.abort();
       local.stop();

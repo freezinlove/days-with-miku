@@ -100,6 +100,9 @@ function tone() {
 
 export async function checkNetease(win, capture) {
   await checkMusicRequest();
+  const connections=new Set();
+  for (const name of ['qq-api','qq-media','netease-media'])
+    session.fromPartition('miku-'+name,{cache:!name.endsWith('-api')}).preconnect=({url})=>connections.add(url);
   const page = win.webContents, read = code => page.executeJavaScript(code, true);
   const click = selector => read(`document.querySelector(${JSON.stringify(selector)}).click()`);
   async function until(expression) {
@@ -179,8 +182,8 @@ export async function checkNetease(win, capture) {
       get.call(this,out);
       if(mikuCheck.music().online && out.some(x => x > 10)) window.signalSeen = true;
     };
-    const paused = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'paused').get;
-    Object.defineProperty(HTMLMediaElement.prototype, 'paused', { configurable:true, get() {
+    const play=HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play=function() {
       if(this.src.includes('/netease/audio/') || this.src.includes('/qq/audio/') || this.src.includes('/kugou/audio/')) {
         window.testAudio=this;
         if (!this.observed) {
@@ -188,8 +191,8 @@ export async function checkNetease(win, capture) {
           this.addEventListener('playing',()=>{window.playedAt=performance.now()});
         }
       }
-      return paused.call(this);
-    }});
+      return play.call(this);
+    };
   })()`);
   async function checkPlayerWidth() {
     assert.ok(await read(`(() => {
@@ -304,7 +307,7 @@ export async function checkNetease(win, capture) {
   await click('[data-add]');
   await until('mikuCheck.music().playlists.length === 2');
   await click('[data-album]:last-child [data-select-album]');
-  await until('mikuCheck.music().online && mikuCheck.music().index === 1 && window.testAudio?.currentTime > .4');
+  await until("mikuCheck.music().activeFile==='netease-song:6' && window.testAudio?.currentTime > .4");
   assert.ok(requests.includes('/6') && !requests.includes('/5'));
   assert.equal(await read('mikuCheck.music().tracks[0].reason'),'试听');
   await click('[data-m=pp]');
@@ -405,11 +408,11 @@ export async function checkNetease(win, capture) {
   await wait(300);
   await capture('netease-crt');
   await crtPoint('playlist',-1);
-  await until('!mikuCheck.music().online && mikuCheck.music().playing');
+  await until('!mikuCheck.music().online && mikuCheck.music().playing && !mikuCheck.music().pending');
   await crtPoint('track',2);
-  await until('mikuCheck.music().index===2');
+  await until('mikuCheck.music().index===2 && !mikuCheck.music().pending');
   await crtPoint('playlist',1);
-  await until('mikuCheck.music().online && mikuCheck.music().index===1 && mikuCheck.music().playing');
+  await until("mikuCheck.music().activeFile==='netease-song:6' && mikuCheck.music().playing");
   // A stream ticket can arrive long before the first audio bytes.
   async function slowTrack(index, path, cancel) {
     const before = requests.length;
@@ -420,25 +423,23 @@ export async function checkNetease(win, capture) {
       assert.ok(requests.slice(before).includes(path), '应已取得地址并请求音频');
       await wait(600);
       assert.deepEqual(await read(`(() => {
-        const {pending,playing,progress}=mikuCheck.music();
-        return {pending,playing,progress,spinner:!!document.querySelector('#music.connecting'),
+        const {pending,playing,activeFile}=mikuCheck.music();
+        return {pending,playing,activeFile,spinner:!!document.querySelector('#music.connecting'),
           action:document.querySelector('#music .pp').getAttribute('aria-label')};
-      })()`), {pending:true,playing:false,progress:0,spinner:true,action:'取消加载'}, '等待音频时不能提前显示播放');
+      })()`), {pending:true,playing:true,activeFile:'netease-song:6',spinner:true,action:'暂停'}, '加载时保留旧歌和暂停控制');
+      assert.ok(await read("document.querySelector('#music .tt').textContent.includes('正在加载')"));
+      await capture('music-switching');
       if (cancel) await click('[data-m=pp]');
     } finally {
       holdAudio.resolve();
       holdAudio = undefined;
     }
   }
-  await slowTrack(2,'/7',false);
-  await until("mikuCheck.music().index===2 && mikuCheck.music().playing && mikuCheck.music().progress>0 && !document.querySelector('#music.connecting')");
-  await slowTrack(1,'/6',true);
-  await wait(400);
-  assert.ok(await read("!mikuCheck.music().pending && !mikuCheck.music().playing && testAudio.paused && !document.querySelector('#music.connecting')"), '取消后迟到的音频不应起播');
-  await crtPoint('track',1);
-  await until('mikuCheck.music().index===1 && mikuCheck.music().playing && testAudio.currentTime>2.5');
+  await slowTrack(2,'/7',true);
+  await until("!mikuCheck.music().pending && !mikuCheck.music().playing && testAudio.paused && !document.querySelector('#music.connecting')");
+  assert.equal(await read('mikuCheck.music().activeFile'),'netease-song:7','暂停后可完成交接但不能自己响起');
   await crtPoint('track',2);
-  await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
+  await until("mikuCheck.music().playing && testAudio.currentTime>.2");
   await read('mikuCheck.leaveCrt()');
   await click('[data-open=settings]');
   await until("!!document.querySelector('[data-page=playlists]')");
@@ -455,10 +456,25 @@ export async function checkNetease(win, capture) {
 
   // Flush a refresh while a click is taking over a still-loading prefetch.
   const playB = async () => {
+    if (await read("mikuCheck.music().online && mikuCheck.music().index===2")) {
+      await read("testAudio.currentTime=0");
+      await click('[data-m=prev]');
+      await until("mikuCheck.music().activeFile==='netease-song:6' && !mikuCheck.music().pending");
+    }
+    await read("testAudio.currentTime=0");
+    await click('[data-playback-mode=repeat]');
+    await until("mikuCheck.music().playbackMode==='repeat'");
     await click('[data-album]:first-child [data-select-album]');
-    await until('!mikuCheck.music().online');
+    await until('!mikuCheck.music().online && !mikuCheck.music().pending');
     await click(cloudRow+' [data-select-album]');
-    await until('mikuCheck.music().online && mikuCheck.music().index===1 && testAudio.currentTime>.1');
+    await until("mikuCheck.music().activeFolder==='netease:10' && !mikuCheck.music().pending");
+    if (await read('mikuCheck.music().index===2')) {
+      await read("testAudio.currentTime=0");
+      await click('[data-m=prev]');
+    }
+    await until("mikuCheck.music().activeFile==='netease-song:6' && testAudio.currentTime>.1");
+    await click('[data-playback-mode=order]');
+    await until("mikuCheck.music().playbackMode==='order'");
   };
   preparingNext = false;
   waitForNext = Promise.withResolvers();
@@ -489,12 +505,13 @@ export async function checkNetease(win, capture) {
   offlineSong=undefined;
   deniedSong='/7';
   const deniedStart=trackRequests.length;
-  await click('[data-m=pp]');
+  assert.ok(await read("mikuCheck.music().playing && mikuCheck.music().activeFile==='netease-song:6'"));
+  await click('#music .tt b');
   await until("mikuCheck.music().playbackError==='网易云音乐拒绝了播放请求，点击重试'");
   assert.deepEqual(trackRequests.slice(deniedStart),['7'],'音频拒绝不会变成网络超时或自动重新授权');
   deniedSong=undefined;
-  await click('[data-m=pp]');
-  await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
+  await click('#music .tt b');
+  await until("mikuCheck.music().activeFile==='netease-song:7' && mikuCheck.music().playing");
 
   // Expiration is a separate account event, even if a local album is playing.
   await click('[data-album]:first-child [data-select-album]');
@@ -536,7 +553,9 @@ export async function checkNetease(win, capture) {
   await until("mikuCheck.music().playlists.some(p=>p.folder==='netease:10')");
   const select = async key => {
     await click('[data-album="'+key+'"] [data-select-album]');
-    await until('mikuCheck.music().folder==='+JSON.stringify(key)+' && mikuCheck.music().playing && testAudio.currentTime>.15');
+    await until('mikuCheck.music().activeFolder==='+JSON.stringify(key)+' && !mikuCheck.music().pending');
+    if (!await read('mikuCheck.music().playing')) await click('[data-m=pp]');
+    await until('mikuCheck.music().activeFolder==='+JSON.stringify(key)+' && mikuCheck.music().playing && !mikuCheck.music().pending && testAudio.currentTime>.15');
   };
   await select('netease:10');
   const neteaseSrc=await read('testAudio.src');
@@ -620,13 +639,13 @@ export async function checkNetease(win, capture) {
   await until("mikuCheck.shot()==='crt' && mikuCheck.scene().camera.arrived");
   await wait(300);
   await crtPoint('playlist',-1);
-  await until("mikuCheck.music().folder==='netease:10' && testAudio.src.includes('/netease/audio/')");
+  await until("mikuCheck.music().activeFolder==='netease:10' && testAudio.src.includes('/netease/audio/')");
   await crtPoint('playlist',1);
-  await until("mikuCheck.music().folder==='qq:10' && testAudio.src.includes('/qq/audio/') && mikuCheck.music().playing");
+  await until("mikuCheck.music().activeFolder==='qq:10' && testAudio.src.includes('/qq/audio/') && mikuCheck.music().playing");
   await crtPoint('track',2);
-  await until('mikuCheck.music().index===2 && mikuCheck.music().playing');
+  await until("mikuCheck.music().activeFile==='qq-song:Key7' && mikuCheck.music().playing");
   await crtPoint('track',1);
-  await until('mikuCheck.music().index===1 && mikuCheck.music().playing');
+  await until("mikuCheck.music().activeFile==='qq-song:Key6' && mikuCheck.music().playing");
   await read('mikuCheck.leaveCrt()');
   await click('[data-open=settings]');
   await until("!!document.querySelector('[data-page=playlists]')");
@@ -642,7 +661,7 @@ export async function checkNetease(win, capture) {
   const warmHosts=new Set();
   const slowMusic=process.argv.includes('--slow-music');
   kgMediaProfile.preconnect=({url})=>warmHosts.add(url);
-  let kgCatalogs=0, warmed=false;
+  let kgCatalogs=0, warmed=false, partialImport=true, collectionReads=0;
   kgProfile.preconnect=({url})=>{warmed=url==='https://gateway.kugou.com'};
   kgProfile.protocol.handle('https', async req=>{
     const {pathname,searchParams:q} = new URL(req.url);
@@ -662,6 +681,12 @@ export async function checkNetease(win, capture) {
     if (pathname==='/pubsongs/v2/get_other_list_file_nofilt') {
       const offset=Number(q.get('begin_idx'));
       const size=Math.min(60,Number(q.get('pagesize')));
+      if (q.get('global_collection_id')!==collection) {
+        collectionReads++;
+        return ok({begin_idx:offset,count:3,list_info:{global_collection_id:'collection_3_8_3_0',
+          name:'酷狗收藏',count:partialImport ? 4 : 3,list_ver:1},
+          songs:[1,2,3].map(i=>({name:'收藏 '+i,fileid:i,hash:String(i).padStart(32,'0')}))});
+      }
       kgOffsets.push([offset,size]);
       return ok({begin_idx:offset,count:kgSongs.length,
         list_info:offset ? {} : {global_collection_id:collection,is_def:2,name:'默认收藏',count:kgSongs.length,list_ver:9},
@@ -713,8 +738,17 @@ export async function checkNetease(win, capture) {
   await click('[data-refresh-library]');
   await until("!document.querySelector('[data-add]').disabled && !document.querySelector('[data-cloud-note].bad')");
   assert.equal(kgCatalogs,3,'手动刷新每次都应发起请求');
+  await click('.cloud-albums label:last-child input');
   await capture('kugou-library');
   await click('.music-picker [data-add]');
+  await until("document.querySelector('[data-add]')?.textContent==='重试 1 个歌单' && !document.querySelector('[data-add]').disabled");
+  assert.equal(await read("document.querySelectorAll('.cloud-albums input:disabled:checked').length"),1);
+  await capture('music-partial-import');
+  partialImport=false;
+  await click('.music-picker [data-add]');
+  await until("mikuCheck.music().playlists.length===5 && !document.querySelector('.music-step')");
+  assert.equal(collectionReads,2);
+  await read("miku.music.edit('remove','kugou:collection_3_8_3_0')");
   await until("mikuCheck.music().playlists.length===4 && !document.querySelector('.music-step')");
   assert.deepEqual(kgOffsets,[[0,60],[60,60],[0,1]]);
   await capture('three-music-accounts');
@@ -725,24 +759,28 @@ export async function checkNetease(win, capture) {
   assert.equal(await read("mikuCheck.music().tracks.filter(t=>t.reason).length"),0);
   kgInvalid=false;
   kgHold=Promise.withResolvers();
-  await click('[data-m=pp]');
+  await click('#music .tt b');
   for (let i=0;i<100 && kgRequests.length<2;i++) await wait(50);
   assert.deepEqual(kgRequests,[1,1]);
   assert.deepEqual([...warmHosts],['https://fsandroid.tx.kugou.com','https://fsmobile.kugou.com']);
   assert.deepEqual(kgMedia,[],'等待授权时只预连接，不应传输音频');
-  await read("Promise.all([0,1].map(slot=>miku.music.cancelPrepare(slot,'stale-id')))");
+  await read("Promise.all([0,1,2,3].map(slot=>miku.music.cancelPrepare(slot,'stale-id')))");
   assert.ok(await read('mikuCheck.music().pending'),'旧请求的取消消息不得结束新的加载');
-  await click('[data-m=pp]');
-  await until('!mikuCheck.music().pending');
+  assert.ok(await read("mikuCheck.music().activeFolder==='qq:10' && mikuCheck.music().playing"));
+  await read("document.querySelector('[data-album^=\"kugou:\"]').scrollIntoView({block:'end'})");
+  await wait(300);
+  await capture('music-cross-platform');
+  await click('[data-album="qq:10"] [data-select-album]');
+  await until("!mikuCheck.music().pending && mikuCheck.music().folder==='qq:10'");
   // Wait for the main process to receive the preceding cancellation.
   await read("miku.music.account('kugou')");
   kgHold.resolve();
   kgHold=undefined;
   await wait(200);
   assert.ok(await read("miku.music.account('kugou').then(a=>a.signedIn)"),'取消后忽略迟到的登录失效结果');
-  await click('[data-m=pp]');
+  await click('[data-album="kugou:'+collection+'"] [data-select-album]');
   if (slowMusic) await wait(13700);
-  await until("testAudio.src.includes('/kugou/audio/') && mikuCheck.music().playing && mikuCheck.music().tracks[0].reason==='试听'");
+  await until("mikuCheck.music().activeFolder==='kugou:"+collection+"' && mikuCheck.music().playing && mikuCheck.music().tracks[0].reason==='试听'");
   if (slowMusic) {
     const duration=await read("performance.getEntriesByName('music:kugou')[0].duration");
     assert.ok(duration>=20000,'慢授权和首段音频缓冲分别计时');
@@ -755,14 +793,27 @@ export async function checkNetease(win, capture) {
   })`));
   assert.equal(await read("mikuCheck.music().tracks[1].artist"),'酷狗歌手');
   assert.ok(kgMedia.includes('/2') && !kgMedia.includes('/1'));
+  await until("!!performance.getEntriesByName('music:kugou:network')[0]");
+  assert.ok(await read("performance.getEntriesByName('music:kugou:network')[0].detail.alternate"));
+  assert.ok(connections.has('https://u.y.qq.com') && connections.has('https://aqqmusic.tc.qq.com'));
   kgSongs.push(101);
   await click('[data-refresh-all]');
   await until("mikuCheck.music().tracks.length===101 && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
   await until("testAudio.currentTime>1.6");
+  for (let i=0;i<80 && !kgMedia.includes('/5');i++) await wait(50);
+  assert.ok(kgMedia.includes('/4') && kgMedia.includes('/5') && !kgMedia.includes('/6'),'最多串行预载两首可用歌曲');
   assert.ok(await read("mikuCheck.music().tracks[2].blocked"));
   await click('[data-m=next]');
-  await until('mikuCheck.music().index===3 && mikuCheck.music().playing');
+  await until('mikuCheck.music().index===3 && mikuCheck.music().playing && !mikuCheck.music().pending');
   assert.ok(!kgRequests.includes(3) && !kgMedia.includes('/3'),'不可用占位保留原位，不发起播放请求');
+  await until('testAudio.currentTime>.6');
+  const retained=await read('testAudio.src'), savedTime=await read('testAudio.currentTime');
+  await select('qq:10');
+  await select('kugou:'+collection);
+  assert.equal(await read('testAudio.src'),retained,'短时间切回不应重复授权');
+  const returnedTime=await read('testAudio.currentTime');
+  assert.ok(returnedTime>=savedTime-.1,'切回进度 '+returnedTime+' / '+savedTime);
+  assert.equal(await read('mikuCheck.music().index'),3);
   await select('qq:10');
   await click('[data-logout=kugou]');await click('[data-confirm-logout]');
   await until("mikuCheck.music().playlists.length===3 && mikuCheck.music().playing");
@@ -773,7 +824,7 @@ export async function checkNetease(win, capture) {
   assert.ok(await read("mikuCheck.music().playing && mikuCheck.music().folder==='qq:10'"));
   assert.equal(await read('testAudio.src'),qqSrc);
   await click('[data-m=next]');
-  await until("mikuCheck.music().playing && mikuCheck.music().index===2");
+  await until("mikuCheck.music().playing && mikuCheck.music().index===2 && !mikuCheck.music().pending");
   await click('[data-add-menu]');await click('[data-share]');
   await read("document.querySelector('.music-picker input').value='123'; document.querySelector('.music-picker input').dispatchEvent(new Event('input'))");
   assert.ok(await read("document.querySelector('.music-picker [data-add]').disabled"));
@@ -790,8 +841,8 @@ export async function checkNetease(win, capture) {
   assert.equal(qqTransfers.length,before+2);
   assert.ok(await read("!mikuCheck.music().pending && !document.querySelector('#music.connecting')"));
   qqOffline = false;
-  await click('[data-m=pp]');
-  await until("mikuCheck.music().playing && testAudio.currentTime>.15");
+  await click('#music .tt b');
+  await until("mikuCheck.music().activeFolder==='qq:123' && mikuCheck.music().playing && testAudio.currentTime>.15");
   await click('[data-add-menu]'); await click('[data-library=qq]');
   await until("!!document.querySelector('.cloud-albums input[value=liked]')");
   await click('.cloud-albums input[value=liked]'); await click('.music-picker [data-add]');
@@ -799,8 +850,8 @@ export async function checkNetease(win, capture) {
   await click('[data-album="qq:liked"] [data-select-album]');
   await until("mikuCheck.music().tracks.length===1 && mikuCheck.music().playbackError==='这首歌暂不可用，点击重试'");
   const logs = readFileSync(join(process.env.MIKU_HOME,'server.log'),'utf8').split(/\r?\n/).filter(s=>s.startsWith('[music] '));
-  assert.ok(logs.some(s=>s.endsWith('qq stream network 503')));
-  assert.ok(logs.every(s=>/^\[music\] [\dT:Z.-]+ (qq|netease|kugou) (stream|prepare) [a-z]+ (\d{3}|-)$/.test(s)),
+  assert.ok(logs.some(s=>s.includes('qq stream network 503')));
+  assert.ok(logs.every(s=>/^\[music\] [\dT:Z.-]+ (qq|netease|kugou) (stream|prepare|preload|import|api|connect) [a-z]+ (\d{3}|-)( \d+ms)?$/.test(s)),
     '播放日志只记录时间、平台、阶段、分类和可用的响应码');
   await click('[data-logout=qq]');await click('[data-confirm-logout]');
   await until("!mikuCheck.music().online && mikuCheck.music().playlists.length===1");

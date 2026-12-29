@@ -71,7 +71,7 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
     }
   }
   // Reuse the row itself: updates must not destroy an editor, open menu or focus.
-  function render({tracks, playlists, folder, unavailable, online}) {
+  function render({tracks, playlists, folder, unavailable, online, activeFolder, loadingFolder, playbackError}) {
     help.dataset.help = `点名称播放，也可在 CRT 上切换。当前歌单共有 ${tracks.length} 首歌曲。移除只影响本机列表。`;
     error.hidden = !unavailable;
     error.textContent = !unavailable ? '' : online ? '本机列表不可用，请刷新歌单。' : '歌单暂时无法读取。恢复访问后会自动更新。';
@@ -91,12 +91,19 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
         button.title = p.source ? p.name : p.folder;
         row.querySelector('[data-album-menu]').setAttribute('aria-label', '管理 ' + p.name);
       }
-      const selected = p.folder === folder;
+      const selected = p.folder === (activeFolder || folder);
+      const loading = p.folder === loadingFolder;
+      const failed = p.folder===folder && playbackError && !loading;
+      const action = loading ? '加载中' : failed ? '重试' : selected ? '当前' : '播放';
       if (button.getAttribute('aria-current') !== String(selected)) {
         button.setAttribute('aria-current',String(selected));
-        button.querySelector('.album-play').innerHTML = selected ? icon('check') + '当前' : icon('play') + '播放';
       }
-      if (selected) count(row, unavailable ? null : tracks.length);
+      const play=button.querySelector('.album-play');
+      if (play.textContent!==action) {
+        button.setAttribute('aria-busy',String(loading));
+        play.innerHTML=(loading ? '<span class="spin"></span>' : icon(failed?'refresh':selected?'check':'play'))+action;
+      }
+      if (folder===p.folder) count(row, unavailable ? null : tracks.length);
       else if (p.source) count(row,p.count);
       const status = row.querySelector('.album-sync');
       if (status.dataset.state !== p.refreshState) {

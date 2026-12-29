@@ -1,4 +1,4 @@
-import { cloudLibrary } from './music-cloud.js';
+import { cloudLibrary, readMusicPage } from './music-cloud.js';
 import { validPlaylist } from './music-cache.js';
 import { qqApi } from './qq-api.js';
 
@@ -63,7 +63,7 @@ export async function qqAlbum(api, owner, id, check, signal) {
   let name, count;
   for (;;) {
     check();
-    const data = await api.page(owner,id,tracks.length,size,signal);
+    const data = await readMusicPage(()=>api.page(owner,id,tracks.length,size,signal),check,signal);
     check();
     const rows = data?.songlist;
     const detail = data?.dirinfo;
