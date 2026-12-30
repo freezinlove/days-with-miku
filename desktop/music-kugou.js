@@ -1,4 +1,4 @@
-import { cloudLibrary, readMusicPage } from './music-cloud.js';
+import { cloudLibrary, readMusicPage, readPlaylistPages, partialImport } from './music-cloud.js';
 import { validId, validPlaylist } from './music-cache.js';
 import { kugouApi } from './kugou-api.js';
 
@@ -91,13 +91,13 @@ async function catalog(api,owner,check) {
 function track(row, index, occurrences) {
   // KuGou counts shielded entries but can omit everything except fileid and shield.
   if (row?.shield === 1 || row?.shield === '1') {
-    if (!validId(String(row.fileid))) throw Error(incomplete);
+    if (!validId(String(row.fileid))) return;
     return {file:'kugou-song:missing-'+index,title:'歌曲暂不可用',artist:'',cover:'',blocked:true};
   }
   const audio = row?.audio_info;
   const hash = [audio?.hash_128,audio?.hash,row?.hash].find(h=>typeof h === 'string' && /^[a-f0-9]{32}$/i.test(h))?.toLowerCase();
   const name = clean(row?.name), split = name.indexOf(' - ');
-  if (!name && !hash) throw Error(incomplete);
+  if (!name && !hash) return;
   const singers = Array.isArray(row?.singerinfo) && row.singerinfo.map(s=>clean(s?.name)).filter(Boolean).join(' / ');
   const cover = clean(row?.album_info?.cover || row?.cover || row?.trans_param?.union_cover).replace('{size}','400');
   const albumId = String(row?.album_info?.album_id || row?.albuminfo?.id || row?.album_id);
@@ -114,18 +114,21 @@ function track(row, index, occurrences) {
     albumId:validId(albumId) ? albumId : undefined, audioId:validId(audioId) ? audioId : undefined};
 }
 
-export async function kugouAlbum(api,owner,id,check,signal) {
+export async function kugouAlbum(api,owner,id,check,signal,progress,allowPartial=false) {
   if (!collection(id)) throw Error(incomplete);
   const tracks = [], entryIds = new Set(), pages = new Set(), occurrences = new Map();
-  let total, name, version, firstEntry, recheck = false;
-  async function read(offset,size) {
-    check();
-    const data = await readMusicPage(()=>api.page(owner,id,offset,size,signal),check,signal);
+  let total, name, version, firstEntry, recheck = false, skipped = false;
+  const read=(offset,size)=>readMusicPage(()=>api.page(owner,id,offset,size,signal),check,signal);
+  function validate(data,offset) {
     check();
     const info = data?.list_info, songs = data?.songs;
     // Only the first page is guaranteed to carry list_info.
     if (!Array.isArray(songs) || (data.begin_idx != null && count(data.begin_idx) !== offset)) throw Error(incomplete);
     if ((offset === 0 || info?.global_collection_id != null) && info?.global_collection_id !== id) throw Error(incomplete);
+    if (total == null) {
+      name = Number(info.is_def) === 2 ? '我喜欢' : clean(info.name);
+      firstEntry = songs[0]?.fileid;
+    }
     const n = count(data.count);
     if ((info?.count != null && count(info.count) !== n) || (total != null && total !== n) ||
         offset + songs.length > n || (!songs.length && n)) throw Error(incomplete);
@@ -133,31 +136,48 @@ export async function kugouAlbum(api,owner,id,check,signal) {
     if (total == null) {
       total = n;
       version = current;
-      firstEntry = songs[0]?.fileid;
-      name = Number(info.is_def) === 2 ? '我喜欢' : clean(info.name);
       if (!name || (songs.length < n && version == null)) throw Error(incomplete);
     } else if (offset && current == null) recheck = true;
     else if (current !== version) throw Error(incomplete);
     return songs;
   }
-  do {
-    const songs = await read(tracks.length,300);
+  function append(data,offset) {
+    let songs, firstPageError;
+    try { songs=validate(data,offset); }
+    catch (error) {
+      // The identity and starting offset must be confirmed before keeping
+      // any rows. Conflicting counters only preclude following more pages.
+      if (!allowPartial || offset || !name || !Array.isArray(data?.songs)) throw error;
+      firstPageError=error;
+      songs=data.songs;
+    }
     const fingerprint = songs.map(s=>s?.fileid || s?.hash || s?.audio_info?.hash_128 || s?.name).join(',');
     if (pages.has(fingerprint)) throw Error(incomplete);
     pages.add(fingerprint);
     for (const row of songs) {
       // fileid identifies a playlist entry. Multiple entries may have the same audio hash.
       const entry = String(row?.fileid);
-      if (validId(entry)) {
-        if (entryIds.has(entry)) throw Error(incomplete);
-        entryIds.add(entry);
+      const item=entryIds.has(entry) ? undefined : track(row,tracks.length,occurrences);
+      if (!item) {
+        if (!allowPartial) throw Error(incomplete);
+        skipped=true;
+        continue;
       }
-      tracks.push(track(row,tracks.length,occurrences));
+      if (validId(entry)) entryIds.add(entry);
+      tracks.push(item);
     }
-  } while (tracks.length < total);
-  if (recheck) {
-    const [first] = await read(0,1);
-    if (!first || String(first.fileid) !== String(firstEntry)) throw Error(incomplete);
+    if (firstPageError) throw firstPageError;
+    return {loaded:offset+songs.length,total};
+  }
+  try {
+    await readPlaylistPages(300,read,append,progress);
+    if (recheck) {
+      const [first] = validate(await read(0,1),0);
+      if (!first || String(first.fileid) !== String(firstEntry)) throw Error(incomplete);
+    }
+    if (skipped) throw Error(incomplete);
+  } catch (error) {
+    return {id,name,tracks,updated:Date.now(),...partialImport(allowPartial,error,tracks.length,total)};
   }
   return {id,name,tracks,updated:Date.now()};
 }

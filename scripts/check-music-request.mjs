@@ -15,8 +15,13 @@ async function checkNeteaseTransport() {
     const {workerData} = require('node:worker_threads');
     const {createRequire} = require('node:module');
     const axios = createRequire(require.resolve('NeteaseCloudMusicApi'))('axios').default;
-    let first, calls=0;
+    let first, details, calls=0;
     axios.defaults.adapter = async config => {
+      if (calls>=5) {
+        details ??= config.httpsAgent;
+        const separate=details!==first && config.httpsAgent===details && details.keepAlive && details.maxSockets===2 && !!config.signal;
+        return {status:200,headers:{},config,data:{code:200,separate}};
+      }
       first ??= config.httpsAgent;
       const valid = first === config.httpsAgent && first.keepAlive && config.signal &&
         config.url === 'https://music.163.com/weapi/song/enhance/player/url/v1' &&
@@ -34,7 +39,12 @@ async function checkNeteaseTransport() {
       const [reply]=await once(worker,'message',{signal:AbortSignal.timeout(15000)});
       assert.equal(reply.body.code,expected);
     }
-    console.log('网易云通过 · 真实 SDK 会话字段和 3 次授权共用 HTTPS 连接池');
+    for (const method of ['playlist_detail','song_detail']) {
+      worker.postMessage({id:10,method,args:{id:'1',ids:'1,2',crypto:'weapi',cookie:'MUSIC_U=fixture-only'}});
+      const [reply]=await once(worker,'message',{signal:AbortSignal.timeout(15000)});
+      assert.equal(reply.body.separate,true,'歌单和曲目详情应复用独立连接池并支持取消');
+    }
+    console.log('网易云通过 · 真实 SDK 会话字段、播放连接复用、歌单连接池隔离');
   } finally { await worker.terminate(); }
 }
 

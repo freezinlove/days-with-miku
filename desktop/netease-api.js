@@ -14,24 +14,26 @@ export function playbackStatus(value) {
 if (parentPort) {
   const {default:api} = await import('NeteaseCloudMusicApi');
   // Keep the SDK's full web session, headers and network route. Its default
-  // transport creates an agent per request. Scope reuse to playback in this
-  // worker, independently of concurrent playlist or login requests.
+  // transport creates an agent per request. Keep playlist detail connections
+  // separate from playback so a large import never queues a song request.
   const axios = createRequire(import.meta.resolve('NeteaseCloudMusicApi'))('axios').default;
   const agent = new Agent({keepAlive:true});
-  const playback = new AsyncLocalStorage();
-  const playing = new Map();
+  const details = new Agent({keepAlive:true,maxSockets:2});
+  const requests = new AsyncLocalStorage();
+  const running = new Map();
   axios.interceptors.request.use(config => {
-    const signal = playback.getStore();
-    if (signal) {
-      config.signal = signal;
-      config.httpsAgent = agent;
+    const job = requests.getStore();
+    if (!job) return config;
+    config.signal = job.controller.signal;
+    config.httpsAgent = job.playback ? agent : details;
+    if (job.playback) {
       config.maxRedirects = 0;
       config.validateStatus = () => true;
     }
     return config;
   });
   axios.interceptors.response.use(response => {
-    if (playback.getStore()) {
+    if (requests.getStore()?.playback) {
       // Only the SDK's JSON 301/302 means an expired account. An HTTP
       // redirect must neither carry our cookies elsewhere nor sign us out.
       const code = response.status === 200 ? playbackStatus(response.data?.code) :
@@ -40,18 +42,20 @@ if (parentPort) {
     }
     return response;
   },error=>{
-    const signal=playback.getStore();
-    if (signal) signal.kind=networkKind(error);
+    const job=requests.getStore();
+    if (job) job.kind=networkKind(error);
     throw error;
   });
   parentPort.on('message', async ({ id, method, args }) => {
-    if (method === 'cancel') return playing.get(id)?.abort();
+    if (method === 'cancel') return running.get(id)?.controller.abort();
     if (method === 'preconnect') {
       // A header-only request warms the SDK's own pool without cookies.
       // After a network change retire idle sockets only, leaving active requests alone.
       const idle = Object.values(agent.freeSockets).flat();
-      if (args?.recovered) for (const socket of idle) socket.destroy();
-      if (!playing.size && !idle.some(socket=>!socket.destroyed)) {
+      if (args?.recovered) {
+        for (const socket of [...idle,...Object.values(details.freeSockets).flat()]) socket.destroy();
+      }
+      if (![...running.values()].some(job=>job.playback) && !idle.some(socket=>!socket.destroyed)) {
         const probe=request('https://music.163.com/robots.txt',{method:'HEAD',agent,signal:AbortSignal.timeout(8000)},r=>r.resume());
         probe.on('error',()=>{});
         probe.end();
@@ -60,18 +64,18 @@ if (parentPort) {
     }
     if (method === 'warmup') return parentPort.postMessage({id});
     try {
-      if (method === 'song_url_v1') {
-        const controller = new AbortController();
-        playing.set(id,controller);
-        const {body} = await playback.run(controller.signal,()=>api.song_url_v1(args));
+      if (['song_url_v1','playlist_detail','song_detail'].includes(method)) {
+        const job = {controller:new AbortController(),playback:method==='song_url_v1'};
+        running.set(id,job);
+        const {body} = await requests.run(job,()=>api[method](args));
         parentPort.postMessage({id,body});
       } else {
         const {body,cookie} = await api[method](args);
         parentPort.postMessage({id,body,cookie:method === 'login_qr_check' ? cookie : undefined});
       }
     } catch (error) {
-      parentPort.postMessage({ id, body: { code: Number(error?.body?.code) || 502, kind:playing.get(id)?.signal.kind } });
-    } finally { playing.delete(id); }
+      parentPort.postMessage({ id, body: { code: Number(error?.body?.code) || 502, kind:running.get(id)?.kind } });
+    } finally { running.delete(id); }
   });
 }
 

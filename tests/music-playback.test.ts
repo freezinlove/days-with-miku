@@ -4,7 +4,7 @@ import { musicBuffer } from '../web/ui/music-buffer.js';
 import { musicArtwork } from '../web/ui/music-artwork.js';
 import { createMusic } from '../web/ui/music.js';
 import { networkKind, onlineStream } from '../desktop/music-stream.js';
-import { cloudLibrary } from '../desktop/music-cloud.js';
+import { cloudLibrary, readMusicPage, readPlaylistPages } from '../desktop/music-cloud.js';
 import { temporary } from './helpers.js';
 
 const noop=()=>{};
@@ -71,6 +71,25 @@ const storage={
   decryptStringAsync:async(bytes:Buffer)=>({result:bytes.reverse().toString()}),
 };
 
+test('two concurrent album imports share two slots and report contiguous rows before the second page finishes',async()=>{
+  let active=0,peak=0;
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const values:number[][]=[[],[]];
+  const jobs=values.map(progress=>readPlaylistPages(10,(offset:number)=>readMusicPage(async()=>{
+    peak=Math.max(peak,++active);
+    if (offset===10) await gate;
+    active--;
+    return offset;
+  },noop,undefined),(offset:number)=>({loaded:offset+10,total:20}),(n:number)=>progress.push(n),20));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(values,[[10],[10]]);
+  release();
+  await Promise.all(jobs);
+  assert.deepEqual(values,[[10,20],[10,20]]);
+  assert.equal(peak,2);
+});
+
 test('batch imports commit independently, cap concurrent requests and retry just failures',async t=>{
   const tmp=temporary();
   t.after(tmp.cleanup);
@@ -83,7 +102,7 @@ test('batch imports commit independently, cap concurrent requests and retry just
       await new Promise(done=>setImmediate(done));
       active--;
       if (broken && id==='3') throw Error('incomplete');
-      return {id,name:'name',tracks:[],updated:Date.now()};
+      return {id,name:'name',tracks:[{file:'netease-song:'+id,title:'song',artist:''}],updated:Date.now()};
     }};
   const open=()=>cloudLibrary({directory:tmp.root,safeStorage:storage,changed:noop},provider);
   const cloud=await open();
@@ -108,7 +127,7 @@ test('cancel keeps only completed playlist commits',async t=>{
     source:'netease',title:'test',begin:()=>({poll:async()=>({uid:'1',cookie:'test'})}),
     async album(_:unknown,id:string){
       if (id!=='1') await new Promise(done=>abort.signal.addEventListener('abort',done,{once:true}));
-      return {id,name:'name',tracks:[],updated:Date.now()};
+      return {id,name:'name',tracks:[{file:'netease-song:'+id,title:'song',artist:''}],updated:Date.now()};
     }});
   const cloud=await open();
   await cloud.poll((await cloud.startLogin()).serial);

@@ -43,12 +43,13 @@ export function neteaseApi() {
           { id:11, name:'收藏的长歌单 · 用来检查窄窗口中歌单名称的截断', trackCount:3, userId:8 },
           ...Array.from({length:85}, (_,i) => ({ id:12+i, name:'测试歌单 ' + (i + 1), trackCount:1500, userId:7 }))]}};
         case 'playlist_detail':
-          if (blockImport) await blockImport.promise;
           return {body:{code:200, playlist:{ id:args.id, name:'喜欢的音乐',
           trackCount:3, trackIds:[{id:5},{id:6},{id:7}],tracks:[] }}};
-        case 'song_detail': return {body:{code:200, songs:[5,6,7].map(id => ({
-          id, name:id === 7 ? '长曲名测试 · 星空下的夏夜与远方的灯火（演奏版）' : '试听测试 ' + id, ar:[{ name:'测试歌手' }], al:{ picUrl:'https://fixture.music.126.net/cover'+id },
-        }))}};
+        case 'song_detail':
+          if (blockImport) await blockImport.promise;
+          return {body:{code:200, songs:[5,6,7].map(id => ({
+            id, name:id === 7 ? '长曲名测试 · 星空下的夏夜与远方的灯火（演奏版）' : '试听测试 ' + id, ar:[{ name:'测试歌手' }], al:{ picUrl:'https://fixture.music.126.net/cover'+id },
+          }))}};
         case 'song_url_v1':
           assert.equal(args.crypto, 'weapi');
           trackRequests.push(args.id);
@@ -298,7 +299,8 @@ export async function checkNetease(win, capture) {
   await wait(200);
   blockImport = Promise.withResolvers();
   await click('[data-add]');
-  await wait(100);
+  await until("document.querySelector('[data-cloud-note]').textContent==='正在读取 0 / 3 首'");
+  assert.equal(await read("document.querySelector('.cloud-albums label small').textContent"),'0 / 3 首');
   await click('.music-picker [data-cancel]');
   await until("!document.querySelector('.music-picker')");
   blockImport.resolve();
@@ -385,9 +387,15 @@ export async function checkNetease(win, capture) {
   await wait(250);
   await checkPanel();
   await capture('netease-share');
+  blockImport = Promise.withResolvers();
+  await read("const linkField=document.querySelector('.music-picker input');linkField.value='https://music.163.com/#/playlist?id=11';linkField.dispatchEvent(new Event('input'))");
+  await click('.music-picker [data-add]');
+  await until("document.querySelector('[data-cloud-note]').textContent==='正在读取 0 / 3 首'");
   page.sendInputEvent({type:'keyDown',keyCode:'Escape'});
   page.sendInputEvent({type:'keyUp',keyCode:'Escape'});
   await until("!document.querySelector('.music-picker') && document.activeElement.matches('[data-add-menu]')");
+  blockImport.resolve();
+  blockImport = undefined;
   await click('[data-add-menu]');
   await click('[data-library]');
   await until("!!document.querySelector('.cloud-albums input:disabled')");
@@ -663,6 +671,7 @@ export async function checkNetease(win, capture) {
   const kgSongs = Array.from({length:100},(_,i)=>i+1);
   let kgPolls = 0, kgInvalid = true, kgHold, kgOverlap = false;
   const kgMedia = [], kgOffsets = [], kgRequests = [];
+  const secondPage=Promise.withResolvers();
   const kgProfile=session.fromPartition('miku-kugou-api');
   const kgMediaProfile=session.fromPartition('miku-kugou-media');
   const warmHosts=new Set();
@@ -690,14 +699,15 @@ export async function checkNetease(win, capture) {
       const size=Math.min(60,Number(q.get('pagesize')));
       if (q.get('global_collection_id')!==collection) {
         collectionReads++;
-        return ok({begin_idx:offset,count:3,list_info:{global_collection_id:'collection_3_8_3_0',
-          name:'酷狗收藏',count:partialImport ? 4 : 3,list_ver:1},
+        return ok({begin_idx:offset,count:3,list_info:{global_collection_id:partialImport ? collection : 'collection_3_8_3_0',
+          name:'酷狗收藏',count:3,list_ver:1},
           songs:[1,2,3].map(i=>({name:'收藏 '+i,fileid:i,hash:String(i).padStart(32,'0')}))});
       }
       kgOffsets.push([offset,size]);
+      if (offset===60) await secondPage.promise;
       return ok({begin_idx:offset,count:kgSongs.length,
         list_info:offset ? {} : {global_collection_id:collection,is_def:2,name:'默认收藏',count:kgSongs.length,list_ver:9},
-        songs:kgSongs.slice(offset,offset+size).map(i=>i===3 ? {fileid:i,shield:1} :
+        songs:partialImport && offset ? [] : kgSongs.slice(offset,offset+size).map(i=>i===3 ? {fileid:i,shield:1} :
           {fileid:i,hash:String(i).padStart(32,'0'),name:'酷狗歌手 - 歌曲 '+i})});
     }
     assert.equal(pathname,'/v5/url');
@@ -749,8 +759,15 @@ export async function checkNetease(win, capture) {
   await click('.cloud-albums label:last-child input');
   await capture('kugou-library');
   await click('.music-picker [data-add]');
+  await until("document.querySelector('.cloud-albums label small').textContent==='60 / 100 首'");
+  await until("document.querySelector('[data-cloud-note]').textContent==='已处理 1 / 2 个歌单，1 个失败'");
+  await checkPanel();
+  await capture('music-import-progress');
+  secondPage.resolve();
   await until("document.querySelector('[data-add]')?.textContent==='重试 1 个歌单' && !document.querySelector('[data-add]').disabled");
   assert.equal(await read("document.querySelectorAll('.cloud-albums input:disabled:checked').length"),1);
+  assert.equal(await read("document.querySelector('.cloud-albums label small').textContent"),'未完整导入');
+  assert.ok(await read("document.querySelector('[data-cloud-note]').textContent.includes('1 个未完整导入')"));
   await capture('music-partial-import');
   partialImport=false;
   await click('.music-picker [data-add]');
@@ -758,7 +775,21 @@ export async function checkNetease(win, capture) {
   assert.equal(collectionReads,2);
   await read("miku.music.edit('remove','kugou:collection_3_8_3_0')");
   await until("mikuCheck.music().playlists.length===4 && !document.querySelector('.music-step')");
-  assert.deepEqual(kgOffsets,[[0,60],[60,60],[0,1]]);
+  assert.deepEqual(kgOffsets,[[0,60],[60,60]],'只重试完全失败的歌单');
+  const savedKg='[data-album="kugou:'+collection+'"]';
+  const savedRow='document.querySelector('+JSON.stringify(savedKg)+')';
+  await until(savedRow+".querySelector('[data-count]').textContent==='60 / 100 首' && !"+savedRow+".querySelector('.album-partial').hidden");
+  await read(savedRow+".scrollIntoView({block:'end'})");
+  await checkPlayerWidth();
+  await wait(300);
+  await capture('music-incomplete-saved');
+  partialImport=true;
+  await click(savedKg+' [data-album-menu]');
+  await click(savedKg+' [data-refresh-album]');
+  await until(savedRow+".querySelector('.album-sync').dataset.state==='failed'");
+  assert.equal(await read(savedRow+".querySelector('[data-count]').textContent"),'60 / 100 首');
+  assert.ok(await read("document.querySelector('.music-shelf [data-note]').textContent.includes('已保留原有曲目')"));
+  partialImport=false;
   await capture('three-music-accounts');
   page.setZoomFactor(1);
   await click('[data-album="kugou:'+collection+'"] [data-select-album]');
@@ -809,9 +840,14 @@ export async function checkNetease(win, capture) {
   await until("!!performance.getEntriesByName('music:kugou:network')[0]");
   assert.ok(await read("performance.getEntriesByName('music:kugou:network')[0].detail.alternate"));
   assert.ok(connections.has('https://u.y.qq.com') && connections.has('https://aqqmusic.tc.qq.com'));
+  assert.equal(await read("mikuCheck.music().tracks.length"),60,'部分歌单可以正常播放');
+  const beforeRefreshSrc=await read("testAudio.src");
   kgSongs.push(101);
   await click('[data-refresh-all]');
   await until("mikuCheck.music().tracks.length===101 && document.querySelector('[data-refresh-all]').ariaBusy==='false'");
+  assert.equal(await read('testAudio.src'),beforeRefreshSrc,'补全歌单不应中断正在播放的曲目');
+  assert.ok(await read(savedRow+".querySelector('.album-partial').hidden && "+savedRow+".querySelector('[data-count]').textContent==='101 首'"));
+  await capture('music-incomplete-repaired');
   await until("testAudio.currentTime>1.6");
   for (let i=0;i<80 && !kgMedia.includes('/6');i++) await wait(50);
   assert.ok(kgMedia.includes('/5') && kgMedia.includes('/6') && !kgMedia.includes('/7'),'最多串行预载两首可用歌曲');

@@ -231,10 +231,10 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     const job = { id, controller:new AbortController() };
     adding.set(source, job);
     const results=[];
-    const progress=(album,state)=>{
+    const progress=(album,state,loaded,total)=>{
       if (adding.get(source)!==job || job.controller.signal.aborted) return;
-      if (state!=='loading' && state!=='saved') report(source,'import',state);
-      const entry={id,source,album,state};
+      if (state!=='loading' && state!=='saved' && state!=='partial') report(source,'import',state);
+      const entry={id,source,album,state,loaded,total};
       if (state!=='loading') results.push(entry);
       if (!_event.sender.isDestroyed()) _event.sender.send('music:import-progress',entry);
     };
@@ -244,7 +244,7 @@ export async function desktopMusic({ handle, prefs, savePrefs, bundled, notify, 
     }
     catch (error) {
       if (job.controller.signal.aborted) return null;
-      if (Array.isArray(selection) && results.length) return {results,count:results.filter(r=>r.state==='saved').length};
+      if (Array.isArray(selection) && results.length) return {results,count:results.filter(r=>r.state==='saved' || r.state==='partial').length};
       throw error;
     } finally {
       if (adding.get(source) === job) adding.delete(source);

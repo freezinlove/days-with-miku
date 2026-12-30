@@ -44,7 +44,9 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
     row.dataset.album = p.folder;
     row.innerHTML = `<div class="album-row"><button data-select-album class="album-choice">
         <span class="album-copy"><span class="album-title"></span>
-          <small>${p.bundled ? '内置' : p.source === 'netease' ? '网易云' : services[p.source] || '本地'} · <span data-count>…</span><span class="album-sync" role="img" hidden></span></small>
+          <small><span>${p.bundled ? '内置' : p.source === 'netease' ? '网易云' : services[p.source] || '本地'} · <span data-count>…</span></span>
+            <span class="album-partial" title="在「…」中刷新歌单即可重新读取" hidden>未完整导入</span>
+            <span class="album-sync" role="img" hidden></span></small>
         </span><span class="album-play"></span>
       </button><button class="ib" data-album-menu popovertarget="${id}">${icon('dots')}</button></div>
       <div class="menu album-menu" id="${id}" popover>
@@ -54,8 +56,8 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
       </div>`;
     return row;
   }
-  function count(row, n) {
-    const text = n == null ? '离线' : n + ' 首';
+  function count(row, n, expected) {
+    const text = n == null ? '离线' : (expected>n ? n+' / '+expected : n) + ' 首';
     const label = row.querySelector('[data-count]');
     if (label.textContent !== text) label.textContent = text;
   }
@@ -103,8 +105,9 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
         button.setAttribute('aria-busy',String(loading));
         play.innerHTML=(loading ? '<span class="spin"></span>' : icon(failed?'refresh':selected?'check':'play'))+action;
       }
-      if (folder===p.folder) count(row, unavailable ? null : tracks.length);
-      else if (p.source) count(row,p.count);
+      if (folder===p.folder) count(row, unavailable ? null : tracks.length,p.expected);
+      else if (p.source) count(row,p.count,p.expected);
+      row.querySelector('.album-partial').hidden=!p.partial;
       const status = row.querySelector('.album-sync');
       if (status.dataset.state !== p.refreshState) {
         status.hidden = !p.refreshState;
@@ -171,7 +174,11 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
         }
         else if (t.hasAttribute('data-refresh-album')) {
           note('正在刷新歌单…','');
-          await desktop.music.edit('refresh', folder);
+          try { await desktop.music.edit('refresh', folder); }
+          catch (error) {
+            if (!signal.aborted) note(error.message+'已保留原有曲目。');
+            return;
+          }
           if (!signal.aborted) note('歌单已更新。', '');
         }
         else if (t.hasAttribute('data-album-open')) {

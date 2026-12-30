@@ -51,6 +51,20 @@ test('QQ albums page by actual row count, preserve unavailable rows, reject chan
   }
 });
 
+test('QQ discards the lookahead if a full first page is followed by a short page',async()=>{
+  const offsets:number[]=[], progress:number[]=[];
+  const api={page:async(_:unknown,_id:string,offset:number,size:number)=>{
+    offsets.push(offset);
+    if (offset===100) await new Promise(resolve=>setImmediate(resolve));
+    const length=offset===100 ? 37 : Math.min(size,345-offset);
+    return page(Array.from({length},(_,i)=>song(offset+i)),345);
+  }};
+  const album=await qqAlbum(api,user,'9',noop,undefined,(n:number)=>progress.push(n));
+  assert.deepEqual(offsets,[0,100,200,137,237,337]);
+  assert.deepEqual(progress,[100,137,237,337,345]);
+  assert.deepEqual(album.tracks.map(t=>t.file),Array.from({length:345},(_,i)=>'qq-song:Ab'+i));
+});
+
 test('QQ only replaces a saved list after a consistent total, including a confirmed empty list',async t=>{
   const tmp=temporary();
   t.after(tmp.cleanup);
@@ -369,4 +383,65 @@ test('QQ cancellation and rate limits never trigger an alternate request and sta
   },30);
   assert.deepEqual(new Uint8Array(await running.arrayBuffer()),Uint8Array.of(1,2));
   assert.equal(interrupted,false);
+});
+
+test('partial QQ imports survive restart, remain playable and only a full refresh replaces them',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  let reads=0, full=false;
+  const api={profile:async()=>({creator:{nick:user.name}}),play:async()=>({url:'ok'}),
+    page:async(_:unknown,id:string,offset:number)=>{
+      reads++;
+      if (id==='2') return page([]);
+      if (id==='3') return page([song(9)]);
+      if (full) return page([song(1),song(2),song(3)]);
+      if (offset) throw Object.assign(Error('timeout'),{code:'timeout'});
+      return page([song(1),song(2)],3);
+    }};
+  const open=()=>qqLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api,begin:()=>({poll:async()=>user})});
+  let cloud=await open();
+  await cloud.poll((await cloud.startLogin()).serial);
+  const done:string[]=[];
+  const added=await cloud.add(['1','2','3'],undefined,(id:string,state:string)=>{
+    if (state!=='loading') done.push(id+':'+state);
+  });
+  assert.equal(added,2);
+  assert.deepEqual(done.sort(),['1:partial','2:empty','3:saved']);
+  await cloud.edit('qq:1','我的别名');
+  cloud=await open();
+  const before=reads;
+  assert.equal(cloud.find('qq:1').expected,3);
+  assert.equal(cloud.find('qq:1').partial,true);
+  assert.equal((await cloud.listing('qq:1'))?.tracks?.length,2);
+  assert.equal((await cloud.media('qq:1','qq-song:Ab1','audio')).url,'ok');
+  await cloud.refreshSaved([{id:'1',name:'歌单',count:3}]);
+  assert.equal(reads,before,'partial playlists wait for a manual refresh');
+  await assert.rejects(cloud.refresh('qq:1'));
+  assert.equal(cloud.find('qq:1').count,2);
+  assert.equal(cloud.find('qq:1').partial,true);
+  full=true;
+  assert.equal(await cloud.refreshSaved(),0);
+  cloud=await open();
+  assert.equal(cloud.find('qq:1').count,3);
+  assert.equal(cloud.find('qq:1').alias,'我的别名');
+  assert.equal(cloud.find('qq:1').partial,undefined);
+  assert.equal(cloud.find('qq:1').expected,undefined);
+});
+
+test('cancellation and access denial cannot publish a partial QQ album',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const ctrl=new AbortController();
+  const api={page:async(_:unknown,id:string,offset:number)=>{
+    if (id==='3') return {...page([song(1)]),dirinfo:{disstid:4}};
+    if (!offset) return page([song(1)],3);
+    if (id==='1') ctrl.abort();
+    throw Object.assign(Error('denied'),{code:'denied'});
+  }};
+  const cloud=await qqLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api,begin:()=>({poll:async()=>user})});
+  await cloud.poll((await cloud.startLogin()).serial);
+  await assert.rejects(cloud.add(['1'],ctrl.signal),{name:'AbortError'});
+  await assert.rejects(cloud.add(['2']),{code:'denied'});
+  await assert.rejects(cloud.add(['3']),/完整/);
+  assert.deepEqual(cloud.summaries(),[]);
 });

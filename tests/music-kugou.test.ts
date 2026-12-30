@@ -145,6 +145,23 @@ test('KuGou reads a single page once and only rechecks a multi-page list missing
   assert.deepEqual(calls.splice(0),[[0,300],[2,300],[0,1]]);
 });
 
+test('KuGou merges out-of-order pages by offset and checks the version before committing',async()=>{
+  const arrivals:number[]=[], progress:number[]=[];
+  let changed=false;
+  const api={page:async(_:unknown,_id:string,offset:number,size:number)=>{
+    if (offset===300) await new Promise(resolve=>setImmediate(resolve));
+    arrivals.push(offset);
+    const rows=Array.from({length:Math.min(size,723-offset)},(_,i)=>song(offset+i+1));
+    return {...page(offset,rows,723),...(offset ? {list_info:{list_ver:changed && offset===600?10:9}} : {})};
+  }};
+  const album=await kugouAlbum(api,user,id,noop,undefined,(n:number)=>progress.push(n));
+  assert.deepEqual(arrivals,[0,600,300]);
+  assert.deepEqual(progress,[300,600,723]);
+  assert.deepEqual(album.tracks.map(t=>t.title),Array.from({length:723},(_,i)=>'曲目 '+(i+1)));
+  changed=true;
+  await assert.rejects(kugouAlbum(api,user,id,noop),/完整/);
+});
+
 test('KuGou keeps the last complete tracks on overlaps, corrupt rows or a changed catalog version',async t=>{
   const tmp=temporary();
   t.after(tmp.cleanup);
@@ -376,4 +393,30 @@ test('KuGou distinguishes account, network and playback errors, restricts media 
   assert.equal((await streamMedia(primary,req,'cover',async()=>assert.fail(),'kugou')).status,502);
   const offline=kugouApi(async()=>{throw Error('https://private.example/?token=mock-token')});
   await assert.rejects(offline.albums(user,1,100),e=>e instanceof Error && !/mock-token/.test(e.message));
+});
+
+test('KuGou first import keeps good rows, avoids overlapping entries and refuses foreign pages',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  let pages:unknown[]=[];
+  const api={begin:()=>({poll:async()=>user}),page:async()=>pages.shift()};
+  const cloud=await kugouLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api});
+  await cloud.poll((await cloud.startLogin()).serial);
+  const first=page(0,[song(1),{},song(3)],6);
+  const foreign={...first,list_info:{...first.list_info,global_collection_id:'collection_3_321_1_0'}};
+  pages=[foreign];
+  await assert.rejects(cloud.add(id),/完整/);
+  pages=[first,page(3,[song(3),song(4),song(5)],6),page(0,[song(1)],6)];
+  assert.equal(await cloud.add(id),1);
+  assert.equal(cloud.find(key).expected,6);
+  assert.deepEqual((await cloud.listing(key))?.tracks?.map((r:{title:string})=>r.title),['曲目 1','曲目 3','曲目 4','曲目 5']);
+  await cloud.edit(key);
+  pages=[{...first,list_info:{...first.list_info,count:7}}];
+  assert.equal(await cloud.add(id),1);
+  assert.equal(cloud.find(key).count,2);
+  assert.equal(cloud.find(key).partial,true);
+  await cloud.edit(key);
+  pages=[first,{...page(3,[song(6)],6),list_info:{list_ver:10}}];
+  await cloud.add(id);
+  assert.equal(cloud.find(key).count,2,'do not mix two playlist revisions');
 });

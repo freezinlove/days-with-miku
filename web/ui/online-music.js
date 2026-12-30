@@ -253,26 +253,34 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
       if (platforms) platforms.inert = true;
       add.disabled = search.disabled = true;
       if (list) list.inert = refresh.disabled = true;
-      feedback(message, '正在读取完整曲目列表…');
+      feedback(message, '正在读取曲目列表…');
       const id = crypto.randomUUID();
       const owner = view.signal;
       const labels = {loading:'正在读取…', saved:'已添加', expired:'请重新登录', limited:'稍后重试',
-        incomplete:'数据不完整',storage:'保存失败',denied:'无访问权限',transient:'连接失败',timeout:'读取超时'};
+        partial:'未完整导入',empty:'未读到曲目',incomplete:'数据不完整',storage:'保存失败',denied:'无访问权限',transient:'连接失败',timeout:'读取超时'};
       const done=new Set();
       let saved=0, failed=0;
       function progress(event) {
-        if (!list || owner.aborted || event.id!==id || event.source!==service) return;
+        if (owner.aborted || event.id!==id || event.source!==service) return;
         if (done.has(event.album)) return;
+        const {state,loaded,total}=event;
+        const reading=state==='loading' && Number.isInteger(loaded) && Number.isInteger(total);
+        const count=reading ? loaded+' / '+total+' 首' : '';
+        if (!list || chosen.length===1) {
+          if (reading) feedback(message,(loaded===total?'正在核对 ':'正在读取 ')+count);
+          if (!list) return;
+        }
         const input=list.querySelector('input[value="'+CSS.escape(event.album)+'"]');
         if (!input) return;
-        const row=input.closest('label'), state=event.state;
-        const bad=state!=='loading' && state!=='saved';
+        const row=input.closest('label');
+        const added=state==='saved' || state==='partial';
+        const bad=state!=='loading' && !added;
         row.dataset.import=bad?'failed':state;
-        row.querySelector('small').textContent=labels[state];
-        if (state==='saved') { input.disabled=true; saved++; }
+        row.querySelector('small').textContent=count || labels[state];
+        if (added) { input.disabled=true; saved++; }
         if (bad) failed++;
         if (state!=='loading') done.add(event.album);
-        feedback(message,`已完成 ${done.size} / ${chosen.length} 个歌单`);
+        if (chosen.length>1) feedback(message,`已处理 ${done.size} / ${chosen.length} 个歌单`+(failed ? `，${failed} 个失败` : ''));
       }
       const unsubscribe=api.onImport(progress);
       const cancel = () => void api.cancelAdd(id,service);
@@ -292,13 +300,15 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
         // A final IPC reply can beat the last progress notification.
         const {count,results}=reply;
         for (const event of results) progress(event);
+        const partial=results.filter(r=>r.state==='partial').length;
+        const warning=partial ? '其中 '+partial+' 个未完整导入，可在「…」中刷新歌单。' : '';
         if (failed && box.isConnected) {
-          feedback(message,`已添加 ${saved} 个歌单，${failed} 个失败。可重试已勾选项。`,'bad');
+          feedback(message,`已添加 ${saved} 个歌单。${warning}${failed} 个失败，可重试已勾选项。`,'bad');
           return;
         }
         if (box.isConnected) back();
         else if (view) return;
-        const summary = count ? `已添加 ${count} 个歌单。` : '这份歌单已在列表里。';
+        const summary = count ? `已添加 ${count} 个歌单。${warning}` : '这份歌单已在列表里。';
         feedback(note, summary);
         noticeTimer = setTimeout(() => { if (note.textContent === summary) feedback(note, ''); }, 3000);
       } catch (error) {
@@ -334,16 +344,16 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
         sync();
         return feedback(message,error.message,'bad');
       }
-      const saved = new Set(music.state().playlists.map(p => p.folder));
+      const saved = new Map(music.state().playlists.map(p => [p.folder,p]));
       const checked = new Set(selected());
       const top = list.scrollTop;
       const focused = list.contains(document.activeElement) && document.activeElement.value;
       list.innerHTML = items.map(item => {
-        const exists = saved.has(source + ':' + item.id);
+        const exists = saved.get(source + ':' + item.id);
         return `<label title="${esc(item.name)}"><span class="cloud-check">
             <input type="checkbox" value="${esc(item.id)}" ${exists ? 'disabled checked' : checked.has(item.id) ? 'checked' : ''}>${icon('check')}</span>
           <span class="cloud-name">${esc(item.name)}</span>
-          <small>${exists ? '已添加' : item.owned ? '自建' : '收藏'} · ${Number(item.count)} 首</small></label>`;
+          <small>${exists?.partial ? '未完整导入' : exists ? '已添加' : item.owned ? '自建' : '收藏'} · ${Number(exists?.partial ? exists.count : item.count)} 首</small></label>`;
       }).join('');
       feedback(message,'');
       search.oninput();

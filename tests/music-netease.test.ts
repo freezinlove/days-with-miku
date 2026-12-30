@@ -34,15 +34,21 @@ test('accept share text, preserve playlist IDs and refuse off-site redirects bef
 
 test('large playlists fill partial details in batches, preserving unavailable rows and exact order', async () => {
   const ids = Array.from({ length:1202 }, (_, i) => ({ id:i + 1 }));
-  const sizes:number[] = [];
+  const sizes:number[] = [], progress:number[][]=[];
+  let active=0, peak=0;
   const album = await readAlbum('2', async (method:string, args:{ids:string}) => {
     if (method === 'playlist_detail') return { playlist:{ id:2, name:'test', trackCount:ids.length,
       trackIds:ids, tracks:[{ id:1, name:'first', ar:[{name:'artist'}] }] } };
     assert.equal(method, 'song_detail');
     const batch = args.ids.split(',');
     sizes.push(batch.length);
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setImmediate(resolve));
+    active--;
     return { songs:batch.reverse().filter(id => id !== '503').map(id => ({id, name:'title' + id})) };
-  });
+  }, (n:number,total:number)=>progress.push([n,total]));
+  assert.equal(peak,2);
+  assert.deepEqual(progress,[[1,1202],[501,1202],[1001,1202],[1202,1202]]);
   assert.deepEqual(sizes, [500,500,201]);
   assert.equal(album.tracks.length, 1202);
   assert.equal(album.tracks[0].artist, 'artist');
@@ -380,4 +386,30 @@ test('media bridge validates CDN redirects and MIME, only forwarding byte ranges
   assert.equal(cover.status,200);
   assert.equal(cover.headers.get('content-type'),'image/jpeg');
   assert.equal((await streamMedia(valid,request,'audio',jpg)).status,502);
+});
+
+test('NetEase partial imports preserve source order and do not insert missing batches as unavailable tracks',async()=>{
+  const ids=Array.from({length:503},(_,i)=>({id:i+1}));
+  const call=async(method:string,args:{ids:string})=>{
+    if(method==='playlist_detail')return {playlist:{id:4,trackCount:504,trackIds:ids,tracks:[{id:1,name:'first'}]}};
+    if(args.ids.startsWith('2,'))throw Object.assign(Error('timeout'),{code:'timeout'});
+    return {songs:[{id:503,name:'last'},{id:4111,name:'foreign'},{id:502,name:'previous'}]};
+  };
+  const saved=await readAlbum('4',call,undefined,true);
+  assert.deepEqual(saved.tracks.map((t:{file:string})=>t.file),['netease-song:1','netease-song:502','netease-song:503']);
+  assert.equal('expected' in saved && saved.expected,504);
+  await assert.rejects(readAlbum('4',call),/完整/);
+  await assert.rejects(readAlbum('5',call,undefined,true),/完整/);
+});
+
+test('NetEase catches truncated IDs even if the catalog count also lags the details',async()=>{
+  const tracks=[{id:1,name:'a'},{id:2,name:'b'}];
+  const get=(trackIds:unknown[])=>async()=>({playlist:{id:3,trackCount:1,trackIds,tracks}});
+  const one=await readAlbum('3',get([{id:1}]),undefined,true);
+  assert.equal('expected' in one && one.expected,2);
+  assert.equal(one.tracks.length,1);
+  const fallback=await readAlbum('3',get([]),undefined,true);
+  assert.equal('partial' in fallback && fallback.partial,true);
+  assert.equal(fallback.tracks.length,2);
+  await assert.rejects(readAlbum('3',get([{id:1}])),/完整/);
 });

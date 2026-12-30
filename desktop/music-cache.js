@@ -55,7 +55,8 @@ export async function openMusicCache(directory, uid, source='netease') {
     const { id, name, alias, updated, tracks, alternate = false } = album;
     await mkdir(dir, { recursive:true });
     await saveFile(file(album), JSON.stringify({ id, tracks }), check);
-    return { id, name, alias, updated, count:tracks.length, alternate };
+    return { id, name, alias, updated, count:tracks.length, alternate,
+      ...(album.partial ? {partial:true,expected:album.expected} : {}) };
   }
 
   const store = { albums:() => entries, find, tracks, add, refresh, edit, clear };

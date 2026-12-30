@@ -3,15 +3,60 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { openMusicCache, saveFile, validAccount, validPlaylist } from './music-cache.js';
 
-// Retry a transient read once, never replay an import or a cache write.
+// Import and refresh share two detail requests. Catalog, authorization and
+// playback use their own paths and never wait behind a long playlist.
+const waiting = [];
+let active = 0;
 export async function readMusicPage(read,check,signal) {
-  try { return await read(); }
-  catch (error) {
-    if (error.code !== 'transient') throw error;
-    await wait(350,undefined,{signal});
+  if (active < 2) active++;
+  else await new Promise(resolve=>waiting.push(resolve));
+  try {
     check();
-    return read();
+    try { return await read(); }
+    catch (error) {
+      if (error.code !== 'transient') throw error;
+      await wait(350,undefined,{signal});
+      check();
+      return await read();
+    }
+  } finally {
+    if (waiting.length) waiting.shift()();
+    else active--;
   }
+}
+
+// Read the first page alone unless the exact IDs are known. Consume pairs
+// in order. If a page shrinks, discard the speculative offset and continue
+// serially from the actual end, without ever publishing a gap.
+export async function readPlaylistPages(size, read, append, progress, total) {
+  let loaded=0, parallel=true;
+  while (total==null || loaded<total) {
+    const offsets=[loaded];
+    if (parallel && loaded+size<total) offsets.push(loaded+size);
+    const pages=offsets.map(offset=>read(offset,size));
+    // Observe both rejections immediately, even if the later page arrives first.
+    const settled=Promise.allSettled(pages);
+    try {
+      for (const [i,page] of pages.entries()) {
+        const data=await page;
+        if (offsets[i]!==loaded) continue;
+        const before=loaded;
+        ({loaded,total}=append(data,loaded));
+        if (loaded-before!==size) parallel=false;
+        progress?.(loaded,total);
+      }
+    } finally { await settled; }
+  }
+}
+
+// A refresh must always deliver a complete snapshot. Only initial imports
+// may keep verified rows after a truncated page or an interrupted request.
+export function partialImport(allowed, error, loaded, expected) {
+  if (!allowed || !loaded || error.name!=='Error' ||
+      (error.code && !['transient','timeout','limited'].includes(error.code))) throw error;
+  return {partial:true,
+    expected:Number.isSafeInteger(expected) && expected>loaded ? expected : undefined,
+    limited:error.code==='limited'};
 }
 
 // Only this layer owns the local account, metadata commits and import lifetime.
@@ -178,7 +223,7 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
   }
   const find = key => typeof key === 'string' && key.startsWith(prefix) && cache?.find(key.slice(prefix.length));
   const summaries = () => (cache?.albums() ?? []).map(a => ({
-    source, folder:prefix + a.id, name:a.alias || a.name, count:a.count,
+    source, folder:prefix + a.id, name:a.alias || a.name, count:a.count, partial:a.partial, expected:a.expected,
     refreshState:refreshing.has(prefix + a.id) ? 'loading' : refreshFailures.has(prefix + a.id) ? 'failed' : undefined,
   }));
   async function add(selection, signal, progress) {
@@ -196,17 +241,24 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
           progress?.(id,'loading');
           try {
             if (now()<limitedUntil) throw Object.assign(Error(),{code:'limited'});
-            const album=await provider.album(owner,id,check,signal);
+            const album=await provider.album(owner,id,check,signal,(loaded,total)=>{
+              check();
+              progress?.(id,'loading',loaded,total);
+            },true);
+            check();
+            if (!album.tracks.length) throw Object.assign(Error('没有读到曲目，请稍后重试。'),{code:'empty'});
+            if (album.limited) limit();
             await commit(async()=>{
               check();
               const n=await cache.add([album],check);
               added+=n;
               if (n) changed();
             });
-            progress?.(id,'saved');
+            if (album.partial) progress?.(id,'partial',album.tracks.length,album.expected);
+            else progress?.(id,'saved');
           } catch (error) {
             check();
-            const reason = ['expired','limited','transient','timeout','denied'].includes(error.code)
+            const reason = ['expired','limited','transient','timeout','denied','empty'].includes(error.code)
               ? error.code : error.code ? 'storage' : 'incomplete';
             progress?.(id,reason);
             failure ??= error;
@@ -234,6 +286,7 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
         return provider.album(owner, old.id, check);
       }).then(next => commit(async () => {
         if (owner !== account || !find(key) || refreshing.get(key) !== job) return;
+        if (next.partial) throw Error('未能完整读取歌单。');
         await cache.refresh(next);
         refreshFailures.delete(key);
       })).catch(error => {
@@ -261,7 +314,7 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
       if (!find(key)) continue;
       if (catalog) {
         const item = catalog.get(entry.id);
-        if (!item || (!refreshFailures.has(key) && item.count === entry.count && item.name === entry.name)) continue;
+        if (entry.partial || !item || (!refreshFailures.has(key) && item.count === entry.count && item.name === entry.name)) continue;
       }
       if (now() < limitedUntil && !refreshing.has(key)) {
         refreshFailures.set(key,now());
@@ -295,7 +348,7 @@ export async function cloudLibrary({directory, safeStorage, changed, accountChan
     // A failure notification also reloads the current list. Don't turn that
     // notification into an immediate retry loop. Manual retries stay available.
     const failure = refreshFailures.get(key);
-    if (account?.cookie && now() >= limitedUntil && (failure == null || now() - failure >= 60000) &&
+    if (!album.partial && account?.cookie && now() >= limitedUntil && (failure == null || now() - failure >= 60000) &&
         (!rows || !album.updated || now() - album.updated > 1800000))
       void refresh(key).catch(() => {});
     return { folder:key, updated:album.updated, tracks:rows?.map(({ file, title, artist, blocked, cover }) =>
