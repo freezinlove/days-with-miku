@@ -5,8 +5,9 @@ Miku_V4.zip
 # Unpublished exports stay local. The approved bundle is explicitly added to Git.
 /scene-assets/*
 
-# Local playtest recordings stay out of the tracked Windows build inputs.
+# Only the six mapped scenes ship with the runner. Keep other trial tracks local.
 /web/games/music/note-runner/*.mp3
+!/web/games/music/note-runner/0[1-6].mp3
 
 # Keep working notes, design drafts and acceptance evidence local.
 /docs/*

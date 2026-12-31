@@ -59,7 +59,7 @@ README 封面与页尾插画使用 [Krea 2 Turbo](https://huggingface.co/krea/Kr
 | [Part 2](https://karent.jp/album/3587) | 02 独りんぼエンヴィー、08 猛独が襲う、14 帝国少女、16 夜明けと蛍、18 千本桜、19 幽霊東京 |
 | [Part 3](https://karent.jp/album/3852) | 11 フォニイ |
 
-《滑音快线》可从 `web/games/music/note-runner/` 读取以下本地试听录音。文件单独存放，默认不随源码或发行包分发。游戏运行时无需访问这些站点。
+《滑音快线》的六首场景录音随源码和 Windows 构建包提供，存放在 [`web/games/music/note-runner/`](web/games/music/note-runner/)。游戏运行时从本地播放，无需访问下列站点。歌曲和录音的权利归各自权利人所有，项目的开源许可不涵盖这些录音。
 
 | 文件 | 场景 | 曲目及演唱版本 |
 | --- | --- | --- |

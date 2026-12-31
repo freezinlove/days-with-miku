@@ -1,3 +1,4 @@
 vendor/hermes-skills/tools/*.py text eol=lf
 scene-assets/** -text
 music/*.mp3 binary
+web/games/music/note-runner/*.mp3 binary
