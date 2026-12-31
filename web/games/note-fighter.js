@@ -3,7 +3,7 @@ const id = 'note-fighter';
 const profiles = new Map();
 
 function create(random = Math.random, options = {}) {
-  const { companionId, storage, warn, output, volume, musicPlaying } = options;
+  const { companionId, storage, warn, output, volume, gameMusic } = options;
   let game, draw, saved, disposed = false, state = 'loading';
   let best = options.bestScore, rival = options.herScore;
   const ready = (async () => {
@@ -19,7 +19,7 @@ function create(random = Math.random, options = {}) {
       canvas.width = 328;
       canvas.height = 212;
       draw = compose(canvas, PianoView.renderer(canvas, images));
-      audio = createSound({output, volume, musicPlaying});
+      audio = createSound({output, volume, gameMusic});
     }
     if (disposed) return;
     let progress = profiles.get(companionId);

@@ -100,7 +100,7 @@ globalThis.noteRunnerMusic = (() => {
 
   function create(artBase, bus, volume, context) {
     let road, song, mix, playing = false, ready = false, ticket = 0, nextCheck = 0;
-    let fade = 1, cheering = false, live;
+    let fade = 1, cheering = false, live, fader;
     // Local file pages may not route a media element into Web Audio. Leave
     // those elements on native output while the stereo accompaniment plays.
     const route = bus?.output || artBase.protocol !== 'file:';
@@ -125,21 +125,35 @@ globalThis.noteRunnerMusic = (() => {
       audio.removeAttribute('src');
       audio.load();
     }
-    function pause() {
-      ticket++;
+    function stopAudio() {
       road?.pause();
       cheer.pause();
-      cheering = false;
       mix?.pause();
-      playing = ready = false;
     }
-    function park() {
-      pause();
+    function pause(dispose = false) {
+      const request = ++ticket;
+      if (dispose && road) road.onerror = null;
+      cheering = false;
+      playing = ready = false;
       bus?.holdRadio(false);
+      function silent() {
+        // A quick cancel may already have started a seek. Its play promise
+        // can still be pending when the previous fade completes.
+        if (request !== ticket) return;
+        stopAudio();
+        if (dispose) {
+          unload(road);
+          unload(cheer);
+          mix?.dispose();
+          fader?.dispose();
+        }
+      }
+      if (fader) fader.fadeOut(silent);
+      else silent();
     }
     function fail() {
       road.failed = true;
-      park();
+      pause();
     }
     function syncVolume() {
       if (!ready) return;
@@ -160,7 +174,8 @@ globalThis.noteRunnerMusic = (() => {
       fade = Math.min(1,(seconds+.02)/.1,remaining/.1);
       const ctx = bus?.output?.context ?? context?.();
       if (!mix && ctx) {
-        mix = liveMix(ctx,bus?.output ?? ctx.destination);
+        fader = bus?.createFader?.();
+        mix = liveMix(ctx,fader?.input ?? bus?.output ?? ctx.destination);
         connect(road,mix.bass);
         connect(cheer,mix.gate);
       }
@@ -174,6 +189,7 @@ globalThis.noteRunnerMusic = (() => {
         road.play().then(() => {
           if (request !== ticket) return;
           bus?.holdRadio(true);
+          fader?.fadeIn();
           ready = true;
           syncVolume();
         }, () => { if (request === ticket) fail(); });
@@ -201,9 +217,13 @@ globalThis.noteRunnerMusic = (() => {
       }
     }
     return {
-      sync, syncVolume, pause, park,
+      sync, syncVolume, pause, park:pause,
       world(index) {
-        pause();
+        // Keep ownership through a portal. The outgoing song already faded
+        // at the end of its world; a missing next track releases the radio.
+        ticket++;
+        playing = ready = cheering = false;
+        stopAudio();
         unload(road);
         song = songs[index];
         road = load(new URL('../music/note-runner/0'+(index+1)+'.mp3', artBase));
@@ -217,12 +237,7 @@ globalThis.noteRunnerMusic = (() => {
         const seconds = road.duration;
         return ready && Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
       },
-      dispose() {
-        park();
-        unload(road);
-        unload(cheer);
-        mix?.dispose();
-      }
+      dispose() { pause(true); }
     };
   }
   return { beat, beatTime, cue, create };

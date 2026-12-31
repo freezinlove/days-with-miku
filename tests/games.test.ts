@@ -253,6 +253,140 @@ function memoryStorage(): Storage {
   };
 }
 
+test('a failed slot read cannot start a replacement game or overwrite a saved round', async () => {
+  const storage=memoryStorage(), key='arcade-save:v1:one:leek-loop';
+  const game=classic[0]!.create(seeded());
+  game.update(0,press('Enter'));
+  const checkpoint=game.checkpoint(), previous=JSON.stringify({...checkpoint,roundId:'previous'});
+  game.dispose();
+  storage.setItem(key,previous);
+  const get=storage.getItem;
+  let locked=true;
+  storage.getItem=name=>{
+    if (locked && name===key) throw Error('busy');
+    return get(name);
+  };
+  const client=arcadeSync({storage,companionId:'one',warn:()=>{},receive:()=>{},api:async()=>({games:[]})});
+  assert.equal(client.saves.has('leek-loop'),false);
+  assert.equal(await client.prepareSave('leek-loop'),false);
+  assert.equal(client.saves.write('leek-loop',checkpoint,'new'),false);
+  assert.equal(client.saves.discard('leek-loop',false),false);
+  assert.equal(get(key),previous);
+  locked=false;
+  assert.ok(await client.prepareSave('leek-loop'));
+  assert.equal(client.saves.read('leek-loop').roundId,'previous');
+});
+
+test('an initially unread checkpoint cannot resume a round already queued offline',async()=>{
+  const storage=memoryStorage(), get=storage.getItem;
+  const game='leek-loop', key='arcade-save:v1:one:'+game, roundId='queued';
+  storage.setItem(key, JSON.stringify({id:game,roundId,game:{score:10}}));
+  storage.setItem('arcade-pending:one', JSON.stringify([{game,roundId,score:25}]));
+  storage.getItem=k=>{
+    if (k===key) throw Error('busy');
+    return get(k);
+  };
+  const client=arcadeSync({storage,companionId:'one',warn:()=>{},receive:()=>{},api:async()=>{throw Error('offline');}});
+  storage.getItem=get;
+  assert.ok(await client.prepareSave(game));
+  assert.equal(client.saves.has(game),false);
+  assert.equal(client.pendingBest(game),25);
+});
+
+test('an unread queue survives other games, then merges with new offline scores exactly once',async()=>{
+  for(const game of ['leek-loop','note-runner','note-fighter']) {
+    const storage=memoryStorage(), get=storage.getItem;
+    const key=game==='leek-loop'?'arcade-pending:one':'arcade-pending-'+game+':one';
+    const meta=game==='note-fighter'?{difficulty:1,room:1,outcome:'settle'}:{};
+    const row={game,score:90,roundId:'old',...meta};
+    const previous=JSON.stringify([game==='leek-loop'?row:{...row,index:0}]);
+    storage.setItem(key,previous);
+    let locked=true;
+    storage.getItem=k=>{
+      if(locked && k===key) throw Error('busy');
+      return get(k);
+    };
+    const posted:string[]=[];
+    const client=arcadeSync({storage,companionId:'one',warn:()=>{},receive:()=>{},
+      api:async (_path:string,round?:{roundId:string})=>{
+        if(locked) throw Error('offline');
+        if(round) posted.push(round.roundId);
+        return {board:{games:[]}};
+      }});
+    await client.submit({game:game==='leek-loop'?'note-runner':'beat-wing',score:20,roundId:'other'});
+    await client.submit({...row,score:100,roundId:'new'});
+    assert.equal(get(key),previous);
+    locked=false;
+    await client.refresh();
+    assert.deepEqual(posted,['old','other','new']);
+    assert.equal(storage.length,0);
+  }
+});
+
+test('a recovered queue keeps interleaved rounds in order even after another offline save',async()=>{
+  for (const missing of ['arcade-pending:one','arcade-pending-note-runner:one','arcade-pending-note-fighter:one']) {
+    const storage=memoryStorage(), get=storage.getItem;
+    storage.setItem('arcade-pending:one',JSON.stringify([{game:'beat-wing',roundId:'last',score:10}]));
+    storage.setItem('arcade-pending-note-runner:one',JSON.stringify([{game:'note-runner',roundId:'first',score:40,index:0}]));
+    storage.setItem('arcade-pending-note-fighter:one',JSON.stringify([
+      {game:'note-fighter',roundId:'second',score:50,index:1,difficulty:1,room:2,outcome:'settle'},
+    ]));
+    let locked=true;
+    storage.getItem=k=>{
+      if (locked && k===missing) throw Error('busy');
+      return get(k);
+    };
+    const sent:string[]=[];
+    const client=arcadeSync({storage,companionId:'one',warn:()=>{},receive:()=>{},
+      api:async (_path:string,round?:{roundId:string})=>{
+        if(locked) throw Error('offline');
+        if(round) {
+          assert.ok(!Object.hasOwn(round,'index'));
+          sent.push(round.roundId);
+        }
+        return {board:{games:[]}};
+      }});
+    await client.submit({game:'leek-loop',roundId:'new',score:70});
+    locked=false;
+    await client.refresh();
+    assert.deepEqual(sent,['first','second','last','new'],missing);
+  }
+});
+
+test('a new game saved before the legacy queue is readable still follows it after restart',async()=>{
+  const storage=memoryStorage(), get=storage.getItem, sent:string[]=[];
+  storage.setItem('arcade-pending:one',JSON.stringify([{game:'beat-wing',roundId:'old',score:10}]));
+  let locked=true;
+  storage.getItem=k=>{
+    if (locked && k==='arcade-pending:one') throw Error('busy');
+    return get(k);
+  };
+  const start=()=>arcadeSync({storage,companionId:'one',warn:()=>{},receive:()=>{},
+    async api(_path:string,round:{roundId:string}) {
+      if (locked) throw Error('offline');
+      sent.push(round.roundId);
+      return {board:{games:[]}};
+    }});
+  const client=start();
+  await client.submit({game:'note-fighter',difficulty:1,room:1,outcome:'settle',score:90,roundId:'new1'});
+  await client.submit({game:'note-runner',score:100,roundId:'new2'});
+  locked=false;
+  await start().refresh();
+  assert.deepEqual(sent,['old','new1','new2']);
+});
+
+test('a malformed outbox is backed up without locking out a healthy checkpoint and future scores',async()=>{
+  const storage=memoryStorage(), key='arcade-pending:one', game='leek-loop';
+  storage.setItem(key,'[broken');
+  storage.setItem('arcade-save:v1:one:'+game,JSON.stringify({id:game,roundId:'good',game:{score:10}}));
+  const client=arcadeSync({storage,companionId:'one',warn:()=>{},receive:()=>{},api:async()=>{throw Error('offline');}});
+  assert.ok(await client.prepareSave(game));
+  assert.equal(client.saves.read(game).roundId,'good');
+  await client.submit({game:'beat-wing',score:20,roundId:'new'});
+  assert.equal(storage.getItem(key+':damaged'),'[broken');
+  assert.equal(JSON.parse(storage.getItem(key)!)[0].roundId,'new');
+});
+
 test('lost desktop acknowledgements retry in order after reconnect without rerolling Miku', async () => {
   const tmp = temporary();
   const arcade = new Arcade(tmp.root, () => {}, () => 1000, seeded());
@@ -618,6 +752,29 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return {promise,resolve};
 }
+
+test('a refresh during the last acknowledgement recovers a previously unread queue',async()=>{
+  const storage=memoryStorage(), get=storage.getItem, sent:string[]=[];
+  const key='arcade-pending-note-runner:one', release=deferred<void>();
+  storage.setItem(key,JSON.stringify([{game:'note-runner',roundId:'runner',score:150,index:0}]));
+  storage.getItem=k=>{
+    if(k===key) throw Error('busy');
+    return get(k);
+  };
+  const client=arcadeSync({storage,companionId:'one',warn:()=>{},receive:()=>{},
+    async api(_path:string,round:{roundId:string}) {
+      sent.push(round.roundId);
+      if (round.roundId==='active') await release.promise;
+      return {board:{games:[]}};
+    }});
+  const first=client.submit({game:'beat-wing',roundId:'active',score:20});
+  storage.getItem=get;
+  await client.refresh();
+  release.resolve();
+  await first;
+  assert.deepEqual(sent,['active','runner']);
+  assert.equal(storage.length,0);
+});
 
 test('a reconnect during a classic score revisits earlier unsupported games in the same flush', async () => {
   for (const signal of ['refresh','new board','still legacy']) {

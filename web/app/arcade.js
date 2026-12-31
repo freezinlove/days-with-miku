@@ -26,9 +26,13 @@ function arcadeSaves({ companionId, warn, storage }) {
   const slots = new Map();
   const pendingClear = new Map();
   function raw(id) {
-    if (!slots.has(id)) {
+    // null is an empty slot. undefined means the read needs to be retried.
+    if (slots.get(id) === undefined) {
       try { slots.set(id, storage.getItem(key(id))); }
-      catch { slots.set(id, null); warn('无法读取本地游戏存档。'); }
+      catch {
+        if (!slots.has(id)) warn('暂时无法读取游戏存档，原进度已保留，请稍后重试。');
+        slots.set(id, undefined);
+      }
     }
     return slots.get(id);
   }
@@ -44,6 +48,7 @@ function arcadeSaves({ companionId, warn, storage }) {
   }
   return {
     has: id => !!raw(id),
+    loaded: id => slots.get(id) !== undefined,
     read(id) {
       const value = raw(id);
       if (!value) return;
@@ -59,6 +64,7 @@ function arcadeSaves({ companionId, warn, storage }) {
     // a slot. Preserve an unreadable payload for diagnosis before removing it.
     discard(id, damaged) {
       const value = raw(id);
+      if (value === undefined) return false;
       if (!value) return true;
       try {
         if (damaged) storage.setItem(key(id) + ':damaged', value);
@@ -70,6 +76,7 @@ function arcadeSaves({ companionId, warn, storage }) {
     },
     write(id, checkpoint, roundId = checkpoint?.roundId ?? crypto.randomUUID()) {
       if (!checkpoint?.game || checkpoint.id !== id) return false;
+      if (!this.loaded(id) && raw(id) !== null) return false;
       try {
         const value = JSON.stringify({ ...checkpoint, roundId });
         storage.setItem(key(id), value);
@@ -99,32 +106,77 @@ export function arcadeSync({ api, companionId, receive, warn, storage = localSto
   const saves = arcadeSaves({ companionId, warn, storage });
   const separate = ['note-runner', 'note-fighter'];
   const queueKey = id => 'arcade-pending-' + id + ':' + companionId;
+  const unread = new Set([key, ...separate.map(queueKey)]);
+  let readWarning = false;
   function read(name) {
+    if (!unread.has(name)) return [];
     try {
-      const saved = JSON.parse(storage.getItem(name) || '[]');
-      const results = Array.isArray(saved) ? saved.filter(validResult) : [];
-      if (!Array.isArray(saved) || results.length !== saved.length) warn('已跳过损坏的待同步成绩，对应存档仍保留。');
+      const raw = storage.getItem(name);
+      let saved;
+      try { saved = JSON.parse(raw ?? '[]'); }
+      catch { saved = null; }
+      if (!Array.isArray(saved)) {
+        // Only replace an invalid payload after its original bytes are safe.
+        storage.setItem(name + ':damaged', raw);
+        storage.removeItem(name);
+        warn('已备份损坏的成绩队列，游戏存档仍保留。');
+        saved = [];
+      }
+      unread.delete(name);
+      const results = saved.filter(validResult);
+      if (results.length !== saved.length) warn('已跳过损坏的待同步成绩，对应存档仍保留。');
       return results;
-    } catch { warn('未能读取待同步的游戏成绩。'); }
+    } catch {
+      if (!readWarning) warn('暂时无法读取待同步成绩，原记录已保留。恢复前新成绩可能只保留在本窗口，重连或打开游戏列表时会重试。');
+      readWarning = true;
+    }
     return [];
   }
   // Older clients retry the first unknown game forever. Keep their key readable
   // and restore the original order of both players' rounds on a new client.
-  const pending = read(key);
-  let mixed = pending.some(round => separate.includes(round.game));
-  const extras = separate.flatMap(id => read(queueKey(id)).filter(round => round.game === id));
-  for (const { index, ...round } of extras.sort((a,b) => a.index - b.index)) {
-    if (!pending.some(item => item.roundId === round.roundId))
-      pending.splice(Number.isSafeInteger(index) && index >= 0 ? index : pending.length, 0, round);
+  const pending = [];
+  // While a sibling queue is unreadable, its missing rows leave gaps in the
+  // original order. Keep the positions off the wire until every queue recovers.
+  const positions = new WeakMap();
+  // A partial read cannot tell how long the old queue is. Indices beyond
+  // the largest JS array length append on both current and older clients.
+  let appendBase = 2 ** 32;
+  let mixed = false;
+  function recover() {
+    if (!unread.size) return;
+    const before = unread.size;
+    const legacy = read(key);
+    const extras = separate.flatMap(id => read(queueKey(id)).filter(round => round.game === id));
+    if (before === unread.size) return;
+    if (!unread.size) readWarning = false;
+    mixed ||= legacy.some(round => separate.includes(round.game));
+    const previous = pending.splice(0);
+    const known = new Set(previous.map(item => item.roundId));
+    const indexed = [];
+    for (const row of legacy) if (!known.has(row.roundId)) {
+      known.add(row.roundId);
+      pending.push(row);
+    }
+    for (const row of previous) (positions.has(row) ? indexed : pending).push(row);
+    for (const { index, ...round } of extras) {
+      if (known.has(round.roundId)) continue;
+      known.add(round.roundId);
+      if (Number.isSafeInteger(index) && index >= 0) {
+        positions.set(round, index);
+        appendBase = Math.max(appendBase, index + 1);
+        indexed.push(round);
+      } else pending.push(round);
+    }
+    for (const row of indexed.sort((a,b) => positions.get(a) - positions.get(b)))
+      pending.splice(positions.get(row), 0, row);
+    // Retire only checkpoints whose exact result was read back from disk.
+    for (const round of [...legacy, ...extras]) {
+      saves.settling(round);
+      saves.committed(round);
+    }
+    if (mixed || previous.length) save();
   }
-  if (mixed) save();
-
-  // If the app closed between queueing a result and removing its checkpoint,
-  // only the exact same round is obsolete. A later save must survive.
-  for (const round of pending) {
-    saves.settling(round);
-    saves.committed(round);
-  }
+  recover();
 
   function pendingBest(game) {
     let best = 0;
@@ -138,10 +190,12 @@ export function arcadeSync({ api, companionId, receive, warn, storage = localSto
     const legacy = [], extra = new Map(separate.map(id => [id, []]));
     pending.forEach((round, index) => {
       const queue = extra.get(round.game);
-      if (queue) queue.push({ ...round, index });
-      else legacy.push(round);
+      if (!queue) return legacy.push(round);
+      const position = unread.size ? positions.get(round) ?? appendBase + index : index;
+      queue.push({ ...round, index: position });
     });
     function persist(name, rounds) {
+      if (unread.has(name)) return false;
       try {
         if (rounds.length) storage.setItem(name, JSON.stringify(rounds));
         else storage.removeItem(name);
@@ -170,8 +224,18 @@ export function arcadeSync({ api, companionId, receive, warn, storage = localSto
   const lookup = roundId => api('/arcade?roundId=' + encodeURIComponent(roundId)).catch(() => null);
 
   async function prepareSave(game) {
+    if (!sending) recover();
     const saved = saves.read(game);
+    if (!saves.loaded(game)) return false;
+    if (saved && unread.has(separate.includes(game) ? queueKey(game) : key)) return false;
     if (!saved || saved.corrupt) return true;
+    // The slot itself may have been unavailable when its outbox was read.
+    const queued = pending.find(row => row.game === game && row.roundId === saved.roundId);
+    if (queued) {
+      saves.settling(queued);
+      save();
+      return true;
+    }
     // Older v1 checkpoints have never been sent under a stable ID.
     if (!saved.roundId) {
       if (saves.write(game, saved)) return true;
@@ -197,10 +261,16 @@ export function arcadeSync({ api, companionId, receive, warn, storage = localSto
     sending = true;
     const unsupported = new Set();
     try {
-      for (let i = 0; pending.length;) {
+      for (let i = 0; pending.length || retry;) {
         // A reconnect can arrive while an older game is being acknowledged.
         // Recheck the skipped prefix even if that was the last item we sent.
-        if (retry) { unsupported.clear(); i = 0; retry = false; }
+        if (retry) {
+          retry = false;
+          unsupported.clear();
+          // Do not reorder the queue until the in-flight row has been handled.
+          recover();
+          i = 0;
+        }
         if (i >= pending.length) break;
         const round = pending[i];
         if (unsupported.has(round.game)) { i++; continue; }
@@ -243,6 +313,7 @@ export function arcadeSync({ api, companionId, receive, warn, storage = localSto
     } finally { sending = false; }
   }
   function submit(round) {
+    if (!sending) recover();
     const roundId = round.roundId ?? (round.game && saves.read(round.game)?.roundId) ?? crypto.randomUUID();
     const item = { ...round, roundId };
     if (!round.herPlay) saves.settling(item);
@@ -251,6 +322,7 @@ export function arcadeSync({ api, companionId, receive, warn, storage = localSto
     return flush();
   }
   async function refresh() {
+    if (!sending) recover();
     if (pending.length) return flush();
     const request = ++revision;
     const board = await api('/arcade').catch(() => null);

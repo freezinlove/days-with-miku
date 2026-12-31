@@ -1,16 +1,22 @@
 // 失声的八音盒 · melodies, percussion and game cues synthesized entirely in Web Audio.
 // The mixer never reads or advances game state.
-export function createSound({output, volume = () => 1, musicPlaying = () => false} = {}) {
+export function createSound({output, volume = () => 1, gameMusic} = {}) {
   const hz = n => 440 * 2 ** ((n - 69) / 12);
   const recent = new Map();
   const sources = new Map();
   let ctx, master, effects, noise, piano, bell, track;
-  let disposed = false, level = 0;
+  let disposed = false, level = 0, holding = false;
+  function hold(value) {
+    if (holding === value) return;
+    holding = value;
+    gameMusic?.holdRadio(value);
+  }
   let mode = 'off', paused = false, muted = false, pausedAt = 0;
 
   function fade(node, target, seconds = .012) {
     const t = ctx.currentTime, gain = node.gain;
     gain.cancelAndHoldAtTime(t);
+    gain.setValueAtTime(gain.value, t);
     gain.linearRampToValueAtTime(target, t + seconds);
   }
   function bus(parent, level) {
@@ -276,31 +282,27 @@ export function createSound({output, volume = () => 1, musicPlaying = () => fals
     sync();
   }
 
-  // Called by the CRT clock. Never start a second timer or disturb the radio.
+  // Only a live backing track takes the radio. Menu effects never do.
   function sync() {
     if (disposed || !ctx || ctx.state === 'closed') return;
+    hold(!!track && !paused && ctx.state === 'running');
     const gain = paused || muted ? 0 : .72 * Math.min(1, Math.max(0, volume()));
     if (gain !== level) {
       level = gain;
-      if (level) fade(master, level);
-      else {
-        master.gain.cancelScheduledValues(ctx.currentTime);
-        master.gain.setValueAtTime(0, ctx.currentTime);
-      }
+      fade(master, level, paused ? .16 : .22);
     }
     if (!track || paused || ctx.state !== 'running') return;
     const s = track, now = ctx.currentTime;
-    const backing = musicPlaying() ? 0 : s.hushed ? .008 : .31;
+    const backing = s.hushed ? .008 : .31;
     if (s.level !== backing) {
       s.level = backing;
-      fade(s.out, backing, backing ? .08 : .015);
+      fade(s.out, backing, .16);
     }
     if (!s.step) {
       if (!s.played && level && backing) ending(s.out, now + .015, s.mode === 'win');
       s.played = true;
       return;
     }
-    // The melody clock advances even when the room playlist owns the mix.
     if (s.next < now) s.next = now + .01;
     while (s.next < now + .14) {
       const swing = s.mode === 'street' && s.index % 2 ? .024 : 0;
@@ -325,7 +327,7 @@ export function createSound({output, volume = () => 1, musicPlaying = () => fals
       track.out.disconnect();
       track = null;
     }
-    if (!ctx || disposed || mode === 'off') return;
+    if (!ctx || disposed || mode === 'off') return hold(false);
     if (paused) pausedAt = ctx.currentTime;
     track = {mode, step:periods[mode], index:0, next:ctx.currentTime+.015, out:bus(master,0)};
     sync();
@@ -378,6 +380,7 @@ export function createSound({output, volume = () => 1, musicPlaying = () => fals
   }
   function dispose() {
     if (disposed) return;
+    hold(false);
     disposed = true;
     stopSources();
     track?.out.disconnect();

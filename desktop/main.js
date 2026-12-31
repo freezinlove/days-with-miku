@@ -52,11 +52,11 @@ function refreshTrayMenu() {
   trayMenu = Menu.buildFromTemplate([
     { label: '打开 Days with Miku', click: showWindow },
     { type: 'separator' },
-    { id: 'mute-away', label: '失去焦点时静音', type: 'checkbox', checked: muteAway, click: item => {
+    { id: 'mute-away', label: '失去焦点时暂停音乐', type: 'checkbox', checked: muteAway, click: item => {
       try { savePrefs({ muteAway: item.checked }); }
       catch {
         item.checked = muteAway;
-        dialog.showErrorBox('无法保存静音设置', '请检查桌面配置目录是否可写。');
+        dialog.showErrorBox('无法保存失焦设置', '请检查桌面配置目录是否可写。');
       }
     } },
     { type: 'separator' },

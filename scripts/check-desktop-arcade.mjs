@@ -85,8 +85,7 @@ export async function checkArcade(window, saveShot) {
     assert.deepEqual(await state(), frozen, '退出弹窗冻结本局');
     const runner = ids[i] === 'note-runner';
     if (runner && soundtrack) {
-      assert.ok(await read('window.runnerMedia.song.paused'), '退出弹窗暂停场景曲');
-      assert.equal(await read('mikuCheck.music().playing'), false, '确认前不抢回电台');
+      await until(() => read('window.runnerMedia.song.paused && mikuCheck.music().playing'), '退出弹窗暂停场景曲并恢复电台');
     }
     key('Enter');
     await until(() => read('!mikuCheck.playing()'), '暂时退出到列表');
@@ -117,6 +116,7 @@ export async function checkArcade(window, saveShot) {
     await clickScreen('game', i);
     await mode('home');
     assert.equal((await state()).id, 'note-fighter');
+    assert.ok(await read('mikuCheck.music().playing'), '战士标题不打断电台');
     assert.equal((await state()).maxDifficulty, 1);
     await capture('fighter-home');
     key('Right');
@@ -181,7 +181,13 @@ export async function checkArcade(window, saveShot) {
     await until(async () => !(await state()).hero.ground,'上挑起跳');
     assert.equal((await state()).hero.energy,0,'正式局禁用练习充能');
     await capture('fighter-launch');
-    assert.ok(await read('mikuCheck.music().playing'),'战斗未抢占电台');
+    await until(() => read('mikuCheck.radio().paused && mikuCheck.radio().gain===0'),'战斗配乐暂停电台');
+    key('P');
+    await mode('paused');
+    await until(() => read('mikuCheck.music().playing'),'暂停战斗后恢复电台');
+    key('P');
+    await mode('running');
+    await until(() => read('mikuCheck.radio().paused && mikuCheck.radio().gain===0'),'继续战斗后再次暂停电台');
     page.sendInputEvent({type:'keyDown',keyCode:'J'});
     try { await until(async () => (await state()).score>0, '正式局首次击杀'); }
     finally { page.sendInputEvent({type:'keyUp',keyCode:'J'}); }
@@ -189,6 +195,7 @@ export async function checkArcade(window, saveShot) {
     await mode('exit');
     const frozen=await state();
     await wait(220);
+    assert.ok(await read('mikuCheck.music().playing'),'战斗退出菜单恢复电台');
     assert.deepEqual(await state(),frozen);
     await capture('fighter-exit');
     await clickScreen('action','save');
@@ -300,10 +307,17 @@ export async function checkArcade(window, saveShot) {
     await until(() => read(hideButton + '.hidden'), '对局期间隐藏只看她');
     assert.equal(await read(hideButton + '.click(); document.body.classList.contains("ui-hidden")'), false, '误触不会屏蔽游戏按键');
     if (id !== 'note-runner') assert.ok(await read('mikuCheck.music().playing'), '原三款游戏保留电台');
-    else if (soundtrack) await until(() => read('!mikuCheck.music().playing'), '场景曲接管播放', 1200);
+    else if (soundtrack) {
+      await until(() => read('mikuCheck.radio().paused && mikuCheck.radio().gain===0'), '场景曲接管播放', 1500);
+      const position=await read('mikuCheck.radio().position');
+      await wait(180);
+      assert.equal(await read('mikuCheck.radio().position'),position,'游戏期间房间曲目停止计时');
+    }
     else if (!songs.some(Boolean)) assert.ok(await read('mikuCheck.music().playing'), '缺曲时保留房间电台');
     key('P');
     await mode('paused');
+    if (id === 'note-runner' && soundtrack)
+      await until(() => read('mikuCheck.music().playing && window.runnerMedia.song.paused'),'暂停跑酷后恢复电台');
     await capture(id + '-pause');
     key('Escape');
     await mode('exit');
@@ -393,8 +407,7 @@ export async function checkArcade(window, saveShot) {
         await wait(200);
         assert.equal((await state()).distance, frozen, '失焦暂停不推进里程');
         if (soundtrack) {
-          assert.equal(radio.playing, false);
-          assert.equal(await read('mikuCheck.music().progress'), radio.progress);
+          await until(() => read('mikuCheck.music().playing && window.runnerMedia.song.paused'),'关闭失焦暂停时，跑酷暂停后恢复电台');
         }
         key('P');
         await mode('running');
@@ -425,7 +438,7 @@ export async function checkArcade(window, saveShot) {
         assert.equal((await state()).delay, 0, '取消退出不附加继续倒计时');
         await until(async () => (await state()).ticks > before.ticks, '取消退出继续跑酷');
         if (soundtrack) {
-          await until(() => read('!mikuCheck.music().playing'), '取消退出恢复场景曲');
+          await until(() => read('mikuCheck.radio().paused && mikuCheck.radio().gain===0'), '取消退出恢复场景曲');
           selectedDuringGame = (radio.index + 1) % radio.tracks.length;
           await read('document.querySelector("#music [data-m=next]").click()');
         }

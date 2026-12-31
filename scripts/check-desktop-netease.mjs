@@ -546,6 +546,7 @@ export async function checkNetease(win, capture) {
   await until("document.querySelector('[data-login]').checkVisibility()");
   assert.ok(await read("mikuCheck.music().index===1 && mikuCheck.music().playing && testAudio.currentTime>=1.5"));
   await click('[data-m=pp]');
+  await until('testAudio.paused');
   const when=await read('testAudio.currentTime');
   await reauthorize();
   assert.ok(await read("mikuCheck.music().index===1 && !mikuCheck.music().playing"));

@@ -105,9 +105,9 @@ export function createController({
     run.encore = data.completed === count;
     clear();
     const clearedBoss = run.config.boss && ['clear','travel'].includes(run.phase);
+    audio?.pause(ui.paused || run.phase === 'choice');
     audio?.setMode(musicFor(run.room + Number(!!clearedBoss)));
     audio?.hush(run.room === 20 && ['hush','staffCue','sounding'].includes(run.enemy[0]?.state));
-    audio?.pause(ui.paused || run.phase === 'choice');
     if (!restored) audio?.sfx('start');
   }
   function begin(room, practice) {

@@ -374,7 +374,7 @@ export function createCrtScreen(stage, { onScore, volume, output, gameMusic, sav
       const game = def.create(Math.random, {
         bestScore: row?.bestScore ?? row?.you[0]?.score,
         herScore: row?.her[0]?.score,
-        volume, output, gameMusic: def.id === 'note-runner' ? gameMusic : undefined,
+        volume, output, gameMusic: def.id === 'note-runner' || isFighter ? gameMusic : undefined,
         onScore: (score, floor, details) => onScore?.(def.id, score, floor, roundId, details),
         ...(isFighter && {
           ...fighter,

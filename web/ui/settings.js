@@ -429,7 +429,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           </section>
           <section class="general-section"><b>声音</b>
             <label class="rng"><span>音量</span><input type="range" min="0" max="100" value="${volume}" style="--progress:${volume}%" data-volume><span>${volume}%</span></label>
-            <label class="sw"><div><b>失去焦点时静音</b><span>最小化或隐藏到托盘时也静音，保留番茄钟提醒。</span></div>
+            <label class="sw"><div><b>失去焦点时暂停音乐</b><span>切出、最小化或隐藏到托盘时暂停音乐，回来后从原处继续。番茄钟照常提醒。</span></div>
               <input type="checkbox" role="switch" class="toggle" data-mute-away ${muteAway ? 'checked' : ''}></label>
           </section><div data-note role="status"></div>`;
           for (const b of pg.querySelectorAll('[data-resolution]'))
@@ -470,7 +470,7 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
             void desktop.prefs.set({ muteAway: mute.checked }).catch(() => {
               if (signal.aborted) return;
               mute.checked = muteAway;
-              feedback(pg.querySelector('[data-note]'), '无法保存静音设置，请检查配置目录权限。', 'bad');
+              feedback(pg.querySelector('[data-note]'), '无法保存失焦设置，请检查配置目录权限。', 'bad');
             });
           };
           const modes = pg.querySelectorAll('[data-screen]');
