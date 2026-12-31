@@ -13,6 +13,11 @@ export async function checkArcade(window, saveShot) {
   }
   const board = async () => (await request(process.env.MIKU_HOME, '/arcade')).games;
   const state = () => read('mikuCheck.gameState()');
+  const waitForTrack = (index, label) => until(async () => {
+    const radio = await read('mikuCheck.music()');
+    return radio.index === index && !radio.pending && radio.playing &&
+      radio.activeFolder === radio.folder && radio.activeFile === radio.tracks[index].file;
+  }, label);
   const key = keyCode => {
     for (const type of ['keyDown', 'keyUp']) page.sendInputEvent({ type, keyCode });
   };
@@ -238,7 +243,7 @@ export async function checkArcade(window, saveShot) {
   await wait(350);
   await capture('playlist');
   await clickScreen('track', 1);
-  await until(() => read('mikuCheck.music().index===1'), '歌单切歌');
+  await waitForTrack(1, '歌单切歌');
   await clickScreen('action','toggle');
   await until(() => read('!mikuCheck.music().playing'), '点击封套暂停');
   key('Space');
@@ -259,6 +264,7 @@ export async function checkArcade(window, saveShot) {
   key('2');
   await wait(200);
   for (const [i, id] of ids.entries()) {
+    let selectedDuringGame;
     if (id === 'note-fighter') { await checkFighter(i); continue; }
     if (i === 2) {
       window.setContentSize(960, 640);
@@ -418,8 +424,18 @@ export async function checkArcade(window, saveShot) {
         await mode('running');
         assert.equal((await state()).delay, 0, '取消退出不附加继续倒计时');
         await until(async () => (await state()).ticks > before.ticks, '取消退出继续跑酷');
-        if (soundtrack) await until(() => read('!mikuCheck.music().playing'), '取消退出恢复场景曲');
+        if (soundtrack) {
+          await until(() => read('!mikuCheck.music().playing'), '取消退出恢复场景曲');
+          selectedDuringGame = (radio.index + 1) % radio.tracks.length;
+          await read('document.querySelector("#music [data-m=next]").click()');
+        }
         await wait(220);
+        if (soundtrack) {
+          const held = await read('mikuCheck.music()');
+          assert.equal(held.index, selectedDuringGame);
+          assert.equal(held.playing, false, '场景曲播放时手动切歌不抢播');
+          assert.equal(held.activeFile, radio.activeFile, '选中曲目等到退出游戏后再交接');
+        }
       } else if (i === 0) await until(async () => (await state()).score >= 10, '葱葱蛇得分');
       else await wait(140);
       await capture(id + '-play');
@@ -430,7 +446,8 @@ export async function checkArcade(window, saveShot) {
       await capture(id + '-result');
       if (i === 0) assert.ok((await board())[i].you[0].score >= 10);
       if (id === 'note-runner') {
-        await until(() => read('mikuCheck.music().playing'), '自然结束后恢复电台');
+        if (soundtrack) await waitForTrack(selectedDuringGame, '自然结束后播放游戏中选择的曲目');
+        else await until(() => read('mikuCheck.music().playing'), '自然结束后恢复电台');
         for (const row of (await board())[i].you) {
           assert.ok(row.score > 0 && row.score % 10 === 0);
           assert.equal(row.floor, undefined);
@@ -468,7 +485,7 @@ export async function checkArcade(window, saveShot) {
   // Wait for the two native key events and the resulting playlist layout.
   await capture('playlist-before-selection');
   await clickScreen('track', 3);
-  await until(() => read('mikuCheck.music().index===3'), '窄窗口点选长歌名');
+  await waitForTrack(3, '窄窗口点选长歌名');
   await capture('playlist-narrow');
   await read('mikuCheck.leaveCrt()');
   await until(() => read('mikuCheck.shot()==="main" && mikuCheck.scene().camera.arrived'), '返回唱片封面');

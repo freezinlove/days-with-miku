@@ -367,7 +367,7 @@ async function start() {
     sounds.play('click');
     if (target.tab) { crt.show(target.tab); if (target.tab === 'games') void refreshBoard(); }
     else if (target.track !== undefined) {
-      if (target.track === music.state().index) music.toggle();
+      if (target.track === music.state().index && !music.state().playbackError) music.toggle();
       else void music.play(target.track);
     } else if (target.action === 'toggle') music.toggle();
     else if (target.action) crt.control(target.action, target.pick);
@@ -665,6 +665,7 @@ async function start() {
       curtain.opening(stage, finishOpening);
       pointer = roomPointer({ stage, crt, director, chat, herNow: () => caption, openCrt, blocksCrt: tour.blocksCrt, select, focusing: activityFocus.active });
       loading.hidden = true;
+      void desktop.music.warm();
       roomChanged(visibility);
       localStorage.setItem('miku-opening-day', opening.day);
       if (nextGreeting) localStorage.setItem('miku-introduced', nextGreeting);

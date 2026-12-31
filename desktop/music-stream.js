@@ -1,3 +1,26 @@
+// Return only bounded categories, never a Chromium message or a signed URL.
+export function networkKind(error) {
+  const message=String(error?.code || '')+' '+String(error?.name || '')+' '+String(error?.message || '');
+  if (/PROXY|TUNNEL|SOCKS/.test(message)) return 'proxy';
+  if (/NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN|DNS_/.test(message)) return 'dns';
+  if (/CERT_|SSL_|TLS_|EPROTO/.test(message)) return 'tls';
+  if (/ECONNRESET|CONNECTION_(RESET|CLOSED)|EPIPE/.test(message)) return 'reset';
+  if (/REFUSED/.test(message)) return 'refused';
+  if (/DISCONNECTED|NETWORK_CHANGED|ENETUNREACH/.test(message)) return 'offline';
+  if (/TIMED?_?OUT|TimeoutError/.test(message)) return 'timeout';
+  return 'network';
+}
+
+// Use explicit playback denials only. Catalog flags describe the track, not
+// what the signed-in account can play. Never forward arbitrary server text.
+export function playbackRefusal(item) {
+  const yes = value => value === true || value === 1 || value === '1';
+  if (yes(item.need_vip)) return 'vip';
+  if (yes(item.need_buy)) return 'purchase';
+  if (yes(item.need_pay)) return 'paid';
+  return 'unavailable';
+}
+
 // Forward only byte ranges, never the room's cookies, authorization or arbitrary
 // remote headers. Recheck CDN redirects and keep signed locations out of the page.
 export function qqAudioHost(host) {
@@ -6,9 +29,17 @@ export function qqAudioHost(host) {
 
 function trusted(url, source, kind) {
   if (source === 'netease') return /\.music\.(126\.net|163\.com)$/.test(url.hostname);
+  if (source === 'kugou') return kind === 'audio' ? kugouAudioHost(url.hostname)
+    : /^(?:imge|imgessl|img[0-9]*|imgecdn)\.kugou\.com$/.test(url.hostname);
   if (source !== 'qq') return false;
   if (kind === 'audio') return qqAudioHost(url.hostname);
   return ['y.gtimg.cn','y.qq.com'].includes(url.hostname) && url.pathname.startsWith('/music/photo_new/');
+}
+
+export const kugouAudioHosts = ['fsandroid.tx.kugou.com','fsmobile.kugou.com'];
+export function kugouAudioHost(host) {
+  return kugouAudioHosts.includes(host) ||
+    /^[a-z0-9-]*fs\d*(?:\.[a-z0-9-]+)?\.kugou\.com$/.test(host);
 }
 
 // QQ sometimes labels an MP3 as form data. Only repair this exact case,
@@ -87,6 +118,7 @@ function formAudio(response, request, url, ticket) {
 
 export async function streamMedia(raw, request, kind, fetchMedia, source='netease', ticket=undefined) {
   const qq = source === 'qq' && kind === 'audio';
+  const inspectAudio = kind === 'audio' && (qq || source === 'kugou' || !!ticket);
   const headers = new Headers();
   const range = request.headers.get('range');
   if (kind === 'audio' && range) headers.set('Range', range);
@@ -96,7 +128,7 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
         !trusted(url,source,kind)) break;
     url.protocol = 'https:';
     const response = await fetchMedia(url.href, { headers, method:request.method, credentials:'omit',
-      redirect:'manual', signal:request.signal });
+      redirect:'manual', signal:ticket ? AbortSignal.any([request.signal,ticket.controller.signal]) : request.signal });
     if ([301,302,303,307,308].includes(response.status)) {
       await response.body?.cancel();
       const redirect = response.headers.get('location');
@@ -105,20 +137,21 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
       continue;
     }
     let mime = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    // Some NetEase artwork responses use the non-standard JPEG alias.
+    if (kind === 'cover' && source === 'netease' && mime === 'image/jpg') mime = 'image/jpeg';
     const form = qq && mime === 'application/x-www-form-urlencoded' && /\/M500[\w-]+\.mp3$/i.test(url.pathname)
       ? formAudio(response,request,url.href,ticket) : undefined;
     const valid = kind === 'cover' ? /^image\/(jpeg|png|webp|avif)$/.test(mime)
       : /^audio\//.test(mime) || mime === 'application/octet-stream';
     if ((!valid && !form) || ![200,206].includes(response.status)) {
       await response.body?.cancel();
-      if (qq && [401,403].includes(response.status)) return new Response(null,{status:403});
-      if (qq && [200,206].includes(response.status)) return new Response(null,{status:415});
-      if ([404,410,429].includes(response.status))
-        return new Response(null, { status:response.status === 429 ? 429 : 404 });
+      if ([401,403].includes(response.status)) return new Response(null,{status:403});
+      if (inspectAudio && [200,206].includes(response.status)) return new Response(null,{status:415});
+      if ([404,410,429].includes(response.status)) return new Response(null,{status:response.status});
       break;
     }
     let body = response.body;
-    if (qq && request.method === 'GET') {
+    if (inspectAudio && request.method === 'GET') {
       body = await startAudio(body,form?.sniff,form?.total,request.signal);
       if (!body) return new Response(null,{status:415});
       if (form) {
@@ -138,18 +171,25 @@ export async function streamMedia(raw, request, kind, fetchMedia, source='neteas
 
 // Use only the addresses returned together for this playback authorization.
 // Switch before handing any bytes to Chromium. Never splice two partial bodies.
-export async function qqStream(ticket, request, fetchMedia, timeoutMs=6000) {
+export async function onlineStream(ticket, request, fetchMedia, timeoutMs) {
   const signal = AbortSignal.any([request.signal,ticket.controller.signal]);
+  // Share the startup deadline so fast failures leave more time for the
+  // alternate. Bound stalled prefetches even without the foreground UI timer.
+  const qq = ticket.source === 'qq';
+  const end = performance.now() + (qq ? 12000 : 18000);
   let problem = 'network';
   for (const raw of [ticket.url,ticket.backup]) {
     if (!raw) continue;
     signal.throwIfAborted();
     const deadline = new AbortController();
-    const timer = setTimeout(()=>deadline.abort(),timeoutMs);
+    const remaining = end-performance.now();
+    if (remaining<=0) return new Response(null,{status:504});
+    const limit = raw === ticket.url && ticket.backup ? Math.min(qq ? 6000 : 10000,remaining) : remaining;
+    const timer = setTimeout(()=>deadline.abort(),timeoutMs ?? limit);
     const attempt = AbortSignal.any([signal,deadline.signal]);
     try {
       const response = await streamMedia(raw,{method:request.method,headers:request.headers,signal:attempt},
-        'audio',fetchMedia,'qq',ticket);
+        'audio',fetchMedia,ticket.source,ticket);
       signal.throwIfAborted();
       if (response.ok) {
         if (raw !== ticket.url) [ticket.url,ticket.backup] = [raw,ticket.url];
@@ -157,14 +197,14 @@ export async function qqStream(ticket, request, fetchMedia, timeoutMs=6000) {
       }
       if (response.status === 429) return response;
       problem = response.status === 415 ? 'invalid' : response.status === 403 ? 'denied' :
-        response.status === 404 ? 'unavailable' : 'network';
+        response.status === 410 ? 'stale' : response.status === 404 ? 'unavailable' : 'network';
     } catch (error) {
       signal.throwIfAborted();
-      problem = deadline.signal.aborted || error?.name === 'TimeoutError' || /ERR_TIMED_OUT/.test(error?.message) ? 'timeout' : 'network';
+      problem = deadline.signal.aborted || networkKind(error)==='timeout' ? 'timeout' : 'network';
     } finally {
       clearTimeout(timer);
     }
   }
-  const code = {invalid:415,denied:403,unavailable:404,timeout:504,network:502};
+  const code = {invalid:415,denied:403,unavailable:404,stale:410,timeout:504,network:502};
   return new Response(null,{status:code[problem]});
 }
