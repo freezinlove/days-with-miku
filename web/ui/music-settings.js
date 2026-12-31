@@ -1,7 +1,8 @@
 import { icon } from './panel.js';
 import { helpIcon } from './tooltips.js';
 import { feedback } from './settings-feedback.js';
-import { onlineMusicSettings, services } from './online-music.js';
+import { onlineMusicSettings } from './online-music.js';
+import { services } from './music.js';
 
 export function musicSettings(pg, desktop, music, signal, onStep) {
   pg.innerHTML = `<section class="general-section music-prefs">
@@ -22,6 +23,7 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
       <div class="menu album-menu" id="album-add" popover>
         <button data-library="netease">${icon('music-note')}从网易云选择</button>
         <button data-library="qq">${icon('music-note')}从 QQ 音乐选择</button>
+        <button data-library="kugou">${icon('music-note')}从酷狗音乐选择</button>
         <button data-share>${icon('copy')}粘贴歌单链接</button>
         <button data-folder>${icon('folder')}本地文件夹</button>
       </div>
@@ -42,7 +44,9 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
     row.dataset.album = p.folder;
     row.innerHTML = `<div class="album-row"><button data-select-album class="album-choice">
         <span class="album-copy"><span class="album-title"></span>
-          <small>${p.bundled ? '内置' : p.source === 'netease' ? '网易云' : services[p.source] || '本地'} · <span data-count>…</span><span class="album-sync" role="img" hidden></span></small>
+          <small><span>${p.bundled ? '内置' : p.source === 'netease' ? '网易云' : services[p.source] || '本地'} · <span data-count>…</span></span>
+            <span class="album-partial" title="在「…」中刷新歌单即可重新读取" hidden>未完整导入</span>
+            <span class="album-sync" role="img" hidden></span></small>
         </span><span class="album-play"></span>
       </button><button class="ib" data-album-menu popovertarget="${id}">${icon('dots')}</button></div>
       <div class="menu album-menu" id="${id}" popover>
@@ -52,8 +56,8 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
       </div>`;
     return row;
   }
-  function count(row, n) {
-    const text = n == null ? '离线' : n + ' 首';
+  function count(row, n, expected) {
+    const text = n == null ? '离线' : (expected>n ? n+' / '+expected : n) + ' 首';
     const label = row.querySelector('[data-count]');
     if (label.textContent !== text) label.textContent = text;
   }
@@ -69,7 +73,7 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
     }
   }
   // Reuse the row itself: updates must not destroy an editor, open menu or focus.
-  function render({tracks, playlists, folder, unavailable, online}) {
+  function render({tracks, playlists, folder, unavailable, online, activeFolder, loadingFolder, playbackError}) {
     help.dataset.help = `点名称播放，也可在 CRT 上切换。当前歌单共有 ${tracks.length} 首歌曲。移除只影响本机列表。`;
     error.hidden = !unavailable;
     error.textContent = !unavailable ? '' : online ? '本机列表不可用，请刷新歌单。' : '歌单暂时无法读取。恢复访问后会自动更新。';
@@ -89,13 +93,21 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
         button.title = p.source ? p.name : p.folder;
         row.querySelector('[data-album-menu]').setAttribute('aria-label', '管理 ' + p.name);
       }
-      const selected = p.folder === folder;
+      const selected = p.folder === (activeFolder || folder);
+      const loading = p.folder === loadingFolder;
+      const failed = p.folder===folder && playbackError && !loading;
+      const action = loading ? '加载中' : failed ? '重试' : selected ? '当前' : '播放';
       if (button.getAttribute('aria-current') !== String(selected)) {
         button.setAttribute('aria-current',String(selected));
-        button.querySelector('.album-play').innerHTML = selected ? icon('check') + '当前' : icon('play') + '播放';
       }
-      if (selected) count(row, unavailable ? null : tracks.length);
-      else if (p.source) count(row,p.count);
+      const play=button.querySelector('.album-play');
+      if (play.textContent!==action) {
+        button.setAttribute('aria-busy',String(loading));
+        play.innerHTML=(loading ? '<span class="spin"></span>' : icon(failed?'refresh':selected?'check':'play'))+action;
+      }
+      if (folder===p.folder) count(row, unavailable ? null : tracks.length,p.expected);
+      else if (p.source) count(row,p.count,p.expected);
+      row.querySelector('.album-partial').hidden=!p.partial;
       const status = row.querySelector('.album-sync');
       if (status.dataset.state !== p.refreshState) {
         status.hidden = !p.refreshState;
@@ -162,7 +174,11 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
         }
         else if (t.hasAttribute('data-refresh-album')) {
           note('正在刷新歌单…','');
-          await desktop.music.edit('refresh', folder);
+          try { await desktop.music.edit('refresh', folder); }
+          catch (error) {
+            if (!signal.aborted) note(error.message+'已保留原有曲目。');
+            return;
+          }
           if (!signal.aborted) note('歌单已更新。', '');
         }
         else if (t.hasAttribute('data-album-open')) {
@@ -200,7 +216,7 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
           if (signal.aborted) return;
           pg.querySelector('[data-add-menu]').focus();
           note((selected ? '已移除歌单，切回内置歌单。' : '已移除歌单。') +
-            (/^(?:netease|qq):/.test(folder) ? '云端歌单已保留。' : '原文件已保留。'), '');
+            (Object.hasOwn(services,folder.split(':',1)[0]) ? '云端歌单已保留。' : '原文件已保留。'), '');
         }
         return;
       }

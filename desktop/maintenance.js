@@ -53,13 +53,17 @@ export async function stopWhenIdle(dataDir) {
   await waitForExit(dataDir, pid);
 }
 
-async function waitForExit(dataDir, pid) {
+async function waitForExit(dataDir, pid, desktopOnly = false) {
   for (let attempt = 0; attempt < 150; attempt++) {
     await wait(100);
     if (existsSync(join(dataDir, 'server.lock'))) continue;
     try { process.kill(pid, 0); }
     catch (error) { if (error.code === 'ESRCH') return; }
   }
+  // Once the server accepts desktop-exit, it refuses further work. Keeping
+  // the disconnected room open cannot cancel that shutdown. Install and
+  // maintenance operations still require a released lock and a dead process.
+  if (desktopOnly) return;
   throw Error('未能确认旧后台退出，操作已取消。请核对任务和后台状态后重试。');
 }
 
@@ -95,12 +99,17 @@ function backendGone(dir) {
 }
 
 // Both tray exit and an update settle the timer and let the backend decide if confirmation is needed.
-export async function stopDesktop(dataDir, pomodoro, pid, confirmed) {
+async function requestDesktopStop(dataDir, pomodoro, pid, confirmed) {
   const reply = await request(dataDir, '/maintenance', {
     action: 'desktop-exit', pid, confirmed, ...pomodoro.exitState(),
   });
   if (reply.busy) return false;
   if (!reply.accepted) throw Error('后台尚未确认退出。');
+  return true;
+}
+
+export async function stopDesktop(dataDir, pomodoro, pid, confirmed) {
+  if (!await requestDesktopStop(dataDir, pomodoro, pid, confirmed)) return false;
   await waitForExit(dataDir, pid);
   return true;
 }
@@ -124,15 +133,18 @@ export async function closeDesktop(window, dataDir, pomodoro, presence) {
     }
   }
   const { pid } = health;
-  if (!await stopDesktop(dataDir, pomodoro, pid, false)) {
+  if (!await requestDesktopStop(dataDir, pomodoro, pid, false)) {
     const answer = await dialog.showMessageBox(window.isVisible() && !window.isMinimized() ? window : null, { type: 'warning', message: '还有任务或后台操作正在进行',
       detail: '退出将中断正在运行的任务，排队消息不会自动执行，共用此后台的终端也会断开。要继续工作，请选择继续后台运行。',
       buttons: ['继续后台运行', '停止全部并退出'], defaultId: 0, cancelId: 0 });
     if (answer.response !== 1) return false;
-    if (!await stopDesktop(dataDir, pomodoro, pid, true)) return false;
+    if (!await requestDesktopStop(dataDir, pomodoro, pid, true)) return false;
   }
   pomodoro.close();
   presence.close();
+  window.webContents.setAudioMuted(true);
+  window.hide();
+  await waitForExit(dataDir, pid, true);
   return true;
 }
 

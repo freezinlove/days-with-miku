@@ -214,6 +214,31 @@ app.once('browser-window-created', async (_event, window) => {
       };
       try {
         assert.ok(tray && trayMenu);
+        if (process.argv.includes('--slow-exit')) {
+          // Simulate an acknowledged shutdown whose process and lock outlive
+          // the desktop deadline. An installer must still refuse to continue.
+          const {closeDesktop,stopDesktop}=await import('../desktop/maintenance.js');
+          const delayed=join(profile,'slow-exit');
+          mkdirSync(delayed);
+          const backend=createServer((req,res)=>{
+            res.writeHead(200,{'Content-Type':'application/json'});
+            res.end(JSON.stringify(req.url==='/health' ? {pid:process.pid,desktopExit:true} : {accepted:true}));
+          });
+          await new Promise(resolve=>backend.listen(0,'127.0.0.1',resolve));
+          try {
+            writeFileSync(join(delayed,'server.lock'),String(process.pid));
+            writeFileSync(join(delayed,'server.json'),JSON.stringify({pid:process.pid,port:backend.address().port,token:'fixture'}));
+            let hidden=false, muted=false;
+            const room={hide(){hidden=true},webContents:{setAudioMuted(value){muted=value}}};
+            const timer={exitState:()=>({}),close(){}};
+            await Promise.all([
+              closeDesktop(room,delayed,timer,{close(){}}).then(ok=>assert.ok(ok && hidden && muted)),
+              assert.rejects(stopDesktop(delayed,timer,process.pid,false),/未能确认旧后台退出/),
+            ]);
+            assert.ok(existsSync(join(delayed,'server.lock')));
+            console.log('慢退出通过 · 桌面关闭，升级暂停，保留仍在使用的后台锁');
+          } finally {backend.closeAllConnections();backend.close();}
+        }
         const quit = trayMenu.items.find(item => item.label === '退出');
         if (process.argv.includes('--no-tray')) {
           tray.destroy();

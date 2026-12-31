@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { qqAlbum, qqLibrary, qqPlaylistId } from '../desktop/music-qq.js';
 import { qqApi } from '../desktop/qq-api.js';
-import { qqStream, streamMedia } from '../desktop/music-stream.js';
+import { onlineStream, streamMedia } from '../desktop/music-stream.js';
 import { openMusicCache } from '../desktop/music-cache.js';
 import { temporary } from './helpers.js';
 
@@ -42,13 +42,27 @@ test('QQ albums page by actual row count, preserve unavailable rows, reject chan
   }},user,'9',noop);
   assert.equal(offsets.at(-1),1350);
   assert.equal(album.tracks.length,1351);
-  assert.equal(album.tracks[3].blocked,true);
-  assert.equal(album.tracks[4].file,'qq-song:Ab4');
+  assert.equal(album.tracks[3]?.blocked,true);
+  assert.equal(album.tracks[4]?.file,'qq-song:Ab4');
   assert.equal(album.tracks.at(-1)?.mediaMid,'Cd1350');
   for (const broken of [{...page([song(0)],9),hasmore:0},page([],9),page([song(0)],9),page([song(2)],8)]) {
     let n=0;
     await assert.rejects(qqAlbum({page:async()=>n++?broken:page([song(0)],9)},user,'9',noop),/完整/);
   }
+});
+
+test('QQ discards the lookahead if a full first page is followed by a short page',async()=>{
+  const offsets:number[]=[], progress:number[]=[];
+  const api={page:async(_:unknown,_id:string,offset:number,size:number)=>{
+    offsets.push(offset);
+    if (offset===100) await new Promise(resolve=>setImmediate(resolve));
+    const length=offset===100 ? 37 : Math.min(size,345-offset);
+    return page(Array.from({length},(_,i)=>song(offset+i)),345);
+  }};
+  const album=await qqAlbum(api,user,'9',noop,undefined,(n:number)=>progress.push(n));
+  assert.deepEqual(offsets,[0,100,200,137,237,337]);
+  assert.deepEqual(progress,[100,137,237,337,345]);
+  assert.deepEqual(album.tracks.map(t=>t.file),Array.from({length:345},(_,i)=>'qq-song:Ab'+i));
 });
 
 test('QQ only replaces a saved list after a consistent total, including a confirmed empty list',async t=>{
@@ -240,12 +254,14 @@ test('only account-authorized full QQ streams qualify; platform errors do not le
   });
   assert.equal((await api.play(user,'Ab1','Cd1')).url,'https://mock.stream.qqmusic.qq.com/M500Cd1.mp3?ticket=mock');
   for (const [data,error] of [[{purl:'',result:104003},'unavailable'],[{purl:'M500a.mp3',trial:true},'trial'],
+    [{purl:'',need_pay:'1'},'paid'],[{purl:'',need_buy:1},'purchase'],[{purl:'',need_vip:1},'vip'],
     [{purl:'https://evil.example/track'},'invalid'],[{purl:'M500a.mp3',songmid:'other'},'invalid'],
     [{purl:'C400a.m4a'},'invalid']] as const) {
     item=data;
     assert.equal((await api.play(user,'Ab1','Cd1')).error,error);
   }
   await assert.rejects(qqApi(async()=>{throw Error('fixture-only')}).profile(user),(e:Error)=>!e.message.includes('fixture-only'));
+  await assert.rejects(qqApi(async()=>new Response(null,{status:403})).play(user,'Ab1','Cd1'),{code:'denied'});
 });
 
 test('QQ streaming rechecks redirected hosts and only forwards range requests without login state',async()=>{
@@ -273,7 +289,7 @@ test('QQ streaming rechecks redirected hosts and only forwards range requests wi
 
 const primary='https://aqqmusic.tc.qq.com/M500file.mp3';
 const backup='https://test.stream.qqmusic.qq.com/M500file.mp3';
-const playTicket=()=>({url:primary,backup,controller:new AbortController()});
+const playTicket=()=>({source:'qq',url:primary,backup,controller:new AbortController()});
 const rangeRequest=(start=0)=>new Request('https://app.local/track',{headers:{Range:'bytes='+start+'-'}});
 function fragment(data:ConstructorParameters<typeof Response>[0], start=0, total=2000) {
   return new Response(data,{status:206,headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8',
@@ -284,28 +300,29 @@ test('QQ recognises split MPEG or ID3 headers without changing the streamed byte
   for (const prefix of [[255,251,144,0],[73,68,51,4,0,0,0,0,0,6]]) {
     const bytes=Uint8Array.from([...prefix,...Array(24).fill(0)]);
     const ticket=playTicket();
-    const reply=await qqStream(ticket,rangeRequest(),async()=>fragment(new ReadableStream({
+    const reply=await onlineStream(ticket,rangeRequest(),async()=>fragment(new ReadableStream({
       start(c){c.enqueue(bytes.slice(0,1));c.enqueue(bytes.slice(1,5));c.enqueue(bytes.slice(5));c.close();}
     })));
     assert.equal(reply.status,206);
     assert.equal(reply.headers.get('content-type'),'audio/mpeg');
     assert.equal(reply.headers.get('content-range'),'bytes 0-1999/2000');
     assert.deepEqual(new Uint8Array(await reply.arrayBuffer()),bytes);
-    const seek=await qqStream(ticket,rangeRequest(120),async()=>fragment('continuation',120));
+    const seek=await onlineStream(ticket,rangeRequest(120),async()=>fragment('continuation',120));
     assert.equal(seek.status,206);
     assert.equal(await seek.text(),'continuation');
     for (const [start,total] of [[120,4000],[119,2000]]) {
-      assert.equal((await qqStream(ticket,rangeRequest(120),async()=>fragment('bad',start,total))).status,415);
+      assert.equal((await onlineStream(ticket,rangeRequest(120),async()=>fragment('bad',start,total))).status,415);
     }
-    assert.equal((await qqStream(playTicket(),rangeRequest(120),async()=>fragment('not verified',120))).status,415);
+    assert.equal((await onlineStream(playTicket(),rangeRequest(120),async()=>fragment('not verified',120))).status,415);
   }
 });
 
 test('QQ never forwards error documents or accepts mislabeled payloads from unrelated sources',async()=>{
   for(const invalid of ['error=401','<html>error page</html>','{"code":403}', 'ID3not-a-real-tag',new Uint8Array([255,255,255,255])]){
-    assert.equal((await qqStream(playTicket(),rangeRequest(),async()=>fragment(invalid))).status,415);
+    assert.equal((await onlineStream(playTicket(),rangeRequest(),async()=>fragment(invalid))).status,415);
   }
   const fake=()=>fragment(new Uint8Array([255,251,144,0,0,0,0,0,0,0]));
+  assert.equal((await streamMedia(primary,rangeRequest(),'audio',async()=>fragment('<html>error</html>'),'qq')).status,415);
   assert.ok(!(await streamMedia('https://m.music.126.net/M500file.mp3',rangeRequest(),'audio',fake)).ok);
   assert.ok(!(await streamMedia(primary,rangeRequest(),'cover',fake,'qq')).ok);
   assert.ok(!(await streamMedia(primary.replace('M500file.mp3','denied.html'),rangeRequest(),'audio',fake,'qq')).ok);
@@ -328,11 +345,11 @@ test('QQ changes CDN once per range on rejection or stalls, preserves the range 
       if(failure==='silent')return new Response(new ReadableStream(),{headers:{'content-type':'audio/mpeg'}});
       return new Promise<Response>((_,reject)=>options.signal!.addEventListener('abort',()=>reject(Error('timeout')),{once:true}));
     };
-    const result=await qqStream(ticket,rangeRequest(),fetchMedia,35);
+    const result=await onlineStream(ticket,rangeRequest(),fetchMedia,35);
     assert.equal(await result.text(),'bytes');
     assert.deepEqual(calls,[primary,backup]);
     assert.equal(ticket.url,backup);
-    assert.equal((await qqStream(ticket,rangeRequest(),fetchMedia,35)).status,206);
+    assert.equal((await onlineStream(ticket,rangeRequest(),fetchMedia,35)).status,206);
     assert.deepEqual(calls,[primary,backup,backup]);
   }
 });
@@ -341,7 +358,7 @@ test('QQ cancellation and rate limits never trigger an alternate request and sta
   for (const halt of ['switch','cancel','limited']) {
     const ticket=playTicket(), cancel=new AbortController();
     let calls=0;
-    const task=qqStream(ticket,new Request('https://app.local/',{signal:cancel.signal}),async()=>{
+    const task=onlineStream(ticket,new Request('https://app.local/',{signal:cancel.signal}),async()=>{
       calls++;
       if (halt==='limited')return new Response(null,{status:429});
       return new Response(new ReadableStream(),{headers:{'content-type':'audio/mpeg'}});
@@ -354,10 +371,10 @@ test('QQ cancellation and rate limits never trigger an alternate request and sta
     }
     assert.equal(calls,1);
   }
-  const timed=await qqStream(playTicket(),rangeRequest(),async()=>fragment(new ReadableStream()),30);
+  const timed=await onlineStream(playTicket(),rangeRequest(),async()=>fragment(new ReadableStream()),30);
   assert.equal(timed.status,504);
   let interrupted=false;
-  const running=await qqStream(playTicket(),rangeRequest(),async (_:string,opts:RequestInit)=>{
+  const running=await onlineStream(playTicket(),rangeRequest(),async (_:string,opts:RequestInit)=>{
     opts.signal!.addEventListener('abort',()=>{interrupted=true;});
     return new Response(new ReadableStream({start(c){
       c.enqueue(Uint8Array.of(1));
@@ -366,4 +383,65 @@ test('QQ cancellation and rate limits never trigger an alternate request and sta
   },30);
   assert.deepEqual(new Uint8Array(await running.arrayBuffer()),Uint8Array.of(1,2));
   assert.equal(interrupted,false);
+});
+
+test('partial QQ imports survive restart, remain playable and only a full refresh replaces them',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  let reads=0, full=false;
+  const api={profile:async()=>({creator:{nick:user.name}}),play:async()=>({url:'ok'}),
+    page:async(_:unknown,id:string,offset:number)=>{
+      reads++;
+      if (id==='2') return page([]);
+      if (id==='3') return page([song(9)]);
+      if (full) return page([song(1),song(2),song(3)]);
+      if (offset) throw Object.assign(Error('timeout'),{code:'timeout'});
+      return page([song(1),song(2)],3);
+    }};
+  const open=()=>qqLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api,begin:()=>({poll:async()=>user})});
+  let cloud=await open();
+  await cloud.poll((await cloud.startLogin()).serial);
+  const done:string[]=[];
+  const added=await cloud.add(['1','2','3'],undefined,(id:string,state:string)=>{
+    if (state!=='loading') done.push(id+':'+state);
+  });
+  assert.equal(added,2);
+  assert.deepEqual(done.sort(),['1:partial','2:empty','3:saved']);
+  await cloud.edit('qq:1','我的别名');
+  cloud=await open();
+  const before=reads;
+  assert.equal(cloud.find('qq:1').expected,3);
+  assert.equal(cloud.find('qq:1').partial,true);
+  assert.equal((await cloud.listing('qq:1'))?.tracks?.length,2);
+  assert.equal((await cloud.media('qq:1','qq-song:Ab1','audio')).url,'ok');
+  await cloud.refreshSaved([{id:'1',name:'歌单',count:3}]);
+  assert.equal(reads,before,'partial playlists wait for a manual refresh');
+  await assert.rejects(cloud.refresh('qq:1'));
+  assert.equal(cloud.find('qq:1').count,2);
+  assert.equal(cloud.find('qq:1').partial,true);
+  full=true;
+  assert.equal(await cloud.refreshSaved(),0);
+  cloud=await open();
+  assert.equal(cloud.find('qq:1').count,3);
+  assert.equal(cloud.find('qq:1').alias,'我的别名');
+  assert.equal(cloud.find('qq:1').partial,undefined);
+  assert.equal(cloud.find('qq:1').expected,undefined);
+});
+
+test('cancellation and access denial cannot publish a partial QQ album',async t=>{
+  const tmp=temporary();
+  t.after(tmp.cleanup);
+  const ctrl=new AbortController();
+  const api={page:async(_:unknown,id:string,offset:number)=>{
+    if (id==='3') return {...page([song(1)]),dirinfo:{disstid:4}};
+    if (!offset) return page([song(1)],3);
+    if (id==='1') ctrl.abort();
+    throw Object.assign(Error('denied'),{code:'denied'});
+  }};
+  const cloud=await qqLibrary({directory:tmp.root,safeStorage:storage,changed:noop,api,begin:()=>({poll:async()=>user})});
+  await cloud.poll((await cloud.startLogin()).serial);
+  await assert.rejects(cloud.add(['1'],ctrl.signal),{name:'AbortError'});
+  await assert.rejects(cloud.add(['2']),{code:'denied'});
+  await assert.rejects(cloud.add(['3']),/完整/);
+  assert.deepEqual(cloud.summaries(),[]);
 });

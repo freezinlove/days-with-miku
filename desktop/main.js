@@ -185,10 +185,10 @@ function serve() {
     const url = new URL(requestInfo.url);
     if (url.hostname !== 'app') return servePreview(requestInfo);
     const [mount, ...rest] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-    if (mount === 'netease' || mount === 'qq') return music.serve(requestInfo, mount, rest);
+    if (mount === 'netease' || mount === 'qq' || mount === 'kugou') return music.serve(requestInfo, mount, rest);
     const dir = ['/dist/preview.js', '/dist/model-limits.js', '/dist/note-limits.js'].includes(url.pathname) ? join(root, 'dist') :
       url.pathname === '/shared/stickers.json' ? join(root, 'shared') :
-      mount === 'music' ? music.folder() : Object.hasOwn(base, mount) && base[mount];
+      mount === 'music' ? (rest.length===2 && music.folder(rest.shift(),rest[0])) : Object.hasOwn(base, mount) && base[mount];
     if (!dir) return new Response('not found', { status: 404 });
     const file = resolve(dir, rest.join('/') || 'index.html');
     if (!file.startsWith(resolve(dir) + sep)) return new Response('forbidden', { status: 403 });

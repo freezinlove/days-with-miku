@@ -1,6 +1,7 @@
 import { validId } from './music-cache.js';
-import { cloudLibrary } from './music-cloud.js';
+import { cloudLibrary, readMusicPage, readPlaylistPages, partialImport } from './music-cloud.js';
 import { neteaseApi } from './netease-api.js';
+import { playbackRefusal } from './music-stream.js';
 
 const networkError = '暂时连不上网易云音乐，请稍后重试。';
 const restricted = '网易云音乐暂时限制了请求，请稍后重试。';
@@ -35,31 +36,59 @@ export async function playlistId(text, request = fetch, signal) {
 }
 
 function trackInfo(song) {
-  const artist = (song.ar ?? song.artists ?? []).map(a => a.name).join(' / ');
+  const singers=song.ar ?? song.artists;
+  const artist=Array.isArray(singers) ? singers.map(a=>a?.name).filter(Boolean).join(' / ') : '';
+  const cover=song.al?.picUrl || song.album?.picUrl;
   return { file: songKey(song.id), title: label(song.name), artist: label(artist),
-    cover: song.al?.picUrl || song.album?.picUrl || '' };
+    cover:typeof cover==='string' ? cover : '' };
 }
 
 // The detail response often contains only the first page of tracks. Keep the
 // original order, including unavailable songs, even if the detail batch is sparse.
-export async function readAlbum(id, call) {
+export async function readAlbum(id, call, progress, allowPartial=false) {
   if (!validId(id)) throw Error(playlistError);
-  const { playlist } = await call('playlist_detail', { id });
-  const ids = (playlist?.trackIds ?? playlist?.tracks ?? []).map(t => String(t.id));
-  if (String(playlist?.id) !== id || ids.some(id => !validId(id)) ||
-      ids.length < playlist.trackCount || (!ids.length && playlist.trackCount !== 0)) throw Error(playlistError);
-  const songs = new Map((playlist.tracks ?? []).map(t => [String(t.id), trackInfo(t)]));
-  const missing = ids.filter(id => !songs.has(id));
-  for (let i = 0; i < missing.length; i += 500) {
-    const { songs: batch } = await call('song_detail', { ids: missing.slice(i, i + 500).join(',') });
+  const {playlist} = await call('playlist_detail',{id});
+  if (String(playlist?.id)!==id) throw Error(playlistError);
+  const name=label(playlist.name) || '未命名歌单';
+  const rows=Array.isArray(playlist.tracks) ? playlist.tracks : [];
+  const order=playlist.trackIds ?? rows;
+  const keys=items=>items.map(t=>String(t?.id)).filter(validId);
+  const ids=Array.isArray(order) ? keys(order) : [];
+  const expected=Math.max(Array.isArray(order) ? order.length : 0,rows.length,Number(playlist.trackCount)||0);
+  const truncated=!Array.isArray(order) || ids.length!==expected || (!ids.length && playlist.trackCount!==0);
+  if (truncated && !allowPartial) throw Error(playlistError);
+  if (!ids.length && rows.length) ids.push(...keys(rows));
+  const songs=new Map();
+  function collect(batch) {
     if (!Array.isArray(batch)) throw Error(playlistError);
-    for (const song of batch) songs.set(String(song.id), trackInfo(song));
+    for (const song of batch) if (validId(String(song?.id))) songs.set(String(song.id),trackInfo(song));
   }
-  const tracks = ids.map(id => songs.get(id) ?? { file:songKey(id), title:'歌曲暂不可用', artist:'', blocked:true });
-  return { id, name:label(playlist.name), tracks, updated:Date.now() };
+  collect(rows);
+  const missing=ids.filter(id=>!songs.has(id));
+  const present=ids.length-missing.length;
+  progress?.(present,expected);
+  const size=500;
+  // Batches have explicit IDs. Keep completed batches even when a sibling
+  // fails, but only publish songs in the order supplied by this playlist.
+  const read=async offset=>{
+    const batch=missing.slice(offset,offset+size);
+    const result=await call('song_detail',{ids:batch.join(',')});
+    collect(result.songs);
+    return batch.length;
+  };
+  try {
+    await readPlaylistPages(size,read,(n,offset)=>({loaded:offset+n,total:missing.length}),
+      loaded=>progress?.(present+loaded,expected),missing.length);
+    if (truncated) throw Error(playlistError);
+  } catch (error) {
+    const tracks=ids.map(id=>songs.get(id)).filter(Boolean);
+    return {id,name,tracks,updated:Date.now(),...partialImport(allowPartial,error,tracks.length,expected)};
+  }
+  const tracks=ids.map(id=>songs.get(id) ?? {file:songKey(id),title:'歌曲暂不可用',artist:'',blocked:true});
+  return {id,name,tracks,updated:Date.now()};
 }
 
-export function neteaseLibrary(options) {
+export async function neteaseLibrary(options) {
   const api = options.api ?? neteaseApi();
   async function begin() {
     const { body } = await api.call('login_qr_key');
@@ -88,15 +117,18 @@ export function neteaseLibrary(options) {
       return 'authorized';
     }};
   }
-  function session(owner, check) {
+  function session(owner, check, signal) {
     return async (method, args) => {
       check();
-      const { body } = await api.call(method, { ...args, cookie:owner.cookie });
+      const { body } = await api.call(method, { ...args, cookie:owner.cookie }, signal);
       check();
       if ([301, 302, 401].includes(body.code)) throw Object.assign(Error(expired), {code:'expired'});
       if ([-460, -462, 429].includes(body.code)) throw Object.assign(Error(restricted), { code:'limited' });
-      if ([502,503,504].includes(body.code)) throw Object.assign(Error(networkError), { code:'transient' });
-      if (body.code !== 200) throw Error(body.code === 403 || body.code === 404 ? playlistError : networkError);
+      if (method === 'song_url_v1' && [403,504].includes(body.code))
+        throw Object.assign(Error(networkError), {code:body.code===403 ? 'denied':'timeout',status:body.code});
+      if ([502,503,504].includes(body.code)) throw Object.assign(Error(networkError), { code:'transient',kind:body.kind });
+      if (body.code===403) throw Object.assign(Error(playlistError),{code:'denied'});
+      if (body.code !== 200) throw Error(body.code === 404 ? playlistError : networkError);
       return body;
     };
   }
@@ -117,18 +149,27 @@ export function neteaseLibrary(options) {
       offset += playlist.length;
     }
   }
-  async function audio(owner, track, check) {
+  async function audio(owner, track, check, signal) {
     const id = track.file.slice('netease-song:'.length);
     if (!validId(id)) return { error:'unavailable' };
-    const { data } = await session(owner, check)('song_url_v1', { id, level:'standard', crypto:'weapi' });
+    const { data } = await session(owner, check, signal)('song_url_v1', { id, level:'standard', crypto:'weapi' });
     const item = data?.[0];
-    if (item?.freeTrialInfo) return { error:'trial' };
-    if (!item?.url || String(item.id) !== id || item.code !== 200) return { error:'unavailable' };
+    if (!item || String(item.id) !== id) return {error:'invalid'};
+    if (item.code===429) throw Object.assign(Error(restricted),{code:'limited'});
+    if ([502,503,504].includes(item.code)) return {error:'network'};
+    if (item.freeTrialInfo) return { error:'trial' };
+    if (!item.url || item.code !== 200) return {error:playbackRefusal(item)};
     return { url:item.url };
   }
-  return cloudLibrary(options, {
+  const libraryStore = await cloudLibrary(options, {
     source:'netease', title:'网易云音乐', begin, library, audio, stop:api.stop,
     playlistId:(text,signal)=>playlistId(text,options.request,signal),
-    album:(owner,id,check)=>readAlbum(id,session(owner,check)),
+    warmup:api.preconnect,
+    album:(owner,id,check,signal,progress,allowPartial)=>{
+      const call=session(owner,check,signal);
+      return readAlbum(id,(method,args)=>readMusicPage(()=>call(method,args),check,signal),progress,allowPartial);
+    },
   });
+  if (libraryStore.status().signedIn) void api.warmup?.();
+  return libraryStore;
 }

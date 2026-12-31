@@ -1,4 +1,4 @@
-import { cloudLibrary } from './music-cloud.js';
+import { cloudLibrary, readMusicPage, readPlaylistPages, partialImport } from './music-cloud.js';
 import { validPlaylist } from './music-cache.js';
 import { qqApi } from './qq-api.js';
 
@@ -56,24 +56,26 @@ function total(page) {
 }
 
 // Stop on a moving or repeated page instead of replacing a good cache with a partial list.
-export async function qqAlbum(api, owner, id, check, signal) {
+export async function qqAlbum(api, owner, id, check, signal, progress, allowPartial=false) {
   if (!validPlaylist('qq',id)) throw Error(incomplete);
   const tracks = [], seen = new Set();
   const size = 100;
   let name, count;
-  for (;;) {
-    check();
-    const data = await api.page(owner,id,tracks.length,size,signal);
+  const read=offset=>readMusicPage(()=>api.page(owner,id,offset,size,signal),check,signal);
+  function append(data) {
     check();
     const rows = data?.songlist;
     const detail = data?.dirinfo;
     if (!Array.isArray(rows) || Number(data.code || data.subcode || 0)) throw Error(incomplete);
-    const reported = total(data);
     const actual = detail?.disstid ?? detail?.tid ?? detail?.dissid;
     if (id !== 'liked' && actual && String(actual) !== id) throw Error(incomplete);
+    name ||= clean(detail?.title || detail?.dissname || detail?.name) || (id==='liked' ? '我喜欢' : 'QQ 音乐歌单');
+    // A contradictory total on the first page need not discard its rows.
+    let reported;
+    try { reported=total(data); }
+    catch (error) { if (tracks.length || !allowPartial) throw error; }
     if (count != null && reported != null && reported !== count) throw Error(incomplete);
     count ??= reported;
-    name ||= clean(detail?.title || detail?.dissname || detail?.name);
     const page = rows.map((row,i)=>track(row,tracks.length+i));
     const fingerprint = page.map(t=>t.blocked ? '' : t.file).join(',');
     if (page.length && seen.has(fingerprint)) throw Error(incomplete);
@@ -83,13 +85,15 @@ export async function qqAlbum(api, owner, id, check, signal) {
     // A short page alone doesn't prove that a playlist shrank or was cleared.
     if (count === undefined || (marker != null && ![0,1,'0','1',true,false].includes(marker))) throw Error(incomplete);
     const more = marker == null ? tracks.length < count : Number(marker) === 1;
-    if (!more) {
-      if (tracks.length !== count) throw Error(incomplete);
-      break;
-    }
-    if (!rows.length || tracks.length >= count) throw Error(incomplete);
+    if (more ? !rows.length || tracks.length>=count : tracks.length!==count) throw Error(incomplete);
+    return {loaded:tracks.length,total:count};
   }
-  return {id,name:name || (id==='liked' ? '我喜欢' : 'QQ 音乐歌单'),updated:Date.now(),tracks};
+  try {
+    await readPlaylistPages(size,read,append,progress);
+  } catch (error) {
+    return {id,name,tracks,updated:Date.now(),...partialImport(allowPartial,error,tracks.length,count)};
+  }
+  return {id,name,updated:Date.now(),tracks};
 }
 
 async function userPlaylists(api,owner,check) {
@@ -140,11 +144,11 @@ export function qqLibrary(options) {
     playlistId:(text,signal)=>qqPlaylistId(text,request,signal),
     library:(owner,check)=>userPlaylists(api,owner,check),
     album:(...args)=>qqAlbum(api,...args),
-    async audio(owner,track) {
+    async audio(owner,track,check,signal) {
       const key = mid(track.file.slice('qq-song:'.length));
       if (!key) return {error:'unavailable'};
       // pay_play describes the catalog entry, not this account's entitlement.
-      return api.play(owner,key,mid(track.mediaMid) || key);
+      return api.play(owner,key,mid(track.mediaMid) || key,signal);
     },
   });
 }

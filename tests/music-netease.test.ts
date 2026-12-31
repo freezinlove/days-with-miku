@@ -7,6 +7,17 @@ import { neteaseLibrary, playlistId, readAlbum } from '../desktop/music-netease.
 import { openMusicCache } from '../desktop/music-cache.js';
 import { musicBuffer } from '../web/ui/music-buffer.js';
 import { streamMedia } from '../desktop/music-stream.js';
+import { playbackStatus } from '../desktop/netease-api.js';
+
+test('NetEase playback keeps integer SDK status codes, including failures and throttling',()=>{
+  for (const n of [200,301,429,-460,-462]) {
+    assert.equal(playbackStatus(String(n)),n);
+    assert.equal(playbackStatus(n),n);
+  }
+  for (const code of [null,undefined,true,'','200foo','2e2','200.1',200.1,'9007199254740992']) {
+    assert.equal(playbackStatus(code),502);
+  }
+});
 
 test('accept share text, preserve playlist IDs and refuse off-site redirects before following them', async () => {
   assert.equal(await playlistId('分享歌单 https://music.163.com/#/playlist?id=135&userid=9'), '135');
@@ -23,15 +34,21 @@ test('accept share text, preserve playlist IDs and refuse off-site redirects bef
 
 test('large playlists fill partial details in batches, preserving unavailable rows and exact order', async () => {
   const ids = Array.from({ length:1202 }, (_, i) => ({ id:i + 1 }));
-  const sizes:number[] = [];
+  const sizes:number[] = [], progress:number[][]=[];
+  let active=0, peak=0;
   const album = await readAlbum('2', async (method:string, args:{ids:string}) => {
     if (method === 'playlist_detail') return { playlist:{ id:2, name:'test', trackCount:ids.length,
       trackIds:ids, tracks:[{ id:1, name:'first', ar:[{name:'artist'}] }] } };
     assert.equal(method, 'song_detail');
     const batch = args.ids.split(',');
     sizes.push(batch.length);
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setImmediate(resolve));
+    active--;
     return { songs:batch.reverse().filter(id => id !== '503').map(id => ({id, name:'title' + id})) };
-  });
+  }, (n:number,total:number)=>progress.push([n,total]));
+  assert.equal(peak,2);
+  assert.deepEqual(progress,[[1,1202],[501,1202],[1001,1202],[1202,1202]]);
   assert.deepEqual(sizes, [500,500,201]);
   assert.equal(album.tracks.length, 1202);
   assert.equal(album.tracks[0].artist, 'artist');
@@ -276,6 +293,34 @@ test('an interrupted index commit keeps the previous playlist readable on restar
   assert.deepEqual(await (await open()).tracks('10'),album.tracks);
 });
 
+test('cancelling a preparation only retires its own slot and never a newer request',async()=>{
+  const jobs:Array<{slot:number,id:string,resolve:(value:unknown)=>void}>=[];
+  const cancelled:string[]=[];
+  const buffer=musicBuffer({
+    prepare:(_folder:string,_file:string,slot:number,id:string)=>new Promise(resolve=>jobs.push({slot,id,resolve})),
+    cancelPrepare:async(slot:number,id:string)=>{
+      assert.equal(jobs.find(job=>job.id===id)?.slot,slot);
+      cancelled.push(id);
+    },
+  },()=>{},()=>({pause(){},load(){},removeAttribute(){},hasAttribute(){return false;}}));
+  const old=buffer.take('list','old');
+  const current=buffer.take('list','current');
+  const next=buffer.preload('list','next');
+  const [a,b,c]=jobs;
+  assert.ok(a?.id && b?.id && c?.id && a.id!==b.id);
+  assert.equal(a.slot,b.slot);
+  assert.notEqual(b.slot,c.slot);
+  a.resolve({error:'changed'});
+  await old;
+  buffer.discard();
+  assert.deepEqual(cancelled,[a.id,c.id]);
+  buffer.reset();
+  assert.deepEqual(cancelled,[a.id,c.id,b.id]);
+  b.resolve({error:'changed'});
+  c.resolve({error:'changed'});
+  await Promise.all([current,next]);
+});
+
 test('taking the first in-flight lookahead immediately exposes its bound player',async ()=>{
   let release!: () => void;
   const gate = new Promise<void>(done => { release = done; });
@@ -329,9 +374,42 @@ test('media bridge validates CDN redirects and MIME, only forwarding byte ranges
   assert.equal(media.headers.get('content-range'),'bytes 0-2/3');
   assert.equal(media.headers.get('set-cookie'),null);
   assert.equal(await media.text(),'abc');
+  for (const status of [401,403])
+    assert.equal((await streamMedia(valid,request,'audio',async()=>new Response(null,{status}))).status,403);
   const bad = async () => { calls++; return Response.redirect('https://localhost/private'); };
   assert.equal((await streamMedia(valid,request,'audio',bad)).status,502);
   assert.equal((await streamMedia('https://music.126.net.host/path',request,'audio',bad)).status,502);
   assert.equal(calls,1);
   assert.equal((await streamMedia(valid,request,'cover',async () => new Response('<html>'))).status,502);
+  const jpg = async () => new Response(null,{headers:{'content-type':'image/jpg'}});
+  const cover = await streamMedia(valid,new Request(request.url,{method:'HEAD'}),'cover',jpg);
+  assert.equal(cover.status,200);
+  assert.equal(cover.headers.get('content-type'),'image/jpeg');
+  assert.equal((await streamMedia(valid,request,'audio',jpg)).status,502);
+});
+
+test('NetEase partial imports preserve source order and do not insert missing batches as unavailable tracks',async()=>{
+  const ids=Array.from({length:503},(_,i)=>({id:i+1}));
+  const call=async(method:string,args:{ids:string})=>{
+    if(method==='playlist_detail')return {playlist:{id:4,trackCount:504,trackIds:ids,tracks:[{id:1,name:'first'}]}};
+    if(args.ids.startsWith('2,'))throw Object.assign(Error('timeout'),{code:'timeout'});
+    return {songs:[{id:503,name:'last'},{id:4111,name:'foreign'},{id:502,name:'previous'}]};
+  };
+  const saved=await readAlbum('4',call,undefined,true);
+  assert.deepEqual(saved.tracks.map((t:{file:string})=>t.file),['netease-song:1','netease-song:502','netease-song:503']);
+  assert.equal('expected' in saved && saved.expected,504);
+  await assert.rejects(readAlbum('4',call),/完整/);
+  await assert.rejects(readAlbum('5',call,undefined,true),/完整/);
+});
+
+test('NetEase catches truncated IDs even if the catalog count also lags the details',async()=>{
+  const tracks=[{id:1,name:'a'},{id:2,name:'b'}];
+  const get=(trackIds:unknown[])=>async()=>({playlist:{id:3,trackCount:1,trackIds,tracks}});
+  const one=await readAlbum('3',get([{id:1}]),undefined,true);
+  assert.equal('expected' in one && one.expected,2);
+  assert.equal(one.tracks.length,1);
+  const fallback=await readAlbum('3',get([]),undefined,true);
+  assert.equal('partial' in fallback && fallback.partial,true);
+  assert.equal(fallback.tracks.length,2);
+  await assert.rejects(readAlbum('3',get([{id:1}])),/完整/);
 });
