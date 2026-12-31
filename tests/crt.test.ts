@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createCanvas } from '@napi-rs/canvas';
 import { trackFrom } from '../web/ui/music.js';
 import { createCrtDisplay, titleLines } from '../scene/crt-display.js';
-import { gamePoint } from '../scene/crt-screen.js';
+import { createCrtScreen, gamePoint } from '../scene/crt-screen.js';
+import { games } from '../web/games/index.js';
 import { clickKey } from '../web/games/overlay.js';
 
 test('CRT uses the actual artist and title without the repeated album suffix', () => {
@@ -133,4 +135,78 @@ test('arcade handles missing scores and labels real and estimated floors separat
   );
   assert.deepEqual(d.hit(346, 62), { action: 'next' });
   assert.equal(d.hit(70, 101), undefined);
+});
+
+test('exit choices replace the menu hit regions and distinguish settlement from saving', () => {
+  const d = display();
+  d.menu({games:[{name:'回声突围', saved:true, you:[], her:[]}]}, 'games', 0, 0, false, null, undefined);
+  assert.ok(d.labels.includes('继续游戏') && d.labels.includes('可续玩'));
+  d.exitMenu({choice:'save',failed:false}, {score:120,floor:2}, null);
+  assert.ok(d.labels.includes('直接结算') && d.labels.includes('暂时退出'));
+  assert.deepEqual(d.hit(105,130), {action:'settle'});
+  assert.deepEqual(d.hit(247,150), {action:'save'});
+  assert.deepEqual(d.hit(261,212), {action:'cancel'});
+  assert.equal(d.hit(192,136),undefined);
+  assert.equal(d.hit(70,101),undefined);
+});
+
+test('the second click or Enter that opens a save cannot settle Echo Rush', async t => {
+  const echo = games.find(g => g.id === 'echo-rush')!;
+  const game = echo.create();
+  game.update(0, { pressed: new Set(['Enter']), down: new Set() });
+  const saved = game.checkpoint();
+  game.dispose();
+
+  // The game title in the list overlaps the paused game's settlement button.
+  const d = display(), tile = { clientX: 310, clientY: 171, timeStamp: 100 };
+  d.menu({ games: games.map(g => ({ ...g, you: [], her: [] })) }, 'games', 0, 2, false, null, undefined);
+  assert.deepEqual(d.hit(tile.clientX, tile.clientY), { game: 2 });
+  const p = gamePoint(tile.clientX, tile.clientY)!;
+  assert.equal(clickKey(echo.id, 'paused', p.x, p.y), 'Enter');
+
+  let raf: (now: number) => void;
+  const globals = {
+    document: { createElement: () => createCanvas(1, 1), fonts: { load: async () => [] } },
+    Image: class { constructor() { return Object.assign(createCanvas(1, 1), { async decode() {} }); } },
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (next: typeof raf) => { raf = next; return 1; }, cancelAnimationFrame() {},
+  };
+  Object.assign(globalThis, globals);
+  t.after(() => { for (const k of Object.keys(globals)) Reflect.deleteProperty(globalThis, k); });
+  const render = { frame: 0 };
+  let scores = 0;
+  const crt = createCrtScreen({
+    crt: { material: { uniforms: { signal: { value: null } } } }, renderer: { info: { render } }, redraw() {},
+  }, { saves: { read: () => structuredClone(saved) }, onScore: () => scores++ });
+  crt.update({ mode: 'list' });
+  const enter = { code: 'Enter', timeStamp: 100 };
+  async function open(event: typeof tile | typeof enter) {
+    crt.play(echo, event);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(crt.gameState().mode, 'paused');
+  }
+  function press(code: string, event: typeof tile | typeof enter) {
+    crt.key(code, true, event);
+    crt.key(code, false);
+    raf(++render.frame * 16);
+  }
+  await open(tile);
+  press('Enter', { ...tile, clientX: 311, timeStamp: 280 });
+  assert.equal(crt.gameState().mode, 'paused');
+  await open(enter);
+  press('Enter', { ...enter, timeStamp: 250 });
+  assert.equal(crt.gameState().mode, 'paused');
+  assert.equal(scores, 0);
+  press('Enter', { ...enter, timeStamp: 320 });
+  assert.equal(scores, 1, 'only one duplicate is suppressed');
+  await open(tile);
+  press('Enter', { ...tile, clientX: 270, timeStamp: 280 });
+  assert.equal(scores, 2, 'a deliberate click elsewhere still works');
+  await open(enter);
+  press('Enter', { ...enter, timeStamp: 850 });
+  assert.equal(scores, 3, 'a later confirmation works after a slow lookup');
+  await open(enter);
+  press('KeyP', { code: 'KeyP', timeStamp: 150 });
+  assert.equal(crt.gameState().mode, 'run');
+  crt.dispose();
 });

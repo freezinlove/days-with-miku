@@ -231,6 +231,10 @@ export function createCrtDisplay(c) {
       box(x, y, w, h, '#0b0d21');
       portrait(i, x + 1, y + 1, w - 2, h - 2, game.portrait);
       if (!on) box(x, y, w, h, '#15173328');
+      if (game.saved) {
+        cut(x + w - 46, y + 3, 43, 18, 3, '#10172a');
+        text('可续玩', x + w - 25, y + 12, 11, mint, 'center');
+      }
       if (on) {
         for (let j = 0; j < 4; j++) {
           const sx = j % 2 ? -1 : 1,
@@ -262,7 +266,7 @@ export function createCrtDisplay(c) {
     eng('VS', 192, 216, 10, '#fff4c5', 'center');
     rule(18, 243, 348);
     prompt('LR', '选择', 21, hover?.action === 'prev' || hover?.action === 'next');
-    prompt('ENTER', '开始游戏', 140, true);
+    prompt('ENTER', games[picked].saved ? '继续游戏' : '开始游戏', 140, true);
     prompt('R', '排行榜', 301, hover?.action === 'rank');
     zone(15, 245, 17, 32, { action: 'prev' });
     zone(32, 245, 49, 32, { action: 'next' });
@@ -304,9 +308,35 @@ export function createCrtDisplay(c) {
   }
   return {
     hit,
-    exitHint() {
+    exitMenu({ choice, failed }, { score, floor }, hover) {
+      zones.length = 0;
+      box(0, 0, 384, 288, '#06071baf');
+      cut(35, 50, 314, 191, 8, '#070a1e');
+      cut(35, 46, 314, 191, 8, mint);
+      cut(37, 48, 310, 187, 7, '#15182f');
+      star(99, 76, 3, gold);
+      star(285, 76, 3, gold);
+      text('退出本局？', 192, 76, 20, white, 'center');
+      text((floor ? '第 ' + floor + ' 层    ' : '') + '当前得分  ' + score, 192, 101, 13, gold, 'center');
+      for (const [action, label, x, color] of [['settle', '直接结算', 54, gold], ['save', '暂时退出', 200, mint]]) {
+        const on = choice === action;
+        cut(x, 119, 130, 37, 4, on ? color : '#4f5574');
+        if (!on) cut(x + 1, 120, 128, 35, 3, '#242944');
+        text(label, x + 65, 138, 16, on ? '#101329' : white, 'center');
+        zone(x, 119, 130, 37, { action });
+      }
+      const tip = choice === 'save' ? '保存进度，重启应用后也能继续' : '记录当前成绩，结束这一局';
+      text(failed ? '保存失败，本局已保留，请重试' : tip, 192, 176, 13, failed ? pink : white, 'center');
+      rule(55, 193, 274);
+      text('← →  选择     Enter  确认', 57, 213, 12, dim);
+      const hot = hover?.action === 'cancel';
+      cut(240, 201, 90, 24, 3, hot ? mint : '#303653');
+      text('Esc  取消', 285, 213, 12, hot ? '#101329' : white, 'center');
+      zone(240, 201, 90, 24, { action: 'cancel' });
+    },
+    exitHint(inRound) {
       icon('left', 17, 7, mint);
-      text('返回游戏列表', 29, 10, 10, white);
+      text(inRound ? '退出选项' : '返回游戏列表', 29, 10, 10, white);
       eng('ESC', 339, 11, 7, dim);
     },
     cover,

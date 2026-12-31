@@ -40,6 +40,17 @@ export async function checkArcade(window, saveShot) {
     throw Error(label + ' ' + JSON.stringify(await state()).slice(0, 350));
   }
   const mode = expected => until(async () => (await state())?.mode === expected, expected);
+  const hideButton = 'document.querySelector("[data-open=hide]")';
+  async function visitSettings() {
+    const before = await state();
+    await read('document.querySelector("[data-open=settings]").click()');
+    await until(() => read('mikuCheck.shot()==="portrait" && mikuCheck.scene().camera.arrived && !mikuCheck.playing()'), '设置暂存对局');
+    await read('document.querySelector("#ws [data-nav=close]").click()');
+    await until(() => read('mikuCheck.shot()==="main" && mikuCheck.scene().camera.arrived'), '关闭设置返回房间');
+    await read('mikuCheck.openCrt()');
+    await mode(before.mode);
+    assert.deepEqual(await state(), before, '从设置返回保留当前对局和选择');
+  }
   const ids = ['leek-loop', 'beat-wing', 'echo-rush'];
   assert.deepEqual((await board()).map(g => g.id), ids);
   await until(() => read('mikuCheck.music().tracks.length > 1 && mikuCheck.music().playing'), '电台开始播放');
@@ -57,6 +68,7 @@ export async function checkArcade(window, saveShot) {
   key('Space');
   await until(() => read('mikuCheck.music().playing'), '键盘恢复');
   await clickScreen('tab','games');
+  await until(() => read('!' + hideButton + '.hidden'), '游戏列表可使用只看她');
   await capture('games');
   key('Right'); key('r');
   await wait(200);
@@ -84,9 +96,23 @@ export async function checkArcade(window, saveShot) {
     if (i === 0) key('Enter'); else await clickScreen('key', 'Enter');
     const running = i === 2 ? 'run' : 'ready';
     await mode(running);
+    await until(() => read(hideButton + '.hidden'), '对局期间隐藏只看她');
+    assert.equal(await read(hideButton + '.click(); document.body.classList.contains("ui-hidden")'), false, '误触不会屏蔽游戏按键');
     key('P');
     await mode('paused');
     await capture(id + '-pause');
+    key('Escape');
+    await mode('exit');
+    assert.equal((await state()).choice, 'save');
+    await capture(id + '-exit');
+    if (i === 0) {
+      key('Left');
+      await until(async () => (await state()).choice === 'settle', '切换退出选项后打开设置');
+      await visitSettings();
+    }
+    key('Escape');
+    await mode('paused');
+    if (i === 1) await visitSettings();
     key('P');
     await mode(running);
     if (i === 2) {
@@ -102,6 +128,17 @@ export async function checkArcade(window, saveShot) {
       await until(async () => (await state())?.mode === 'pick', '升级', 75000);
       await wait(450);
       await capture(id + '-pick');
+      const cards = (await state()).choices;
+      await visitSettings();
+      key('Escape');
+      await mode('exit');
+      await clickScreen('action', 'save');
+      await until(() => read('!mikuCheck.playing()'), '选卡时暂退');
+      assert.equal((await board())[i].you.length, 0);
+      await capture(id + '-saved');
+      await clickScreen('game', i);
+      await mode('pick');
+      assert.deepEqual((await state()).choices, cards, '续玩不重抽强化卡');
       await clickScreen('key', 'Digit1');
       await mode('run');
       assert.equal(Object.values((await state()).perks).reduce((a,b) => a+b, 0), 1);
@@ -122,13 +159,35 @@ export async function checkArcade(window, saveShot) {
       key('Enter');
       await mode('run');
       key('Escape');
-      await until(() => read('!mikuCheck.playing()'), '中途退出');
-      assert.deepEqual((await board())[i].you.map(row => row.score), [earned], '结算一次，放弃不计分');
+      await mode('exit');
+      const current = (await state()).score;
+      key('Left');
+      await until(async () => (await state()).choice === 'settle', '选择直接结算');
+      key('Enter');
+      await until(() => read('!mikuCheck.playing()'), '直接结算');
+      await until(async () => (await board())[i].you.length === 2, '直接结算写入');
+      assert.deepEqual((await board())[i].you.map(row => row.score), [earned, current]);
+      await wait(3600);
     } else {
       if (i === 1) await clickScreen('key', 'Space');
       await mode('running');
-      await wait(220);
+      if (i === 0) await until(async () => (await state()).score >= 10, '葱葱蛇得分');
+      else await wait(140);
       await capture(id + '-play');
+      if (i === 0) await clickScreen('action', 'quit'); else key('Escape');
+      await mode('exit');
+      const frozen = await state();
+      await wait(250);
+      assert.deepEqual(await state(), frozen, '退出弹窗冻结本局');
+      key('Enter');
+      await until(() => read('!mikuCheck.playing()'), '暂时退出到列表');
+      assert.equal((await board())[i].you.length, 0);
+      await clickScreen('game', i);
+      await mode('paused');
+      assert.deepEqual((await state()).player, frozen.player);
+      assert.equal((await state()).score, frozen.score);
+      key('P');
+      await mode('running');
       await until(() => read('!mikuCheck.playing()'), '自然结束');
       await until(async () => (await board())[i].you.length === 1, '结算写入');
       await capture(id + '-result');
@@ -138,6 +197,7 @@ export async function checkArcade(window, saveShot) {
     }
     console.log(id, '通过');
   }
+  await until(() => read('!' + hideButton + '.hidden'), '离开对局恢复只看她');
   await capture('games-narrow');
   key('r');
   await wait(200);

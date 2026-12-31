@@ -221,7 +221,7 @@ export function roomPointer({ stage, crt, director, chat, herNow, openCrt, block
     }
     else if (kind && typeof pressed === 'object' && kind.tab === pressed.tab &&
       kind.playlist === pressed.playlist && kind.track === pressed.track && kind.game === pressed.game && kind.key === pressed.key &&
-      kind.action === pressed.action && kind.scroll === pressed.scroll && !kind.glass) select(kind);
+      kind.action === pressed.action && kind.scroll === pressed.scroll && !kind.glass) select(kind, event);
   });
   room.addEventListener('pointerleave', () => clear(false));
   room.addEventListener('pointercancel', clear);

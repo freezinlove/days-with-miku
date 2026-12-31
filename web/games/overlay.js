@@ -52,7 +52,7 @@ export function drawOverlay(g, name, help, s, item) {
       const label = s.score > s.best ? '新纪录！' : '本局得分';
       text(s.floor ? '第 ' + s.floor + ' 层 · ' + label : label, 84, 101, 11, gold);
       text(score(s.score), 84, 125, 23, mint);
-      text('正在返回排行榜', 84, 170, 11);
+      text('正在返回游戏列表', 84, 170, 11);
     }
     rect(0, 190, 328, 22, ink);
     text(start ? '空格 / Enter 开始' : '你的最高分  ' + score(Math.max(s.best, s.score)), 10, 201, 10, mint, 'left');
@@ -94,12 +94,12 @@ export function drawOverlay(g, name, help, s, item) {
         rect(173,112,108,26,gold,4);
         text('P 继续游戏',101,125,11,ink);
         text('Enter 结算本局',227,125,11,ink);
-        text('Esc 放弃本局，不计分',164,159,10);
+        text('Esc 退出选项',164,159,10);
         return;
       }
       text('已暂停', 164, 76, 19, mint);
       text(help, 164, 104);
-      text('P 继续游戏      Esc 退出', 164, 132, 11, gold);
+      text('P 继续游戏      Esc 退出选项', 164, 132, 11, gold);
       return;
     }
     text('升级！选择一项强化', 164, 44, 15, mint);

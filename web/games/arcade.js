@@ -254,6 +254,40 @@ globalThis.mikuArcade = (() => {
       loading = 'error';
       if (root) root.textContent = '游戏图片加载失败，请检查游戏资源。';
     });
+    // A crash/ending animation can still be active after record() ran.
+    const canExit = () => !root && !loading && !submitted && round.active();
+    function updateScores(you, her) {
+      // A reconnect can update the board after resume. Keep the record at
+      // the start of a result animation so the round cannot beat itself.
+      if (root || submitted) return;
+      if (her === undefined) return;
+      profile.you = [you ?? 0];
+      profile.her = [her];
+      round.syncScores();
+    }
+    function restoreCheckpoint(saved) {
+      if (root || round.mode() !== 'home' || saved?.id !== id) return false;
+      const score = saved.game?.score;
+      if (!Number.isSafeInteger(score) || score < 0 || score > 10_000_000) return false;
+      if (!round.restore(saved)) return false;
+      // The server always supplies a starter for Miku. No opponent row
+      // means the board hasn't arrived, not that both records were reset.
+      if (herScore === undefined) {
+        const { best: lastBest, target, rival: lastRival } = saved.game;
+        const valid = n => Number.isSafeInteger(n) && n >= 0 && n <= 10_000_000;
+        if (valid(lastBest)) profile.you = [Math.max(lastBest, best())];
+        if (valid(target ?? lastRival)) profile.her = [target ?? lastRival];
+      }
+      round.syncScores();
+      return true;
+    }
+    function settleNow() {
+      if (!canExit()) return false;
+      const { score, floor } = round.snapshot(false);
+      round.finishNow();
+      record(score, floor);
+      return true;
+    }
     // The CRT owns the clock and keys. Never bind window listeners or start another
     // animation loop for an embedded round.
     let time = 0;
@@ -262,6 +296,7 @@ globalThis.mikuArcade = (() => {
       // This interval elapsed before the CRT delivered the resume key.
       if (id === 'leek-loop' && round.mode() === 'paused') dt = 0;
       time += dt;
+      if (!audio && pressed.size && round.active()) wake();
       for (const code of pressed) {
         const mode = round.mode();
         if (mode === 'home') {
@@ -275,7 +310,8 @@ globalThis.mikuArcade = (() => {
       round.held?.(down);
       if (round.active() && round.mode() !== 'paused') round.update(dt);
     }
-    return { screen, item, update, ready,
+    return { screen, item, update, ready, canExit, settleNow, restoreCheckpoint, updateScores,
+      checkpoint: () => canExit() ? { id, ...round.checkpoint() } : null,
       render: () => { if (!loading) round.render(time); },
       snapshot: detail => loading ? {id, mode: loading} : round.snapshot(detail),
       mode: () => loading || round.mode(), done: () => round.mode() === 'finish', score: round.score,
