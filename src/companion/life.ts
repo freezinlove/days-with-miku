@@ -316,7 +316,7 @@ export function greetingInput(input: { environment: string; awayMs: number; firs
     : input.firstToday && input.awayMs < 3 * 3_600_000
     ? '我们已经认识，今天刚碰面。我先打个招呼，带点这个时段的气氛和我见到对方的心情。'
     : '对方离开了' + timeApart(input.awayMs) + '，刚回来。顺着此刻的心情欢迎对方回来，高兴、想说说话、有点想对方都可以说。隔了好几天，才说等久了。不盘问去向，也不真的怪对方。说到什么程度，看我们现在有多熟。刚认识就大方一点，高兴对方来了就好。';
-  return [input.environment, when + '只发一句招呼就收住，作品和工作进展留到专门分享时再聊。', timeSense].join('\n\n');
+  return [input.environment, when + '只发一句招呼就好，作品和工作进展留到专门分享时再聊。', timeSense].join('\n\n');
 }
 
 export type FocusNode = Exclude<PomodoroNode, { kind: 'work' }>;
