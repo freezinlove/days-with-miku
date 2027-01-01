@@ -1842,7 +1842,7 @@ test('the user can speak while a share opens, then see only the updated story af
     store.savePendingItem({ id: 'new', kind: 'own-time', at: f.now(), projects: [{ ...project, created: false }], summary: '打开检查过了，新增四色' });
     f.tick(3 * min); await f.finishMain('[印刷](studio/print/index.html)');
     const prompt = f.factory.inputs.at(-1)!.text;
-    assert.match(prompt, /不是汇报[\s\S]+还没打开[\s\S]+打开检查过了[\s\S]+最后一份小结为准/);
+    assert.match(prompt, /是闲聊[\s\S]+还没打开[\s\S]+打开检查过了[\s\S]+最后一份小结为准/);
     assert.doesNotMatch(prompt, /不交代过程|留着自己记住|窗口一直开着/);
     assert.ok(store.pendingItems<{ told?: boolean }>().every(note => note.told));
     f.tick(50 * min);

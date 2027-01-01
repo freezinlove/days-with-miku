@@ -271,8 +271,8 @@ export function arcadeInput(environment: string, item: ArcadeFacts) {
     lead + '只说一两句。先说「' + item.gameName + '」里' + winner + '打出了 ' + record + ' 分，领先 ' + margin + ' 分，再说一句心情。比分只报一次。'].join('\n\n');
 }
 
-const casual = '这回是我先开口，就是闲聊，不是汇报。沿用平时和对方说话的语气。';
-const sharing = '这回是我先开口，想跟对方聊聊自己最近做的一件事，是闲聊，不是汇报。';
+const casual = '这回是我先开口，就是闲聊。沿用平时和对方说话的语气。';
+const sharing = '这回是我先开口，想跟对方聊聊自己最近做的一件事，是闲聊。';
 const withItem = '对方没看过上面的记录，以前聊过的作品也多半忘了，所以每次都当头一回说：先用平常话讲清我做的是个什么东西、打开能怎么玩，再说一个我最有感觉的点，得意、意外、纠结或想听听意见都行。只说对方打开就能看到、听到、玩到的，或者我为什么喜欢它。我怎么检查、修补和导出的不讲，测出来的数据、行话和记录里的原句也不搬。事实以最后一份小结为准，记录里没有的不编。自己还没试过的，照实提一句就好。想给对方看的成品附上原路径链接，有几个就挑最值得打开的那个。';
 const timeSense = '时间、时长和轮次用来感受当下和进度，把这种感觉带进语气里，不报时、不复述数字。';
 
@@ -322,7 +322,7 @@ export function greetingInput(input: { environment: string; awayMs: number; firs
     : input.firstToday && input.awayMs < 3 * 3_600_000
     ? '我们已经认识，今天刚碰面。我先打个招呼，带点这个时段的气氛和我见到对方的心情。'
     : '对方离开了' + timeApart(input.awayMs) + '，刚回来。顺着此刻的心情欢迎对方回来，高兴、想说说话、有点想对方都可以说。隔了好几天，才说等久了。不盘问去向，也不真的怪对方。说到什么程度，看我们现在有多熟。刚认识就大方一点，高兴对方来了就好。';
-  return [input.environment, when + '只发一句招呼就收住，作品和工作进展留到专门分享时再聊。', timeSense].join('\n\n');
+  return [input.environment, when + '只发一句招呼就好，作品和工作进展留到专门分享时再聊。', timeSense].join('\n\n');
 }
 
 export type FocusNode = Exclude<PomodoroNode, { kind: 'work' }>;
