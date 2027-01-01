@@ -81,15 +81,12 @@ export function createSounds({ startupVoice, prefs, savePrefs, onMusicVolume }) 
       throw error;
     }
   }
-  let timer, fadingTo;
+  let fadingTo;
   function audioState({ muteAway, background }) {
     const silent = muteAway && background;
     if (fadingTo === silent) return;
     fadingTo = silent;
-    clearTimeout(timer);
-    const apply = () => ramp(output, silent ? 0 : 1, silent ? .45 : .65);
-    if (silent) timer = setTimeout(apply, 150);
-    else apply();
+    ramp(output, silent ? 0 : 1, .3);
   }
   let ringing;
   function chime(kind) {

@@ -227,7 +227,9 @@ export function roomPointer({ stage, crt, director, chat, herNow, openCrt, block
     }
     else if (kind && typeof pressed === 'object' && kind.tab === pressed.tab &&
       kind.playlist === pressed.playlist && kind.track === pressed.track && kind.game === pressed.game && kind.key === pressed.key &&
-      kind.action === pressed.action && kind.pick === pressed.pick && kind.scroll === pressed.scroll && !kind.glass) select(kind, event);
+      kind.action === pressed.action && kind.pick === pressed.pick && !kind.glass &&
+      // On a long playlist one pixel spans several rows of the same scrollbar.
+      (kind.scroll !== undefined) === (pressed.scroll !== undefined)) select(kind, event);
   });
   room.addEventListener('lostpointercapture', event => crt.releaseGamePointer(event.pointerId));
   room.addEventListener('pointerleave', () => clear(false));

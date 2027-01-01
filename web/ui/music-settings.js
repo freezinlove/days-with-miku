@@ -170,7 +170,7 @@ export function musicSettings(pg, desktop, music, signal, onStep) {
         if (t.hasAttribute('data-album-menu')) return;
         if (menu.matches(':popover-open')) menu.hidePopover();
         if (t.hasAttribute('data-select-album')) {
-          await music.selectPlaylist(folder);
+          await music.selectPlaylist(folder,{play:true});
         }
         else if (t.hasAttribute('data-refresh-album')) {
           note('正在刷新歌单…','');

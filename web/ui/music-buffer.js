@@ -90,7 +90,12 @@ export function musicBuffer(api, bind, create = () => new Audio()) {
     get active(){ return active; },
     get incoming(){ return candidate?.player; },
     get queued(){ return ahead; },
-    get nextFile(){ return ahead[0]?.file; },
+    // Consume each shuffle choice once even if playback is deferred.
+    nextShuffle(current) {
+      const plan=ahead.find(p=>!p.chosen && p.file!==current);
+      if (plan) plan.chosen=true;
+      return plan?.file;
+    },
     discard, take, preload, commit,
     cancel(){release(candidate);},
     forget(test){for (const p of slots) if (p && test(p)) release(p);},

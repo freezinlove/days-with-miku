@@ -3,6 +3,13 @@
 import { crtArt, mint, pink, ice, white, gold, dim, lineColor } from './crt-art.js';
 
 export const rows = 7;
+const thumbHeight = length => Math.max(12, Math.round((198 * rows) / length));
+export function scrollPosition(length, y) {
+  if (length <= rows) return 0;
+  const h = thumbHeight(length);
+  const ratio = (y - 62 - h / 2) / (198 - h);
+  return Math.round((length - rows) * Math.max(0, Math.min(1, ratio)));
+}
 const pad = n => String(n).padStart(2, '0');
 const latin = '"Press Start 2P", monospace';
 const pixel = '"Fusion Pixel", "Noto Sans SC", "Microsoft YaHei", sans-serif';
@@ -103,24 +110,25 @@ export function createCrtDisplay(c) {
     if (online) return unavailable ? '请在设置中刷新歌单' : '歌单里还没有歌';
     return unavailable ? '音乐文件夹暂时无法读取' : '音乐文件夹里还没有歌';
   }
-  function cover({ tracks, index, playing, pending = false, unavailable, online = false, artwork = null }, bins, elapsed) {
+  function cover(state, bins, elapsed) {
+    const { tracks, index, playing, pending, unavailable, online, artwork, current, currentIndex, currentArtwork } = state;
     const bg = c.createRadialGradient(172, 132, 26, 172, 142, 252);
     bg.addColorStop(0, '#263344');
     bg.addColorStop(0.74, '#172233');
     bg.addColorStop(1, '#101927');
     box(0, 0, 384, 288, bg);
-    const track = tracks[index];
+    const track = current ?? tracks[index];
     if (!track) {
       eng('MOONGATE FM', 192, 121, 13, mint, 'center');
       text(emptyMessage(online, unavailable), 192, 158, 14, dim, 'center');
       return;
     }
     record(136, 144, 69, elapsed);
-    jacket(19, 64, 160, index, artwork);
+    jacket(19, 64, 160, current ? currentIndex : index, current ? currentArtwork : artwork);
     icon(playing || pending ? 'music' : 'pause', 218, 77, '#8bb5ad', 1.15);
     eng(pending ? 'LOADING' : playing ? 'STEREO' : 'PAUSED', 235, 83, 7.7, '#8bb5ad');
     const count = pad(index + 1) + ' / ' + pad(tracks.length);
-    if (count.length <= 12) eng(count, 363, 83, Math.min(7, 79 / count.length), '#9daabb', 'right');
+    if (!current && count.length <= 12) eng(count, 363, 83, Math.min(7, 79 / count.length), '#9daabb', 'right');
     name(track.title, 218, track.artist ? 121 : 134, 147, 27, 19);
     artist(track.artist, 218, 155, 147);
     spectrum(218, 208, 147, 21, 13, playing ? bins : null);
@@ -166,7 +174,7 @@ export function createCrtDisplay(c) {
     }
   }
   function playlist({ tracks, index, playing, pending = false, unavailable, playlists = [], online = false, artwork = null,
-    activeFolder,activeFile,activeTitle,folder,playbackError }, scroll, hover, bins) {
+    activeFolder,activeFile,activeTitle,folder,playbackError,deferredSelection }, scroll, hover, bins) {
     const current = tracks[index];
     if (!current) {
       text(emptyMessage(online, unavailable), 192, 136, 16, white, 'center');
@@ -176,7 +184,7 @@ export function createCrtDisplay(c) {
     jacket(18, 76, 125, index, artwork);
     name(current.title, 80, 222, 124, 15, 12, 'center');
     const previous=activeFile && (activeFolder!==folder || current.file!==activeFile);
-    artist(previous ? (playing?'正在播放 ':'已暂停 ')+activeTitle : current.artist, 80, 244, 126, 'center');
+    artist(deferredSelection && previous ? '待播' : previous ? (playing?'正在播放 ':'已暂停 ')+activeTitle : current.artist, 80, 244, 126, 'center');
     zone(16, 70, 134, 181, { action: 'toggle' });
     box(156, 63, 1, 196, lineColor);
     for (let j = 0; j < rows && scroll + j < tracks.length; j++) {
@@ -185,7 +193,7 @@ export function createCrtDisplay(c) {
         on = index === i, audible=activeFolder===folder && tracks[i].file===activeFile,
         over = hover?.track === i;
       if (on || over) cut(165, y - 11, 190, 24, 2, on ? '#233e44' : '#293747');
-      if (on || audible) {
+      if (on || (audible && playing)) {
         box(165, y - 10, 2, 22, mint);
         spectrum(172, y + 5, 15, 5, 5, playing && audible ? bins : null);
         if (pending && on) eng('...', 346, y, 5, mint, 'center');
@@ -198,7 +206,7 @@ export function createCrtDisplay(c) {
       zone(165, y - 13, 192, 27, { track: i });
     }
     if (tracks.length > rows) {
-      const h = Math.max(12, Math.round((198 * rows) / tracks.length));
+      const h = thumbHeight(tracks.length);
       box(365, 62, 2, 198, '#364456');
       cut(364, 62 + (scroll / (tracks.length - rows)) * (198 - h), 4, h, 1, '#758c9e');
       zone(358, 61, 16, 199, { action: 'scroll' });

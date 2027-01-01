@@ -152,6 +152,11 @@ export async function checkRoom(window, profile, capture) {
   await until('mikuCheck.audioGain()===1');
   await until('mikuCheck.radio().position>0 && mikuCheck.radio().gain===1');
   const initialFile=await read('mikuCheck.music().activeFile');
+  page.send('app:audio',{muteAway:true,background:true});
+  await wait(50);
+  page.send('app:audio',{muteAway:true,background:false});
+  await wait(380);
+  assert.ok(await read('mikuCheck.radio().gain===1 && !mikuCheck.radio().paused'), '短暂失焦不应打断播放');
   const toggleRadio=()=>click('#music [data-m=pp]');
   const fading='mikuCheck.radio().gain>0 && mikuCheck.radio().gain<1';
   await toggleRadio();

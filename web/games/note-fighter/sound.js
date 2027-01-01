@@ -289,14 +289,14 @@ export function createSound({output, volume = () => 1, gameMusic} = {}) {
     const gain = paused || muted ? 0 : .72 * Math.min(1, Math.max(0, volume()));
     if (gain !== level) {
       level = gain;
-      fade(master, level, paused ? .16 : .22);
+      fade(master, level, track ? .3 : .012);
     }
     if (!track || paused || ctx.state !== 'running') return;
     const s = track, now = ctx.currentTime;
     const backing = s.hushed ? .008 : .31;
     if (s.level !== backing) {
       s.level = backing;
-      fade(s.out, backing, .16);
+      fade(s.out, backing, .3);
     }
     if (!s.step) {
       if (!s.played && level && backing) ending(s.out, now + .015, s.mode === 'win');

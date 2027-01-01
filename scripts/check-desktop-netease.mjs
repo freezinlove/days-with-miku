@@ -300,6 +300,7 @@ export async function checkNetease(win, capture) {
   blockImport = Promise.withResolvers();
   await click('[data-add]');
   await until("document.querySelector('[data-cloud-note]').textContent==='正在读取 0 / 3 首'");
+  assert.equal(await read("document.querySelector('.music-picker [data-cancel]').textContent"),'停止导入');
   assert.equal(await read("document.querySelector('.cloud-albums label small').textContent"),'0 / 3 首');
   await click('.music-picker [data-cancel]');
   await until("!document.querySelector('.music-picker')");
@@ -442,7 +443,7 @@ export async function checkNetease(win, capture) {
         return {pending,playing,activeFile,spinner:!!document.querySelector('#music.connecting'),
           action:document.querySelector('#music .pp').getAttribute('aria-label')};
       })()`), {pending:true,playing:true,activeFile:'netease-song:6',spinner:true,action:'暂停'}, '加载时保留旧歌和暂停控制');
-      assert.ok(await read("document.querySelector('#music .tt').textContent.includes('正在加载')"));
+      assert.ok(await read("document.querySelector('#music .tt').textContent.includes('正在加载') && document.querySelector('#music .tt').textContent.includes(mikuCheck.music().activeTitle)"));
       await capture('music-switching');
       if (cancel) await click('[data-m=pp]');
     } finally {
@@ -570,7 +571,6 @@ export async function checkNetease(win, capture) {
   const select = async key => {
     await click('[data-album="'+key+'"] [data-select-album]');
     await until('mikuCheck.music().activeFolder==='+JSON.stringify(key)+' && !mikuCheck.music().pending');
-    if (!await read('mikuCheck.music().playing')) await click('[data-m=pp]');
     await until('mikuCheck.music().activeFolder==='+JSON.stringify(key)+' && mikuCheck.music().playing && !mikuCheck.music().pending && testAudio.currentTime>.15');
   };
   await select('netease:10');
@@ -766,6 +766,7 @@ export async function checkNetease(win, capture) {
   await capture('music-import-progress');
   secondPage.resolve();
   await until("document.querySelector('[data-add]')?.textContent==='重试 1 个歌单' && !document.querySelector('[data-add]').disabled");
+  assert.equal(await read("document.querySelector('.music-picker [data-cancel]').textContent"),'完成');
   assert.equal(await read("document.querySelectorAll('.cloud-albums input:disabled:checked').length"),1);
   assert.equal(await read("document.querySelector('.cloud-albums label small').textContent"),'未完整导入');
   assert.ok(await read("document.querySelector('[data-cloud-note]').textContent.includes('1 个未完整导入')"));

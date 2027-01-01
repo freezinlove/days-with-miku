@@ -42,8 +42,8 @@ function showWindow() {
 function reportAudio() {
   const win = mainWindow;
   if (!win || win.isDestroyed() || win.webContents.isCrashed()) return;
-  win.webContents.send('app:audio', { muteAway,
-    background: !win.isFocused() || win.isMinimized() || !win.isVisible() });
+  const hidden = win.isMinimized() || !win.isVisible();
+  win.webContents.send('app:audio', { muteAway, hidden, background: hidden || !win.isFocused() });
 }
 
 function refreshTrayMenu() {
@@ -193,12 +193,10 @@ function serve() {
     const file = resolve(dir, rest.join('/') || 'index.html');
     if (!file.startsWith(resolve(dir) + sep)) return new Response('forbidden', { status: 403 });
     if (mount === 'music' && !isMusicFile(file)) return new Response('forbidden', { status: 403 });
-    // Electron's file fetch can ignore Range, making a seek after pause
-    // restart the song. Serve only the runner's local audio as seekable media.
+    // Electron's file fetch can ignore Range and restart a cold player at zero.
     const runnerAudio = /^\/web\/games\/(music\/note-runner\/0[1-6]\.mp3|art\/note-runner-cheer\.ogg)$/.test(url.pathname);
-    if (runnerAudio && !existsSync(file)) return new Response('not found', { status: 404 });
-    const response = runnerAudio
-      ? await serveRange(file, file.endsWith('.ogg') ? 'audio/ogg' : 'audio/mpeg', requestInfo, new Headers())
+    const response = mount === 'music' || runnerAudio
+      ? await serveRange(file, requestInfo).catch(() => new Response('not found', { status: 404 }))
       : await net.fetch(pathToFileURL(file).href, { headers: requestInfo.headers });
     const headers = new Headers(response.headers);
     headers.set('Content-Security-Policy', "frame-ancestors 'none'");

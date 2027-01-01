@@ -171,7 +171,7 @@ globalThis.noteRunnerMusic = (() => {
         return;
       }
       live = state;
-      fade = Math.min(1,(seconds+.02)/.1,remaining/.1);
+      fade = Math.min(1,(seconds+.02)/.3,remaining/.3);
       const ctx = bus?.output?.context ?? context?.();
       if (!mix && ctx) {
         fader = bus?.createFader?.();

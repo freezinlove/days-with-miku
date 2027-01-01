@@ -211,7 +211,8 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
     const selected = () => share ? search.value.trim() : [...list.querySelectorAll('input:checked:enabled')].map(c => c.value);
     const platforms = box.querySelector('[data-id-source]')?.parentElement;
     const refresh = box.querySelector('[data-refresh-library]');
-    let selectedSource = source, loading = false;
+    const backButton = box.querySelector('[data-cancel]');
+    let selectedSource = source, loading = false, imported = false;
     const sync = () => {
       const count = selected().length;
       if (share) {
@@ -251,6 +252,7 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
       const service = selectedSource;
       if (share && !accounts.get(service)?.signedIn) return scan(service,chosen);
       if (platforms) platforms.inert = true;
+      backButton.textContent = '停止导入';
       add.disabled = search.disabled = true;
       if (list) list.inert = refresh.disabled = true;
       feedback(message, '正在读取曲目列表…');
@@ -277,7 +279,7 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
         const bad=state!=='loading' && !added;
         row.dataset.import=bad?'failed':state;
         row.querySelector('small').textContent=count || labels[state];
-        if (added) { input.disabled=true; saved++; }
+        if (added) { input.disabled=true; imported=true; saved++; }
         if (bad) failed++;
         if (state!=='loading') done.add(event.album);
         if (chosen.length>1) feedback(message,`已处理 ${done.size} / ${chosen.length} 个歌单`+(failed ? `，${failed} 个失败` : ''));
@@ -317,6 +319,7 @@ export function onlineMusicSettings(page, api, music, signal, onStep) {
         unsubscribe();
         owner.removeEventListener('abort',unsubscribe);
         owner.removeEventListener('abort', cancel);
+        backButton.textContent = imported ? '完成' : '取消';
         search.disabled = false;
         if (list) sync(); else add.disabled=false;
         if (list) list.inert = refresh.disabled = false;
