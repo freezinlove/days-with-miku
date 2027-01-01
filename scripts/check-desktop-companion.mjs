@@ -195,16 +195,7 @@ export async function checkCompanionFlow(window, shotsDir) {
       await click('[data-page=general]');
       await until('!!document.querySelector("[data-volume]")', '音量设置');
       assert.equal(await read('document.querySelector("[data-volume]").value'), '50');
-      // Audio is detached from the DOM. Inspect the existing instance, not a newly created player.
-      page.debugger.attach();
-      try {
-        const cmd = (...args) => page.debugger.sendCommand(...args);
-        const proto = (await cmd('Runtime.evaluate', { expression:'HTMLAudioElement.prototype' })).result.objectId;
-        const players = (await cmd('Runtime.queryObjects', { prototypeObjectId:proto })).objects.objectId;
-        const result = await cmd('Runtime.callFunctionOn', { objectId:players, returnByValue:true,
-          functionDeclaration:"function(){return Array.from(this).filter(e=>e.src.includes('/music/')).map(e=>e.volume);}" });
-        assert.deepEqual(result.result.value, [.5], '实际页面播放器默认音量');
-      } finally { page.debugger.detach(); }
+      assert.equal(await read('mikuCheck.radio().volume'), .5, '实际页面播放器默认音量');
       await shot('r2-26-fresh-volume');
       await click('[data-nav=close]');
     });

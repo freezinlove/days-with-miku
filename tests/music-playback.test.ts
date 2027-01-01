@@ -217,8 +217,9 @@ test('network interruption resumes the saved position once, a late response cann
   const calls:string[]=[];
   let reply!:(result:unknown)=>void;
   const tracks=['1','2','3'].map(file=>({file,title:file}));
-  const music=createMusic({api:async()=>{},onChange:noop,onVolume:noop,
-    sounds:{output:{context:{currentTime:0,createGain:()=>({connect:noop,
+  let volume = .2;
+  const music=createMusic({api:async()=>{},onChange:noop,
+    sounds:{musicVolume:()=>volume,output:{context:{currentTime:0,createGain:()=>({connect:noop,
       gain:{cancelAndHoldAtTime:noop,setValueAtTime:noop,linearRampToValueAtTime:noop}})}}},
     desktop:{prefs:{get:async()=>({}),set:async()=>{}},pomodoro:{onChime:noop},
       music:{onChanged:noop,onAccount:noop,remember:async()=>{},cancelPrepare:async()=>{},timing:async()=>{},
@@ -230,9 +231,14 @@ test('network interruption resumes the saved position once, a late response cann
         }}}});
   const flush=()=>new Promise(done=>setImmediate(done));
   await music.reload();await flush();
+  assert.equal(music.transport().volume, .2, 'native media fallback respects the saved mix');
+  volume = 0;
+  music.applyVolume();
+  assert.equal(music.transport().volume, 0);
   current!.currentTime=36;
   current!.interrupt();await flush();
   t.mock.timers.tick(350);await flush();
+  assert.equal(music.transport().volume, 0, 'retry cannot unmute the native player');
   assert.equal(current!.currentTime,36);
   assert.equal(music.state().playing,true);
   assert.deepEqual(calls,['1','1']);

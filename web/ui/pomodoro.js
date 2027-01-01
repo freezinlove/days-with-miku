@@ -1,5 +1,6 @@
 // The desktop clock owns timing and persistence. Only the presentation lives here.
 import { icon } from './panel.js';
+import { bindVolumes, volumeRow } from './volume.js';
 
 const phaseNames = { work: '专注', rest: '短休息', longRest: '长休息' };
 const durations = ['work', 'rounds', 'rest', 'longEvery', 'longRest'];
@@ -16,7 +17,7 @@ export const clock = ms => {
   return padded(Math.floor(seconds / 60)) + ':' + padded(seconds % 60);
 };
 
-export function createPomodoro({ desktop, onState, previewSound }) {
+export function createPomodoro({ desktop, sounds, onState, previewSound }) {
   const root = document.getElementById('pomodoro');
   root.innerHTML = `
     <form id="focus-clock">
@@ -41,6 +42,8 @@ export function createPomodoro({ desktop, onState, previewSound }) {
           <summary class="ib" aria-label="长休息和提醒">${icon('dots')}</summary>
           <div class="focus-long">${check('longEnabled','长休息')}${number('longEvery','每隔',24)}轮，${number('longRest','休息',99)}分</div>
           <div class="focus-reminders">${check('sound','阶段提示音')}${check('notifications','最小化时通知')}</div>
+          ${volumeRow('chimeVolume', '铃声音量')}
+          <div data-volume-note role="status"></div>
           <footer><span class="focus-total"></span><span class="focus-today"></span></footer>
         </details>
       </section>
@@ -51,6 +54,8 @@ export function createPomodoro({ desktop, onState, previewSound }) {
   const more = $('.focus-more'), pause = $('[data-focus=pause]');
   let state, busy = false, initialized = false;
   const field = name => form.elements.namedItem(name);
+
+  bindVolumes(panel, sounds, {preview:previewSound});
 
   function values() {
     const enabled = key => !field(key).disabled;
@@ -133,11 +138,13 @@ export function createPomodoro({ desktop, onState, previewSound }) {
   dial.onclick = more.onclick = () => panel.hidden ? showControls(true) : collapse();
   document.addEventListener('pointerdown',e=>{ if (!root.contains(e.target)) collapse(); });
   form.onsubmit = event => { event.preventDefault(); if (!state?.phase && form.reportValidity()) void command('start', values()); };
-  form.oninput = () => {
+  form.oninput = event => {
+    if (event.target.type === 'range') return;
     summary();
     if (!state?.phase && field('work').validity.valid) dial.textContent = clock(field('work').valueAsNumber*60000);
   };
   form.onchange = event => {
+    if (event.target.type === 'range') return;
     if (event.target.name === 'sound' && event.target.checked) previewSound();
     if (['work', 'rest'].includes(event.target.name) && event.target.validity.valid) event.target.value = padded(event.target.valueAsNumber);
     summary();

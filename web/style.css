@@ -427,6 +427,22 @@ body:has(.control-tip) .annotation-hint{visibility:hidden}
 .general-section .rng{grid-template-columns:3em minmax(0,1fr) 5ch;gap:var(--space-4);font-variant-numeric:tabular-nums}
 .general-section .rng input{width:100%;min-width:0}
 .general-section .rng span:first-child{font-size:inherit}
+.room-sound>b,.volume-row>div{display:flex;align-items:center;justify-content:space-between}
+.room-sound .volume-row{grid-template-columns:5em minmax(0,1fr) 5ch}
+.volume-row>div{justify-content:flex-start;gap:var(--space-1);white-space:nowrap}
+.volume-row span{white-space:nowrap}
+.room-sound .rng:has([data-volume]){font-weight:var(--weight-medium);border-bottom:1px solid var(--paper-line)}
+.room-sound .sw{border-top:1px solid var(--paper-line)}
+.room-sound [data-room-muted]{color:var(--teal-ink)}
+[data-volume-note]:empty{display:none}
+.room-sound [data-volume-note]{font-size:var(--text-meta);color:var(--rose)}
+@media(height < 660px){
+  .set .pg:has(.room-sound){gap:var(--space-4);padding-block:var(--space-2)}
+  .pg:has(.room-sound) .setting-row{min-height:var(--control-min)}
+  .general-section.room-sound{gap:var(--space-1);padding-top:var(--space-4)}
+  .room-sound .volume-row{min-height:var(--hit-min)}
+  .room-sound .sw{padding-block:var(--space-1)}
+}
 .pet-options:not([hidden]){display:grid;gap:var(--space-8);min-width:0}
 .pet-size .rng{flex:1;min-width:0}
 .pet-stage{position:relative;width:min(100%,418px);justify-self:center}
@@ -1296,6 +1312,15 @@ body.chat-full #pomodoro,body[data-shot=crt] #pomodoro{display:none}
 .focus-panel .focus-running button:hover{background:var(--dark-hover)}
 .focus-panel details[open]:before{content:"";margin-top:.75em;border-top:1px solid var(--line-2)}
 .focus-reminders,.focus-panel footer{justify-content:space-between;gap:1.35em}
+.focus-panel:not(:has([name=sound]:checked)) .volume-row{display:none}
+.focus-panel .volume-row{grid-template-columns:auto minmax(0,1fr) 5ch;gap:var(--space-3);font-variant-numeric:tabular-nums}
+.focus-panel .volume-row span{color:var(--ink)}
+.focus-panel [data-volume-note]{font-size:var(--text-meta);color:var(--rose-light);white-space:normal}
+@media(forced-colors:none){
+  .focus-panel input[type=range]::-webkit-slider-runnable-track{
+    background:linear-gradient(to right,var(--teal-light) var(--progress),var(--line-2) var(--progress));
+  }
+}
 .focus-long{gap:.45em}
 .focus-long input[type=number]{font-size:1.08em}
 .focus-panel footer{color:#b8c1d7;font-size:var(--text-meta)}
