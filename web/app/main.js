@@ -81,11 +81,19 @@ async function start() {
     ? startupGreeting(localStorage.getItem('miku-introduced')) : { startupVoice: null, next: null };
   const sounds = createSounds({ startupVoice, prefs, savePrefs: desktop.prefs.set,
     onMusicVolume: () => music.applyVolume() });
+  let awayTimer;
   audioChanged = state => {
+    clearTimeout(awayTimer);
     const away = state.muteAway && state.background;
-    music?.setAwayPaused(away);
-    if (away) crt?.releaseKeys();
-    sounds.audioState(state);
+    const apply = () => {
+      music?.setAwayPaused(away);
+      if (away) crt?.releaseKeys();
+      sounds.audioState(state);
+    };
+    // Ignore brief focus transfers, but pause immediately when hidden or
+    // when suspending a game would otherwise bring the radio back.
+    if (away && !state.hidden && crt && !crt.playing()) awayTimer = setTimeout(apply, 150);
+    else apply();
   };
   audioChanged(audioState);
   const attention = createAttention();
@@ -381,13 +389,23 @@ async function start() {
     else if (target.scroll !== undefined) crt.scrollTo(target.scroll);
     else if (target.game !== undefined) void playGame(games[target.game], event);
   }
-  $('stage').addEventListener('wheel', event => { if (shot === 'crt') crt.scroll(Math.sign(event.deltaY)); });
+  let wheelRows = 0;
+  $('stage').addEventListener('wheel', event => {
+    if (shot !== 'crt' || crt.playing() || !event.deltaY) return;
+    // Keep fractional touchpad motion without moving a whole row per pixel.
+    const delta = event.deltaMode === 0 ? event.deltaY / 40 : event.deltaY;
+    if (wheelRows * delta < 0) wheelRows = 0;
+    wheelRows += delta;
+    const rows = Math.trunc(wheelRows);
+    wheelRows -= rows;
+    if (rows) crt.scroll(rows);
+  });
   // The game and its exit prompt own the keyboard until we reach the CRT menu.
   // Windows may deliver the matching keyup to a different window.
   window.addEventListener('blur', () => {
     // Blur can precede the main process notification. Block the radio before
     // suspending the game so it cannot briefly resume in the background.
-    if (audioState.muteAway) music.setAwayPaused(true);
+    if (audioState.muteAway && crt?.playing()) music.setAwayPaused(true);
     crt?.releaseKeys();
   });
   window.addEventListener('focus', () => {

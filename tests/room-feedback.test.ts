@@ -1,7 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { roomPointer } from '../web/ui/room-pointer.js';
+import { scrollPosition } from '../scene/crt-display.js';
 import { messageBubble } from '../scene/message-bubble.js';
+
+test('slight motion along a long playlist scrollbar still selects the release position',t=>{
+  const room=Object.assign(new EventTarget(),{style:{}});
+  const document={body:{matches:()=>false},querySelector:()=>null,
+    getElementById:(id:string)=>id==='stage'?room:{querySelector:()=>null}};
+  Object.assign(globalThis,{window:new EventTarget(),document});
+  t.after(()=>{Reflect.deleteProperty(globalThis,'window');Reflect.deleteProperty(globalThis,'document');});
+  const stage={state:()=>({camera:{target:'crt',arrived:true}}),head(){}};
+  const crt={hit:(x:number,y:number)=>x>350?{scroll:scrollPosition(1500,y)}:{track:0},hover(){},releaseGamePointer(){}};
+  const hits:object[]=[];
+  roomPointer({stage,crt,chat:{expanded:()=>false},director:{},herNow(){},openCrt(){},blocksCrt(){},focusing(){},
+    select:(target:object)=>hits.push(target)});
+  const input=(type:string,x:number,y:number)=>room.dispatchEvent(Object.assign(new Event(type),
+    {pointerId:1,button:0,isPrimary:true,clientX:x,clientY:y}));
+  input('pointerdown',365,144);
+  input('pointerup',365,145);
+  input('pointerdown',365,144);
+  input('pointerup',220,145);
+  assert.deepEqual(hits,[{scroll:scrollPosition(1500,145)}]);
+});
 
 test('head caption enters and leaves immediately, follows motion, and respects camera and chat', () => {
   const room = Object.assign(new EventTarget(),{style:{}});

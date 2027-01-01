@@ -435,6 +435,12 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await wait(260);
   await visible(tip);
   await until('mikuCheck.music().playing && fixturePlayer.currentTime > 1');
+  assert.ok(await read('Math.abs(fixturePlayer.duration-90)<.01 && mikuCheck.music().progress>0'), '本地 WAV 有时长和进度');
+  assert.ok(await read(`(async()=>{
+    const r=await fetch(fixturePlayer.src,{headers:{Range:'bytes=32-63'}});
+    return r.status===206 && r.headers.get('content-type')==='audio/wav' &&
+      r.headers.get('content-range')?.startsWith('bytes 32-63/') && (await r.arrayBuffer()).byteLength===32;
+  })()`),'本地音源支持分段读取');
   const progress = await read('fixturePlayer.currentTime');
   await writeFile(join(folder, file(11)), wav);
   await count(11);
@@ -583,6 +589,31 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await read(`miku.music.edit('select', ${JSON.stringify(folder)})`);
   await until(`mikuCheck.music().folder === ${JSON.stringify(folder)}`);
   await count(12);
+  // A quick A-B-A can reuse a player and mask a broken Range implementation.
+  // Switch to another local file before returning so the MP3 must seek.
+  const selectAlbum = async i => {
+    await click('[data-album]:nth-child('+i+') [data-select-album]');
+    await until('mikuCheck.music().playing && !mikuCheck.music().pending && mikuCheck.music().activeFolder===mikuCheck.music().playlists['+(i-1)+'].folder');
+  };
+  await until('mikuCheck.music().playing && !mikuCheck.music().pending');
+  await click('#music [data-m=pp]');
+  await until('mikuCheck.radio().paused');
+  await selectAlbum(1);
+  const original=await read('mikuCheck.music().activeFile');
+  await read('mikuCheck.radio(); fixturePlayer.currentTime=12');
+  await until('mikuCheck.radio().position>=12 && !fixturePlayer.seeking');
+  const savedPosition=await read('mikuCheck.radio().position');
+  await selectAlbum(2);
+  const localFile=await read('mikuCheck.music().activeFile');
+  await click('#music [data-m=next]');
+  await until('!mikuCheck.music().pending && mikuCheck.music().activeFile!=='+JSON.stringify(localFile));
+  await selectAlbum(1);
+  await until('!fixturePlayer.seeking && mikuCheck.radio().position>0');
+  const returnedPosition=await read('mikuCheck.radio().position');
+  assert.equal(await read('mikuCheck.music().activeFile'),original);
+  assert.ok(returnedPosition>=savedPosition-1 && returnedPosition<savedPosition+3,'MP3 缓存释放后仍应从原处播放');
+  console.log('本地 WAV 时长、单击播放和 MP3 跨歌单续播通过',{savedPosition,returnedPosition});
+  await selectAlbum(2); // Keep watching the fixture folder for the metadata checks below.
   await tab('help', '[data-result-tour]');
   await read("document.querySelector('[data-result-tour]').scrollIntoView({block:'center'})");
   await shot('settings-about');

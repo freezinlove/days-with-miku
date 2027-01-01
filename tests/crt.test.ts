@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCanvas } from '@napi-rs/canvas';
 import { trackFrom } from '../web/ui/music.js';
-import { createCrtDisplay, titleLines } from '../scene/crt-display.js';
+import { createCrtDisplay, scrollPosition, titleLines } from '../scene/crt-display.js';
 import { createCrtScreen, gamePoint } from '../scene/crt-screen.js';
 import { games } from '../web/games/index.js';
 import { clickKey } from '../web/games/overlay.js';
@@ -104,6 +104,56 @@ test('a buffering song is selectable and distinct from both paused and playing o
   d.menu(state, 'radio', 0, 0, false, null, undefined);
   assert.ok(d.labels.includes('...'));
   assert.deepEqual(d.hit(220, 73), { track:0 });
+});
+
+test('the desk cover follows audible music until the selected track takes over',()=>{
+  const d=display();
+  const state={tracks:[{title:'Incoming'}],index:0,playing:true,current:{title:'Audible',artist:'Singer'},currentIndex:1};
+  d.cover({...state,pending:true},undefined,0);
+  assert.ok(d.labels.includes('Audible') && d.labels.includes('LOADING'));
+  assert.ok(!d.labels.includes('Incoming'));
+  d.labels.length=0;
+  d.cover({...state,current:undefined},undefined,0);
+  assert.ok(d.labels.includes('Incoming') && d.labels.includes('STEREO'));
+});
+
+test('the CRT scrollbar maps the thumb centre and both edges to the rendered rows',()=>{
+  assert.equal(scrollPosition(6,160),0);
+  for (const n of [8,12,70,1500]) {
+    const h=Math.max(12,Math.round(198*7/n));
+    for (const row of [0,1,Math.floor((n-7)/2),n-7])
+      assert.equal(scrollPosition(n,62+h/2+row/(n-7)*(198-h)),row);
+    assert.equal(scrollPosition(n,61),0);
+    assert.equal(scrollPosition(n,260),n-7);
+  }
+});
+
+test('scrolling survives tags and reordering, switching playlists reveals the selection',async t=>{
+  const labels:string[]=[];
+  const globals={
+    document:{createElement:()=>{
+      const canvas=createCanvas(1,1);
+      canvas.getContext('2d').fillText=(s:string)=>{labels.push(s);};
+      return canvas;
+    },fonts:{load:async()=>[]}},
+    matchMedia:()=>({matches:false}),
+  };
+  Object.assign(globalThis,globals);
+  t.after(()=>{ for (const key of Object.keys(globals)) Reflect.deleteProperty(globalThis,key); });
+  const crt=createCrtScreen({crt:{material:{uniforms:{signal:{value:null}}}},redraw(){}});
+  const tracks=Array.from({length:1500},(_,i)=>({file:String(i),title:'Track '+i}));
+  crt.update({mode:'list',folder:'a',tracks,index:0});
+  crt.scrollTo(1200);
+  labels.length=0;
+  crt.update({tracks:tracks.map(row=>({...row,artist:'Guest'}))});
+  assert.ok(labels.includes('Track 1200'));
+  labels.length=0;
+  crt.update({tracks:[{file:'x',title:'New'},...tracks],index:1});
+  assert.ok(labels.includes('Track 1200') && !labels.includes('Track 1199'));
+  labels.length=0;
+  crt.update({folder:'b',tracks,index:74});
+  assert.ok(labels.includes('Track 74') && !labels.includes('Track 1200'));
+  crt.dispose();
 });
 
 test('playlist switch buttons, indicator, song hits and tabs coexist in the close-up', () => {

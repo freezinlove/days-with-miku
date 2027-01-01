@@ -1,6 +1,6 @@
 // The CRT owns the canvas, the game loop and interactions on the curved screen.
 import * as T from 'three';
-import { createCrtDisplay, rows } from './crt-display.js';
+import { createCrtDisplay, rows, scrollPosition } from './crt-display.js';
 
 const W = 384,
   H = 288,
@@ -233,7 +233,7 @@ export function createCrtScreen(stage, { onScore, volume, output, gameMusic, sav
     if (result) return { action: 'quit' };
     const target = display.hit(x, y);
     if (target?.action === 'scroll')
-      return { scroll: Math.round((Math.max(0, state.tracks.length - rows) * (y - 61)) / 199) };
+      return { scroll: scrollPosition(state.tracks.length, y) };
     return target ?? { glass: true };
   }
 
@@ -284,7 +284,9 @@ export function createCrtScreen(stage, { onScore, volume, output, gameMusic, sav
         const row = next.games.find(item => item.id === current.id);
         if (row) current.game.updateScores(row.bestScore ?? row.you[0]?.score, row.her[0]?.score);
       }
-      const songChanged = previous.index !== state.index || previous.tracks !== state.tracks;
+      const songChanged = previous.folder !== state.folder ||
+        previous.tracks[previous.index]?.file !== state.tracks[state.index]?.file ||
+        (previous.index !== state.index && !state.tracks[state.index]?.file);
       if (songChanged || !state.playing) bins = undefined;
       if (songChanged) elapsed = 0;
       if (state.mode !== 'list' && previous.mode === 'list') return end(false);
@@ -294,6 +296,13 @@ export function createCrtScreen(stage, { onScore, volume, output, gameMusic, sav
         resumeLoop();
       }
       if (songChanged || previous.mode !== state.mode) revealCurrent();
+      else if (previous.tracks !== state.tracks) {
+        // Tag updates and refreshes should keep the user's browsing position.
+        const first = previous.tracks[scroll]?.file;
+        const anchor = first ? state.tracks.findIndex(track => track.file === first) : -1;
+        scroll = Math.max(0, Math.min(anchor < 0 ? scroll : anchor, state.tracks.length - rows));
+        hover = undefined;
+      }
       if (!play) draw();
     },
     // Sample the existing analyser only while the radio is visible. No second render loop.
@@ -336,7 +345,8 @@ export function createCrtScreen(stage, { onScore, volume, output, gameMusic, sav
       if (state.mode === 'list' && (play?.exit || (!play && !result))) draw();
     },
     scroll(delta) {
-      scrollTo(scroll + delta);
+      const target = Math.max(0, Math.min(scroll + delta, state.tracks.length - rows));
+      if (target !== scroll) scrollTo(target);
     },
     scrollTo,
     control(action, pick) {

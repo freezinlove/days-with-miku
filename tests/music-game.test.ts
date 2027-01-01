@@ -12,7 +12,8 @@ function delayedTrack() {
 
 // Use the actual four-slot buffer and selection logic, with silent, controllable media.
 function radio(t: TestContext, source: 'local'|'netease'|'qq'|'kugou',
-               prepare = async (file:string) => ({src:'/music/'+file}), files=['a.mp3','b.mp3']) {
+               prepare = async (file:string) => ({src:'/music/'+file}), files=['a.mp3','b.mp3'],
+               beforeSelect?:()=>Promise<unknown>) {
   t.mock.timers.enable({apis:['setTimeout','setInterval']});
   class Player extends EventTarget {
     src = '';
@@ -43,7 +44,9 @@ function radio(t: TestContext, source: 'local'|'netease'|'qq'|'kugou',
   }
   const players: Player[] = [], starts:string[] = [], stopped:boolean[] = [];
   let click!: (e:unknown)=>void;
-  const node = {style:{},classList:{toggle:noop},setAttribute:noop,removeAttribute:noop,querySelector(){return this;},
+  const labels=new Map<string,string>();
+  const node = {style:{},textContent:'',classList:{toggle:noop},
+    setAttribute:(key:string,value:string)=>labels.set(key,value),removeAttribute:noop,querySelector(){return this;},
     addEventListener(name:string, fn:typeof click) { if (name==='click') click=fn; }};
   const mocks = {window:new EventTarget(),document:{getElementById:()=>node},Audio:Player,
     HTMLMediaElement:{HAVE_CURRENT_DATA:2,HAVE_FUTURE_DATA:3},MediaError:{MEDIA_ERR_NETWORK:2,MEDIA_ERR_DECODE:3}};
@@ -65,7 +68,7 @@ function radio(t: TestContext, source: 'local'|'netease'|'qq'|'kugou',
       prefs:{set:async()=>{}},
       music:{
         list:async()=>({source,folder,files:folder===playlists[0]!.folder?files:['c.mp3'],playlists}),
-        edit:async (_action:string,key:string)=>{folder=key;},
+        edit:async (_action:string,key:string)=>{await beforeSelect?.();folder=key;},
         remember:async (key:string,_file:string,seconds:number)=>{saved.set(key,seconds);},
         tags:async()=>[],onChanged:noop,onAccount:noop,cancelPrepare:async()=>{},timing:async()=>{},warm:async()=>{},
         problem:async()=>'network',prepare:(_folder:string,file:string)=>prepare(file),
@@ -74,7 +77,8 @@ function radio(t: TestContext, source: 'local'|'netease'|'qq'|'kugou',
     sounds:{musicVolume:()=>.5,radioLevel:{connect:noop,gain:{value:.5}},output:{context}}, onChange:noop,
     api:async (_path:string,body:{playing:boolean})=>{stopped.push(!body.playing);},
   });
-  return {music,players,hold:music.gameMusic.holdRadio,starts,stopped,saved,ramps,
+  return {music,players,hold:music.gameMusic.holdRadio,starts,stopped,saved,ramps,labels,node,
+    prev:()=>click({target:{closest:()=>({dataset:{m:'prev'}})}}),
     next:()=>click({target:{closest:()=>({dataset:{m:'next'}})}})};
 }
 
@@ -85,24 +89,113 @@ test('pause fades before stopping the same player, and rapid resume cancels the 
   const player=players[0]!;
   player.currentTime=35;
   assert.equal(music.transport().volume, .5, 'the routed player applies the room mix exactly once');
-  assert.deepEqual(ramps,[[1,.22]]);
+  assert.deepEqual(ramps,[[1,.3]]);
   music.toggle();
   t.mock.timers.tick(80);
   assert.equal(player.paused,false);
   assert.equal(music.state().playing,false);
   music.toggle();
   t.mock.timers.tick(400);
-  assert.deepEqual(ramps.slice(-2),[[0,.16],[1,.22]]);
+  assert.deepEqual(ramps.slice(-2),[[0,.3],[1,.3]]);
   assert.equal(player.paused,false);
   assert.equal(starts.length,1);
   music.toggle();
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(299);
+  assert.equal(player.paused,false);
+  t.mock.timers.tick(1);
   assert.ok(player.paused);
   assert.equal(player.src,'/music/a.mp3');
   assert.equal(player.currentTime,35);
   music.setAwayPaused(true);
   music.setAwayPaused(false);
   assert.ok(player.paused,'manual pause wins on focus');
+});
+
+test('previous switches an established track even when paused and the crossfade takes 300 ms',async t=>{
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  const {music,prev,players}=radio(t,'local');
+  await music.reload();await setImmediate();
+  players[0]!.currentTime=35;
+  prev();await setImmediate();
+  assert.equal(music.state().activeFile,'b.mp3');
+  now=150;t.mock.timers.tick(150);
+  assert.equal(music.transport().volume,.25);
+  now=315;t.mock.timers.tick(165);
+  assert.equal(music.transport().volume,.5);
+  assert.ok(players[0]!.paused);
+  players[1]!.currentTime=13;
+  music.toggle();t.mock.timers.tick(320);
+  prev();await setImmediate();
+  assert.equal(music.state().activeFile,'a.mp3');
+  assert.ok(music.state().playing);
+});
+
+test('a slow third choice cannot cut short an ongoing crossfade',async t=>{
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  const late=delayedTrack();
+  const {music,players}=radio(t,'qq',file=>file==='c'?late.promise:Promise.resolve({src:'/'+file}),['a','b','c']);
+  await music.reload();await setImmediate();
+  await music.play(1);
+  now=50;t.mock.timers.tick(50);
+  const before=music.transport().volume;
+  const loading=music.play(2);
+  assert.equal(music.transport().volume,before);
+  assert.ok(!players[0]!.paused);
+  now=150;t.mock.timers.tick(100);
+  assert.equal(music.transport().volume,.25);
+  now=320;t.mock.timers.tick(170);
+  assert.ok(players[0]!.paused);
+  late.resolve({src:'/c'});await loading;
+  now=640;t.mock.timers.tick(320);
+  assert.deepEqual(players.filter(p=>!p.paused).map(p=>p.src),['/c']);
+});
+
+test('cancelling before the playlist arrives defers audio until another Play',async t=>{
+  const gate=delayedTrack(), requested:string[]=[];
+  const {music,labels}=radio(t,'qq',async file=>{
+    requested.push(file);return {src:'/'+file};
+  },undefined,()=>gate.promise);
+  await music.reload();await setImmediate();
+  music.toggle();t.mock.timers.tick(320);
+  const loading=music.selectPlaylist('qq:2',{play:true});
+  assert.equal(labels.get('aria-label'),'取消加载');
+  music.toggle();
+  assert.equal(music.state().pending,false);
+  gate.resolve({src:''});await loading;await setImmediate();
+  assert.deepEqual(requested,['a.mp3']);
+  assert.equal(music.state().playing,false);
+  music.toggle();await setImmediate();
+  assert.equal(music.state().activeFile,'c.mp3');
+  assert.deepEqual(requested,['a.mp3','c.mp3']);
+});
+
+test('failed playlist Play cannot restart a manually paused old track on focus',async t=>{
+  const {music,players,starts,hold}=radio(t,'qq',undefined,undefined,async()=>{throw Error('playlist unavailable');});
+  await music.reload();await setImmediate();
+  music.toggle();t.mock.timers.tick(320);
+  await assert.rejects(music.selectPlaylist('qq:2',{play:true}),/playlist unavailable/);
+  music.setAwayPaused(true);t.mock.timers.tick(320);music.setAwayPaused(false);
+  assert.ok(players[0]!.paused);
+  assert.deepEqual(starts,['/music/a.mp3']);
+  music.toggle();
+  await assert.rejects(music.selectPlaylist('qq:2',{play:true}),/playlist unavailable/);
+  hold(true);t.mock.timers.tick(320);hold(false);
+  assert.ok(music.state().playing,'an old track still playing during the failure should resume');
+});
+
+test('shuffle Previous includes manual track choices made on the CRT',async t=>{
+  t.mock.method(Math,'random',()=>.01);
+  const {music,prev}=radio(t,'local',undefined,['a','b','c','d']);
+  await music.reload();await setImmediate();
+  await music.setMode('shuffle');
+  await music.play(2);
+  await music.play(3);
+  prev();await setImmediate();
+  assert.equal(music.state().activeFile,'c');
+  prev();await setImmediate();
+  assert.equal(music.state().activeFile,'a');
 });
 
 test('focus and game holds can be released in either order, including startup in the background',async t=>{
@@ -143,7 +236,7 @@ test('a candidate ready inside a pause fade cannot leave the old song running in
   late.resolve({src:'/b'});
   await loading;
   assert.equal(players[0]!.paused,false,'the old track is still fading');
-  t.mock.timers.tick(200);
+  t.mock.timers.tick(270);
   assert.ok(players.every(player=>player.paused));
   assert.equal(music.state().activeFile,'b.mp3');
   music.toggle();
@@ -172,13 +265,66 @@ test('removing a paused file leaves Play available even while the successor woul
   assert.equal(music.state().activeFile,'b');
 });
 
+test('explicit playlist Play starts once; CRT browsing and background holds preserve intent',async t=>{
+  const {music,hold,starts}=radio(t,'local');
+  await music.reload();await setImmediate();
+  music.toggle(); t.mock.timers.tick(320);
+  await music.switchPlaylist(1);await setImmediate();
+  assert.equal(music.state().playing,false);
+  await music.selectPlaylist('local:1',{play:true});await setImmediate();
+  assert.equal(music.state().playing,true);
+  music.toggle(); t.mock.timers.tick(320);
+  hold(true);
+  await music.selectPlaylist('local:2',{play:true});await setImmediate();
+  assert.equal(starts.length,2);
+  hold(false);await setImmediate();
+  assert.equal(starts.at(-1),'/music/c.mp3');
+  assert.equal(music.state().playing,true);
+});
+
+test('a deferred track has no progress from the paused previous song',async t=>{
+  const {music,players,hold,node,next}=radio(t,'netease');
+  await music.reload();await setImmediate();
+  players[0]!.currentTime=49;
+  hold(true);t.mock.timers.tick(320);
+  assert.match(node.textContent,/电台已暂停/);
+  next();music.toggle();hold(false);
+  assert.equal(node.textContent,'待播 · b');
+  assert.equal(music.state().progress,0);
+  assert.equal(music.state().activeFile,'a.mp3');
+  music.toggle();await setImmediate();
+  assert.equal(music.state().activeFile,'b.mp3');
+  assert.equal(music.state().progress,0);
+});
+
+test('when the outgoing song ends during a slow switch, cancel rejects late playback',async t=>{
+  const late=delayedTrack();
+  const {music,players,starts,labels,node}=radio(t,'kugou',file=>file==='a.mp3'?Promise.resolve({src:'/a'}):late.promise);
+  await music.reload();await setImmediate();
+  const request=music.play(1);
+  assert.equal(labels.get('aria-label'),'暂停');
+  assert.match(node.textContent,/^a .*正在加载/);
+  const old=players[0]!;
+  old.ended=old.paused=true;
+  old.currentTime=100;
+  old.dispatchEvent(new Event('ended'));
+  assert.equal(labels.get('aria-label'),'取消加载');
+  assert.equal(labels.get('href'),'#stop');
+  assert.equal(music.state().progress,0);
+  music.toggle();
+  late.resolve({src:'/b'});await request;
+  assert.deepEqual(starts,['/a']);
+  assert.equal(music.state().pending,false);
+  assert.equal(music.state().playing,false);
+});
+
 test('a paused player with no source can preload another playlist after logout',async t=>{
   const files=['a'];
   const {music,starts}=radio(t,'netease',undefined,files);
   await music.reload();
   await setImmediate();
   music.toggle();
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(320);
   files.pop();
   await music.reload();
   await music.selectPlaylist('netease:2');
@@ -197,7 +343,7 @@ test('Play during a paused playlist handoff waits for the candidate instead of c
   await music.reload();
   await setImmediate();
   music.toggle();
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(320);
   files.pop();
   await music.reload();
   await music.selectPlaylist('qq:2');
@@ -247,6 +393,24 @@ test('a new game hold during a fade cannot leave a late pause on the resumed pla
 });
 
 for (const source of ['netease','qq','kugou'] as const) {
+  test(source+' 50 shuffle skips exhaust the same two preloads only once',async t=>{
+    t.mock.method(Math,'random',()=>.01);
+    const files=Array.from({length:100},(_,i)=>'track'+i);
+    const {music,players,next,prev,hold,starts}=radio(t,source,undefined,files);
+    await music.reload();await setImmediate();
+    await music.setMode('shuffle');
+    players[0]!.currentTime=7;
+    for(let i=0;i<2;i++) {
+      players[0]!.dispatchEvent(new Event('timeupdate'));await setImmediate();
+    }
+    hold(true); t.mock.timers.tick(320);
+    for(let i=1;i<=50;i++) {next();assert.equal(music.state().index,i);}
+    prev();
+    assert.equal(music.state().index,49);
+    assert.deepEqual(starts,['/music/track0']);
+    hold(false);await setImmediate();
+    assert.deepEqual(starts,['/music/track0','/music/track49']);
+  });
   test(source+' shuffle advances both preloads during a game without starting either',async t=>{
     t.mock.method(Math,'random',()=>.01);
     const {music,players,next,hold,starts}=radio(t,source,undefined,['a','b','c','d']);
@@ -281,7 +445,7 @@ test('runner keeps the local playhead and honours pause and track choices made w
   hold(true);
   assert.equal(music.state().playing,false);
   assert.equal(stopped.at(-1),true);
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(320);
   hold(false);
   hold(false);
   assert.equal(starts.length,2);
@@ -289,7 +453,7 @@ test('runner keeps the local playhead and honours pause and track choices made w
   hold(true);
   music.toggle();
   hold(false);
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(320);
   assert.equal(player.paused,true);
   hold(true);
   await music.play(1);
@@ -345,7 +509,7 @@ test('runner preserves NetEase preloading and resumes failed streams only when r
   assert.equal(music.state().pending,true);
   hold(true);
   b.interrupt();
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(320);
   await setImmediate();
   assert.equal(music.state().pending,false);
   hold(false);
@@ -358,7 +522,7 @@ test('runner preserves NetEase preloading and resumes failed streams only when r
   music.toggle();
   resumed.interrupt();
   hold(false);
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(320);
   await setImmediate();
   assert.ok(players.every(p=>p.paused));
   assert.equal(requests.length,3);
@@ -382,7 +546,7 @@ test('runner stops both sides of a Kugou crossfade and keeps each playlist posit
   assert.deepEqual(players.filter(p=>!p.paused).map(p=>p.src),['/music/b.mp3']);
   hold(true);
   await music.selectPlaylist('kugou:2');
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(320);
   await setImmediate();
   assert.equal(saved.get('kugou:1'),24);
   assert.ok(players.every(p=>p.paused));
@@ -406,7 +570,7 @@ test('runner parks an audible song even with a delayed candidate and respects th
   await music.play(0);
   late.resolve({src:'/stale'});
   await loading;
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(320);
   assert.ok(players.every(p=>p.paused));
   assert.deepEqual(starts,['/a']);
   hold(false);
@@ -426,7 +590,7 @@ test('a paused selection survives leaving the game and plays the selected song o
   await music.play(1);
   music.toggle();
   hold(false);
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(320);
   await setImmediate();
   assert.ok(players.every(p=>p.paused));
   assert.deepEqual(requests,['a.mp3']);
