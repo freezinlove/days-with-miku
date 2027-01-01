@@ -67,20 +67,8 @@ export function createMusic({ desktop, api, onChange, sounds, prefs = {} }) {
   const positions=new Map();
   const loginRequired = '请在设置的「歌单」中重新登录';
   let playlists = [];
-  const output = sounds.output, context = output.context;
-  const ducking = context.createGain();
-  ducking.connect(sounds.musicOutput);
-  const radio=musicFader(context,ducking);
-  function chime(kind) {
-    if (!sounds.chime(kind)) return;
-    const gain = ducking.gain, now = context.currentTime;
-    gain.cancelAndHoldAtTime(now);
-    gain.setValueAtTime(gain.value, now);
-    gain.linearRampToValueAtTime(.25, now + .12);
-    gain.setValueAtTime(.25, now + .95);
-    gain.linearRampToValueAtTime(1, now + 1.60);
-  }
-  desktop.pomodoro.onChime(chime);
+  const context = sounds.output.context;
+  const radio = musicFader(context, sounds.musicOutput);
   const playingPreviews = new Set();
   // Routed players share a smoothed gain. Until Web Audio connects (or if it
   // can't), the media element itself must respect the user's volume.
@@ -742,7 +730,7 @@ export function createMusic({ desktop, api, onChange, sounds, prefs = {} }) {
     return { loud: Math.min(1, all / peak), beat, bins, elapsed: buffer.player.currentTime };
   }
   return {
-    reload, play, toggle, state, level, chime,
+    reload, play, toggle, state, level,
     transport() {
       const player=buffer.active?.player;
       const volume = player && player.volume * (routed.has(player) ? sounds.radioLevel.gain.value : 1);
@@ -750,8 +738,8 @@ export function createMusic({ desktop, api, onChange, sounds, prefs = {} }) {
     },
     setAwayPaused: value => setHold(gameActive,value),
     gameMusic: {
-      output:ducking, holdRadio: value => setHold(value,awayPaused),
-      createFader: () => musicFader(context,ducking),
+      output:sounds.musicOutput, holdRadio: value => setHold(value,awayPaused),
+      createFader: () => musicFader(context,sounds.musicOutput),
     },
     async setMode(value) {
       if (!modes.includes(value)) return;

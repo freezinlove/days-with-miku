@@ -62,7 +62,7 @@ function radio(t: TestContext, source: 'local'|'netease'|'qq'|'kugou',
   const saved=new Map<string,number>();
   const music = createMusic({
     desktop:{
-      prefs:{get:async()=>({}),set:async()=>{}}, pomodoro:{onChime:noop},
+      prefs:{set:async()=>{}},
       music:{
         list:async()=>({source,folder,files:folder===playlists[0]!.folder?files:['c.mp3'],playlists}),
         edit:async (_action:string,key:string)=>{folder=key;},

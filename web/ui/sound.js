@@ -38,8 +38,9 @@ export function createSounds({ startupVoice, prefs, savePrefs, onMusicVolume }) 
   // ducking below, but use the game's own effects volume instead.
   const radioLevel = ctx.createGain();
   radioLevel.gain.value = musicVolume();
-  // Independent from chime ducking so simultaneous releases cannot cancel each other.
-  const musicOutput = bus(output, .45);
+  // Voice and timer releases must not cancel each other.
+  const chimeDucking = bus(output, 1);
+  const musicOutput = bus(chimeDucking, .45);
   let voicing = false, ducked = false;
   function duckVoice(active) {
     voicing = active;
@@ -60,7 +61,14 @@ export function createSounds({ startupVoice, prefs, savePrefs, onMusicVolume }) 
       ramp(radioLevel, musicVolume());
       onMusicVolume();
     }
-    if (key === 'chimeVolume') ramp(chimeOutput, value);
+    if (key === 'chimeVolume') {
+      ramp(chimeOutput, value);
+      if (!value && ringing) {
+        ringing.stop(ctx.currentTime + .02);
+        ringing = undefined;
+        ramp(chimeDucking, 1, .1);
+      }
+    }
   }
   async function saveVolume(key) {
     const value = levels[key];
@@ -83,14 +91,25 @@ export function createSounds({ startupVoice, prefs, savePrefs, onMusicVolume }) 
     if (silent) timer = setTimeout(apply, 150);
     else apply();
   }
+  let ringing;
   function chime(kind) {
+    // Moving the slider already adjusts a playing sample. A real phase
+    // change takes priority over a preview, even when the room is hidden.
+    if (kind === 'preview' && (ringing || hidden())) return false;
     const sample = samples.get(kind === 'work' ? 'SeDialogOpen_Accent' : 'SeDeviceFound_Dtt');
     if (!sample || !levels.chimeVolume) return false;
     void ctx.resume();
+    ringing?.stop();
     const source = ctx.createBufferSource();
+    ringing = source;
+    source.onended = () => { if (ringing === source) ringing = undefined; };
     source.buffer = sample.buffer;
     source.connect(sample.level);
-    source.start(ctx.currentTime + .12);
+    const now = ctx.currentTime;
+    source.start(now + .12);
+    ramp(chimeDucking, .25, .12);
+    chimeDucking.gain.setValueAtTime(.25, now + .95);
+    chimeDucking.gain.linearRampToValueAtTime(1, now + 1.60);
     return true;
   }
   const samples = new Map();

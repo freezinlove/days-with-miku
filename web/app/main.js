@@ -153,7 +153,7 @@ async function start() {
     }
     return true;
   }
-  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, sounds, previewSound: () => music.chime('rest'), onState: (state, update) => {
+  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, sounds, onState: (state, update) => {
     activityFocus.todayMs = state.todayMs;
     const phase = state?.phase;
     if (update.action === 'start') openingRun = update.opening;

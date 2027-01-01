@@ -14,6 +14,9 @@ function room(t: TestContext, prefs = {}, savePrefs = async (_patch:object) => {
     };
     connect(parent:Node) { this.parent = parent; }
     start() { played.push(this); }
+    stopped = false;
+    stop() { this.stopped = true; }
+    onended?: () => void;
     get level():number { return this.gain.value * (this.parent?.level ?? 1); }
   }
   class Audio {
@@ -67,6 +70,23 @@ test('room mix preserves sample trim, both voice paths and independent timer out
   sounds.setVolume('chimeVolume', 0);
   assert.equal(sounds.chime('work'), false);
   assert.equal(played.at(-1)?.level, 0);
+  assert.ok(played.at(-1)?.stopped);
+});
+
+test('timer previews cannot stack or mask a real transition', async t => {
+  const { sounds, played } = room(t, {volume:0});
+  await setImmediate();
+  assert.ok(sounds.chime('preview'));
+  sounds.setVolume('chimeVolume', .4);
+  assert.equal(sounds.chime('preview'), false);
+  assert.equal(played.length, 1);
+  assert.equal(played[0]!.level, 4.75 * .4);
+  assert.ok(sounds.chime('work'));
+  assert.ok(played[0]!.stopped);
+  played[0]!.onended!();
+  assert.equal(sounds.chime('preview'), false);
+  played[1]!.onended!();
+  assert.ok(sounds.chime('preview'));
 });
 
 test('muted speech still starts without ducking, and failures only revert the unchanged slider', async t => {

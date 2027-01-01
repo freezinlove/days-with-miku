@@ -55,7 +55,12 @@ export async function checkPomodoroFlow(window, shot = async () => {}, realInput
     for (const type of ['input','change']) slider.dispatchEvent(new Event(type,{bubbles:true}));
   })()`);
   await a.until('miku.prefs.get().then(p=>p.chimeVolume===.35 && p.volume===undefined)');
+  await a.read(bell + '.focus()');
+  for (const type of ['keyDown','char','keyUp']) window.webContents.sendInputEvent({
+    type, keyCode: type === 'char' ? '\r' : 'Enter',
+  });
   await shot('pomodoro-chime-volume');
+  assert.equal((await status()).phase, undefined, '调节铃声音量时按 Enter 不会启动专注');
   await a.click('[name=longEnabled]');
   // Native mouse events are queued. Observe both transitions before editing
   // or checking the field, even on a busy renderer.

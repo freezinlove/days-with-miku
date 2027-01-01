@@ -149,6 +149,15 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await read(`${query('[data-level=effectsVolume]')}.focus()`);
   press('Right');
   await until(`${query('[data-level=effectsVolume]')}.value==='31'`);
+  // Returning the thumb to the starting value emits input but no change.
+  await read(`(() => {
+    const slider = ${query('[data-level=effectsVolume]')};
+    for (const n of [40,31]) {
+      slider.value = n;
+      slider.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+  })()`);
+  await until('miku.prefs.get().then(p=>p.effectsVolume===.31)');
   await tab('playlists', '[data-add-menu]');
   await until('miku.prefs.get().then(p=>p.volume===0 && p.musicVolume===.25 && p.voiceVolume===0 && p.effectsVolume===.31)');
   await tab('general', '[data-volume]');

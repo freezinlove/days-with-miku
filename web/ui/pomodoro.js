@@ -17,7 +17,7 @@ export const clock = ms => {
   return padded(Math.floor(seconds / 60)) + ':' + padded(seconds % 60);
 };
 
-export function createPomodoro({ desktop, sounds, onState, previewSound }) {
+export function createPomodoro({ desktop, sounds, onState }) {
   const root = document.getElementById('pomodoro');
   root.innerHTML = `
     <form id="focus-clock">
@@ -55,6 +55,8 @@ export function createPomodoro({ desktop, sounds, onState, previewSound }) {
   let state, busy = false, initialized = false;
   const field = name => form.elements.namedItem(name);
 
+  const previewSound = () => sounds.chime('preview');
+  desktop.onChime(sounds.chime);
   bindVolumes(panel, sounds, {preview:previewSound});
 
   function values() {

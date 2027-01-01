@@ -221,7 +221,7 @@ test('network interruption resumes the saved position once, a late response cann
   const music=createMusic({api:async()=>{},onChange:noop,
     sounds:{musicVolume:()=>volume,output:{context:{currentTime:0,createGain:()=>({connect:noop,
       gain:{cancelAndHoldAtTime:noop,setValueAtTime:noop,linearRampToValueAtTime:noop}})}}},
-    desktop:{prefs:{get:async()=>({}),set:async()=>{}},pomodoro:{onChime:noop},
+    desktop:{prefs:{set:async()=>{}},
       music:{onChanged:noop,onAccount:noop,remember:async()=>{},cancelPrepare:async()=>{},timing:async()=>{},
         list:async()=>({folder:'qq:1',source:'qq',playlists:[{folder:'qq:1'}],tracks}),
         problem:async()=>'network',prepare:async (_:string,file:string)=>{

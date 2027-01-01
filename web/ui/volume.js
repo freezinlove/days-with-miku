@@ -19,17 +19,17 @@ function display(control, value) {
   }
 }
 
-// Each slider owns its pending commit. A quick change to a second slider must
-// not cancel the first one, even when the settings page is being replaced.
 export function bindVolumes(root, sounds, { signal, preview } = {}) {
   for (const control of root.querySelectorAll('[data-level]')) {
     const key = control.dataset.level;
     display(control, sounds.volume(key));
-    let timer, dirty = false;
-    function commit() {
-      clearTimeout(timer);
-      if (!dirty) return;
-      dirty = false;
+    let before, adjusting = false;
+    function commit(listen = false) {
+      adjusting = false;
+      const changed = before !== undefined && before !== sounds.volume(key);
+      before = undefined;
+      if (!changed) return;
+      if (listen) preview?.();
       void sounds.saveVolume(key).catch(() => {
         // The user may have closed and reopened this page during the write.
         const current = document.getElementById(control.id);
@@ -40,19 +40,22 @@ export function bindVolumes(root, sounds, { signal, preview } = {}) {
       });
     }
     control.oninput = () => {
-      clearTimeout(timer);
-      if (!dirty) root.querySelector('[data-volume-note]').textContent = '';
-      dirty = true;
+      if (before === undefined) {
+        before = sounds.volume(key);
+        root.querySelector('[data-volume-note]').textContent = '';
+      }
       sounds.setVolume(key, control.valueAsNumber / 100);
       display(control, sounds.volume(key));
     };
-    control.onchange = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        commit();
-        if (control.checkVisibility()) preview?.();
-      }, 250);
+    // Native change fires once on pointer release but on every repeated key.
+    // Commit a held key on release, before a new drag can cancel the write.
+    control.onkeydown = event => {
+      if (event.key === 'Enter') event.preventDefault(); // Never submit the timer form.
+      if (/^(Arrow|Home|End|Page)/.test(event.key)) adjusting = true;
     };
-    signal?.addEventListener('abort', commit, {once:true});
+    control.onkeyup = () => { if (adjusting) commit(true); };
+    control.onchange = () => { if (!adjusting) commit(true); };
+    control.onblur = control.onpointerdown = () => commit();
+    signal?.addEventListener('abort', () => commit(), {once:true});
   }
 }
