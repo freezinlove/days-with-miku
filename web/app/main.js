@@ -73,13 +73,14 @@ async function start() {
     if (!connected) { openingRun = undefined; voices?.disconnected(); }
     if (!connected && !store.state.companionId) loading.querySelector('span').textContent = '正在重新连接后台…';
   });
-  await firstSnapshot;
+  const [, prefs] = await Promise.all([firstSnapshot, desktop.prefs.get()]);
 
   const curtain = createCurtain($('curtain'), covered => stage?.setCovered(covered));
   const currentAction = (scene = stage?.state()) => visibility.mode !== 'visible' || document.hidden ? null : roomAction(scene?.action);
   const { startupVoice, next: nextGreeting } = opening.action === 'startup-greeting'
     ? startupGreeting(localStorage.getItem('miku-introduced')) : { startupVoice: null, next: null };
-  const sounds = createSounds({ startupVoice, volume: () => music?.volume() ?? 0 });
+  const sounds = createSounds({ startupVoice, prefs, savePrefs: desktop.prefs.set,
+    onMusicVolume: () => music.applyVolume() });
   audioChanged = state => {
     const away = state.muteAway && state.background;
     music?.setAwayPaused(away);
@@ -115,7 +116,7 @@ async function start() {
   const models = modelSettings({ store, api, onAvailability: ready => chat.setEnabled(ready, '', !ready) });
   $('connect').onclick = () => connectModel($('connection'), {api, desktop, models});
   chat.setEnabled(false, '正在读取模型设置…');
-  music = createMusic({ desktop, api, sounds, onVolume: sounds.syncVolume, onChange: state => crt?.update(state) });
+  music = createMusic({ desktop, api, sounds, prefs, onChange: state => crt?.update(state) });
   audioChanged(audioState);
   // The desk speaker in the room follows the music.
   setInterval(() => {
@@ -152,7 +153,7 @@ async function start() {
     }
     return true;
   }
-  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, previewSound: () => music.chime('rest'), onState: (state, update) => {
+  const pomodoro = createPomodoro({ desktop: desktop.pomodoro, sounds, onState: (state, update) => {
     activityFocus.todayMs = state.todayMs;
     const phase = state?.phase;
     if (update.action === 'start') openingRun = update.opening;
@@ -179,7 +180,7 @@ async function start() {
   desktop.pomodoro.onState(update => voices?.timer(update, Date.now(), canSpeak()));
   let panelShown = false;
   const diary = diaryPanel({ api, store, focus: activityFocus });
-  const settings = settingsPanel({ api, desktop, music, models, store,
+  const settings = settingsPanel({ api, desktop, music, sounds, models, store,
     resolution: value => stage?.setResolution(value), focus: activityFocus,
     showTour: async () => { if (await nav.close()) { chat.collapse(); tour?.replay(); } },
     updates: (root, signal) => updates.mount(root, signal),
@@ -530,7 +531,6 @@ async function start() {
   }
   roomChanged = async signal => {
     const {mode, long, awayMs} = signal;
-    sounds.syncVolume();
     if (!stage) return;
     if (mode !== 'visible' && curtain.failed()) {
       curtain.park();
@@ -663,7 +663,7 @@ async function start() {
           const data = await metadata;
           if (data) pack = await createVoicePack(room, sounds.voiceOutput, sounds.duckVoice, data).catch(voiceError);
           crt = createCrtScreen(room, { output: sounds.output, onScore: submitScore, saves,
-            volume: () => music.volume(), gameMusic: music.gameMusic,
+            volume: sounds.effectsVolume, gameMusic: music.gameMusic,
             fighter: { companionId:store.state.companionId, storage:localStorage,
               warn:message => chat.system(message), isPending } });
           crt.update({ ...music.state(), focus, games: boardRows() });

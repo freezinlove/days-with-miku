@@ -58,7 +58,7 @@ export function trackFrom(file, tags) {
     title: tags?.title?.trim() || short || title || name };
 }
 
-export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
+export function createMusic({ desktop, api, onChange, sounds, prefs = {} }) {
   const row = document.getElementById('music');
   const buffer = musicBuffer(desktop.music, bindPlayer);
   const covers = musicArtwork(() => onChange(state()));
@@ -66,26 +66,21 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   let outgoing, fade, ratio=1, lastSave=0, reconnectPending=false;
   const positions=new Map();
   const loginRequired = '请在设置的「歌单」中重新登录';
-  let volume = .5, savedVolume = .5, playlists = [];
-  const output = sounds.output, context = output.context;
-  const ducking = context.createGain();
-  ducking.connect(sounds.musicOutput);
-  const radio=musicFader(context,ducking);
-  function chime(kind) {
-    if (!sounds.chime(kind)) return;
-    const gain = ducking.gain, now = context.currentTime;
-    gain.cancelAndHoldAtTime(now);
-    gain.setValueAtTime(gain.value, now);
-    gain.linearRampToValueAtTime(.25, now + .12);
-    gain.setValueAtTime(.25, now + .95);
-    gain.linearRampToValueAtTime(1, now + 1.60);
-  }
-  desktop.pomodoro.onChime(chime);
+  let playlists = [];
+  const context = sounds.output.context;
+  const radio = musicFader(context, sounds.musicOutput);
   const playingPreviews = new Set();
+  // Routed players share a smoothed gain. Until Web Audio connects (or if it
+  // can't), the media element itself must respect the user's volume.
+  const routed = new WeakSet();
+  function playbackVolume(player) {
+    return (routed.has(player) ? 1 : sounds.musicVolume()) * (playingPreviews.size ? .15 : 1);
+  }
   function applyVolume() {
-    const gain=volume*(playingPreviews.size ? .15 : 1);
-    if (buffer.active) buffer.active.player.volume=gain*ratio;
-    if (outgoing) outgoing.volume=gain*(1-ratio);
+    const current = buffer.active?.player;
+    if (current) current.volume = playbackVolume(current) * ratio;
+    if (outgoing) outgoing.volume = playbackVolume(outgoing) * (1 - ratio);
+    if (buffer.incoming) buffer.incoming.volume = current ? 0 : playbackVolume(buffer.incoming);
   }
   function finishFade() {
     clearInterval(fade);
@@ -107,31 +102,15 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     fade=setInterval(step,16);
     step();
   }
-  function setVolume(value) {
-    volume = value;
-    applyVolume();
-    onVolume?.();
-  }
-  async function saveVolume() {
-    const next = volume;
-    try {
-      await desktop.prefs.set({ volume:next });
-      savedVolume = next;
-    } catch (error) {
-      if (volume !== next) return;
-      setVolume(savedVolume);
-      throw error;
-    }
-  }
   let tracks = [], index = -1, folder = '', playableFolder = '', unavailable = false;
-  let wantsPlayback = true, request = 0, initialized;
+  let wantsPlayback = true, request = 0;
   let gameActive = false, awayPaused = false, deferredSelection = false;
   const held = () => gameActive || awayPaused;
   const shouldPlay = () => wantsPlayback && !held();
   const listeners = new Set(), failed = new Set();
   let playbackError = false, pending = false, selection = 0, online = false, revision, expired;
-  let mode = 'order', history = [];
   const modes = ['order', 'shuffle', 'repeat'];
+  let mode = modes.includes(prefs.musicMode) ? prefs.musicMode : 'order', history = [];
   const isPlaying = () => shouldPlay() && !!buffer.active && !buffer.active.player.paused && !buffer.active.player.ended && !buffer.active.player.error;
   const sameTrack = () => buffer.active?.folder===folder && buffer.active.file===tracks[index]?.file;
   const state = () => {
@@ -392,7 +371,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     const player=buffer.incoming;
     const prepared=performance.now();
     timing={ticket,start,prepared,preloaded:!!result.buffered};
-    player.volume=buffer.active ? 0 : volume*(playingPreviews.size ? .15 : 1);
+    player.volume=buffer.active ? 0 : playbackVolume(player);
     if (!result.buffered) {
       player.preload='auto';
       player.src=result.src;
@@ -534,13 +513,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
   async function reload() {
     const ticket=++request;
-    initialized ??= desktop.prefs.get().then(prefs=>{
-      if (modes.includes(prefs.musicMode)) mode=prefs.musicMode;
-      savedVolume=prefs.volume ?? .5;
-      setVolume(savedVolume);
-      return prefs.track;
-    });
-    const [listing,remembered]=await Promise.all([desktop.music.list(),initialized]);
+    const listing = await desktop.music.list();
     if (ticket!==request || (loadingFolder && listing.folder!==loadingFolder)) return;
     const previous=tracks, previousIndex=index, sameFolder=playableFolder===listing.folder;
     const nextFiles=listing.files ?? listing.tracks?.map(t=>t.file);
@@ -589,7 +562,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
         const saved=names.get(position?.file);
         const successors=sameFolder && current ? [...previous.slice(previousIndex+1),...previous.slice(0,previousIndex)] : [];
         const next=successors.map(t=>names.get(t.file)).find(i=>i!==undefined);
-        const target=next ?? saved ?? (!current ? names.get(remembered) : undefined) ?? 0;
+        const target=next ?? saved ?? (!current ? names.get(prefs.track) : undefined) ?? 0;
         const removedWhilePaused=!wantsPlayback && !switchingTo && sameFolder && current!=null &&
           !names.has(current) && !buffer.active;
         void select(tracks.length ? target : -1,false,saved===target ? position.seconds : 0,removedWhilePaused);
@@ -667,7 +640,6 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
   let tick=0, analyser, bins, peak=.05, bassAverage=0, lastBeat=0;
   function bindPlayer(player) {
-    let connected=false;
     player.addEventListener('error',async()=>{
       if (held() || !player.error || !tracks[index]) return;
       const incoming=buffer.incoming===player;
@@ -717,16 +689,18 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     player.addEventListener('play',()=>{
       if (!shouldPlay()) return player.pause();
       if (buffer.incoming!==player && buffer.active?.player!==player) return;
-      if (!connected) {
+      if (!routed.has(player)) {
         try {
           if (!analyser) {
             analyser = context.createAnalyser();
             analyser.fftSize = 1024; analyser.smoothingTimeConstant = .5;
+            sounds.radioLevel.connect(analyser);
             analyser.connect(radio.input);
             bins = new Uint8Array(analyser.frequencyBinCount);
           }
-          context.createMediaElementSource(player).connect(analyser);
-          connected = true;
+          context.createMediaElementSource(player).connect(sounds.radioLevel);
+          routed.add(player);
+          applyVolume();
         } catch { /* Keep ordinary playback available if analysis fails. */ }
       }
       void context.resume();
@@ -756,15 +730,16 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     return { loud: Math.min(1, all / peak), beat, bins, elapsed: buffer.player.currentTime };
   }
   return {
-    reload, play, toggle, state, level, chime,
+    reload, play, toggle, state, level,
     transport() {
       const player=buffer.active?.player;
-      return {gain:radio.input.gain.value, paused:player?.paused, position:player?.currentTime};
+      const volume = player && player.volume * (routed.has(player) ? sounds.radioLevel.gain.value : 1);
+      return {gain:radio.input.gain.value, volume, paused:player?.paused, position:player?.currentTime};
     },
     setAwayPaused: value => setHold(gameActive,value),
     gameMusic: {
-      output:ducking, holdRadio: value => setHold(value,awayPaused),
-      createFader: () => musicFader(context,ducking),
+      output:sounds.musicOutput, holdRadio: value => setHold(value,awayPaused),
+      createFader: () => musicFader(context,sounds.musicOutput),
     },
     async setMode(value) {
       if (!modes.includes(value)) return;
@@ -781,11 +756,10 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     },
     subscribe(listener) { listeners.add(listener); listener(state()); return () => listeners.delete(listener); },
     reconnect() { reported = ''; report(); },
-    volume: () => volume,
+    applyVolume,
     duck(playing, source = 'panel') {
       if (playing) playingPreviews.add(source); else playingPreviews.delete(source);
       applyVolume();
     },
-    setVolume, saveVolume,
   };
 }

@@ -46,6 +46,21 @@ export async function checkPomodoroFlow(window, shot = async () => {}, realInput
   await a.click('.focus-more');
   await a.until(panelOpen);
   await a.read("document.querySelector('.focus-panel details').open=true");
+  const bell = "document.querySelector('[data-level=chimeVolume]')";
+  await a.until(bell + '.checkVisibility()');
+  assert.equal(await a.read(bell + '.valueAsNumber'), 100);
+  await a.read(`(() => {
+    const slider=${bell};
+    slider.value=35;
+    for (const type of ['input','change']) slider.dispatchEvent(new Event(type,{bubbles:true}));
+  })()`);
+  await a.until('miku.prefs.get().then(p=>p.chimeVolume===.35 && p.volume===undefined)');
+  await a.read(bell + '.focus()');
+  for (const type of ['keyDown','char','keyUp']) window.webContents.sendInputEvent({
+    type, keyCode: type === 'char' ? '\r' : 'Enter',
+  });
+  await shot('pomodoro-chime-volume');
+  assert.equal((await status()).phase, undefined, '调节铃声音量时按 Enter 不会启动专注');
   await a.click('[name=longEnabled]');
   // Native mouse events are queued. Observe both transitions before editing
   // or checking the field, even on a busy renderer.
@@ -203,7 +218,10 @@ export async function checkPomodoroFlow(window, shot = async () => {}, realInput
     await wait(50);
   }
   await shot('pomodoro-clock-panel');
+  assert.equal(await a.read(bell + '.checkVisibility()'), false);
   await a.click('[name=sound]');
+  await a.until(bell + '.checkVisibility()');
+  assert.equal(await a.read(bell + '.valueAsNumber'), 35);
   // Close the panel: the countdown stays on the dial and the CRT.
   await dismiss();
   await a.until('!(' + panelOpen + ')');

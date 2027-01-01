@@ -122,14 +122,50 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   const pending = await read(`(${checkPendingSettings.toString()})()`);
   assert.deepEqual(pending, { resolution:'2k', expected:'- 新记忆', hasDraft:false }, '切页期间完成的保存要更新对应的状态');
   const volume = query('[data-volume]');
+  const mix = () => read("[...document.querySelectorAll('.room-sound input[type=range]')].map(el=>el.valueAsNumber)");
+  assert.deepEqual(await mix(), [37,100,100,100], '旧配置保留原音量，分类不衰减');
   await read(`for(let n=38; n<=48; n++) {
     ${volume}.value=n;
     ${volume}.dispatchEvent(new Event('input',{bubbles:true}));
   }`);
-  assert.equal(await read('fixturePlayer.volume'), .48);
+  const expectVolume = value => until(`Math.abs(mikuCheck.radio().volume - ${value}) < .00001`);
+  await expectVolume(.48);
   assert.equal(await read('miku.prefs.get().then(p=>p.volume)'), .37, '试听期间不写配置');
   await read(`${volume}.dispatchEvent(new Event('change',{bubbles:true}))`);
   await until('miku.prefs.get().then(p=>p.volume===.48)');
+  const adjust = (key, percent) => read(`(() => {
+    const control = document.querySelector('[data-level=${key}]');
+    control.value = ${percent};
+    for (const type of ['input','change']) control.dispatchEvent(new Event(type,{bubbles:true}));
+  })()`);
+  await adjust('musicVolume', 25);
+  await expectVolume(.12);
+  await adjust('voiceVolume', 0);
+  await adjust('effectsVolume', 30);
+  await expectVolume(.12);
+  await adjust('volume', 0);
+  await expectVolume(0);
+  await visible('[data-room-muted]');
+  await read(`${query('[data-level=effectsVolume]')}.focus()`);
+  press('Right');
+  await until(`${query('[data-level=effectsVolume]')}.value==='31'`);
+  // Returning the thumb to the starting value emits input but no change.
+  await read(`(() => {
+    const slider = ${query('[data-level=effectsVolume]')};
+    for (const n of [40,31]) {
+      slider.value = n;
+      slider.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+  })()`);
+  await until('miku.prefs.get().then(p=>p.effectsVolume===.31)');
+  await tab('playlists', '[data-add-menu]');
+  await until('miku.prefs.get().then(p=>p.volume===0 && p.musicVolume===.25 && p.voiceVolume===0 && p.effectsVolume===.31)');
+  await tab('general', '[data-volume]');
+  assert.deepEqual(await mix(), [0,25,0,31], '总音量为零时保留各项调节，切页不丢失');
+  await adjust('volume', 48);
+  await expectVolume(.12);
+  await shot('room-sound-mix');
+  for (const key of ['musicVolume','voiceVolume','effectsVolume']) await adjust(key, 100);
   await read(`${volume}.value=37;
     for(const event of ['input','change']) ${volume}.dispatchEvent(new Event(event,{bubbles:true}))`);
   await until('miku.prefs.get().then(p=>p.volume===.37)');
@@ -346,6 +382,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
         for (const [name, selector] of [['model','[data-add-provider]'], ['ext','[data-res]'], ['miku','[data-detail=profile]'], ['me','.activity-grid'], ['data','[data-open-data]'], ['help','[data-tour]'], ['general','[data-volume]'], ['playlists','[data-add-menu]']]) {
           await tab(name, selector);
           await wait(200);
+          if (name === 'general') await shot('room-sound-125');
           assert.ok(await read(`['.set','.set nav','.set .pg'].every(selector => {
             const area = document.querySelector(selector); return area.scrollWidth <= area.clientWidth + 1 && !area.scrollLeft;
           })`), name + '：最小窗口 125% 缩放不横移');
@@ -403,7 +440,7 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await count(11);
   assert.match(await read(`${query(tip)}.textContent`), /11 首/);
   assert.ok(await read(`mikuCheck.music().playing && mikuCheck.music().index === 0 && fixturePlayer.currentTime >= ${progress}`));
-  assert.equal(await read('fixturePlayer.volume'), .37);
+  await expectVolume(.37);
   press('Escape');
   await until(`!${query(tip)} && !document.querySelector('#ws').hidden`);
   await click(help);
@@ -615,7 +652,7 @@ async function checkPendingSettings() {
     },
     desktop:{ shell:{show:path=>{ revealed = path; }}, pet:{supported:false}, app:{info:async()=>({}), onFullScreen:()=>noop, onAudio:()=>noop},
       prefs:{get:async()=>({}), set:delay} },
-    music:{volume:()=>.5, subscribe:()=>noop}, store:{subscribe:()=>noop}, resolution:noop,
+    music:{subscribe:()=>noop}, sounds:{volume:key=>key==='volume' ? .5 : 1}, store:{subscribe:()=>noop}, resolution:noop,
     models:{refresh:noop, subscribe:()=>noop, find:noop, get:()=>({companion:{model:{provider:'test',id:'test'}},worker:{},groups:[]})},
   });
   let close = panel.render(root, {page:'general'});

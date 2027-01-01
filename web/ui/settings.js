@@ -12,6 +12,7 @@ import { activityCalendar } from './activity.js';
 import { musicSettings } from './music-settings.js';
 import { cacheSettings } from './cache-settings.js';
 import { helpIcon } from './tooltips.js';
+import { bindVolumes, volumeRow } from './volume.js';
 
 const normalized = text => text.replace(/\r\n?/g, '\n');
 const restartHint = '<small>改动在后台重启后生效。可从系统托盘退出，再打开应用。</small>';
@@ -37,7 +38,7 @@ function confirmChange(title, detail, action, stay) {
   });
 }
 
-export function settingsPanel({ api, desktop, updates, music, models, store, focus, resolution, showTour }) {
+export function settingsPanel({ api, desktop, updates, music, sounds, models, store, focus, resolution, showTour }) {
   const pages = [
     ['general', '画面与声音', 'tv'], ['playlists', '歌单', 'music-note'], ['miku', 'Miku', 'heart'],
     ...(desktop.pet.supported ? [['pet', 'fufu', 'smile']] : []), ['me', '我', 'person'],
@@ -420,51 +421,26 @@ export function settingsPanel({ api, desktop, updates, music, models, store, foc
           const [info, prefs] = await Promise.all([desktop.app.info(), desktop.prefs.get()]);
           if (signal.aborted) return;
           muteAway ??= !!prefs.muteAway;
-          const volume = Math.round(music.volume() * 100);
           pg.innerHTML = `<section class="general-section"><b>画面</b>
             <div class="setting-row"><div class="help-label">显示模式<kbd>F11</kbd></div>
               <div class="seg" role="group" aria-label="显示模式"><button data-screen="window">窗口</button><button data-screen="full">全屏</button></div></div>
             <div class="setting-row"><div class="help-label">渲染分辨率${helpIcon('渲染分辨率说明', '按窗口实际像素渲染。自动在接近 2K 时提高上限。1080p 和 2K 分别以 1920×1080 和 2560×1440 为上限。')}</div>
               <div class="seg" role="group" aria-label="渲染分辨率"><button data-resolution="auto">自动</button><button data-resolution="1080p">1080p</button><button data-resolution="2k">2K</button></div></div>
           </section>
-          <section class="general-section"><b>声音</b>
-            <label class="rng"><span>音量</span><input type="range" min="0" max="100" value="${volume}" style="--progress:${volume}%" data-volume><span>${volume}%</span></label>
-            <label class="sw"><div><b>失去焦点时暂停音乐</b><span>切出、最小化或隐藏到托盘时暂停音乐，回来后从原处继续。番茄钟照常提醒。</span></div>
+          <section class="general-section room-sound">
+            <b>房间声音<small role="status" data-room-muted hidden>房间已静音</small></b>
+            ${volumeRow('volume', '总音量')}
+            ${volumeRow('musicVolume', '音乐')}
+            ${volumeRow('voiceVolume', 'Miku 语音')}
+            ${volumeRow('effectsVolume', '音效', '包括点击、面板开合、消息收发、轻触反馈和小游戏里的声音。')}
+            <div data-volume-note role="status"></div>
+            <label class="sw"><div><b>失去焦点时暂停音乐</b><span>最小化或隐藏时也暂停，回来后继续播放。</span></div>
               <input type="checkbox" role="switch" class="toggle" data-mute-away ${muteAway ? 'checked' : ''}></label>
+            <small>番茄钟铃声在计时器里单独设置。</small>
           </section><div data-note role="status"></div>`;
           for (const b of pg.querySelectorAll('[data-resolution]'))
             b.setAttribute('aria-pressed', String(b.dataset.resolution === (prefs.resolution ?? 'auto')));
-          const slider = pg.querySelector('[data-volume]');
-          let pendingVolume, previewing = false;
-          function showVolume(control, percent) {
-            control.value = percent;
-            control.style.setProperty('--progress', percent + '%');
-            control.nextElementSibling.textContent = percent + '%';
-          }
-          function commitVolume() {
-            clearTimeout(pendingVolume);
-            pendingVolume = undefined;
-            previewing = false;
-            void music.saveVolume().catch(() => {
-              const current = el.querySelector('.set [data-volume]');
-              if (!current) return;
-              showVolume(current, Math.round(music.volume() * 100));
-              feedback(current.closest('.pg').querySelector('[data-note]'), '音量未能保存，已恢复上次的音量。', 'bad');
-            });
-          }
-          slider.oninput = () => {
-            clearTimeout(pendingVolume);
-            if (!previewing) feedback(pg.querySelector('[data-note]'), '');
-            previewing = true;
-            showVolume(slider, slider.valueAsNumber);
-            music.setVolume(slider.valueAsNumber / 100);
-          };
-          // Dragging commits on release. Combine consecutive keyboard steps.
-          slider.onchange = () => {
-            clearTimeout(pendingVolume);
-            pendingVolume = setTimeout(commitVolume, 250);
-          };
-          signal.addEventListener('abort', () => { if (previewing) commitVolume(); }, {once:true});
+          bindVolumes(pg.querySelector('.room-sound'), sounds, {signal});
           const mute = pg.querySelector('[data-mute-away]');
           mute.onchange = () => {
             void desktop.prefs.set({ muteAway: mute.checked }).catch(() => {

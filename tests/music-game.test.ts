@@ -62,7 +62,7 @@ function radio(t: TestContext, source: 'local'|'netease'|'qq'|'kugou',
   const saved=new Map<string,number>();
   const music = createMusic({
     desktop:{
-      prefs:{get:async()=>({}),set:async()=>{}}, pomodoro:{onChime:noop},
+      prefs:{set:async()=>{}},
       music:{
         list:async()=>({source,folder,files:folder===playlists[0]!.folder?files:['c.mp3'],playlists}),
         edit:async (_action:string,key:string)=>{folder=key;},
@@ -71,7 +71,7 @@ function radio(t: TestContext, source: 'local'|'netease'|'qq'|'kugou',
         problem:async()=>'network',prepare:(_folder:string,file:string)=>prepare(file),
       },
     },
-    sounds:{output:{context}}, onChange:noop, onVolume:noop,
+    sounds:{musicVolume:()=>.5,radioLevel:{connect:noop,gain:{value:.5}},output:{context}}, onChange:noop,
     api:async (_path:string,body:{playing:boolean})=>{stopped.push(!body.playing);},
   });
   return {music,players,hold:music.gameMusic.holdRadio,starts,stopped,saved,ramps,
@@ -84,6 +84,7 @@ test('pause fades before stopping the same player, and rapid resume cancels the 
   await setImmediate();
   const player=players[0]!;
   player.currentTime=35;
+  assert.equal(music.transport().volume, .5, 'the routed player applies the room mix exactly once');
   assert.deepEqual(ramps,[[1,.22]]);
   music.toggle();
   t.mock.timers.tick(80);
