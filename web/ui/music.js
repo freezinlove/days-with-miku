@@ -6,6 +6,46 @@ import { icon } from './panel.js';
 
 export const services = {netease:'网易云音乐', qq:'QQ 音乐', kugou:'酷狗音乐'};
 
+// A separate gain keeps transport fades independent of volume, voice ducking
+// and the crossfade between tracks. A quick resume cancels the pending pause.
+function musicFader(context, output) {
+  const input=context.createGain();
+  input.connect(output);
+  const gain=input.gain;
+  gain.value=0;
+  let open=false, timer, onSilent;
+  function ramp(target, seconds) {
+    const now=context.currentTime;
+    gain.cancelAndHoldAtTime(now);
+    gain.setValueAtTime(gain.value,now);
+    gain.linearRampToValueAtTime(target,now+seconds);
+  }
+  return {
+    input,
+    fadeIn() {
+      if (open) return;
+      clearTimeout(timer);
+      timer=onSilent=undefined;
+      open=true;
+      ramp(1,.22);
+    },
+    fadeOut(after) {
+      // A save/exit may replace a pause while the same fade is underway.
+      if (timer!=null) { onSilent=after; return; }
+      if (!open) return after();
+      open=false;
+      ramp(0,.16);
+      onSilent=after;
+      timer=setTimeout(()=>{
+        const done=onSilent;
+        timer=onSilent=undefined;
+        done();
+      },170);
+    },
+    dispose() { clearTimeout(timer); input.disconnect(); },
+  };
+}
+
 export function trackFrom(file, tags) {
   const raw = file.replace(/\.[^.]+$/, '');
   const name = raw.replace(/^\d{1,3}(?:\.\s+|\s+-\s+|\s*_\s*)/, '') || raw;
@@ -30,6 +70,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   const output = sounds.output, context = output.context;
   const ducking = context.createGain();
   ducking.connect(sounds.musicOutput);
+  const radio=musicFader(context,ducking);
   function chime(kind) {
     if (!sounds.chime(kind)) return;
     const gain = ducking.gain, now = context.currentTime;
@@ -84,12 +125,14 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
   let tracks = [], index = -1, folder = '', playableFolder = '', unavailable = false;
   let wantsPlayback = true, request = 0, initialized;
-  let gameActive = false, deferredSelection = false;
+  let gameActive = false, awayPaused = false, deferredSelection = false;
+  const held = () => gameActive || awayPaused;
+  const shouldPlay = () => wantsPlayback && !held();
   const listeners = new Set(), failed = new Set();
   let playbackError = false, pending = false, selection = 0, online = false, revision, expired;
   let mode = 'order', history = [];
   const modes = ['order', 'shuffle', 'repeat'];
-  const isPlaying = () => !gameActive && !!buffer.active && !buffer.active.player.paused && !buffer.active.player.ended && !buffer.active.player.error;
+  const isPlaying = () => shouldPlay() && !!buffer.active && !buffer.active.player.paused && !buffer.active.player.ended && !buffer.active.player.error;
   const sameTrack = () => buffer.active?.folder===folder && buffer.active.file===tracks[index]?.file;
   const state = () => {
     const active=buffer.active, player=active?.player;
@@ -151,8 +194,8 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       title.tabIndex=0;
     } else { title.removeAttribute('role'); title.removeAttribute('tabindex'); }
     const playing=isPlaying();
-    const cancel=!gameActive && loading && !prior;
-    const canPause=gameActive || (loading && prior) ? wantsPlayback : playing;
+    const cancel=!held() && wantsPlayback && loading && !prior;
+    const canPause=held() || (loading && prior) ? wantsPlayback : playing;
     const label=cancel ? '取消加载' : playbackError && !prior ? '重试播放' : canPause ? '暂停' : '播放';
     toggleButton.setAttribute('aria-label',gameActive && !playbackError ?
       (canPause ? '返回后保持电台暂停' : '返回后播放电台') : label);
@@ -273,8 +316,11 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
 
   function commit(player) {
-    if (gameActive || !pending || player!==buffer.incoming || !timing || timing.ticket!==selection) return;
+    if (held() || !pending || player!==buffer.incoming || !timing || timing.ticket!==selection) return;
     if (wantsPlayback && player.paused) return;
+    // During a pause fade the outgoing player still owns its clock. Moving
+    // it to the recent slot now would leave it running behind the new track.
+    if (!wantsPlayback && buffer.active && !buffer.active.player.paused) return;
     if (online && wantsPlayback) {
       const {start,prepared,data,preloaded}=timing;
       const name='music:'+source;
@@ -301,7 +347,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     remember(true);
     update();
   }
-  async function select(i,retry=false,position=0) {
+  async function select(i,retry=false,position=0,defer=false) {
     const ticket=++selection;
     finishFade();
     if (!retry) {
@@ -312,10 +358,14 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     }
     index=i;
     const track=tracks[index];
-    // Record the latest choice and its playlist position without acquiring
-    // a candidate or restarting the active player underneath the runner.
-    deferredSelection=gameActive && !!track;
-    if (deferredSelection) return update();
+    // When a paused file disappears, only select its successor. Preparing
+    // it now would turn a quick press of Play into "cancel loading".
+    deferredSelection=!!track && (held() || defer);
+    if (deferredSelection) {
+      setPending(false);
+      buffer.cancel();
+      return update();
+    }
     if (!track) {
       setPending(false);
       buffer.cancel();
@@ -326,7 +376,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (!retry && sameTrack() && !buffer.player.error && !buffer.player.ended && !playbackError) {
       buffer.cancel();
       setPending(false);
-      if (wantsPlayback && buffer.player.paused) void buffer.player.play().catch(()=>{});
+      if (wantsPlayback) resumePlayer(buffer.player);
       return update();
     }
     if (online && expired) return fail(loginRequired);
@@ -380,7 +430,11 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (mode !== 'shuffle' || tracks.length < 2) return play(index + (back ? -1 : 1));
     if (back && history.length) return play(history.pop());
     history.push(index);
-    const planned = buffer.nextFile && tracks.findIndex(t => t.file === buffer.nextFile);
+    // While paused for a game, take() hasn't consumed the selected preload.
+    const queue=buffer.queued;
+    const cursor=deferredSelection ? queue.findIndex(p=>p.file===tracks[index]?.file && p.folder===folder) : -1;
+    const plan=queue[cursor+1];
+    const planned=plan && tracks.findIndex(t=>t.file===plan.file);
     if (history.length > tracks.length) history.shift();
     return play(planned >= 0 ? planned : index + randomStep());
   }
@@ -390,10 +444,25 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     failed.clear();
     return select(index,false,resumeAt);
   }
+  function pausePlayer() {
+    const player=buffer.active?.player;
+    radio.fadeOut(()=>{
+      if (buffer.active?.player!==player) return;
+      finishFade();
+      player?.pause();
+      remember(true);
+      if (!wantsPlayback && buffer.incoming?.readyState>=HTMLMediaElement.HAVE_FUTURE_DATA)
+        commit(buffer.incoming);
+    });
+  }
+  function resumePlayer(player) {
+    if (!player.paused) radio.fadeIn();
+    else void player.play().catch(()=>{});
+  }
   function toggle() {
     const active=buffer.active?.player;
     if (index<0 && !active) return;
-    if (gameActive) {
+    if (held()) {
       if (playbackError && (!active || sameTrack())) {
         wantsPlayback=true;
         return retryPlayback();
@@ -403,47 +472,50 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     }
     if (deferredSelection && !loadingFolder) return play(index,resumeAt);
     if ((pending || loadingFolder) && (!active || (!loadingFolder && sameTrack()))) {
+      if (!wantsPlayback) {
+        wantsPlayback=true;
+        if (buffer.incoming?.hasAttribute('src')) resumePlayer(buffer.incoming);
+        return update();
+      }
       ++selection;
       wantsPlayback=false;
       setPending(false);
       buffer.cancel();
-      buffer.discard();
-      active?.pause();
+      pausePlayer();
       return update();
     }
     if (playbackError && (!active || sameTrack())) {
       wantsPlayback=true;
       return retryPlayback();
     }
-    if (!active || active.error) return play(index);
-    finishFade();
-    wantsPlayback=pending || loadingFolder ? !wantsPlayback : active.paused;
+    if (!active) return play(index);
+    if (active.error) return play(index,sameTrack() ? active.currentTime : 0);
+    wantsPlayback=pending || loadingFolder ? !wantsPlayback : !isPlaying();
     if (wantsPlayback) {
-      if (!active.ended || !pending) void active.play().catch(()=>{});
+      if (!active.ended || !pending) resumePlayer(active);
       if (buffer.incoming?.hasAttribute('src')) void buffer.incoming.play().catch(()=>{});
     } else {
-      active.pause();
-      buffer.discard();
+      pausePlayer();
       buffer.incoming?.pause();
       if (buffer.incoming?.readyState>=HTMLMediaElement.HAVE_FUTURE_DATA) commit(buffer.incoming);
-      remember(true);
     }
     update();
   }
   // Only the room player is paused. The game's soundtrack uses the same
   // output gain, and the queued and recent slots can stay buffered.
-  function holdRadio(active) {
-    if (gameActive===active) return;
-    gameActive=active;
+  function setHold(game, away) {
+    const wasHeld=held();
+    gameActive=game;
+    awayPaused=away;
+    if (held()===wasHeld) return;
     const player=buffer.active?.player;
-    if (active) {
+    if (held()) {
       deferredSelection ||= pending;
       ++selection;
       setPending(false);
       remember(true);
-      finishFade();
       buffer.cancel();
-      player?.pause();
+      pausePlayer();
     } else if (!loadingFolder && tracks[index] && !playbackError &&
                (deferredSelection || (sameTrack() && player.error))) {
       // A paused or failed stream may need a new URL. A different song
@@ -456,7 +528,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       deferredSelection=true;
     } else if (wantsPlayback && player && !player.error) {
       if (player.ended && !loadingFolder && !playbackError) void advance(false,true);
-      else if (!player.ended) void player.play().catch(()=>{});
+      else if (!player.ended) resumePlayer(player);
     }
     update();
   }
@@ -518,7 +590,9 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
         const successors=sameFolder && current ? [...previous.slice(previousIndex+1),...previous.slice(0,previousIndex)] : [];
         const next=successors.map(t=>names.get(t.file)).find(i=>i!==undefined);
         const target=next ?? saved ?? (!current ? names.get(remembered) : undefined) ?? 0;
-        void select(tracks.length ? target : -1,false,saved===target ? position.seconds : 0);
+        const removedWhilePaused=!wantsPlayback && !switchingTo && sameFolder && current!=null &&
+          !names.has(current) && !buffer.active;
+        void select(tracks.length ? target : -1,false,saved===target ? position.seconds : 0,removedWhilePaused);
       }
     }
     update();
@@ -533,7 +607,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   async function selectPlaylist(key) {
     if (key===folder && !loadingFolder) {
       if (playbackError) return retryPlayback();
-      if ((buffer.active || deferredSelection) && (gameActive ? !wantsPlayback : !isPlaying()) && !pending) toggle();
+      if ((buffer.active || deferredSelection) && (held() ? !wantsPlayback : !isPlaying()) && !pending) toggle();
       return;
     }
     const token=++switching;
@@ -579,7 +653,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
     if (m==='prev') {
       if (!pending && sameTrack() && buffer.player.currentTime>3) {
         buffer.player.currentTime=0;
-        if (gameActive ? !wantsPlayback : buffer.player.paused) toggle();
+        if (!wantsPlayback || (!held() && buffer.player.paused)) toggle();
       } else void advance(true);
     }
   });
@@ -595,8 +669,10 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   function bindPlayer(player) {
     let connected=false;
     player.addEventListener('error',async()=>{
-      if (gameActive || !player.error || !tracks[index]) return;
+      if (held() || !player.error || !tracks[index]) return;
       const incoming=buffer.incoming===player;
+      // A paused stream can expire. Keep its position until explicit play.
+      if (!incoming && !wantsPlayback) return;
       if (!incoming && (buffer.active?.player!==player || pending || loadingFolder || !sameTrack())) return;
       if (!incoming) deadline=startDeadline();
       const ticket=selection;
@@ -608,7 +684,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       void problem(reason,ticket);
     });
     player.addEventListener('ended',()=>{
-      if (gameActive || buffer.active?.player!==player || !player.ended) return;
+      if (!shouldPlay() || buffer.active?.player!==player || !player.ended) return;
       if (pending || loadingFolder || playbackError) return update();
       void advance(false,true);
     });
@@ -616,7 +692,7 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       if (buffer.active?.player===player) update();
     });
     player.addEventListener('waiting',()=>{
-      if (gameActive || buffer.active?.player!==player || !online || !wantsPlayback || pending || player.paused || player.ended || !sameTrack()) return;
+      if (!shouldPlay() || buffer.active?.player!==player || !online || pending || player.paused || player.ended || !sameTrack()) return;
       buffer.discard();
       deadline=startDeadline();
       if (navigator.onLine===false) return void problem('offline',selection);
@@ -630,22 +706,23 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
       if (!wantsPlayback) commit(player);
     });
     player.addEventListener('playing',()=>{
-      if (gameActive) return player.pause();
+      if (!shouldPlay()) return player.pause();
       if (player.paused || player.error) return;
+      if (buffer.incoming===player || buffer.active?.player===player) radio.fadeIn();
       if (buffer.incoming===player) return commit(player);
       if (buffer.active?.player!==player) return;
       if (pending && !buffer.incoming && sameTrack()) setPending(false);
       update();
     });
     player.addEventListener('play',()=>{
-      if (gameActive) return player.pause();
+      if (!shouldPlay()) return player.pause();
       if (buffer.incoming!==player && buffer.active?.player!==player) return;
       if (!connected) {
         try {
           if (!analyser) {
             analyser = context.createAnalyser();
             analyser.fftSize = 1024; analyser.smoothingTimeConstant = .5;
-            analyser.connect(ducking);
+            analyser.connect(radio.input);
             bins = new Uint8Array(analyser.frequencyBinCount);
           }
           context.createMediaElementSource(player).connect(analyser);
@@ -680,7 +757,15 @@ export function createMusic({ desktop, api, onChange, onVolume, sounds }) {
   }
   return {
     reload, play, toggle, state, level, chime,
-    gameMusic: { output:ducking, holdRadio },
+    transport() {
+      const player=buffer.active?.player;
+      return {gain:radio.input.gain.value, paused:player?.paused, position:player?.currentTime};
+    },
+    setAwayPaused: value => setHold(gameActive,value),
+    gameMusic: {
+      output:ducking, holdRadio: value => setHold(value,awayPaused),
+      createFader: () => musicFader(context,ducking),
+    },
     async setMode(value) {
       if (!modes.includes(value)) return;
       await desktop.prefs.set({ musicMode:value });

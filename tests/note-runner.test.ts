@@ -595,7 +595,7 @@ test('runner music: stale play, pause, resume preparation, timer parking, mute a
   assert.equal(song.volume,0);
   assert.ok(!song.paused && radio.held);
   game.suspend();
-  assert.ok(song.paused && radio.held);
+  assert.ok(song.paused && !radio.held);
   game.park!();
   assert.ok(!radio.held);
   advance(.64,'KeyP');
@@ -680,7 +680,7 @@ test('runner LIVE: pausing freezes the show and a lost scene song releases the r
   const paused=state();
   advance(1);
   assert.deepEqual(state(),paused);
-  assert.ok(radio.held && tracks.every(track=>track.paused));
+  assert.ok(!radio.held && tracks.every(track=>track.paused));
   advance(.65,'KeyP');
   await Promise.resolve();
   assert.equal(state().worldTime,paused.worldTime);
@@ -913,7 +913,7 @@ test('runner music: exit cancel preserves play and pause, direct settlement and 
   for(let i=0;i<90;i++)run.frame();
   const playing=run.state();
   game.exitMenu(true);
-  assert.ok(radio.held && tracks.every(c=>c.paused));
+  assert.ok(!radio.held && tracks.every(c=>c.paused));
   run.step(.4,'Space');
   assert.deepEqual(run.state(),playing);
   game.exitMenu(false);

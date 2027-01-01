@@ -47,7 +47,7 @@ export async function checkPet(room,capture,advanceClock,trayMenu) {
   function checkTray(enabled,hidden=false) {
     const items=trayMenu().items.filter(item=>item.type!=='separator');
     assert.deepEqual(items.map(item=>item.label),[
-      '打开 Days with Miku','失去焦点时静音',enabled?'关闭 fufu':'启用 fufu',
+      '打开 Days with Miku','失去焦点时暂停音乐',enabled?'关闭 fufu':'启用 fufu',
       ...(enabled?[hidden?'恢复显示 fufu':'本次隐藏 fufu']:[]),'退出',
     ]);
     assert(!items.some(item=>item.submenu));

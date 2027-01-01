@@ -80,7 +80,12 @@ async function start() {
   const { startupVoice, next: nextGreeting } = opening.action === 'startup-greeting'
     ? startupGreeting(localStorage.getItem('miku-introduced')) : { startupVoice: null, next: null };
   const sounds = createSounds({ startupVoice, volume: () => music?.volume() ?? 0 });
-  audioChanged = sounds.audioState;
+  audioChanged = state => {
+    const away = state.muteAway && state.background;
+    music?.setAwayPaused(away);
+    if (away) crt?.releaseKeys();
+    sounds.audioState(state);
+  };
   audioChanged(audioState);
   const attention = createAttention();
   desktop.pet.onSurface(attention.setSurface);
@@ -111,6 +116,7 @@ async function start() {
   $('connect').onclick = () => connectModel($('connection'), {api, desktop, models});
   chat.setEnabled(false, '正在读取模型设置…');
   music = createMusic({ desktop, api, sounds, onVolume: sounds.syncVolume, onChange: state => crt?.update(state) });
+  audioChanged(audioState);
   // The desk speaker in the room follows the music.
   setInterval(() => {
     if (!stage || paused || background) return;
@@ -308,7 +314,7 @@ async function start() {
       return;
     }
     const request = ++gameRequest;
-    if (!saves.has(def.id)) return crt.play(def);
+    if (!saves.has(def.id) && saves.loaded(def.id)) return crt.play(def);
     const opening = openingGame = { request, def, event };
     try {
       if (!await prepareSave(def.id)) return;
@@ -377,7 +383,15 @@ async function start() {
   $('stage').addEventListener('wheel', event => { if (shot === 'crt') crt.scroll(Math.sign(event.deltaY)); });
   // The game and its exit prompt own the keyboard until we reach the CRT menu.
   // Windows may deliver the matching keyup to a different window.
-  window.addEventListener('blur', () => crt?.releaseKeys());
+  window.addEventListener('blur', () => {
+    // Blur can precede the main process notification. Block the radio before
+    // suspending the game so it cannot briefly resume in the background.
+    if (audioState.muteAway) music.setAwayPaused(true);
+    crt?.releaseKeys();
+  });
+  window.addEventListener('focus', () => {
+    if (!audioState.background) music.setAwayPaused(false);
+  });
   const typingTarget = event => event.target.closest?.('input, textarea, select, [contenteditable]');
   document.addEventListener('keyup', event => crt?.key(event.code, false), true);
   document.addEventListener('keydown', event => {
@@ -588,6 +602,7 @@ async function start() {
     openCrt, leaveCrt, playGame: id => !activityFocus.active() && crt && playGame(games.find(game => game.id === id)),
     playing: () => !!crt?.playing(), gameState: () => crt?.gameState(), crtHit: (x,y) => crt?.hit(x,y),
     music: music.state,
+    radio: music.transport,
     scene: () => stage?.state(), shot: () => shot, head: () => stage?.head(),
     audioGain: () => sounds.output.gain.value,
     musicGain: () => sounds.musicOutput.gain.value,
@@ -650,7 +665,7 @@ async function start() {
           crt = createCrtScreen(room, { output: sounds.output, onScore: submitScore, saves,
             volume: () => music.volume(), gameMusic: music.gameMusic,
             fighter: { companionId:store.state.companionId, storage:localStorage,
-              warn:message => chat.system(message), musicPlaying:() => music.state().playing, isPending } });
+              warn:message => chat.system(message), isPending } });
           crt.update({ ...music.state(), focus, games: boardRows() });
         },
         // During catch-up the director is already stepping through the past.

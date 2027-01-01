@@ -267,7 +267,7 @@ app.once('browser-window-created', async (_event, window) => {
         assert.ok(window.isVisible());
         const read = js => page.executeJavaScript(js);
         const mute = trayMenu.getMenuItemById('mute-away');
-        assert.equal(mute.label, '失去焦点时静音');
+        assert.equal(mute.label, '失去焦点时暂停音乐');
         assert.equal(mute.checked, false);
         await read("document.querySelector('[data-open=settings]').click(); document.querySelector('[data-page=general]').click()");
         const control = "document.querySelector('[data-mute-away]')";
@@ -278,7 +278,7 @@ app.once('browser-window-created', async (_event, window) => {
         assert.equal(await read('miku.prefs.get().then(p=>p.muteAway)'), true);
         tray.emit('click');
         await until(() => read('document.hasFocus() && mikuCheck.audioGain()===1'));
-        assert.ok(mute.checked, '前台恢复音量但保留失焦静音设置');
+        assert.ok(mute.checked, '前台恢复音量但保留失焦暂停设置');
         await read(control+'.click()');
         await until(() => !mute.checked);
         assert.equal(await read('miku.prefs.get().then(p=>p.muteAway)'), false);
