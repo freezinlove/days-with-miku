@@ -137,6 +137,115 @@ test('arcade handles missing scores and labels real and estimated floors separat
   assert.equal(d.hit(70, 101), undefined);
 });
 
+test('the CRT shows three fixed cards and scrolls only when the selection leaves them', () => {
+  const d = display();
+  const games = ['葱葱蛇', '音浪飞行', '回声突围', '滑音快线'].map((name, i) => ({
+    name, you: [{ score: i * 100 }], her: [],
+  }));
+  const show = (picked: number, ranking = false) => {
+    d.labels.length = 0;
+    d.menu({ games }, 'games', 0, picked, ranking, null, undefined);
+    return [74, 192, 310].map(x => d.hit(x, 100)?.game);
+  };
+  assert.deepEqual(show(0), [0, 1, 2]);
+  assert.deepEqual(show(2), [0, 1, 2]);
+  assert.deepEqual(d.hit(373, 100), {action:'next', pick:3});
+  assert.deepEqual(show(3), [1, 2, 3]);
+  assert.ok(d.labels.includes('滑音快线') && d.labels.includes('00300'));
+  assert.deepEqual(d.hit(8, 100), {action:'prev', pick:0});
+  assert.deepEqual(show(1), [1, 2, 3], 'hovering the first visible card must not move it');
+  show(3, true);
+  assert.ok(d.labels.includes('滑音快线 · 排行榜') && !d.labels.some(s => s.includes('层')));
+  assert.deepEqual(show(0), [0, 1, 2]);
+});
+
+test('fifth title, leaderboard and practice exit use the same CRT coordinates', () => {
+  const d = display();
+  const rows = games.map(({id,name})=>({id,name,you:[],her:[]}));
+  const fighter = {...rows[4], saved:true, pending:true, you:[{score:196950, difficulty:8, room:20, outcome:'win'}],
+    her:[{score:1500}]};
+  const state = {games:[...rows.slice(0,4),fighter]};
+  d.menu(state,'games',0,4,false,null,undefined);
+  assert.deepEqual([74,192,310].map(x=>d.hit(x,100)?.game),[2,3,4]);
+  assert.ok(d.labels.includes('音符战士') && d.labels.includes('待同步') && d.labels.includes('可续玩'));
+  d.menu(state,'games',0,4,true,null,undefined);
+  assert.ok(d.labels.includes('196950') && d.labels.includes('D8 · 5-4 通关') && d.labels.includes('模拟'));
+  d.exitMenu({choice:'settle',failed:false}, {practice:true, difficulty:5, room:13, score:285}, null);
+  assert.ok(d.labels.includes('结束练习') && d.labels.includes('结束练习，本次成绩不入榜'));
+  assert.deepEqual(d.hit(110,138),{action:'settle'});
+});
+
+test('the runner keeps short taps, releases each source separately, and parks without advancing the clock', async t => {
+  let raf: (time: number) => void;
+  const globals = {
+    document: { hidden:false, createElement:()=>createCanvas(1,1), fonts:{load:async()=>[]} },
+    matchMedia:()=>({matches:false}),
+    requestAnimationFrame:(next:typeof raf)=>{raf=next; return 1;}, cancelAnimationFrame:()=>{},
+  };
+  Object.assign(globalThis,globals);
+  t.after(()=>{ for (const key of Object.keys(globals)) Reflect.deleteProperty(globalThis,key); });
+  const render = {frame:0};
+  const crt = createCrtScreen({
+    crt:{material:{uniforms:{signal:{value:null}}}},renderer:{info:{render}},redraw(){},
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  const tick = (time:number) => { render.frame++; raf(time); };
+  let mode = 'running', held:string[] = [], tap:string[] = [], dt = 0;
+  const exits:boolean[] = [];
+  crt.update({mode:'list'});
+  crt.play({id:'note-runner', create:()=>({
+    mode:()=>mode, suspend(){mode='paused';},
+    canExit:()=>true, exitMenu:(open:boolean)=>exits.push(open),
+    snapshot:()=>({id:'note-runner',mode,score:100}),
+    update(delta:number, input:{down:Set<string>; pressed:Set<string>}) {
+      dt = delta;
+      held = [...input.down];
+      tap = [...input.pressed];
+    },
+    draw(){}, dispose(){}, done:false,
+  })});
+  tick(0);
+  assert.ok(crt.pressGamePointer(1,'ArrowDown'));
+  assert.ok(crt.pressGamePointer(2,'Space'));
+  crt.releaseGamePointer(2);
+  tick(16);
+  assert.deepEqual(tap,['ArrowDown','Space']);
+  assert.deepEqual(held,['ArrowDown']);
+  crt.key('ArrowDown',true);
+  crt.releaseGamePointer(1);
+  tick(32);
+  assert.deepEqual(held,['ArrowDown']);
+  assert.ok(crt.pressGamePointer(3,'Space'));
+  crt.key('Escape',true);
+  assert.equal(crt.gameState().mode,'exit');
+  assert.equal(crt.gameState().previous,'running');
+  assert.equal(crt.pressGamePointer(4,'Space'),false);
+  assert.equal(crt.releaseGamePointer(3),false);
+  crt.key('Escape',false);
+  crt.key('Escape',true);
+  assert.deepEqual(exits,[true,false]);
+  tick(9000);
+  assert.equal(dt,0);
+  assert.equal(mode,'running');
+  assert.deepEqual(held,[]);
+  assert.deepEqual(tap,[]);
+  crt.parkGame();
+  assert.equal(mode,'paused');
+  assert.equal(crt.playing(),false);
+  crt.update({mode:'now'});
+  crt.update({mode:'list'});
+  tick(100000);
+  assert.equal(crt.playing(),true);
+  assert.equal(dt,0);
+  assert.deepEqual(held,[]);
+  assert.deepEqual(tap,[]);
+  assert.equal(crt.pressGamePointer(3,'Space'),false);
+  mode = 'running';
+  crt.releaseKeys();
+  assert.equal(mode,'paused');
+  crt.dispose();
+});
+
 test('exit choices replace the menu hit regions and distinguish settlement from saving', () => {
   const d = display();
   d.menu({games:[{name:'回声突围', saved:true, you:[], her:[]}]}, 'games', 0, 0, false, null, undefined);

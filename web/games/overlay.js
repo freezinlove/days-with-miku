@@ -17,6 +17,7 @@ export function clickKey(id, mode, x, y) {
     return;
   }
   if (mode === 'paused') return 'KeyP';
+  if (id === 'note-runner' && mode === 'running') return x < 164 ? 'ArrowDown' : 'Space';
   if (id === 'beat-wing' && (mode === 'running' || mode === 'ready')) return 'Space';
 }
 
@@ -36,7 +37,7 @@ export function drawOverlay(g, name, help, s, item) {
     text(s.mode === 'loading' ? '载入中…' : '游戏图片加载失败，按 Esc 返回', 164, 106);
     return;
   }
-  const snake = s.id === 'leek-loop', flight = s.id === 'beat-wing';
+  const snake = s.id === 'leek-loop', flight = s.id === 'beat-wing', runner = s.id === 'note-runner';
   const status = s.notice || (s.score > s.rival ? '领先她 ' + (s.score - s.rival) + ' 分' : '她的纪录  ' + score(s.rival));
   if (s.mode === 'home' || s.mode === 'finish') {
     const start = s.mode === 'home';
@@ -52,6 +53,7 @@ export function drawOverlay(g, name, help, s, item) {
       const label = s.score > s.best ? '新纪录！' : '本局得分';
       text(s.floor ? '第 ' + s.floor + ' 层 · ' + label : label, 84, 101, 11, gold);
       text(score(s.score), 84, 125, 23, mint);
+      if (runner) text(s.meters + ' m   音符 × ' + s.notes, 84, 144, 10, white, 'center', 137);
       text('正在返回游戏列表', 84, 170, 11);
     }
     rect(0, 190, 328, 22, ink);
@@ -60,23 +62,41 @@ export function drawOverlay(g, name, help, s, item) {
     return;
   }
   text('得分  ' + score(s.score), 9, 13, 12, gold, 'left');
-  text(snake ? s.remaining : flight ? '通过  ' + s.passed : s.hp + ' / ' + s.maxHp + ' HP', 164, 13, 12, snake && s.remaining <= '00:10' ? pink : white);
-  text(snake || flight ? '最高  ' + score(Math.max(s.best,s.score)) :
-    s.waveText, 319, 13, 11, mint, 'right', 119);
-  text('LV.' + String(s.level).padStart(2,'0'), 9, 201, 10, mint, 'left');
-  if (snake || flight) {
-    const bonus = snake ? (s.power ? '双倍  ' + s.power.toFixed(1) + 's' : '大葱 × ' + s.leeks) :
-      (s.shield ? '护盾  ' : '') + (s.boost ? '助力 ' + s.boost.toFixed(1) + 's' : '音符 × ' + s.notes);
-    text(bonus, 50, 201, 10, gold, 'left', 82);
-    text(s.mode === 'ready' && flight ? '轻点 / 空格喷气起飞' : status, 319, 201, 10, white, 'right', 180);
+  if (runner) {
+    const live = s.phase === 'encore';
+    item(g,'note',131,9);
+    text(live?'39 LIVE':s.charge+' / 39',169,12,11,live?pink:white);
+    rect(131,21,65,2,'#383260');
+    rect(131,21,65*(live?1:s.charge/39),2,live?pink:s.charge>=35?gold:mint);
+    if (!live && s.glow) {
+      g.save();
+      g.globalAlpha=s.glow;
+      rect(131,20,65*s.charge/39,2,white);
+      g.restore();
+    }
+    text('最高  ' + score(Math.max(s.best,s.score)),319,13,11,mint,'right',110);
+    text(s.meters+' m',9,201,10,mint,'left',64);
+    text(live?'39 演唱会':s.world,110,201,10,gold);
+    text(status,319,201,10,white,'right',166);
   } else {
-    rect(49, 199, 93, 5, '#443872', 2);
-    rect(49, 199, Math.min(1, s.xp) * 93, 5, mint, 2);
-    text('清除 ' + s.kills, 191, 201, 10);
-    text(s.encore, 318, 201, 10, s.encoreLeft ? mint : gold, 'right');
-    if (s.notice && s.mode === 'run') {
-      rect(90, 38, 148, 18, '#151237df', 4);
-      text(s.notice, 164, 47, 10, gold, 'center', 142);
+    text(snake ? s.remaining : flight ? '通过  ' + s.passed : s.hp + ' / ' + s.maxHp + ' HP', 164, 13, 12, snake && s.remaining <= '00:10' ? pink : white);
+    text(snake || flight ? '最高  ' + score(Math.max(s.best,s.score)) :
+      s.waveText, 319, 13, 11, mint, 'right', 119);
+    text('LV.' + String(s.level).padStart(2,'0'), 9, 201, 10, mint, 'left');
+    if (snake || flight) {
+      const bonus = snake ? (s.power ? '双倍  ' + s.power.toFixed(1) + 's' : '大葱 × ' + s.leeks) :
+        (s.shield ? '护盾  ' : '') + (s.boost ? '助力 ' + s.boost.toFixed(1) + 's' : '音符 × ' + s.notes);
+      text(bonus, 50, 201, 10, gold, 'left', 82);
+      text(s.mode === 'ready' && flight ? '轻点 / 空格喷气起飞' : status, 319, 201, 10, white, 'right', 180);
+    } else {
+      rect(49, 199, 93, 5, '#443872', 2);
+      rect(49, 199, Math.min(1, s.xp) * 93, 5, mint, 2);
+      text('清除 ' + s.kills, 191, 201, 10);
+      text(s.encore, 318, 201, 10, s.encoreLeft ? mint : gold, 'right');
+      if (s.notice && s.mode === 'run') {
+        rect(90, 38, 148, 18, '#151237df', 4);
+        text(s.notice, 164, 47, 10, gold, 'center', 142);
+      }
     }
   }
   if (s.mode === 'paused' || s.mode === 'pick') {

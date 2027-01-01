@@ -28,7 +28,7 @@ function repeatedSelection(first, next) {
   return Math.hypot(first.clientX - next.clientX, first.clientY - next.clientY) <= 4;
 }
 
-export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) {
+export function createCrtScreen(stage, { onScore, volume, output, gameMusic, saves, fighter } = {}) {
   const canvas = document.createElement('canvas');
   canvas.width = W * scale;
   canvas.height = H * scale;
@@ -48,7 +48,7 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
   let savedGame = null;
   let play = null,
     result = false,
-    resultTimer,
+    resultTimer, resultGame,
     paused = false,
     disposed = false;
   let bins,
@@ -66,6 +66,7 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
     if (state.mode === 'list') {
       if (play || result) {
         if (play) play.game.draw(gc, gameCanvas.width, gameCanvas.height);
+        else resultGame?.draw(gc, gameCanvas.width, gameCanvas.height);
         g.fillStyle = '#050713';
         g.fillRect(0, 0, W, H);
         g.imageSmoothingEnabled = true;
@@ -90,13 +91,21 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
     scroll = Math.max(0, Math.min(scroll, state.tracks.length - rows));
     if (state.index >= 0) scroll = Math.min(Math.max(scroll, state.index - rows + 1), state.index);
   }
+  function clearInput() {
+    if (!play) return;
+    play.input.down.clear();
+    play.input.pressed.clear();
+    play.pointers?.clear();
+    play.last = undefined;
+  }
   function releaseKeys() {
-    play?.input.down.clear();
-    play?.input.pressed.clear();
-    if (play) play.last = undefined;
+    clearInput();
+    if (play?.fighter || (play?.runner && play.game.mode() === 'running')) play.game.suspend();
   }
   function clearResult() {
     clearTimeout(resultTimer);
+    resultGame?.dispose();
+    resultGame = null;
     result = false;
   }
   function resumeLoop() {
@@ -108,10 +117,12 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
   // Stop the CRT clock itself so cancel also restores READY, paused and
   // upgrade-selection states without a gameplay tick or a resume bonus.
   function requestExit() {
+    if (!play?.exit && play?.game.back?.()) return true;
     if (!play?.game.canExit()) return false;
     if (!play.exit) {
       cancelAnimationFrame(play.frame);
-      releaseKeys();
+      clearInput();
+      play.game.exitMenu?.(true);
       hover = undefined;
       play.opener = undefined;
       play.exit = { choice: 'save', failed: false };
@@ -124,7 +135,8 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
     if (action === 'cancel') {
       play.exit = null;
       hover = undefined;
-      releaseKeys();
+      clearInput();
+      play.game.exitMenu?.(false);
       resumeLoop();
     } else if (action === 'save') {
       if (!saves?.write(play.id, play.game.checkpoint(), play.roundId)) {
@@ -154,11 +166,15 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
     }
     const dt = (now - (play.last ?? now)) / 1000;
     play.last = now;
-    // Snake has its own fixed cell clock. Keep the other games' original time cap.
-    // As on the standalone page, a gap over 550 ms is a suspension, not a late frame.
-    play.game.update(play.snake ? (dt > .55 ? 0 : dt) : Math.min(0.05, dt), play.input);
+    // Snake and the runner have fixed-step clocks. A long suspension never advances either.
+    if (play.runner && dt > .55) releaseKeys();
+    const elapsed = play.fighter ? dt : play.snake || play.runner ? (dt > .55 ? 0 : dt) : Math.min(0.05, dt);
+    const input = play.input;
+    play.game.update(elapsed, play.pointers?.size
+      ? { pressed: input.pressed, down: new Set([...input.down, ...play.pointers.values()]) }
+      : input, now);
     play.input.pressed.clear();
-    if (play.game.done) return end(true);
+    if (play.game.done) return end(play.game.mode() !== 'leave');
     play.drawFrame = frame;
     draw();
     play.frame = requestAnimationFrame(frameLoop);
@@ -168,15 +184,22 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
     hover = undefined;
     if (play) {
       cancelAnimationFrame(play.frame);
-      if (showResult) play.game.draw(gc, gameCanvas.width, gameCanvas.height);
-      play.game.dispose();
+      // The fighter result can change from pending to confirmed during
+      // these 3.5 seconds. Keep the renderer only until leaving the result.
+      if (showResult && play.fighter) {
+        resultGame = play.game;
+        resultGame.suspend();
+      } else {
+        if (showResult) play.game.draw(gc, gameCanvas.width, gameCanvas.height);
+        play.game.dispose();
+      }
       play = null;
       tab = 'games';
     }
     if (showResult) {
       result = true;
       resultTimer = setTimeout(() => {
-        result = false;
+        clearResult();
         draw();
       }, 3500);
     }
@@ -316,11 +339,11 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
       scrollTo(scroll + delta);
     },
     scrollTo,
-    control(action) {
+    control(action, pick) {
       if (play?.exit) return decide(action);
       if (action === 'quit') return quit();
       if (action === 'rank') ranking = !ranking;
-      else if (action === 'prev' || action === 'next') choose(picked + (action === 'prev' ? -1 : 1));
+      else if (action === 'prev' || action === 'next') choose(pick ?? picked + (action === 'prev' ? -1 : 1));
       hover = undefined;
       draw();
     },
@@ -345,25 +368,34 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
         state.games.findIndex(item => item.id === def.id)
       );
       const row = state.games[picked];
+      const isFighter = def.id === 'note-fighter';
+      const saved = saves?.read(def.id);
       let roundId = crypto.randomUUID();
       const game = def.create(Math.random, {
         bestScore: row?.bestScore ?? row?.you[0]?.score,
         herScore: row?.her[0]?.score,
-        volume, output,
-        onScore: (score, floor) => onScore?.(def.id, score, floor, roundId),
+        volume, output, gameMusic: def.id === 'note-runner' || isFighter ? gameMusic : undefined,
+        onScore: (score, floor, details) => onScore?.(def.id, score, floor, roundId, details),
+        ...(isFighter && {
+          ...fighter,
+          pending: () => !!fighter?.isPending(def.id, roundId),
+          discard: damaged => saves.discard(def.id, damaged),
+          onResume: () => { roundId = saved.roundId; },
+        }),
       });
-      const saved = saves?.read(def.id);
       let opener;
       if (saved) {
         if (game.restoreCheckpoint(saved)) {
-          roundId = saved.roundId;
+          if (!isFighter) roundId = saved.roundId;
           if (event) {
             const { code, clientX, clientY, timeStamp } = event;
             opener = { code, clientX, clientY, timeStamp };
           }
         } else saves.invalid(def.id);
       }
-      play = { id: def.id, roundId, game, opener, snake: def.id === 'leek-loop', input: { down: new Set(), pressed: new Set() } };
+      const runner = def.id === 'note-runner';
+      play = { id: def.id, get roundId() { return roundId; }, game, opener, fighter:isFighter, snake: def.id === 'leek-loop', runner,
+        pointers: runner ? new Map() : null, input: { down: new Set(), pressed: new Set() } };
       resumeLoop();
     },
     // A focus or chat interruption parks the live instance without overwriting a manual save.
@@ -371,6 +403,7 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
       if (!play) return;
       cancelAnimationFrame(play.frame);
       releaseKeys();
+      play.game.park?.();
       savedGame = play;
       play = null;
     },
@@ -409,8 +442,31 @@ export function createCrtScreen(stage, { onScore, volume, output, saves } = {}) 
         draw();
         return;
       }
+      // The fighter preserves release order and repeated presses within a
+      // frame, unlike the four games driven by per-frame key sets.
+      if (play.fighter) {
+        // The resume and discard prompts share coordinates with each other
+        // and with upgrade cards. Consume the opening gesture only once.
+        const prior = play.game.mode();
+        play.game.key(code, down, event?.timeStamp);
+        if (down && event && ['saved','discard'].includes(prior) && prior !== play.game.mode()) {
+          const { code: key, clientX, clientY, timeStamp } = event;
+          play.opener = {code:key, clientX, clientY, timeStamp};
+        }
+        return;
+      }
       if (down && !play.input.down.has(code)) play.input.pressed.add(code);
       down ? play.input.down.add(code) : play.input.down.delete(code);
+    },
+    // Capture runner controls on press. Keep keyboard and fingers independent on release.
+    pressGamePointer(id, key) {
+      if (!play?.runner || play.exit || play.game.mode() !== 'running') return false;
+      play.pointers.set(id, key);
+      play.input.pressed.add(key);
+      return true;
+    },
+    releaseGamePointer(id) {
+      return play?.pointers?.delete(id);
     },
     requestExit,
     quit,

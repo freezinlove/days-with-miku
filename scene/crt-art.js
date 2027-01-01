@@ -157,6 +157,34 @@ export function crtArt(c) {
       clouds(-8, 47, rnd, '#fff6e7');
       city(0, h, w, 18, rnd, '#beacf0', '#7579c6', '#ffdeb9');
       for (let j = 0; j < 10; j++) line(-3, rnd() * 58, 17, 1 + rnd() * 58, '#c2edff3e');
+    } else if (i === 4) {
+      // Moonlit theatre and piano keys frame the fighter's transparent portrait.
+      gradient(0, 0, w, h, ['#21154f', '#523384', '#b25791', '#fb9578']);
+      circ(68, 39, 32, '#eea8a0');
+      circ(68, 38, 31, '#ffe89d');
+      for (let n = 0; n < 21; n++) {
+        const u = 4 + rnd() * (w - 8), v = 4 + rnd() * 54;
+        if (u < 38 || v < 9) star(u, v, n % 5 ? 1 : 2, n % 2 ? gold : mint);
+      }
+      box(0,h-14,w,14,'#221a41');
+      for (let n=0; n<14; n++) {
+        box(n*8,h-12,7,12,'#edd1d4');
+        if (![2,6].includes(n%7)) box(n*8+6,h-12,4,7,'#2f2453');
+      }
+    } else if (i === 3) {
+      gradient(0, 0, w, h, ['#704cc1', '#fa7990', '#ffbd66', '#ffe59c']);
+      circ(85, 38, 17, '#ffbf86');
+      circ(85, 38, 14, '#fff4b2');
+      clouds(-8, 21, rnd, '#ffe4b780');
+      city(0, h, w, 45, rnd, '#b55d84', '#432e67', '#ffde9d');
+      for (let x = 0; x < w; x++) {
+        const y = 82 - rr((x - 34) ** 2 / 170);
+        box(x, y - 2, 1, 6, '#37437e');
+        box(x, y - 1, 1, 2, '#55fce2');
+        box(x, y, 1, 1, '#f5ffdf');
+      }
+      star(13, 25, 2, '#fffbd6');
+      star(96, 54, 2, '#fffbd6');
     } else {
       gradient(0, 0, w, h, ['#281769', '#6635b7', '#f555a4', '#fb9972']);
       for (let j = 0; j < 2; j++) {
@@ -170,10 +198,10 @@ export function crtArt(c) {
       for (let n = 0; n < w; n += 4) box(n, h - 5 - rnd() * 18, 3, 25, '#523979');
       for (let j = 0; j < 12; j++) star(rnd() * w, 5 + rnd() * 48, fl(rnd() * 3), j % 2 ? white : '#f385ff');
     }
-    const width = [78, 96, 89][i],
+    const width = [78, 96, 89, 92, 96][i],
       height = img?.naturalWidth ? rr((img.height * width) / img.width) : 0;
     c.imageSmoothingEnabled = false;
-    if (height) c.drawImage(img, rr(w / 2 - width / 2), [7, 4, 7][i], width, height);
+    if (height) c.drawImage(img, rr(w / 2 - width / 2), [7, 4, 7, 2, 2][i], width, height);
     if (i === 0) {
       icon('music', 8, 12, gold);
       star(w - 11, 31, 3, white);

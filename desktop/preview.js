@@ -128,7 +128,7 @@ function htmlResources(view,url,html) {
   visit(parse(html));
 }
 
-async function ranged(file,type,request,headers) {
+export async function serveRange(file,type,request,headers) {
   const {size} = await stat(file);
   headers.set('Content-Type',type);
   headers.set('Accept-Ranges','bytes');
@@ -158,7 +158,7 @@ export async function servePreview(request) {
     if (!file) return new Response('此文件不在任务成果中',{status:403});
     if (relative(file,await realpath(file))) return new Response('成果路径已变化',{status:403});
     const ext = extname(file).toLowerCase();
-    if (mediaTypes[ext]) return await ranged(file,mediaTypes[ext],request,headers);
+    if (mediaTypes[ext]) return await serveRange(file,mediaTypes[ext],request,headers);
     if (ext === '.html' || ext === '.htm') {
       const html = await readFile(file,'utf8');
       htmlResources(view,url,html); watchFiles(url.hostname,view);

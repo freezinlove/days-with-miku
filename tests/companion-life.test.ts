@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { Arcade } from '../src/arcade.js';
+import { Handheld, type HandheldRound } from '../src/handheld.js';
+import type { ArcadeBoard } from '../src/protocol.js';
 import { loadConfig } from '../src/config.js';
 import { request } from '../src/client.js';
 import { companionTools, environmentLine, greetingInput, outreachInput, type PendingItem } from '../src/companion/index.js';
@@ -1193,14 +1195,18 @@ test('only outreach carries pending items, never a greeting or any fixed focus l
   } finally { timer.close(); await f.close(); }
 });
 
-test('her personal records wait for one user chat, including when she was already ahead', async () => {
+// Isolate the existing 80 → 90 → … → 130 chat timeline from the game bot.
+const handheldScores = async ({ rounds }: HandheldRound) => ({score:80 + Math.ceil(rounds/2) * 10});
+
+test('her personal records wait for one user chat, including when she was already ahead', async t => {
+  t.mock.method(Handheld.prototype, 'run', handheldScores);
   const f = life();
   try {
     f.work.setOwnTimeLevel('off');
     await f.here();
-    f.work.playArcade({herPlay:true});
+    await f.work.playArcade({herPlay:true});
     f.work.playArcade({game:'leek-loop', score:60});
-    f.work.playArcade({herPlay:true});
+    await f.work.playArcade({herPlay:true});
     f.tick(5*min);
     assert.equal(f.work.snapshot().runs.length,1);
     await f.restart(); await f.say();
@@ -1211,16 +1217,17 @@ test('her personal records wait for one user chat, including when she was alread
   } finally { await f.close(); }
 });
 
-test('a live board updates the losing score, cancels a tied lead and dates later highs separately', async () => {
+test('a live board updates the losing score, cancels a tied lead and dates later highs separately', async t => {
+  t.mock.method(Handheld.prototype, 'run', handheldScores);
   const f = life();
   try {
     await f.here();
     f.work.playArcade({game:'leek-loop', score:100});
-    f.tick(5000); f.work.playArcade({herPlay:true});
+    f.tick(5000); await f.work.playArcade({herPlay:true});
     f.tick(10000); await f.finishMain();
     assert.match(f.factory.inputs.at(-1)!.text,/对方打了 100 分，超过了我的最高 80 分/);
     f.work.playArcade({game:'leek-loop',score:120});
-    for (let n=1; n<=10; n++) f.work.playArcade({herPlay:true});
+    for (let n=1; n<=10; n++) await f.work.playArcade({herPlay:true});
     f.work.playArcade({game:'leek-loop',score:130});
     f.tick(15000);
     assert.equal(f.work.snapshot().runs.filter(r=>r.trigger==='arcade').length,1);
@@ -1263,14 +1270,21 @@ test('a lead waits 15s, takes the highest score without restarting, and leaves u
   } finally { store.close(); await f.close(); }
 });
 
-test('a tie during model startup cancels the pending request and preserves the score for chat', async () => {
+test('a tie during model startup cancels the pending request and preserves the score for chat', async t => {
+  t.mock.method(Handheld.prototype, 'run', handheldScores);
   const f = life();
   try {
     await f.here();
+    // The score is now asynchronous. Keep model startup pending until it lands.
+    const open = f.factory.open.bind(f.factory);
+    t.mock.method(f.factory, 'open', async (args: Parameters<typeof open>[0]) => {
+      await setImmediate();
+      return open(args);
+    });
     f.work.playArcade({game:'leek-loop',score:80});
     f.tick(15_000);
     assert.equal(f.work.snapshot().runs.at(-1)?.status, 'running');
-    f.work.playArcade({herPlay:true});
+    await f.work.playArcade({herPlay:true});
     await f.work.wait(f.main());
     assert.equal(f.factory.inputs.length,1, 'only the earlier greeting reached the model');
     await f.say();
@@ -1280,18 +1294,19 @@ test('a tie during model startup cancels the pending request and preserves the s
   } finally { await f.close(); }
 });
 
-test('a new leader resets the wait, can speak beside a worker and survives a draft until the last millisecond', async () => {
+test('a new leader resets the wait, can speak beside a worker and survives a draft until the last millisecond', async t => {
+  t.mock.method(Handheld.prototype, 'run', handheldScores);
   const f = life();
   try {
     await f.here();
     const worker = f.work.delegate('w', 'work', f.tmp.dir('project'));
     f.work.playArcade({ game: 'leek-loop', score: 57 }); f.tick(14_000);
-    f.work.playArcade({ herPlay: true }); // 80
+    await f.work.playArcade({ herPlay: true }); // 80
     f.tick(14_999);
     assert.equal(f.factory.inputs.filter(x => x.id === f.main()).length, 1);
     assert.equal(f.work.snapshot().runs.some(r => r.trigger === 'arcade'), false);
     f.work.typing({ draft: true }); f.tick(58_000);
-    f.work.playArcade({ herPlay: true }); // 90
+    await f.work.playArcade({ herPlay: true }); // 90
     f.work.typing({ draft: false, clearedAt: f.now() }); f.tick(1999);
     assert.equal(f.work.snapshot().runs.some(r => r.trigger === 'arcade'), false);
     f.tick(1); await f.finishMain();
@@ -1395,6 +1410,21 @@ test('ordinary rounds and new records refresh only the next chat, and Miku can r
   } finally { await f.close(); }
 });
 
+test('arcade chat keeps the best fighter run and the most recent room distinct', async () => {
+  const f = life();
+  try {
+    await f.here();
+    f.work.playArcade({ game: 'note-fighter', score: 70800, room: 20, difficulty: 2, outcome: 'win' });
+    f.work.playArcade({ game: 'note-fighter', score: 285, room: 1, difficulty: 5, outcome: 'settle' });
+    await f.restart();
+    await f.say();
+    const expected = /音符战士.*对方最高 70800 分（难度 2，第 5 章第 4 关，通关）.*对方最近一局 285 分（难度 5，第 1 章第 1 关，主动结算）/;
+    assert.match(f.factory.environments.at(-1)!.text, expected);
+    const lookup = companionTools(f.work).find(tool => tool.name === 'arcade_scores')!;
+    assert.match(String(await lookup.execute({})), expected);
+  } finally { await f.close(); }
+});
+
 test('an arcade delivery failure is recoverable without a duplicate or a lost lead', async () => {
   const f = life();
   const db = new DatabaseSync(join(f.dataDir,'work.sqlite'));
@@ -1444,29 +1474,28 @@ test('a delayed lead cannot reopen a score already seen in chat, even after a lo
   } finally { scores.close(); db.close(); await f.close(); }
 });
 
-test('arcade best five, earlier tie first, all game score ranges, and record changes survive reboot', () => {
-  const tmp = temporary(), changes: Extract<PendingItem, { kind: 'arcade' }>[] = [], randoms: number[] = [];
-  let time = 0;
-  const start = () => new Arcade(tmp.root, item => changes.push(item), () => ++time, () => randoms.shift() ?? 0);
+test('arcade best five, earlier tie first and record changes survive reboot', async t => {
+  const tmp = temporary(), changes: Extract<PendingItem, { kind: 'arcade' }>[] = [];
+  let time = 0, selection = 0;
+  const start = () => new Arcade(tmp.root, item => changes.push(item), () => ++time, () => selection);
   let arcade = start();
   try {
-    for (const game of ['leek-loop', 'beat-wing', 'echo-rush'] as const) {
-      const [lo, benchmark, r] = game === 'leek-loop' ? [80, 770, 0] : game === 'beat-wing' ? [80, 1280, 0.5] : [490, 8220, 0.9];
-      randoms.push(r, 0);
-      const first = arcade.play({ herPlay: true }).her!;
+    const games = arcade.board().games;
+    t.mock.method(Handheld.prototype, 'run', async ({game,rounds}: HandheldRound) => ({
+      score: [80,100,110,120,130,70][rounds]!,
+      ...(game === 'echo-rush' && {floor:1}),
+      ...(game === 'note-fighter' && {difficulty:1,room:1,outcome:'defeat'}),
+    }));
+    for (const [i, {id:game}] of games.entries()) {
+      selection = (i + .5) / games.length;
+      const first = (await arcade.play({ herPlay: true })).her!;
+      const lo = 80;
       assert.deepEqual([first.game, first.score], [game, lo]);
-      arcade.play({ game, score: lo }); // tie does not count
-      for (let i = 0; i < 2; i++) arcade.play({ game, score: lo + 1 });
-      let best = lo;
-      for (let i = 0; i < 62; i++) {
-        randoms.push(r, .999);
-        const result = arcade.play({ herPlay: true }).her!;
-        assert.equal(result.score % 10, 0);
-        best = Math.max(best, result.score);
-      }
-      assert.ok(best > benchmark, game + ' can beat a high-scoring simulated player');
-      randoms.push(r, .05);
-      assert.ok(arcade.play({ herPlay: true }).her!.score < best, 'a practised player can still miss');
+      const progress = game === 'note-fighter' ? { difficulty: 1, room: 1, outcome: 'settle' } : {};
+      arcade.play({ game, score: lo, ...progress }); // tie does not count
+      for (let i = 0; i < 2; i++) arcade.play({ game, score: lo + 1, ...progress });
+      for (const expected of [100,110,120,130,70])
+        assert.equal((await arcade.play({herPlay:true})).her!.score, expected);
       const recordChange = changes.find(x => x.game === game && x.who === 'user');
       assert.deepEqual(recordChange?.beaten, { holder: 'her', score: lo });
       assert.ok(!Object.hasOwn(recordChange!, 'link'));
@@ -1474,7 +1503,7 @@ test('arcade best five, earlier tie first, all game score ranges, and record cha
     assert.ok(changes.some(c => (c as { who: string; beaten: { holder: string } }).who === 'her' && (c as { beaten: { holder: string } }).beaten.holder === 'user'));
     assert.ok(changes.some(c => (c as { who: string; beaten: { holder: string } }).who === 'her' && (c as { beaten: { holder: string } }).beaten.holder === 'her'));
     const board = arcade.board();
-    assert.equal(board.games[0]!.her.length, 5);
+    for (const game of board.games) assert.equal(game.her.length, 5);
     assert.ok(board.games[0]!.you[0]!.at < board.games[0]!.you[1]!.at);
     assert.deepEqual(board.games[0]!.you.map(x => x.score), [81, 81, 80]);
     for (const score of [-1, 0.1, 1e8, '100']) assert.throws(() => arcade.play({ game: 'leek-loop', score }), /分数/);
@@ -1504,9 +1533,16 @@ test('corrupt arcade and own-time settings fall back to empty, and HTTP routes v
     await get('/arcade', { game: 'leek-loop', score: 900, roundId: 'saved-round' });
     assert.equal((await lookup()).settledGame, 'leek-loop');
     assert.equal((await get<{games: {you: unknown[]}[]}>('/arcade')).games[0]!.you.length, 1);
+    const fighter = { game: 'note-fighter', score: 70800, room: 20, difficulty: 2, outcome: 'win', roundId: 'concert' };
+    await assert.rejects(get('/arcade', { ...fighter, room: 19 }), /正式成绩/);
+    await get('/arcade', fighter);
+    await assert.rejects(get('/arcade', { ...fighter, outcome: 'defeat' }), /同一对局/);
     await app.close();
     app = await startServer(config, factory);
     assert.deepEqual(await get('/own-time'), { level: 'off', ...rules });
+    const board = await get<ArcadeBoard>('/arcade');
+    const scores = board.games.find(g => g.id === 'note-fighter')!.you;
+    assert.deepEqual(scores.map(({ at, ...result }) => result), [{ score: 70800, room: 20, difficulty: 2, outcome: 'win' }]);
     await app.close();
     const db = new DatabaseSync(join(dir, 'work.sqlite'));
     try { db.prepare("UPDATE life SET body='invalid json' WHERE id='own-time'").run(); }

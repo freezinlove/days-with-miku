@@ -80,7 +80,12 @@ async function start() {
   const { startupVoice, next: nextGreeting } = opening.action === 'startup-greeting'
     ? startupGreeting(localStorage.getItem('miku-introduced')) : { startupVoice: null, next: null };
   const sounds = createSounds({ startupVoice, volume: () => music?.volume() ?? 0 });
-  audioChanged = sounds.audioState;
+  audioChanged = state => {
+    const away = state.muteAway && state.background;
+    music?.setAwayPaused(away);
+    if (away) crt?.releaseKeys();
+    sounds.audioState(state);
+  };
   audioChanged(audioState);
   const attention = createAttention();
   desktop.pet.onSurface(attention.setSurface);
@@ -111,6 +116,7 @@ async function start() {
   $('connect').onclick = () => connectModel($('connection'), {api, desktop, models});
   chat.setEnabled(false, '正在读取模型设置…');
   music = createMusic({ desktop, api, sounds, onVolume: sounds.syncVolume, onChange: state => crt?.update(state) });
+  audioChanged(audioState);
   // The desk speaker in the room follows the music.
   setInterval(() => {
     if (!stage || paused || background) return;
@@ -291,14 +297,15 @@ async function start() {
   const boardRows = () => games.map((def, i) => ({ id: def.id, name: def.name, portrait: portraits[i],
     ...(board.games.find(item => item.id === def.id) ?? { you: [], her: [] }),
     get saved() { return saves.has(def.id); },
+    get pending() { return isPending(def.id); },
     // The public board stays authoritative. Pending rounds count for the
     // personal record shown in the next game, even before a reconnect.
     get bestScore() { return Math.max(this.you[0]?.score ?? 0, pendingBest(def.id)); } }));
   function receiveBoard(next) { if (next?.games) board = next; crt?.update({ games: boardRows() }); }
-  const { submit, refresh: refreshBoard, saves, pendingBest, prepareSave } = arcadeSync({
+  const { submit, refresh: refreshBoard, saves, pendingBest, isPending, prepareSave } = arcadeSync({
     api, companionId: store.state.companionId, receive: receiveBoard, warn: message => chat.system(message),
   });
-  const submitScore = (game, score, floor, roundId) => submit({ game, score, floor, roundId });
+  const submitScore = (game, score, floor, roundId, details) => submit({ game, score, floor, roundId, ...details });
   let gameRequest = 0, openingGame;
   async function playGame(def, event) {
     // A double press during lookup has already spent both inputs on the menu.
@@ -307,7 +314,7 @@ async function start() {
       return;
     }
     const request = ++gameRequest;
-    if (!saves.has(def.id)) return crt.play(def);
+    if (!saves.has(def.id) && saves.loaded(def.id)) return crt.play(def);
     const opening = openingGame = { request, def, event };
     try {
       if (!await prepareSave(def.id)) return;
@@ -369,14 +376,22 @@ async function start() {
       if (target.track === music.state().index && !music.state().playbackError) music.toggle();
       else void music.play(target.track);
     } else if (target.action === 'toggle') music.toggle();
-    else if (target.action) crt.control(target.action);
+    else if (target.action) crt.control(target.action, target.pick);
     else if (target.scroll !== undefined) crt.scrollTo(target.scroll);
     else if (target.game !== undefined) void playGame(games[target.game], event);
   }
   $('stage').addEventListener('wheel', event => { if (shot === 'crt') crt.scroll(Math.sign(event.deltaY)); });
   // The game and its exit prompt own the keyboard until we reach the CRT menu.
   // Windows may deliver the matching keyup to a different window.
-  window.addEventListener('blur', () => crt?.releaseKeys());
+  window.addEventListener('blur', () => {
+    // Blur can precede the main process notification. Block the radio before
+    // suspending the game so it cannot briefly resume in the background.
+    if (audioState.muteAway) music.setAwayPaused(true);
+    crt?.releaseKeys();
+  });
+  window.addEventListener('focus', () => {
+    if (!audioState.background) music.setAwayPaused(false);
+  });
   const typingTarget = event => event.target.closest?.('input, textarea, select, [contenteditable]');
   document.addEventListener('keyup', event => crt?.key(event.code, false), true);
   document.addEventListener('keydown', event => {
@@ -587,6 +602,7 @@ async function start() {
     openCrt, leaveCrt, playGame: id => !activityFocus.active() && crt && playGame(games.find(game => game.id === id)),
     playing: () => !!crt?.playing(), gameState: () => crt?.gameState(), crtHit: (x,y) => crt?.hit(x,y),
     music: music.state,
+    radio: music.transport,
     scene: () => stage?.state(), shot: () => shot, head: () => stage?.head(),
     audioGain: () => sounds.output.gain.value,
     musicGain: () => sounds.musicOutput.gain.value,
@@ -646,7 +662,10 @@ async function start() {
           room.setResolution(prefs.resolution ?? 'auto');
           const data = await metadata;
           if (data) pack = await createVoicePack(room, sounds.voiceOutput, sounds.duckVoice, data).catch(voiceError);
-          crt = createCrtScreen(room, { output: sounds.output, onScore: submitScore, saves, volume: () => music.volume() });
+          crt = createCrtScreen(room, { output: sounds.output, onScore: submitScore, saves,
+            volume: () => music.volume(), gameMusic: music.gameMusic,
+            fighter: { companionId:store.state.companionId, storage:localStorage,
+              warn:message => chat.system(message), isPending } });
           crt.update({ ...music.state(), focus, games: boardRows() });
         },
         // During catch-up the director is already stepping through the past.

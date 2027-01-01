@@ -25,7 +25,7 @@ Object.assign(env, { HOME: state, USERPROFILE: state, APPDATA: state, LOCALAPPDA
   ELECTRON_RUN_AS_NODE: '1', MIKU_PYTHON: python });
 const run = { cwd: state, env, windowsHide: true };
 const lock = JSON.parse(readFileSync(join(app, 'scene-assets.lock.json'), 'utf8'));
-const mediaFiles = execFileSync('git', ['ls-files', '-z', '--', 'music', 'web/media/voice', 'web/media/ui',
+const mediaFiles = execFileSync('git', ['ls-files', '-z', '--', 'music', 'web/games/music/note-runner', 'web/media/voice', 'web/media/ui',
   'scene/voice/*.json', 'scene/voice-layer.js', 'web/ui/voice-pack.js', 'web/director/voices.js'],
   { encoding: 'utf8' }).split('\0').filter(Boolean);
 for (const name of mediaFiles) {

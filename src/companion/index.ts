@@ -216,7 +216,7 @@ export function companionTools(work: WorkService): AppTool[] {
     },
     {
       name: 'arcade_scores',
-      description: '查询 CRT 小游戏里双方最近一局、最高分、领先关系和已记录的层数。聊到游戏时以这里的最新成绩为准。',
+      description: '查询 CRT 小游戏里双方最近一局、最高分、领先关系和已记录的层数、难度、关卡与结算结果。聊到游戏时以这里的最新成绩为准。',
       parameters: schema({}),
       execute: async () => work.arcadeStandings().map(arcadeStanding).join('\n') || '还没有已结算的游戏。',
     },

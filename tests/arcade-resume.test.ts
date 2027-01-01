@@ -84,7 +84,8 @@ for (const [id, [field, timer, label]] of Object.entries(notices)) {
   });
 }
 
-for (const def of games) {
+// The fighter validates a separate versioned checkpoint format.
+for (const def of games.filter(g => g.id !== 'note-fighter')) {
   test(`${def.id} rejects damaged motion and effects but can still resume the original frame`, () => {
     const first = def.create(seed());
     first.update(0, input('Enter'));
@@ -104,6 +105,9 @@ for (const def of games) {
       const gate = missingType.game.gates.find((g: { power: unknown }) => g.power);
       delete gate.power.type;
       damaged.push(missingType);
+    } else if (def.id === 'note-runner') {
+      delete motion.game.speed;
+      effect.game.coins = [null];
     } else {
       delete motion.game.enemies[0].speed;
       delete effect.game.tones[0].angle;

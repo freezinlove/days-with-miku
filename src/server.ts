@@ -319,6 +319,7 @@ export async function startServer(config: AppConfig, factory: ExecutionFactory =
       if (url.pathname === '/introduction') return json(response, 200, work.introduce(input.heard === true) satisfies IntroductionResult);
       if (url.pathname === '/listening') { work.reportListening(input); return json(response, 200, { ok: true }); }
       if (url.pathname === '/own-time') return json(response, 200, work.setOwnTimeLevel(input.level));
+      if (url.pathname === '/arcade' && input.herPlay === true) return json(response, 200, await work.playArcade(input));
       if (url.pathname === '/arcade') return json(response, 200, work.playArcade(input));
       if (url.pathname === '/connections/discover') {
         const discovery = new AbortController();

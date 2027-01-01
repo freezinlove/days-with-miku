@@ -419,7 +419,9 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await until(`!${query(tip)}`);
 
   await click('#music [data-m=pp]');
-  await until('!mikuCheck.music().playing');
+  // The button reflects intent immediately. Measure the playhead only once
+  // the fade is silent and the actual media element is paused.
+  await until('!mikuCheck.music().playing && fixturePlayer.paused && mikuCheck.radio().gain===0');
   const pausedAt = await read('fixturePlayer.currentTime');
   window.minimize(); await wait(3000); window.restore(); window.focus(); await wait(500);
   assert.equal(await read('fixturePlayer.currentTime'),pausedAt);
@@ -464,6 +466,8 @@ export async function checkSettings(window, profile, folder, provider, capture) 
   await rm(join(folder, renamed));
   await count(11);
   assert.equal(await read('mikuCheck.music().tracks[mikuCheck.music().index].file'), file(3));
+  // The folder watcher publishes the new list before the candidate is audible.
+  await until('!mikuCheck.music().pending && mikuCheck.music().activeFile === '+JSON.stringify(file(3)));
   assert.equal(await read('mikuCheck.music().playing'), true);
 
   const outside = folder + '-moved';
